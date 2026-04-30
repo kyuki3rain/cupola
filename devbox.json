@@ -1,0 +1,23 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jetify-com/devbox/0.17.0/.schema/devbox.schema.json",
+  "packages": [
+    "rustup@latest",
+    "git@latest",
+    "sqlite@latest"
+  ],
+  "shell": {
+    "init_hook": [
+      "rustup default stable",
+      "rustup component add rust-analyzer"
+    ],
+    "scripts": {
+      "build":     "cargo build",
+      "test":      "cargo test",
+      "check":     "cargo check",
+      "clippy":    "cargo clippy",
+      "fmt":       "cargo fmt",
+      "fmt-check": "cargo fmt --check",
+      "cupola":    "cargo run -- $@"
+    }
+  }
+}

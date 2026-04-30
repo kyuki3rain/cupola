@@ -1,0 +1,6 @@
+/target
+.local/
+.env
+
+# macOS
+.DS_Store
