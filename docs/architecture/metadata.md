@@ -1,0 +1,220 @@
+# Metadata Update Rules
+
+Authoritative for: per-field update timing and ownership.
+
+Every persisted change is owned by exactly one phase or command.
+
+## Owners
+
+- **Resolve** — updates finished `ProcessRun` rows
+- **Discover** — inserts new `Issue` rows with frozen issue snapshot
+- **Initialize** — updates initialization-related `Issue` fields
+- **Collect** — produces trusted review snapshot candidates; writes nothing
+- **Decide** — pure; writes nothing
+- **Persist** — applies `Decision.metadata_updates` and inserts new trusted review snapshots
+- **Execute** — inserts `ProcessRun`s, updates `pid` / `session_id`, and flushes deferred post-processing writes
+
+## Issue fields
+
+### `state`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| INSERT as `Idle` | Discover | new ready issue first observed |
+| UPDATE | Persist | `Decision.next_state` differs from current |
+| UPDATE -> `Idle` | reset use-case | `cupola reset <issue>` |
+
+### `feature_name`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| INSERT as `issue-{N}` | Discover | new issue first observed |
+| UPDATE | Persist | future rename mechanisms only; not used in MVP |
+
+### `weight`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| INSERT | Discover | initial weight from discovery labels |
+| UPDATE | Persist | weight labels changed on an active issue |
+
+### `worktree_path`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| SET | Initialize | synchronous local initialization succeeded |
+| CLEAR | Execute (deferred) | `CleanupWorktree` succeeded |
+| CLEAR | reset use-case (`--hard`) | hard reset cleanup |
+
+### `init_failure_count`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| INSERT as `0` | Discover | new issue first observed |
+| RESET to `0` | Initialize | initialization succeeded |
+| `+1` | Initialize | initialization failed |
+| RESET to `0` | reset use-case | soft or hard reset |
+
+### `last_init_error`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| INSERT as `NULL` | Discover | new issue first observed |
+| SET | Initialize | initialization failed |
+| CLEAR | Initialize | initialization succeeded |
+| CLEAR | reset use-case | soft or hard reset |
+
+### `ci_fix_count`
+
+Reset to `0` on:
+
+- review-comment-driven `*Fixing`
+- `*ReviewWaiting + pr.closed -> *Running`
+- `*Fixing + pr.closed -> *Running`
+- `design_pr.merged -> ImplementationRunning`
+- `impl_pr.merged -> Completed`
+- `cupola reset`
+
+Increment by `1` on:
+
+- `ImplementationReviewWaiting -> ImplementationFixing` caused by CI failure or conflict
+
+Owner: Persist.
+
+### `run_generation`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| INSERT as `0` | Discover | new issue first observed |
+| `+1` | reset use-case | soft or hard reset |
+
+### frozen issue payload
+
+| Field | Owner | When |
+|-------|-------|------|
+| `frozen_issue_title` | Discover | first insert only |
+| `frozen_issue_body` | Discover | first insert only |
+| `frozen_issue_labels_json` | Discover | first insert only |
+
+These are write-once for the lifetime of the `Issue` row.
+
+## ProcessRun fields
+
+### Whole-row INSERT
+
+| Owner | When |
+|-------|------|
+| Execute | a `SpawnAction::Process` is admitted to the runner pool |
+
+There is no `Init` `ProcessRun`.
+
+### `state`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| INSERT as `Running` | Execute | on admission |
+| UPDATE -> `Succeeded` | Resolve | process exited 0 and output parsed |
+| UPDATE -> `Failed` | Resolve | non-zero exit or parse failure |
+| UPDATE -> `Failed` | Execute | synchronous spawn/setup failure |
+
+### `is_stale`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| SET true | Resolve | `registered_state != current_state` at reap |
+| SET true | startup recovery | orphaned `Running` rows on startup |
+
+### `pid`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| SET | Execute | after successful spawn |
+| CLEAR | Resolve | process exited |
+
+### `session_id`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| SET | Execute | if backend returns it synchronously |
+| SET | Resolve | if backend surfaces final session ID on exit |
+
+### `pr_number`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| SET | Execute (deferred) | `CreatePr` succeeded |
+| CLEAR | reset use-case (`--hard`) | hard reset cleanup |
+
+### `parsed_output`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| SET | Resolve | successful exit + parse success |
+| SET `None` | Resolve | failed exit, parse failure, or stale guard |
+
+### `acted_on_output`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| INSERT as `false` | Execute | default at INSERT |
+| SET `true` | Execute (deferred) | all post-processing for the run completed |
+
+### `delivered_thread_ids`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| INSERT as `[]` | Execute | default at INSERT |
+| APPEND one id | Execute (deferred) | one `ReplyAndResolveThread` succeeded |
+
+## Trusted review snapshots
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| INSERT new snapshot row | Persist | Collect observed a newly trusted, not-yet-snapshotted comment |
+| UPDATE existing row | never | snapshot text is immutable once written |
+
+If Persist cannot write required trusted review snapshots for an issue, Execute is skipped for that issue this cycle.
+
+## Out-of-cycle writes
+
+### `cupola init`
+
+- creates DB file
+- applies schema migration
+- creates no issue/process rows
+
+### `cupola reset <issue>`
+
+For one `Paused` or `Closed` issue:
+
+- `Issue.state = Idle`
+- `Issue.run_generation += 1`
+- `Issue.ci_fix_count = 0`
+- `Issue.init_failure_count = 0`
+- `Issue.last_init_error = NULL`
+
+With `--hard`, internal cleanup runs first:
+
+- remove worktree
+- delete local branches
+- close open PRs
+- clear `Issue.worktree_path`
+- clear `ProcessRun.pr_number` for Design/Impl runs
+
+## Per-cycle persistence points
+
+1. **Persist phase**
+   - `Issue.state`
+   - `Issue.weight`
+   - `Issue.ci_fix_count`
+   - trusted review snapshots
+2. **Deferred persist at end of Execute**
+   - `ProcessRun.pr_number`
+   - `ProcessRun.delivered_thread_ids`
+   - `ProcessRun.acted_on_output`
+   - `Issue.worktree_path = NULL` after cleanup
+
+## Failure semantics
+
+- If Persist fails for one issue, skip Execute for that issue this cycle.
+- If deferred persist fails, log it. The next cycle re-emits the same work because DB state still shows it incomplete.

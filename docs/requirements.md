@@ -1,0 +1,364 @@
+# Cupola Requirements
+
+This document enumerates **what** the new Cupola must do, independent of how it is implemented. It is the review anchor: every requirement listed here is taken from `cupola-old` docs (referenced by relative path), or is an explicit additional requirement for the rewrite. If a behaviour from `cupola-old` is not listed here, it is intentionally dropped.
+
+The new Cupola is not a port. The state machine, persistence model, and effect system are being redesigned. But the *user-visible* and *operational* behaviour must not regress unless this document explicitly says so under "Removed from cupola-old".
+
+Conventions
+- `R-XX.n` — requirement IDs, stable identifiers for tests.
+- "Source:" — pointer into `../cupola-old/docs/` for traceability.
+- "New:" — a requirement that has no precedent in cupola-old.
+- "Changed:" — derived from cupola-old but with deliberately different behaviour.
+
+---
+
+## 1. Scope and goals
+
+### 1.1 Goals
+
+- **R-G.1** Cupola is an issue-driven local agent control plane. Given an Issue on an issue tracker, it drives the Design → Implementation cycle to a merged PR by orchestrating an AI agent. Source: `cupola-old/docs/architecture/README.md`.
+- **R-G.2** Cupola v1 runs autonomously via the polling loop plus lifecycle/maintenance CLI commands. Per-phase manual workflow commands are explicitly deferred to v2.
+- **R-G.3** The agent runtime is pluggable. Multi-runner failover and the `AgentRunner` abstraction are architectural requirements. **Changed:** Cupola v1 ships only a Claude Code adapter; Codex / OpenCode are future adapters against the same contract.
+- **R-G.4** The issue tracker is pluggable. GitHub is the reference backend; GitLab is the second target informing the abstraction. **New** vs cupola-old, which was GitHub-specific.
+- **R-G.5** The state machine and effect system must be testable as pure functions, with all I/O behind ports. Source: `cupola-old/docs/architecture/polling-loop.md`.
+
+### 1.2 Non-goals
+
+- **R-NG.1** Webhook-driven event ingestion. Polling only. Source: `cupola-old/docs/architecture/README.md` ("Polling over webhooks").
+- **R-NG.2** Multi-tenant orchestration. One repository per Cupola instance.
+- **R-NG.3** UI / dashboard. CLI only.
+- **R-NG.4** Cross-issue dependency or DAG scheduling. Each Issue is independent.
+- **R-NG.5** Quality enforcement of agent output. Cupola only verifies that *some* PR was produced; it does not grade content.
+- **R-NG.6** Manual per-phase workflow commands. `cupola design` / `cupola impl` / `cupola fix` are deferred to v2.
+- **R-NG.7** Project-history compression (`cupola compress`). Deferred to v2.
+
+### 1.3 Removed from cupola-old (explicit)
+
+- **R-X.1** The `Cancelled → Idle` automatic transition gated on `close_finished && issue is Open`. Replaced by an explicit `cupola reset` and a state split (see R-S.*). Source removed: `cupola-old/docs/architecture/state-machine.md` ("Cancelled → Idle").
+- **R-X.2** The `close_finished` field on Issue. No longer needed once the cancel/reset semantics are split.
+- **R-X.3** The `consecutive_failures_epoch` field on Issue. Replaced by reset-clears-history.
+- **R-X.4** The `pending` ProcessRunState. Spawn requests that cannot be admitted to a session slot are not persisted.
+- **R-X.5** The `ci_fix_count = max+1` self-suppression trick. Removed. When the CI/conflict budget is exhausted, Cupola simply stops entering `*Fixing` for those causes until a reset condition occurs.
+- **R-X.6** The `prev` / `next` / `snap` reference model in effect conditions. Replaced by a typed `Decision` struct emitted by `decide` (R-AR.4).
+- **R-X.7** Auto-closing the GitHub Issue on retry-exhaustion. Cupola now pauses (does not close, does not comment unless explicitly enabled). Source modified: `cupola-old/docs/architecture/effects.md` (CloseIssue on Cancelled).
+- **R-X.9** Informational tracker comments on completion / close / retry exhaustion / CI-fix-budget exhaustion. Removed from the MVP. Users get the same signal from `cupola status` / `cupola logs`. Trust enforcement (`RejectUntrustedReadyIssue`) and state-hygiene (`CloseIssue`) remain.
+- **R-X.8** Async Init as a `ProcessRun`/spawned task. Replaced by synchronous local initialization in the ingress path (`Discover + Initialize`).
+
+---
+
+## 2. Issue tracker contract (event source)
+
+The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implementation.
+
+### 2.1 Required tracker capabilities
+
+- **R-IT.1** **List open issues with labels.** Bulk operation, returns all open issues with their labels, in one or a few calls. PRs must be filtered out. Source: `cupola-old/docs/architecture/observations.md` (Collect, `list_open_issues`).
+- **R-IT.2** **Observe a PR.** Given a PR identifier, return: state ∈ {Open, Merged, Closed}, mergeable status, review threads (with comments and resolution status), CI status. Single call should suffice. Source: `cupola-old/docs/architecture/observations.md` (`observe_pr` GraphQL).
+- **R-IT.3** **Trust check for an actor on a label.** Given an issue and a label name, decide whether the actor that applied the label is "trusted" per the configured policy. Source: `cupola-old/docs/architecture/state-machine.md` (Trusted Judgment).
+- **R-IT.4** **Trust check for a comment author.** Same policy applied to review-thread comments. Source: same as R-IT.3.
+- **R-IT.5** **Post a comment** on an issue. Best-effort. Source: `cupola-old/docs/architecture/effects.md` (PostCompletedComment etc.).
+- **R-IT.6** **Reply to a review thread and resolve it.** Best-effort. Source: `cupola-old/docs/architecture/polling-loop.md` (Resolve, Fixing post-processing).
+- **R-IT.7** **Remove a label** from an issue. Idempotent — must succeed if label is already absent. Source: `cupola-old/docs/architecture/effects.md` (RejectUntrustedReadyIssue).
+- **R-IT.8** **Close an issue.** Idempotent. Used only for `Completed` state (and only if configured). Source: `cupola-old/docs/architecture/effects.md` (CloseIssue), but **changed** per R-X.7: not used on retry-exhaustion.
+- **R-IT.8a** **Close a PR.** Idempotent. Required by `cupola reset --hard` so open Design/Impl PRs can be removed from the control plane before restart.
+- **R-IT.9** **Create a PR** with a title and body, on a head branch targeting a base branch. Must detect existing open PRs on the same head branch and return their number instead of creating a duplicate. Closed PRs on the same head branch are not reused. Source: `cupola-old/docs/architecture/polling-loop.md` (PR idempotency).
+- **R-IT.10** **Strip auto-close keywords** from PR bodies on creation when configured to. Source: `cupola-old/docs/architecture/polling-loop.md` (design PR closing keyword removal). The new design treats this as a configurable policy per phase, not hardcoded.
+
+### 2.2 Trust policy
+
+- **R-IT.11** Trust is the OR of two axes: (a) the actor's role-association is in `trusted_associations`, (b) the actor's username is in `trusted_reviewers`. Source: `cupola-old/docs/architecture/state-machine.md` (Trusted Judgment), `cupola-old/docs/architecture/data-model.md` (Trust Judgment).
+- **R-IT.12** `trusted_associations = "all"` short-circuits role-axis checks for open issues. Source: same.
+- **R-IT.13** Closed issues short-circuit to "untrusted" for the ready-label trust check, regardless of policy. Source: `cupola-old/docs/architecture/state-machine.md` (closed issue trusted judgment skip).
+- **R-IT.14** A review thread containing zero trusted comments is invisible: it must not trigger a transition and must not be exposed to the agent. Source: `cupola-old/docs/architecture/state-machine.md` (Application of trusted judgment).
+
+### 2.3 Failure semantics
+
+- **R-IT.15** If `list_open_issues` fails, the polling cycle skips Collect/Decide/Persist/Execute for all issues this cycle and returns an error. Resolve still runs. Source: `cupola-old/docs/architecture/polling-loop.md` (GitHub API failure fallback).
+- **R-IT.16** If `observe_pr` fails for a single PR, only that issue's cycle is skipped, not the whole polling cycle. Source: `T-CO.4` in `cupola-old/docs/tests/test-spec.md`.
+- **R-IT.17** All best-effort tracker actions must log on failure but never abort the polling cycle.
+
+### 2.5 Tracker writes kept in MVP
+
+- **R-IT.19** Informational tracker comments are out of scope for the MVP. Cupola does not post completion / close / retry-exhaustion / CI-budget messages.
+- **R-IT.20** `RejectUntrustedReadyIssue` (label removal + comment) remains always-on for security, but only for open `Idle` issues with `agent:ready`.
+- **R-IT.21** `CloseIssue` is gated separately by `tracker.close_issue_on_completed`; it is state hygiene, not a notification.
+- **R-IT.22** Issue text is frozen at discovery time. The issue title, body, and label set captured when the issue is first discovered become the canonical agent input for the lifetime of that Issue row. Later tracker edits to those fields are ignored by the agent.
+- **R-IT.23** Trusted review text is frozen at first trusted observation. When an unresolved review comment first passes trust checks, Cupola persists its text keyed by tracker comment ID and uses that persisted snapshot for all later fix inputs. Later edits to the tracker comment are ignored.
+- **R-IT.24** Tracker data is split into two classes: immutable agent inputs and mutable control-plane state. Mutable state remains live and is re-observed every cycle only for workflow control (`issue open/closed`, `PR open/merged/closed`, `thread resolved/unresolved`, `CI`, `conflict`).
+
+### 2.4 Observation budget caveats
+
+- **R-IT.18** Review thread observation may be paginated; the implementation must paginate review threads to completion. Comments per thread, check suites, and check runs may be capped at backend-defined limits and should be documented. Source: `cupola-old/docs/architecture/observations.md` (GraphQL fetch caps).
+
+---
+
+## 3. Agent runner contract
+
+### 3.1 Required agent capabilities
+
+- **R-AR.1** **Spawn a skill** with a working directory (the worktree), a model selection, an input bundle (files in `inputs/`), and a session mode. Returns a handle from which exit status, stdout, stderr, and final session ID can be retrieved. Source: `cupola-old/docs/commands/start.md` (Claude Code prompts).
+- **R-AR.2** **Session mode is one of `New` or `Continue(SessionId)`.** The `AgentRunner` contract requires both modes. Cupola v1 must implement them for Claude Code; future adapters must implement the same contract when added. **New** vs cupola-old; cupola-old assumed stateless `--print`.
+- **R-AR.3** **Session ID is observable** on every spawn (whether new or continued) and must be persisted on the corresponding `ProcessRun`. **New.**
+- **R-AR.4** **Structured output** — the runner must surface a strongly-typed result per skill kind (e.g. `pr_title` + `pr_body` for design/impl; thread responses for fix). Parse failure falls back to documented strings. Source: `cupola-old/docs/commands/start.md` (structured output).
+- **R-AR.5** **Stdout and stderr are streamed** to disk per run and never blocked by pipe-buffer fullness. Source: `cupola-old/docs/architecture/polling-loop.md` (Resolve, stdout/stderr persistence) and `T-CC.1`.
+- **R-AR.6** **Stall detection.** A spawn that exceeds `stall_timeout_secs` is killed; the run is reported as failed with a recognizable error. Source: `cupola-old/docs/architecture/polling-loop.md` (Stall detection).
+- **R-AR.7** **No GitHub permissions in the agent.** The agent is forbidden from invoking `gh` or pushing. Cupola owns push and tracker API access. Source: `cupola-old/docs/architecture/README.md` (responsibility split).
+
+### 3.2 Skills
+
+- **R-AR.8** Skills are named: at minimum `design`, `impl`, `design-fix`, `impl-fix`, `steering`. Skill files are installed under a backend-specific directory (e.g. `.claude/commands/cupola/`) by `cupola init`. Source: `cupola-old/docs/commands/init.md`.
+- **R-AR.9** Skills read from a fixed input directory (`{worktree}/.cupola/inputs/`) with documented file names per skill. Those files are materialized from Cupola's persisted snapshots, not from live tracker text fetched at spawn time. The agent never calls the tracker API directly. Source: `cupola-old/docs/commands/start.md` (input files).
+- **R-AR.10** Skill templates are user-editable and are checked in per project. `cupola init --upgrade` overwrites managed skill files; user-owned files are skipped. Source: `cupola-old/docs/commands/init.md`.
+
+### 3.3 Multi-runner pool and rate-limit handling
+
+- **R-AR.13** **New:** the runner abstraction supports zero-or-more configured runners. `try_acquire_slot()` is the single admission method, encoding concurrency cap, rate-limit cooldown, and health into one decision. The pool iterates runners in priority order and admits to the first that grants a slot.
+- **R-AR.14** **New:** rate-limit detection is per-adapter. Adapters parse backend-specific signals (e.g. Claude Code `--print` exit patterns for 5-hour-window or weekly-quota errors) and update the runner's internal cooldown. Where a precise reset hint cannot be extracted, the adapter sets a conservative 1-hour fallback cooldown and logs the imprecision.
+- **R-AR.15** **New:** rate-limit hits do **not** consume `consecutive_failures`. The corresponding ProcessRun is marked `is_stale = true` and excluded from retry accounting. Issues are not pushed to `Paused` because of backend capacity.
+- **R-AR.16** **New:** when all runners refuse, the polling loop continues to evolve state (observe PRs, run transitions, fire post-processing); only `SpawnAction`s defer.
+
+### 3.4 Model parameter
+
+- **R-AR.11** The runner request carries an optional `model` string so future business-logic changes can choose models without changing the port.
+- **R-AR.12** **Changed:** Cupola v1 uses a single fixed model for all agent phases: `claude-sonnet-4-6`. No weight/state-specific selection ladder exists in the MVP.
+
+---
+
+## 4. State machine
+
+### 4.1 States
+
+- **R-SM.1** The active workflow states are: `Idle`, `DesignRunning`, `DesignReviewWaiting`, `DesignFixing`, `ImplementationRunning`, `ImplementationReviewWaiting`, `ImplementationFixing`. `InitializeRunning` is removed; initialization is synchronous ingress logic, not a workflow state.
+- **R-SM.2** Terminal states are `Completed` and `Closed`. **Changed:** cupola-old had `Completed` and `Cancelled`; the new design splits cupola-old's `Cancelled` into:
+  - `Closed` — the issue was closed by a human; terminal, no automatic restart. Successor of cupola-old's `Cancelled`-by-issue-close.
+  - `Paused` — retry exhaustion. Restartable via `cupola reset <issue>` only. Successor of cupola-old's `Cancelled`-by-retry-exhaustion.
+- **R-SM.3** `Paused` is not terminal: `cupola reset <issue>` returns it to `Idle`. Reopen on the tracker has no effect on `Paused`.
+- **R-SM.4** `Closed` issues do not auto-restart on reopen. The user must first reopen the tracker issue, then run `cupola reset <issue>`. `--hard` is optional when they want a clean slate.
+
+### 4.2 Transitions
+
+- **R-SM.5** All transition rules from `cupola-old/docs/architecture/state-machine.md` ("全遷移テーブル") are preserved modulo these intentional changes:
+  - cupola-old `Cancelled` (issue closed) → new `Closed`.
+  - cupola-old `Cancelled` (retry exhausted) → new `Paused`.
+  - cupola-old `Cancelled → Idle` row deleted; replaced by `cupola reset`.
+  - `InitializeRunning` rows are folded into `Idle` smart routing after synchronous initialization.
+- **R-SM.6** Smart routing is preserved, but it now happens from `Idle` after successful synchronous initialization: `Idle -> DesignRunning / DesignReviewWaiting / ImplementationRunning / ImplementationReviewWaiting / Completed` depending on observed PR state.
+- **R-SM.7** `*Fixing` transitions to next phase if the PR is merged mid-fixing, without waiting for the fix process to complete. Source: same (DesignFixing during merge).
+- **R-SM.8** `*ReviewWaiting + pr.closed` returns to `*Running`. Source: same.
+- **R-SM.9** Transition priority within a state is documented explicitly (merge > closed > review-comments > CI > conflict). Source: `cupola-old/docs/architecture/state-machine.md` (FixingRequired control).
+
+### 4.3 Issue-Closed handling
+
+- **R-SM.10** `IssueClosedObserved` outranks all other transition triggers in any active state and routes to `Closed`. Exception: if the impl PR has merged in the same observation, merge wins.
+
+### 4.4 CI/Conflict fix budget
+
+- **R-SM.11** CI failure and conflict each consume one `ci_fix_count` increment when triggering a `*Fixing` transition. Review-comment-driven `*Fixing` resets `ci_fix_count` to 0. Source: `cupola-old/docs/architecture/metadata.md` (`ci_fix_count`).
+- **R-SM.12** Once `ci_fix_count >= max_ci_fix_cycles`, CI/Conflict alone do not trigger fixing. Review comments still do (resetting the counter). No tracker comment is emitted when the budget is hit. Source: `cupola-old/docs/architecture/state-machine.md` (FixingRequired control), modified per MVP scope.
+- **R-SM.13** `ci_fix_count` is reset on: review-comment-driven fixing, `*ReviewWaiting + pr.closed → *Running`, `*Fixing + pr.closed → *Running`, `design_pr.merged → ImplementationRunning`, `impl_pr.merged → Completed`, `cupola reset`. Source: `cupola-old/docs/architecture/metadata.md`.
+
+---
+
+## 5. Decision and effects
+
+### 5.1 Decide as a pure function
+
+- **R-DE.1** `decide(prev_issue, world_snapshot, config) -> Decision` is a pure function. No I/O, no DB. Source: `cupola-old/docs/architecture/polling-loop.md` (Decide).
+- **R-DE.2** A `Decision` is a typed struct, not a list of free-form effects. **Changed** vs cupola-old's `Vec<Effect>` (R-X.6). Fields:
+  - `next_state: State`
+  - `metadata_updates: MetadataUpdates`
+  - `spawn: Option<SpawnAction>` (at most one spawn per issue per cycle)
+  - `post_processing: Vec<PostProcessingAction>` (push, PR creation, thread reply delivery)
+  - `tracker_actions: Vec<TrackerAction>` (comments, label removal, issue close)
+  - `git_actions: Vec<GitAction>` (cleanup worktree)
+- **R-DE.3** Each action variant is specific (e.g. `TrackerAction::RejectUntrustedReadyIssue`), not generic. The list of variants is closed and small.
+- **R-DE.4** Execution order across the action lists is determined by the struct field order plus type ordering inside each list — not by a separate priority field. Source modified from `cupola-old/docs/architecture/effects.md` (effect priority).
+- **R-DE.5** All actions are either fail-fast (block subsequent actions on failure within the same kind) or best-effort (log and continue) — this property is encoded by type, not a runtime flag. Source modified: `T-E.3`.
+
+### 5.2 Spawn actions
+
+- **R-DE.6** `SpawnAction` has one variant in the MVP:
+  - `Process { kind: Design | DesignFix | Impl | ImplFix, causes: Vec<FixingCause>, session: SessionMode }`.
+  Initialization is not a spawn action.
+- **R-DE.7** Causes (`ReviewComments`, `CiFailure`, `Conflict`) are recomputed from the WorldSnapshot every cycle, not inherited from prior ProcessRun rows. Source: `cupola-old/docs/architecture/effects.md` (SpawnProcess preconditions, "monitor record only").
+- **R-DE.8** **Changed:** for `Process { kind: Impl | ImplFix }`, the impl branch must be checked out and pulled before spawn. This is part of executing the `SpawnAction`, not a separate `SwitchToImplBranch` effect. Source: cupola-old's `SwitchToImplBranch` is folded into the spawn execution.
+- **R-DE.9** **New:** session mode for autospawned processes is configurable. Default per phase: `Design = New`, `DesignFix = Continue` (continue last design or design-fix session if any), `Impl = New`, `ImplFix = Continue`. The user can override per phase in config.
+- **R-DE.10** Initialization is synchronous local setup that runs before Collect. It does not create `ProcessRun`s, does not consume agent runner slots, and records its own failures on `Issue`.
+
+### 5.3 Tracker / Git actions
+
+- **R-DE.11** `TrackerAction` variants (closed list):
+  - `RejectUntrustedReadyIssue` (label remove + comment, internally fail-fast)
+  - `CloseIssue` (only on `Completed`, only if configured; never on `Paused`)
+- **R-DE.12** `GitAction` variants (closed list):
+  - `CleanupWorktree`
+- **R-DE.13** `PostProcessingAction` variants (closed list):
+  - `Push { branch }`
+  - `CreatePr { title, body, head, base, strip_close_keywords }`
+  - `ReplyAndResolveThread { thread_id, body, resolved }`
+- **R-DE.14** **Changed:** post-processing of completed agent runs (push, PR creation, thread reply) is no longer done in Resolve. Resolve only marks the ProcessRun as completed and records its outputs (parsed structured output). Decide reads "this issue's most recent ProcessRun is `succeeded` with pending post-processing outputs" from the WorldSnapshot and emits `PostProcessingAction`s. Source modified: `cupola-old/docs/architecture/polling-loop.md` (Resolve post-processing).
+
+### 5.4 Idempotency
+
+- **R-DE.15** Persistent actions (`CleanupWorktree`, `CloseIssue`, post-processing actions) re-fire each cycle until DB state reflects success. They must be idempotent.
+- **R-DE.16** PR creation is idempotent on head branch (R-IT.9).
+- **R-DE.17** Fix-phase thread replies are retried per thread, not per run. A partial success persists which `thread_id`s were already delivered so retries only target the remaining threads.
+- **R-DE.18** `RejectUntrustedReadyIssue` is internally fail-fast: if label removal fails, the comment is skipped and the action returns Ok so the chain continues. Source: `T-EX.reject_untrusted` in `cupola-old/docs/tests/test-spec.md`.
+
+---
+
+## 6. Polling loop
+
+### 6.1 Phases
+
+- **R-PL.1** The polling loop runs every `polling_interval_secs` and consists of these phases in order: **Resolve → Discover → Initialize → Collect → Decide → Persist → Execute**.
+- **R-PL.2** **Resolve** — reap finished spawns, read stdout/stderr to disk, parse structured output, mark the `ProcessRun` terminal, apply stale guard. No tracker I/O.
+- **R-PL.3** **Discover** — read tracker for open issues with `agent:ready`, INSERT new ones into DB as `Idle`, and freeze the issue title/body/labels at insert time.
+- **R-PL.4** **Initialize** — synchronously create worktree + branches + spec scaffold for eligible `Idle` issues that do not yet have `worktree_path`. On failure, update `init_failure_count` / `last_init_error`; on success, set `worktree_path`.
+- **R-PL.5** **Collect** — pure read. Build a `WorldSnapshot` per issue and gather newly trusted review snapshot candidates.
+- **R-PL.6** **Decide / Persist / Execute** — as described in §5. Persist commits `MetadataUpdates` plus trusted review snapshots. Execute runs the action lists.
+
+### 6.2 Process management
+
+- **R-PL.7** A unified spawn pool composes one or more `AgentRunner`s (priority-ordered). The pool's admission iterates runners and picks the first one whose `try_acquire_slot()` succeeds.
+- **R-PL.8** When every runner refuses (concurrency-cap, rate-limit cooldown, or unhealthy), a `SpawnAction` is silently deferred to a later cycle. No DB record is created, `consecutive_failures` is unchanged, and the Issue remains in the same state until a later cycle can admit the spawn.
+- **R-PL.9** Each spawn entry remembers `registered_state` at spawn time. On reap, if `registered_state != current_state`, the run is marked `stale` and post-processing data is discarded.
+- **R-PL.10** `stale` is represented as a flag on `ProcessRun` (`is_stale: bool`) rather than as a `state` variant. `state` becomes `Running | Succeeded | Failed`.
+
+### 6.3 Failure isolation
+
+- **R-PL.11** A failure in one issue's Decide/Execute does not abort other issues' processing in the same cycle.
+- **R-PL.12** A failure in `list_open_issues` (Discover) skips the rest of this cycle for all issues. Resolve still runs first.
+
+### 6.4 Startup recovery
+
+- **R-PL.13** On startup, every `ProcessRun.state == Running` row is force-failed with `error_message="orphaned at startup"` and any live OS process for that PID is SIGKILL-ed once.
+- **R-PL.14** Security-critical snapshot persistence is fail-closed. Immutable text snapshots must be persisted before any spawn that consumes them. If that persist step fails for an issue, Cupola skips Execute for that issue this cycle.
+
+---
+
+## 7. Data model
+
+### 7.1 Issue
+
+- **R-DM.1** Issue fields: `id`, `tracker_issue_number`, `state`, `feature_name`, `weight`, `worktree_path`, `init_failure_count`, `last_init_error`, `run_generation`, `ci_fix_count`, `frozen_issue_title`, `frozen_issue_body`, `frozen_issue_labels_json`, `created_at`, `updated_at`.
+- **R-DM.2** Defaults: `state=Idle`, `run_generation=0`, `ci_fix_count=0`, `feature_name="issue-{N}"`, `weight=Medium`. Source: `cupola-old/docs/architecture/data-model.md`.
+
+### 7.2 ProcessRun
+
+- **R-DM.3** ProcessRun fields: `id`, `issue_id`, `kind`, `index`, `run_generation`, `state`, `is_stale`, `pid`, `session_id`, `pr_number`, `causes`, `parsed_output`, `acted_on_output`, `delivered_thread_ids`, `error_message`, `started_at`, `finished_at`.
+- **R-DM.4** `kind` is one of `Design | DesignFix | Impl | ImplFix`.
+- **R-DM.5** `state` is one of `Running | Succeeded | Failed`. **Changed** vs cupola-old (`pending` removed, `stale` extracted).
+- **R-DM.6** `(issue_id, kind, index)` is the natural ordering; `index` increments per kind, starting at 0. Source: same.
+
+### 7.3 Configuration
+
+- **R-DM.7** Required config fields: `tracker.kind`, `tracker.{owner,repo,default_branch}` for GitHub, `language`. **Changed:** `owner`/`repo`/`default_branch` are nested under `[tracker]` for tracker-agnostic config.
+- **R-DM.8** Optional config fields with defaults: `polling_interval_secs=60`, `max_retries=3`, `max_ci_fix_cycles=3`, `stall_timeout_secs=1800`, `trusted_associations=[Owner, Member, Collaborator]`, `trusted_reviewers=["copilot-pull-request-reviewer"]`, `[log].level=info`.
+- **R-DM.9** **New:** `[[agent.runners]]` array of tables, each with `id`, `kind`, `priority` (desc), `max_concurrent`. Cupola v1 must accept `kind="claude-code"`; other kinds are reserved for future adapters. Plus `[agent.session_mode_per_phase]` for autospawn session policy.
+- **R-DM.10** **New:** `tracker.close_issue_on_completed` (bool, default true). Replaces the implicit always-on CloseIssue from cupola-old.
+- **R-DM.11** There is no user-configurable model-selection policy in the MVP. All agent spawns use `claude-sonnet-4-6`; the `AgentRunner` port still accepts a model argument for future extension.
+- **R-DM.12** **New:** trusted review-comment snapshots are persisted separately from live PR observation. Each record stores at least `issue_id`, `pr_kind`, `thread_id`, `comment_id`, `author_login`, `author_association`, `body`, `comment_created_at`, and `trusted_at`.
+- **R-DM.13** **New:** immutable text snapshots are write-once for payload fields. Re-observation may attach new tracker objects (for example a newly created trusted review comment) but must not overwrite the stored body/title/text of an already-snapshotted object.
+
+### 7.4 Persistence
+
+- **R-DM.14** SQLite, single file at `.cupola/cupola.db`. Schema initialization is idempotent and applied on every `start`. Source: `cupola-old/docs/commands/start.md`.
+- **R-DM.15** Schema migrations are forward-compatible from any prior released version; old fixtures must continue to migrate cleanly. Source: `cupola-old/docs/tests/migration-test.md`.
+
+### 7.5 Filesystem layout
+
+- **R-DM.16** Cupola owns `.cupola/` with this layout (committed vs ignored marked):
+  - `cupola.toml` — committed
+  - `cupola.db`, `cupola.db-wal`, `cupola.db-shm`, `cupola.pid`, `logs/`, `worktrees/` — ignored via `.cupola/.gitignore`
+  - `specs/` — committed
+  - `steering/` — committed
+  - `settings/` — committed (`.version`, `rules/`, `templates/`)
+  - `inputs/` (inside each worktree) — ignored
+  Source: `cupola-old/docs/commands/init.md`, `cupola-old/docs/commands/README.md`.
+- **R-DM.17** Branches created during synchronous initialization: `cupola/{feature_name}/main` (impl base) and `cupola/{feature_name}/design` (design working).
+
+---
+
+## 8. Retry, cancel, reset
+
+### 8.1 Retry semantics
+
+- **R-RT.1** `consecutive_failures` for a given `(issue_id, kind, run_generation)` is the count of trailing `state=Failed && !is_stale` ProcessRuns in the Issue's current `run_generation`, ordered by `index DESC`, stopping at the first non-failed entry. Source: `cupola-old/docs/architecture/observations.md` (consecutive_failures), changed to scope retry accounting across explicit resets.
+- **R-RT.2** When `consecutive_failures >= max_retries` for the kind active in the current state, the Issue transitions to `Paused`. Source: `cupola-old/docs/architecture/state-machine.md`.
+- **R-RT.3** On entering `Paused`, Cupola records the retry exhaustion in persisted state and logs. No tracker comment is posted in the MVP.
+- **R-RT.4** On entering `Paused`, Cupola does **not** close the GitHub Issue. **Changed** (R-X.7).
+
+### 8.2 Cancel semantics
+
+- **R-RT.5** When the tracker reports the issue as Closed (in any active state), Cupola transitions to `Closed`. Worktree and branches are retained (not auto-cleaned). Source: `cupola-old/docs/architecture/effects.md` (PostCancelComment, no cleanup), modified per MVP scope.
+
+### 8.3 Reset semantics
+
+- **R-RT.6** **New:** `cupola reset <issue>` is the only way to leave `Paused` or `Closed` and return to `Idle`. For `Closed`, the tracker issue must already be reopened. The command:
+  - sets `state = Idle`, `ci_fix_count = 0`
+  - clears `init_failure_count` and `last_init_error`
+  - increments `run_generation` so future retry accounting ignores pre-reset failures
+  - by default leaves `worktree_path`, branches, and PR records intact so smart-routing can pick them up
+  - with `--hard`, additionally removes worktree/branches, closes open PRs, and clears all recorded PR references for the issue before returning to `Idle`
+- **R-RT.7** `cupola reset <issue>` requires the daemon to be stopped. Source: `cupola-old/docs/commands/cleanup.md` (precondition), adapted to the absorbed hard-reset behavior.
+
+---
+
+## 9. CLI commands
+
+### 9.1 Lifecycle commands (port from cupola-old)
+
+- **R-CMD.1** `cupola init [--upgrade]` — creates `.cupola/`, DB, `cupola.toml` template, and Claude Code agent assets. Source: `cupola-old/docs/commands/init.md`, simplified for v1 scope.
+- **R-CMD.2** `cupola start [-d|--daemon] [--polling-interval-secs N] [--log-level L]` — starts the polling loop, foreground or daemon. PID file at `.cupola/cupola.pid`, two-line format (`pid` + `mode`). Atomic create for daemon double-start prevention. Source: `cupola-old/docs/commands/start.md`.
+- **R-CMD.3** `cupola stop` — SIGTERM with 30s grace, SIGKILL fallback, removes PID file. Source: `cupola-old/docs/commands/stop.md`.
+- **R-CMD.4** `cupola status [--all]` — process state + per-issue table. Source: `cupola-old/docs/commands/status.md`. **Changed:** `--all` shows `Paused` and `Closed` separately (no longer one merged `Cancelled` row).
+- **R-CMD.5** `cupola doctor` — Start-Readiness + Operational-Readiness checks. Source: `cupola-old/docs/commands/doctor.md`.
+- **R-CMD.6** `cupola logs [-f|--follow]` — tail latest `cupola.YYYY-MM-DD` file in `.cupola/logs/`. `--follow` switches to newer rotated files. Source: `cupola-old/docs/commands/logs.md`.
+- **R-CMD.7** **Removed:** standalone `cupola cleanup` does not exist in the rewrite. Its filesystem / git / tracker scrub behavior is absorbed by `cupola reset --hard`.
+
+### 9.2 New commands
+
+- **R-CMD.9** **New:** `cupola reset <issue>... [--hard]` — resets one or more `Paused` or `Closed` issues to `Idle`. Without `--hard`, it is a soft reset that preserves artifacts. With `--hard`, it also wipes worktree/branches/PRs and recorded PR references first.
+
+---
+
+## 10. Logging and observability
+
+- **R-OB.1** Per-cycle structured logs at INFO with the issue number, current state, and decided next state. Per-effect logs at DEBUG. Source: `cupola-old/docs/commands/start.md`.
+- **R-OB.2** Daily-rotated log files at `.cupola/logs/cupola.YYYY-MM-DD`. Source: `cupola-old/docs/commands/logs.md`.
+- **R-OB.3** Per-ProcessRun stdout/stderr persisted to `.cupola/logs/process-runs/run-{id}-{stdout|stderr}.log`. Best-effort; does not affect ProcessRun success. Source: `cupola-old/docs/architecture/polling-loop.md` (Resolve, stdout/stderr persistence).
+- **R-OB.4** `cupola logs` does not follow into `process-runs/`. Source: `cupola-old/docs/commands/logs.md`.
+
+---
+
+## 11. Non-functional requirements
+
+- **R-NF.1** **Polling cycle latency.** A nominal cycle (no spawn, < 100 issues) completes in under 5 seconds against GitHub's normal latency. No hard SLO; this is a guideline.
+- **R-NF.2** **API call budget per cycle.** `1 + 2N + M` where N = active issues with PRs and M = Idle issues with `agent:ready`. Source: `cupola-old/docs/architecture/observations.md` (API call budget).
+- **R-NF.3** **No unbounded memory growth.** stdout/stderr are streamed, not buffered.
+- **R-NF.4** **Graceful shutdown.** SIGTERM/SIGINT/SIGHUP all initiate the same shutdown: stop polling, kill running spawns, wait up to 10s, exit. SIGHUP does not reload config. Source: `cupola-old/docs/commands/start.md`.
+- **R-NF.5** **No skipped pre-commit hooks** in CI/release flow. Source: implicit in user's global git-workflow rule.
+- **R-NF.6** **Clippy lints.** `expect_used` and `unwrap_used` are deny-level. Source: existing `Cargo.toml`.
+
+---
+
+## 12. Test coverage requirements
+
+- **R-T.1** The `decide` function is fully covered by per-row unit tests against the transition table (one test per row). Source: `cupola-old/docs/tests/test-spec.md` §6.
+- **R-T.2** Each phase of the polling loop is unit-tested with mock ports. Source: same §10–13.
+- **R-T.3** Integration scenarios exercise multi-cycle state evolution against in-memory SQLite + mock tracker + mock agent runner. Source: same §27.
+- **R-T.4** Migration regression tests use frozen fixture DBs from prior releases and verify clean migration to current schema. Source: `cupola-old/docs/tests/migration-test.md`.
+- **R-T.5** E2E tests against an ephemeral GitHub repository validate Phase 0–7 narrative checkpoints. Optional / not run in CI by default. Source: `cupola-old/docs/tests/e2e-plan.md`.
+- **R-T.6** **New:** Trait conformance tests for at least the GitHub tracker and the Claude Code agent runner; secondary backends (GitLab, Codex, OpenCode) follow the same conformance suite when added.
+
+---
+
+## 13. Open questions (to resolve in design docs)
+
+These are points where the requirements are deliberately under-specified; the architecture docs must close them.
+
+- **Q.1** What exactly is the `parsed_output` shape on ProcessRun, and how is it persisted? JSON blob? Typed columns? See §5.3.
+- **Q.3** For the GitLab tracker, how does "review thread resolution" map? GitLab discussions have a "resolved" flag too; the abstraction needs to absorb both. Shape of the `ResolvedThread` type?
+- **Q.4** Future adapter extension point: session ID formats for non-Claude runners should remain opaque strings. The `SessionId` newtype must stay permissive enough for later Codex / OpenCode adapters.
+- **Q.6** PR-body `Closes #N` keyword stripping (R-IT.10) — is this per-skill (design strips, impl preserves), or per-command-flag, or both?

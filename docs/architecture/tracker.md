@@ -1,0 +1,120 @@
+# Tracker
+
+Authoritative for: R-IT.*.
+
+The Tracker is the abstraction over an issue tracker (GitHub, GitLab, ...). All tracker access goes through this trait.
+
+## Trait
+
+```rust
+trait Tracker: Send + Sync {
+    async fn list_open_issues(&self) -> Result<Vec<OpenIssueRecord>>;
+    async fn observe_pr(&self, pr_number: u64) -> Result<Option<PrObservation>>;
+    async fn check_label_actor(&self, ctx: LabelActorCtx) -> Result<TrustOutcome>;
+    async fn post_comment(&self, issue_number: u64, body: &str) -> Result<()>;
+    async fn remove_label(&self, issue_number: u64, label: &str) -> Result<()>;
+    async fn close_issue(&self, issue_number: u64) -> Result<()>;
+    async fn close_pr(&self, pr_number: u64) -> Result<()>;
+    async fn create_or_find_pr(&self, req: CreatePrRequest) -> Result<u64>;
+    async fn reply_and_resolve_thread(
+        &self,
+        pr_number: u64,
+        thread_id: &str,
+        body: &str,
+        resolved: bool,
+    ) -> Result<()>;
+    async fn probe(&self) -> Result<ProbeReport>;
+}
+```
+
+`close_pr` is required so `reset --hard` can truly restore a clean slate. It is idempotent:
+
+- open PR -> close it
+- already closed PR -> success
+- already merged PR -> success
+
+## Tracker-neutral types
+
+```rust
+struct OpenIssueRecord {
+    issue_number: u64,
+    title: String,
+    body: String,
+    labels: Vec<String>,
+    weight: Option<TaskWeight>,
+    has_ready_label: bool,
+}
+
+struct PrObservation {
+    state: PrState,
+    mergeable: Option<bool>,
+    head_sha: String,
+    review_threads: Vec<ReviewThread>,
+    ci_status: CiStatus,
+}
+```
+
+Other supporting structs remain tracker-neutral as well.
+
+## Trust judgement
+
+Trust is the OR of:
+
+1. username in `trusted_reviewers`
+2. association in `trusted_associations`
+
+Special case:
+
+- for ready-label trust checks, closed issues short-circuit to `Untrusted`
+
+Review-comment trust does not use that closed-issue short-circuit.
+
+## PR idempotency
+
+`create_or_find_pr`:
+
+1. search for open PRs on `req.head`
+2. if found, return the existing PR number
+3. otherwise create and return a new PR
+
+Closed PRs are not reused.
+
+## Failure semantics
+
+| Operation | Failure mode | Cycle impact |
+|-----------|--------------|--------------|
+| `list_open_issues` | Err | stop the cycle after Resolve |
+| `observe_pr` | Err | skip that issue this cycle |
+| `check_label_actor` | Err | skip that issue this cycle; do not treat as untrusted |
+| `post_comment` | Err | log; retry on later persistent re-fire if applicable |
+| `remove_label` | Err | log; later cycles retry |
+| `close_issue` | Err | log; persistent action re-fires |
+| `close_pr` | Err | hard-reset cleanup for that issue fails |
+| `create_or_find_pr` | Err | fail-fast inside post-processing chain |
+| `reply_and_resolve_thread` | Err | only that thread remains pending |
+
+The important security rule is: trust-check failure never degrades to "untrusted". It degrades to "skip this issue this cycle".
+
+## Backend implementations
+
+### GitHub adapter
+
+- REST for `list_open_issues`, label/comment/close operations, and `close_pr`
+- GraphQL for `observe_pr`
+- authentication via `gh auth token`
+
+### GitLab adapter
+
+- REST for both observation and writes
+- discussions map to review threads
+- pipeline status maps to `ci_status`
+
+## Conformance expectations
+
+Every Tracker implementation must prove:
+
+- `list_open_issues` filters PRs
+- `create_or_find_pr` is idempotent on open head branch
+- `close_pr` is idempotent for open/closed/merged PRs
+- trust outcomes match policy
+- best-effort calls tolerate repeats
