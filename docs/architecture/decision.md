@@ -61,7 +61,7 @@ enum LocalAction {
 ```rust
 enum SpawnAction {
     Process {
-        kind: ProcessKind,       // Design | DesignFix | Impl | ImplFix
+        kind: ProcessRunKind,    // Design | DesignFix | Impl | ImplFix
         causes: Vec<FixingCause>,
         session: SessionMode,
     },
@@ -151,6 +151,17 @@ Only for open `Idle` issues:
 - if `snap.issue.has_ready_label && !snap.issue.ready_label_trusted`
   - emit `tracker_actions += [RejectUntrustedReadyIssue]`
 
+### Idle decision breakdown
+
+When the current state is `Idle`:
+
+- closed issue -> `next_state=Closed`
+- no ready label -> `next_state=Idle`
+- untrusted ready label -> `next_state=Idle` plus `RejectUntrustedReadyIssue`
+- trusted ready label, uninitialized, retry exhausted -> `next_state=Paused`
+- trusted ready label, uninitialized, retry budget remains -> `next_state=Idle` plus `InitializeWorkspace`
+- trusted ready label, initialized -> smart-route by observed PR state
+
 ### Per next_state
 
 | `next_state` | local_actions | spawn | post_processing | tracker_actions | git_actions |
@@ -165,6 +176,8 @@ Only for open `Idle` issues:
 | `Completed` | none | none | none | `CloseIssue` if configured and tracker still reports the issue open | `CleanupWorktree` if `worktree_path` is set |
 | `Paused` | none | none | none | none | none |
 | `Closed` | none | none | none | none | none |
+
+When the current state is `ImplementationReviewWaiting` and only CI/conflict remains but `ci_fix_exhausted=true`, `next_state` stays `ImplementationReviewWaiting` and no actions are emitted.
 
 ## Pending reply definition
 

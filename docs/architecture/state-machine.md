@@ -93,8 +93,10 @@ Within a single From-state, rows are evaluated in order; the first match wins. C
 | Condition | To |
 |-----------|-----|
 | `snap.issue is Closed` | `Closed` |
-| `snap.issue.has_ready_label && !snap.issue.ready_label_trusted` | — (emit `RejectUntrustedReadyIssue`) |
+| `!snap.issue.has_ready_label` | `Idle` |
+| `snap.issue.has_ready_label && !snap.issue.ready_label_trusted` | `Idle` |
 | `snap.issue.has_ready_label && snap.issue.ready_label_trusted && !initialized && prev.init_failure_count >= max_retries` | `Paused` |
+| `snap.issue.has_ready_label && snap.issue.ready_label_trusted && !initialized && prev.init_failure_count < max_retries` | `Idle` |
 | `snap.issue.has_ready_label && snap.issue.ready_label_trusted && initialized && snap.impl_pr.state == merged` | `Completed` |
 | `snap.issue.has_ready_label && snap.issue.ready_label_trusted && initialized && snap.impl_pr.state == open` | `ImplementationReviewWaiting` |
 | `snap.issue.has_ready_label && snap.issue.ready_label_trusted && initialized && snap.design_pr.state == merged` | `ImplementationRunning` |
@@ -127,7 +129,7 @@ Priority: merge > closed > trusted review.
 | `snap.issue is Closed` | `Closed` | unchanged |
 | `snap.design_pr.state == merged` | `ImplementationRunning` | reset to 0 |
 | `snap.design_pr.state == closed` | `DesignRunning` | reset to 0 |
-| `snap.design_pr.has_review_comments` | `DesignFixing` | reset to 0 |
+| `snap.design_pr.has_review_comments` | `DesignFixing` | reset to 0; `causes ⊇ {ReviewComments}` |
 | `snap.design_pr == None` | `DesignRunning` | unchanged |
 
 Design PR CI/conflict are intentionally ignored.
@@ -172,9 +174,11 @@ Priority: merge > closed > trusted review > CI > conflict.
 | `snap.impl_pr.state == merged` | `Completed` | reset to 0 |
 | `snap.issue is Closed` | `Closed` | unchanged |
 | `snap.impl_pr.state == closed` | `ImplementationRunning` | reset to 0 |
-| `snap.impl_pr.has_review_comments` | `ImplementationFixing` | reset to 0 |
+| `snap.impl_pr.has_review_comments` | `ImplementationFixing` | reset to 0; `causes ⊇ {ReviewComments}` |
 | `snap.impl_pr.ci_status == failure && !ci_fix_exhausted` | `ImplementationFixing` | `+1`; `causes ⊇ {CiFailure}` |
 | `snap.impl_pr.has_conflict && !ci_fix_exhausted` | `ImplementationFixing` | `+1`; `causes ⊇ {Conflict}` |
+| `snap.impl_pr.ci_status == failure && ci_fix_exhausted` | `ImplementationReviewWaiting` | unchanged |
+| `snap.impl_pr.has_conflict && ci_fix_exhausted` | `ImplementationReviewWaiting` | unchanged |
 | `snap.impl_pr == None` | `ImplementationRunning` | unchanged |
 
 ### `ImplementationFixing`

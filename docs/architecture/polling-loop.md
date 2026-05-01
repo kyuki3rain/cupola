@@ -40,6 +40,7 @@ for entry in spawn_pool.collect_exited():
 ```
 
 Resolve always runs, even if later tracker I/O fails. This keeps child-process recovery independent from tracker availability.
+There is no fallback that converts parse failure into synthetic success output: parse failure is an ordinary `Failed` run and consumes retry budget.
 
 ## Phase 2: Discover
 
@@ -75,6 +76,7 @@ Build `WorldSnapshot` per issue. No DB writes.
 Collect also gathers any newly trusted review-comment snapshot candidates discovered this cycle. Those candidates are not written here; they are handed to Persist.
 
 Trust checks for the `agent:ready` label actor also happen here. `ready_label_trusted` is part of the snapshot, so later phases do not need a second trust lookup just to decide whether initialization is allowed.
+When fix input is later materialized, `review_threads.json` is built from the persisted trusted review snapshots gathered through this path, not from live tracker comment text.
 
 See [world-snapshot.md](./world-snapshot.md) for snapshot shape and observation budget.
 
@@ -180,6 +182,8 @@ When all runners refuse:
 - the same spawn decision is reconsidered next cycle
 
 This is a capacity block, not a workflow failure.
+
+The pool also owns stall detection. It watches each live `AgentHandle.started_at()` against `stall_timeout_secs`, requests termination / kill for timed-out handles, and relies on Resolve to persist the final failed state after reap.
 
 ## Rate-limit handling
 

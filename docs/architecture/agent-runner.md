@@ -133,8 +133,8 @@ Before spawn, Cupola materializes the bundle to `{worktree}/.cupola/inputs/` and
 |-------|----------------|-------|
 | `design` | `issue.md` | Frozen issue title/body/labels |
 | `impl` | none required | Design output already lives in committed `.cupola/specs/`; this is normal worktree input, not copied into `inputs/` |
-| `design-fix` | `review_threads.json` and/or `ci_errors.txt` | At least one must exist |
-| `impl-fix` | `review_threads.json` and/or `ci_errors.txt` | At least one must exist |
+| `design-fix` | `review_threads.json` and/or `ci_errors.txt` | At least one must exist. `review_threads.json` is materialized from persisted trusted review snapshots, not live tracker text. |
+| `impl-fix` | `review_threads.json` and/or `ci_errors.txt` | At least one must exist. `review_threads.json` is materialized from persisted trusted review snapshots, not live tracker text. |
 | `steering` | none | Not part of MVP autospawn |
 
 ## Skill installation
@@ -184,6 +184,16 @@ In all three cases:
 - retry counters do not move
 - issue state does not become `Paused`
 - future `try_acquire_slot()` calls see the runner-local cooldown
+
+## Stall detection ownership
+
+Stall detection is pool-owned, not runner-owned.
+
+- the pool records `AgentHandle.started_at()`
+- the pool compares elapsed runtime against `stall_timeout_secs`
+- on timeout, the pool requests termination / kill through the handle and later reaps the result in Resolve
+
+The runner trait therefore does not expose a separate stall API.
 
 ## Structured output
 

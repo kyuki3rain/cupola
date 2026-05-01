@@ -58,6 +58,27 @@ One row per agent spawn attempt. Created by Execute, updated by Resolve.
 ## ParsedOutput
 
 ```rust
+enum TaskWeight {
+    Light,
+    Medium,
+    Heavy,
+}
+
+enum ProcessRunKind {
+    Design,
+    DesignFix,
+    Impl,
+    ImplFix,
+}
+
+enum FixingCause {
+    ReviewComments,
+    CiFailure,
+    Conflict,
+}
+```
+
+```rust
 enum ParsedOutput {
     PrDraft { pr_title: String, pr_body: String },
     ThreadReplies(Vec<ThreadReply>),
