@@ -14,7 +14,7 @@ One row per tracker issue Cupola has discovered.
 | `tracker_issue_number` | `u64` | no | Issue number on the tracker |
 | `state` | `State` | no | Current workflow state |
 | `feature_name` | `String` | no | Spec name; default `issue-{N}`. If a generated name collides with existing local artifacts, append a numeric suffix |
-| `weight` | `TaskWeight` | no | Live workflow-control weight derived from current labels |
+| `weight` | `TaskWeight` | no | Discovery-time weight label snapshot, reserved for future workflow-control use |
 | `worktree_path` | `Option<String>` | yes | Local worktree path. `Some` means initialization succeeded. Cleared by cleanup / hard reset |
 | `init_failure_count` | `u32` | no | Consecutive synchronous initialization failures while `worktree_path` is still NULL |
 | `last_init_error` | `Option<String>` | yes | Most recent initialization error for status/logging |
@@ -29,7 +29,7 @@ One row per tracker issue Cupola has discovered.
 `frozen_issue_labels_json` and `weight` intentionally serve different purposes:
 
 - `frozen_issue_labels_json` is immutable agent input
-- `weight` is live control-plane metadata and may be recomputed from current labels
+- `weight` is control-plane metadata. In the MVP it is initialized at discovery time and not refreshed later.
 
 ## ProcessRun
 

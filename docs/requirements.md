@@ -109,7 +109,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 - **R-AR.8** Skills are named: at minimum `design`, `impl`, `design-fix`, `impl-fix`, `steering`. Skill files are installed under a backend-specific directory (e.g. `.claude/commands/cupola/`) by `cupola init`. Claude Code file mapping: `design -> spec-design.md`, `impl -> spec-impl.md`, `design-fix/impl-fix -> fix.md`, `steering -> steering.md`.
 - **R-AR.8a** `steering` is installed in the MVP so projects can customize guidance, but it is not used by autonomous autospawn flows.
 - **R-AR.9** Skills read tracker-derived inputs from a fixed input directory (`{worktree}/.cupola/inputs/`) with documented file names per skill. Those files are materialized from Cupola's persisted snapshots, not from live tracker text fetched at spawn time. Skills may also read normal repository files already present in the worktree (for example `.cupola/specs/**`). The agent never calls the tracker API directly. Source: `cupola-old/docs/commands/start.md` (input files).
-- **R-AR.10** Skill templates are user-editable and are checked in per project. `cupola init --upgrade` overwrites managed skill files; user-owned files are skipped. Source: `cupola-old/docs/commands/init.md`.
+- **R-AR.10** Skill templates are user-editable and are checked in per project, but the installed skill files themselves remain Cupola-managed assets. `cupola init --upgrade` overwrites those managed skill files; user-owned files are skipped. Source: `cupola-old/docs/commands/init.md`.
 
 ### 3.3 Multi-runner pool and rate-limit handling
 
@@ -210,8 +210,8 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 
 - **R-DE.16** Persistent actions (`CleanupWorktree`, `CloseIssue`, post-processing actions) re-fire each cycle until DB state reflects success. They must be idempotent.
 - **R-DE.17** PR creation is idempotent on head branch (R-IT.9).
-- **R-DE.18** Fix-phase thread replies are retried per thread, not per run. A partial success persists which `thread_id`s were already delivered so retries only target the remaining threads.
-- **R-DE.19** Crash recovery between Execute side effects and deferred persist relies on explicit idempotency chains: `CreatePr` is safe to re-fire because PR creation is idempotent on head branch (`R-IT.9`), and review replies are safe to re-fire because `delivered_thread_ids` tracks per-thread completion (`R-DE.18`). Push is intentionally part of the same chain: re-running `Push` after a crash is acceptable because it replays the same local branch state before the PR/reply actions are retried.
+- **R-DE.18** Fix-phase thread replies are retried per thread, not per run. A partial success persists which `thread_id`s were already delivered so retries only target the remaining threads. Each successful reply is persisted immediately before the next thread is attempted.
+- **R-DE.19** Crash recovery between Execute side effects and deferred persist relies on explicit idempotency chains: `CreatePr` is safe to re-fire because PR creation is idempotent on head branch (`R-IT.9`), and review replies are safe to re-fire because `delivered_thread_ids` tracks per-thread completion with per-thread eager persistence (`R-DE.18`). Push is intentionally part of the same chain: re-running `Push` after a crash is acceptable because it replays the same local branch state before the PR/reply actions are retried.
 
 ---
 
@@ -240,7 +240,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 ### 6.4 Startup recovery
 
 - **R-PL.13** On startup, every `ProcessRun.state == Running` row is force-failed with `error_message="orphaned at startup"` and any live OS process for that PID is SIGKILL-ed once.
-- **R-PL.14** Security-critical snapshot persistence is fail-closed. Immutable text snapshots must be persisted before any spawn that consumes them. If that persist step fails for an issue, Cupola skips Execute for that issue this cycle.
+- **R-PL.14** Security-critical snapshot persistence is fail-closed. Immutable text snapshots must be persisted before any spawn that consumes them. If that persist step fails for an issue, Cupola skips Execute for that issue this cycle. Implementations may also skip Execute on any other Persist failure for simplicity, but only snapshot persistence is security-critical.
 
 ---
 
@@ -271,7 +271,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 ### 7.4 Persistence
 
 - **R-DM.14** SQLite, single file at `.cupola/cupola.db`. Schema initialization is idempotent and applied on every `start`. Source: `cupola-old/docs/commands/start.md`.
-- **R-DM.15** SQLite concurrency policy is explicit: enable WAL mode, configure a non-zero `busy_timeout`, and serialize writes through a single writer path / connection so `Resolve`, `Persist`, and deferred Execute flushes do not fight each other.
+- **R-DM.15** SQLite concurrency policy is explicit: enable WAL mode, configure a non-zero `busy_timeout`, and serialize writes through a single writer path / connection so `Resolve`, `Persist`, and deferred Execute flushes do not fight each other. Async code must not hold a `rusqlite::Connection` lock across `.await`; use `spawn_blocking`, a dedicated writer task, or an equivalent bridge.
 - **R-DM.16** `cupola-old` runtime state / DB is not supported for in-place upgrade. Cupola v1 is a fresh-init release; compatibility with prior internal schemas is out of scope.
 
 ### 7.5 Filesystem layout
@@ -345,7 +345,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 ## 11. Non-functional requirements
 
 - **R-NF.1** **Polling cycle latency.** A nominal cycle (no spawn, < 100 issues) completes in under 5 seconds against GitHub's normal latency. No hard SLO; this is a guideline.
-- **R-NF.2** **API call budget per cycle.** `1 + 2N + M` where N = active issues with PRs and M = Idle issues with `agent:ready`, plus bounded backend-specific re-observation overhead for changed PRs. Tracker adapters should avoid fully re-observing unchanged PRs every cycle; cache validation / throttling strategy is backend-owned.
+- **R-NF.2** **API call budget per cycle.** `1 + 2N + M` where N = active issues with PRs and M = Idle issues with `agent:ready`, plus bounded backend-specific re-observation overhead for changed PRs. This budget assumes each `observe_pr` call batches PR-side trust-sensitive data (review threads, comment-author associations, CI, mergeability) instead of making per-comment follow-up calls. Tracker adapters should avoid fully re-observing unchanged PRs every cycle; cache validation / throttling strategy is backend-owned.
 - **R-NF.3** **No unbounded memory growth.** stdout/stderr are streamed, not buffered.
 - **R-NF.4** **Graceful shutdown.** SIGTERM/SIGINT/SIGHUP all initiate the same shutdown: stop polling, kill running spawns, wait up to 10s, exit. SIGHUP does not reload config. Source: `cupola-old/docs/commands/start.md`.
 - **R-NF.5** **No skipped pre-commit hooks** in CI/release flow. Source: implicit in user's global git-workflow rule.

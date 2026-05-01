@@ -28,14 +28,14 @@ Every persisted change is owned by exactly one phase or command.
 | Operation | Owner | When |
 |-----------|-------|------|
 | INSERT as `issue-{N}` | Discover | new issue first observed |
-| UPDATE | Persist | future rename mechanisms only; not used in MVP |
+| UPDATE | future rename/reset use-cases | reserved; not used in MVP |
 
 ### `weight`
 
 | Operation | Owner | When |
 |-----------|-------|------|
 | INSERT | Discover | initial weight from discovery labels |
-| UPDATE | Persist | future live weight refresh policy only; not used in MVP |
+| UPDATE | future weight-refresh policy | reserved; not used in MVP |
 
 ### `worktree_path`
 
@@ -130,6 +130,7 @@ There is no `Init` `ProcessRun`.
 |-----------|-------|------|
 | SET | Execute | after successful spawn |
 | CLEAR | Resolve | process exited |
+| CLEAR | startup recovery | orphaned `Running` row reconciled on daemon start |
 
 ### `session_id`
 
@@ -164,7 +165,7 @@ There is no `Init` `ProcessRun`.
 | Operation | Owner | When |
 |-----------|-------|------|
 | INSERT as `[]` | Execute | default at INSERT |
-| APPEND one id | Execute (deferred) | one `ReplyAndResolveThread` succeeded |
+| APPEND one id | Execute (immediate) | one `ReplyAndResolveThread` succeeded; persisted before the next thread is attempted |
 
 ## Trusted review snapshots
 
@@ -207,16 +208,15 @@ With `--hard`, internal cleanup runs first:
 
 1. **Persist phase**
    - `Issue.state`
-   - `Issue.weight`
    - `Issue.ci_fix_count`
    - trusted review snapshots
 2. **Immediate Execute-owned writes**
    - `Issue.worktree_path` after successful `InitializeWorkspace`
    - `Issue.init_failure_count`
    - `Issue.last_init_error`
+   - `ProcessRun.delivered_thread_ids` after each successful review-thread reply
 3. **Deferred persist at end of Execute**
    - `ProcessRun.pr_number`
-   - `ProcessRun.delivered_thread_ids`
    - `ProcessRun.acted_on_output`
    - `Issue.worktree_path = NULL` after cleanup
 

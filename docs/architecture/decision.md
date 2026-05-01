@@ -33,20 +33,18 @@ Field order is authoritative. There is no separate numeric priority system.
 
 ```rust
 struct MetadataUpdates {
-    weight:       Option<TaskWeight>,
     ci_fix_count: Option<u32>,
-    feature_name: Option<String>,
 }
 ```
 
 `next_state` is persisted separately from `MetadataUpdates`. `MetadataUpdates` holds only non-state Issue fields that Decide/Persist own.
 
-Late write-back produced by Execute is separate:
+Execute-owned writes outside Persist are separate:
 
 - `ProcessRun.pr_number`
-- `ProcessRun.delivered_thread_ids`
 - `ProcessRun.acted_on_output`
 - `Issue.worktree_path = NULL` after cleanup
+- immediate per-thread `delivered_thread_ids` appends after successful review replies
 
 Fields such as `Issue.worktree_path`, `Issue.init_failure_count`, `Issue.last_init_error`, and `Issue.run_generation` are intentionally outside `MetadataUpdates`. They belong to local-action execution, reset, or deferred Execute ownership rather than Decide/Persist.
 
@@ -185,7 +183,7 @@ Stale runs are ignored when evaluating both "pending un-acted-on output" and `pe
 Crash recovery relies on explicit idempotency at this layer:
 
 - `CreatePr` may re-fire after a crash before deferred persist; this is safe because tracker-side PR creation is idempotent on head branch.
-- `ReplyAndResolveThread` may re-fire after a crash before deferred persist; this is safe because deferred persist records `delivered_thread_ids` per thread and retries only the remainder.
+- `ReplyAndResolveThread` is **not** backend-idempotent on its own. Execute must persist each successful `thread_id` immediately after that single reply succeeds, so a crash can only duplicate work that was not yet acknowledged in the DB.
 
 ## Execute responsibilities
 
@@ -198,6 +196,7 @@ For one issue:
 3. post_processing
    - Push/CreatePr chain is fail-fast
    - ReplyAndResolveThread is attempted per remaining thread_id
+   - each successful reply immediately persists its `thread_id` before moving to the next thread
 4. tracker_actions
 5. git_actions
 6. deferred persist flush
@@ -206,7 +205,6 @@ For one issue:
 Deferred persist updates:
 
 - on `CreatePr` success: `(run_id, pr_number)` and `acted_on_output=true`
-- on each successful review reply: append `(run_id, thread_id)`
 - when all replies for the run are delivered: `acted_on_output=true`
 - on `CleanupWorktree` success: `Issue.worktree_path=NULL`
 

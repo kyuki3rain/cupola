@@ -105,7 +105,8 @@ Persist applies two kinds of write:
 1. `Decision.next_state` plus `Decision.metadata_updates` for the `Issue`
 2. immutable trusted review snapshots gathered during Collect
 
-If either write fails for an issue, Execute is skipped for that issue this cycle. This is the fail-closed boundary for immutable agent inputs.
+If either write fails for an issue, Execute is skipped for that issue this cycle.
+Immutable snapshot persistence is the security-critical fail-closed boundary. Implementations may also skip Execute on any other Persist failure for simplicity, but only snapshot persistence is security-sensitive by requirement.
 
 ## Phase 6: Execute
 
@@ -144,7 +145,6 @@ On failure:
 After all issues are processed, Execute flushes the deferred-persist batch:
 
 - `ProcessRun.pr_number`
-- `ProcessRun.delivered_thread_ids`
 - `ProcessRun.acted_on_output`
 - `Issue.worktree_path = NULL` for successful cleanup
 

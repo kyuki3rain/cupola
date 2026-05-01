@@ -81,6 +81,8 @@ Review-comment trust does not use that closed-issue short-circuit.
 
 Closed PRs are not reused.
 
+For the GitHub adapter, this duplicate-create path is expected to rely on backend error-shape inspection rather than a clean typed SDK signal. In practice that means matching the GitHub 422 duplicate-PR response, potentially by inspecting the returned error-message text, and then re-querying by head branch. This branch must be covered by an integration-style adapter test.
+
 ## Re-observation throttling
 
 Tracker adapters should avoid fully re-observing unchanged PRs every cycle. The policy is backend-owned:
@@ -110,7 +112,7 @@ The important security rule is: trust-check failure never degrades to "untrusted
 ### GitHub adapter
 
 - REST for `list_open_issues`, label/close operations, and `close_pr`
-- GraphQL for `observe_pr`
+- GraphQL for `observe_pr`, including review-thread data and comment-author association data in the same observation pass
 - authentication via `gh auth token`
 
 ### GitLab adapter
@@ -118,6 +120,7 @@ The important security rule is: trust-check failure never degrades to "untrusted
 - REST for both observation and writes
 - discussions map to review threads
 - pipeline status maps to `ci_status`
+- fields such as `mergeable` / `head_sha` may need backend-specific derivation rather than 1:1 field mapping
 
 ## Conformance expectations
 

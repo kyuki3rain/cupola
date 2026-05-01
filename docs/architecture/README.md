@@ -44,6 +44,8 @@ Dependencies point inward only. `domain` is pure (no I/O, no async). `applicatio
 
 For MVP ergonomics, object-safe async ports use the `async-trait` pattern. This keeps `Box<dyn Tracker>` / `Box<dyn AgentRunner>` straightforward while the architecture remains adapter-neutral.
 
+SQLite remains synchronous at the driver layer in v1. Async application code must therefore cross into storage through `spawn_blocking`, a dedicated writer task, or an equivalent bridge; it must not hold a `rusqlite::Connection` lock across `.await`.
+
 ## Rules of thumb
 
 1. **`decide` is pure.** No I/O, no `async`, no DB. Tested by feeding it `(Issue, WorldSnapshot, Config)` triples and asserting on a `Decision` struct.

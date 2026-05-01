@@ -50,6 +50,8 @@ Cooldown state is runner-local state. The pool does not own it.
 
 `spawn(slot, ...)` consumes the lease. Dropping an unconsumed `Slot` returns capacity immediately; once consumed, capacity returns only after reap / forced termination. This lease-based ownership is what prevents over-admission under concurrent Execute work.
 
+There is no explicit `release_slot()` API. Lease lifetime is fully encoded by the `Slot` value and the spawned handle lifecycle.
+
 ## Request shape
 
 ```rust
@@ -210,6 +212,15 @@ The runner does not choose models. The application layer passes `claude-sonnet-4
 - if every configured runner probe fails, startup fails
 
 For Claude Code, the minimal probe is `claude --version`.
+
+## Implementation safety notes
+
+The v1 Claude Code adapter should preserve several operational safeguards from `cupola-old`:
+
+- clear inherited environment by default and re-add only an explicit allowlist needed for execution
+- validate permission / policy template serialization before spawn
+- keep draining stdout/stderr even if log-file creation fails, so the child cannot block on a full pipe
+- maintain a child-process registry so unexpected process teardown can still issue best-effort termination to live children
 
 ## Forbidden operations
 
