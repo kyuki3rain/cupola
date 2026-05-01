@@ -136,7 +136,7 @@ There is no `Init` `ProcessRun`.
 | Operation | Owner | When |
 |-----------|-------|------|
 | SET | Execute | if backend returns it synchronously |
-| SET | Resolve | if backend surfaces final session ID on exit |
+| SET / overwrite | Resolve | if backend surfaces final session ID on exit; exit-time value is authoritative |
 
 ### `pr_number`
 
@@ -172,6 +172,8 @@ There is no `Init` `ProcessRun`.
 |-----------|-------|------|
 | INSERT new snapshot row | Persist | Collect observed a newly trusted, not-yet-snapshotted comment |
 | UPDATE existing row | never | snapshot text is immutable once written |
+
+Persist is the final deduplication boundary. The snapshot table must enforce a unique key on at least `(issue_id, pr_kind, comment_id)`, and Persist inserts with `INSERT OR IGNORE` / equivalent idempotent semantics. Collect may avoid re-emitting obviously known comments, but correctness does not depend on that optimization.
 
 If Persist cannot write required trusted review snapshots for an issue, Execute is skipped for that issue this cycle.
 

@@ -79,6 +79,15 @@ Review-comment trust does not use that closed-issue short-circuit.
 
 Closed PRs are not reused.
 
+## Re-observation throttling
+
+Tracker adapters should avoid fully re-observing unchanged PRs every cycle. The policy is backend-owned:
+
+- GitHub may use cache validation headers, remembered head SHA / updated-at checks, or other cheap change detectors before a full thread/CI fetch.
+- Other backends may use their own equivalent primitives.
+
+The architecture requirement is semantic, not protocol-specific: unchanged PRs should be cheap to skip, and any throttle must remain safe for eventually observing new trusted review comments, CI transitions, merges, and closures.
+
 ## Failure semantics
 
 | Operation | Failure mode | Cycle impact |

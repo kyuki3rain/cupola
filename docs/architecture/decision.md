@@ -136,12 +136,12 @@ Only for open `Idle` issues:
 | `next_state` | spawn | post_processing | tracker_actions | git_actions |
 |--------------|-------|-----------------|-----------------|-------------|
 | `Idle` | none | none | maybe `RejectUntrustedReadyIssue` in the special Idle case above | none |
-| `DesignRunning` | `Process { Design, [], SessionMode::New }` if `design` is not already running and there is no pending un-acted-on design output | `Push + CreatePr` if latest `Design` run succeeded with `PrDraft` and `acted_on_output=false` | none | none |
+| `DesignRunning` | `Process { Design, [], SessionMode::New }` if `design` is not already running and there is no pending un-acted-on non-stale design output | `Push + CreatePr` if latest non-stale `Design` run succeeded with `PrDraft`, `acted_on_output=false`, and no design PR is already recorded | none | none |
 | `DesignReviewWaiting` | none | none | none | none |
-| `DesignFixing` | `Process { DesignFix, causes, SessionMode::New }` if `design_fix` is not already running and there is no pending undelivered reply output | `Push + ReplyAndResolveThread*` for pending `thread_id`s | none | none |
-| `ImplementationRunning` | `Process { Impl, [], SessionMode::New }` if `impl` is not already running and there is no pending un-acted-on impl output | `Push + CreatePr` if latest `Impl` run succeeded with `PrDraft` and `acted_on_output=false` | none | none |
+| `DesignFixing` | `Process { DesignFix, causes, SessionMode::New }` if `design_fix` is not already running and there is no pending undelivered non-stale reply output | `Push + ReplyAndResolveThread*` for pending `thread_id`s | none | none |
+| `ImplementationRunning` | `Process { Impl, [], SessionMode::New }` if `impl` is not already running and there is no pending un-acted-on non-stale impl output | `Push + CreatePr` if latest non-stale `Impl` run succeeded with `PrDraft`, `acted_on_output=false`, and no impl PR is already recorded | none | none |
 | `ImplementationReviewWaiting` | none | none | none | none |
-| `ImplementationFixing` | `Process { ImplFix, causes, SessionMode::New }` if `impl_fix` is not already running and there is no pending undelivered reply output | `Push + ReplyAndResolveThread*` for pending `thread_id`s | none | none |
+| `ImplementationFixing` | `Process { ImplFix, causes, SessionMode::New }` if `impl_fix` is not already running and there is no pending undelivered non-stale reply output | `Push + ReplyAndResolveThread*` for pending `thread_id`s | none | none |
 | `Completed` | none | none | `CloseIssue` if configured and tracker still reports the issue open | `CleanupWorktree` if `worktree_path` is set |
 | `Paused` | none | none | none | none |
 | `Closed` | none | none | none | none |
@@ -159,6 +159,8 @@ pending_thread_ids =
 ```
 
 If that set is non-empty, Decide emits `ReplyAndResolveThread` only for those remaining thread IDs.
+
+Stale runs are ignored when evaluating both "pending un-acted-on output" and `pending_thread_ids`. In practice, Resolve clears `parsed_output` for stale runs, but Decide should treat `is_stale=true` as an explicit exclusion rule rather than relying on that side effect alone.
 
 ## Execute responsibilities
 

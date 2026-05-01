@@ -264,11 +264,12 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 ### 7.4 Persistence
 
 - **R-DM.14** SQLite, single file at `.cupola/cupola.db`. Schema initialization is idempotent and applied on every `start`. Source: `cupola-old/docs/commands/start.md`.
-- **R-DM.15** Schema migrations are forward-compatible from any prior released version; old fixtures must continue to migrate cleanly. At minimum, old `state='cancelled'` rows must migrate to `Paused`, old `pending` ProcessRun rows must migrate to `Failed + is_stale=true`, and removed fields such as `close_finished` / `consecutive_failures_epoch` must be dropped or ignored safely.
+- **R-DM.15** SQLite concurrency policy is explicit: enable WAL mode, configure a non-zero `busy_timeout`, and serialize writes through a single writer path / connection so `Resolve`, `Persist`, and deferred Execute flushes do not fight each other.
+- **R-DM.16** `cupola-old` runtime state / DB is not supported for in-place upgrade. Cupola v1 is a fresh-init release; compatibility with prior internal schemas is out of scope.
 
 ### 7.5 Filesystem layout
 
-- **R-DM.16** Cupola owns `.cupola/` with this layout (committed vs ignored marked):
+- **R-DM.17** Cupola owns `.cupola/` with this layout (committed vs ignored marked):
   - `cupola.toml` — committed
   - `cupola.db`, `cupola.db-wal`, `cupola.db-shm`, `cupola.pid`, `logs/`, `worktrees/` — ignored via `.cupola/.gitignore`
   - `specs/` — committed
@@ -276,7 +277,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
   - `settings/` — committed (`.version`, `rules/`, `templates/`)
   - `inputs/` (inside each worktree) — ignored
   Source: `cupola-old/docs/commands/init.md`, `cupola-old/docs/commands/README.md`.
-- **R-DM.17** Branches created during synchronous initialization: `cupola/{feature_name}/main` (impl base) and `cupola/{feature_name}/design` (design working).
+- **R-DM.18** Branches created during synchronous initialization: `cupola/{feature_name}/main` (impl base) and `cupola/{feature_name}/design` (design working).
 
 ---
 
@@ -337,7 +338,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 ## 11. Non-functional requirements
 
 - **R-NF.1** **Polling cycle latency.** A nominal cycle (no spawn, < 100 issues) completes in under 5 seconds against GitHub's normal latency. No hard SLO; this is a guideline.
-- **R-NF.2** **API call budget per cycle.** `1 + 2N + M` where N = active issues with PRs and M = Idle issues with `agent:ready`. Source: `cupola-old/docs/architecture/observations.md` (API call budget).
+- **R-NF.2** **API call budget per cycle.** `1 + 2N + M` where N = active issues with PRs and M = Idle issues with `agent:ready`, plus bounded backend-specific re-observation overhead for changed PRs. Tracker adapters should avoid fully re-observing unchanged PRs every cycle; cache validation / throttling strategy is backend-owned.
 - **R-NF.3** **No unbounded memory growth.** stdout/stderr are streamed, not buffered.
 - **R-NF.4** **Graceful shutdown.** SIGTERM/SIGINT/SIGHUP all initiate the same shutdown: stop polling, kill running spawns, wait up to 10s, exit. SIGHUP does not reload config. Source: `cupola-old/docs/commands/start.md`.
 - **R-NF.5** **No skipped pre-commit hooks** in CI/release flow. Source: implicit in user's global git-workflow rule.
@@ -350,7 +351,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 - **R-T.1** The `decide` function is fully covered by per-row unit tests against the transition table (one test per row). Source: `cupola-old/docs/tests/test-spec.md` §6.
 - **R-T.2** Each phase of the polling loop is unit-tested with mock ports. Source: same §10–13.
 - **R-T.3** Integration scenarios exercise multi-cycle state evolution against in-memory SQLite + mock tracker + mock agent runner. Source: same §27.
-- **R-T.4** Migration regression tests use frozen fixture DBs from prior releases and verify clean migration to current schema. Source: `cupola-old/docs/tests/migration-test.md`.
+- **R-T.4** Schema initialization and idempotent re-start are covered by integration tests against a fresh v1 SQLite DB. Backward-compatibility tests for `cupola-old` fixture DBs are out of scope for v1.
 - **R-T.5** E2E tests against an ephemeral GitHub repository validate Phase 0–7 narrative checkpoints. Optional / not run in CI by default. Source: `cupola-old/docs/tests/e2e-plan.md`.
 - **R-T.6** **New:** Trait conformance tests for at least the GitHub tracker and the Claude Code agent runner; secondary backends (GitLab, Codex, OpenCode) follow the same conformance suite when added.
 

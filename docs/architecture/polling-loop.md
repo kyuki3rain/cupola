@@ -222,11 +222,13 @@ This ensures old daemon crashes do not leave phantom running processes.
 On SIGTERM / SIGINT / SIGHUP:
 
 1. stop starting new cycles
-2. SIGTERM live spawn entries
+2. SIGTERM live in-memory pool entries
 3. wait up to 10 seconds
-4. SIGKILL stragglers
-5. run a final Resolve pass
+4. SIGKILL remaining in-memory pool stragglers
+5. run a final Resolve pass over those same exited / killed entries, clearing `pid` and writing final `ProcessRun` state before exit
 6. exit
+
+The pool is the authoritative owner of live child-process handles during a daemon run. DB `state=Running` rows are not re-scanned during graceful shutdown; they are reconciled by the final Resolve pass and, if needed, by startup recovery on the next daemon start.
 
 ## Cycle pseudocode
 

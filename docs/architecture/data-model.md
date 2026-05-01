@@ -129,6 +129,20 @@ Trusted review text is persisted separately from live PR observation so the agen
 
 Re-observation may append newly trusted comments, but it must not overwrite the text of an already snapshotted `comment_id`.
 
+The snapshot table should enforce uniqueness on at least `(issue_id, pr_kind, comment_id)` so idempotent `INSERT OR IGNORE` writes are possible.
+
+## SQLite runtime policy
+
+Cupola v1 assumes a fresh SQLite DB created by `cupola init`; `cupola-old` DBs are not upgraded in place.
+
+At runtime:
+
+- enable WAL mode
+- configure a non-zero `busy_timeout`
+- serialize writes through a single writer path / connection
+
+This keeps concurrent Resolve, Persist, and deferred Execute writes from contending unpredictably.
+
 ## Configuration (`cupola.toml`)
 
 ```toml

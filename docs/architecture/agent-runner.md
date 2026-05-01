@@ -146,6 +146,8 @@ Detection is per-adapter. In v1 the Claude Code adapter interprets backend-speci
 
 When an adapter cannot extract a precise reset hint, it uses a conservative 1-hour fallback cooldown and logs the imprecision.
 
+Adapters should detect these signals without unbounded buffering. A small rolling tail buffer over stdout/stderr is sufficient for quota-pattern matching; full output streaming remains line-oriented / incremental.
+
 ### Three paths, one outcome
 
 1. **Pre-spawn cached cooldown**
