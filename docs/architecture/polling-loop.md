@@ -94,6 +94,8 @@ On failure:
 
 Initialization is intentionally synchronous and local-only. It is not an `AgentRunner` spawn, does not create a `ProcessRun`, and does not consume runner slots.
 
+MVP executes Initialize work through a small fixed-cap blocking pool, for example `spawn_blocking` with cap `K=2`. The cap is implementation-owned and not user-configurable.
+
 ## Phase 4: Collect
 
 Build `WorldSnapshot` per issue. No DB writes.

@@ -62,7 +62,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 - **R-IT.8** **Close an issue.** Idempotent. Used only for `Completed` state (and only if configured). Source: `cupola-old/docs/architecture/effects.md` (CloseIssue), but **changed** per R-X.7: not used on retry-exhaustion.
 - **R-IT.8a** **Close a PR.** Idempotent. Required by `cupola reset --hard` so open Design/Impl PRs can be removed from the control plane before restart.
 - **R-IT.9** **Create a PR** with a title and body, on a head branch targeting a base branch. Must detect existing open PRs on the same head branch and return their number instead of creating a duplicate. Closed PRs on the same head branch are not reused. Source: `cupola-old/docs/architecture/polling-loop.md` (PR idempotency).
-- **R-IT.10** **Strip auto-close keywords** from PR bodies on creation when configured to. Source: `cupola-old/docs/architecture/polling-loop.md` (design PR closing keyword removal). The new design treats this as a configurable policy per phase, not hardcoded.
+- **R-IT.10** **Strip auto-close keywords** from PR bodies on creation when configured to. MVP exposes a single flag, `tracker.strip_close_keywords_from_design_pr`, and applies it only to design PR creation.
 
 ### 2.2 Trust policy
 
@@ -97,8 +97,8 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 ### 3.1 Required agent capabilities
 
 - **R-AR.1** **Spawn a skill** with a working directory (the worktree), a model selection, an input bundle (files in `inputs/`), and a session mode. Returns a handle from which exit status, stdout, stderr, and final session ID can be retrieved. Source: `cupola-old/docs/commands/start.md` (Claude Code prompts).
-- **R-AR.2** **Session mode is one of `New` or `Continue(SessionId)`.** The `AgentRunner` contract requires both modes. Cupola v1 must implement them for Claude Code; future adapters must implement the same contract when added. **New** vs cupola-old; cupola-old assumed stateless `--print`.
-- **R-AR.3** **Session ID is observable** on every spawn (whether new or continued) and must be persisted on the corresponding `ProcessRun`. **New.**
+- **R-AR.2** **Session mode is one of `New` or `Continue(SessionId)`.** The `AgentRunner` contract accepts both modes so future business logic can request resume. MVP autospawn always uses `New`. **New** vs cupola-old; cupola-old assumed stateless `--print`.
+- **R-AR.3** **Session ID is observable** on every spawn (whether new or continued) and must be persisted on the corresponding `ProcessRun`. Session selection is application-owned; the runner only executes the supplied mode. **New.**
 - **R-AR.4** **Structured output** — the runner must surface a strongly-typed result per skill kind (e.g. `pr_title` + `pr_body` for design/impl; thread responses for fix). Parse failure falls back to documented strings. Source: `cupola-old/docs/commands/start.md` (structured output).
 - **R-AR.5** **Stdout and stderr are streamed** to disk per run and never blocked by pipe-buffer fullness. Source: `cupola-old/docs/architecture/polling-loop.md` (Resolve, stdout/stderr persistence) and `T-CC.1`.
 - **R-AR.6** **Stall detection.** A spawn that exceeds `stall_timeout_secs` is killed; the run is reported as failed with a recognizable error. Source: `cupola-old/docs/architecture/polling-loop.md` (Stall detection).
@@ -106,7 +106,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 
 ### 3.2 Skills
 
-- **R-AR.8** Skills are named: at minimum `design`, `impl`, `design-fix`, `impl-fix`, `steering`. Skill files are installed under a backend-specific directory (e.g. `.claude/commands/cupola/`) by `cupola init`. Source: `cupola-old/docs/commands/init.md`.
+- **R-AR.8** Skills are named: at minimum `design`, `impl`, `design-fix`, `impl-fix`, `steering`. Skill files are installed under a backend-specific directory (e.g. `.claude/commands/cupola/`) by `cupola init`. Claude Code file mapping: `design -> spec-design.md`, `impl -> spec-impl.md`, `design-fix/impl-fix -> fix.md`, `steering -> steering.md`.
 - **R-AR.9** Skills read from a fixed input directory (`{worktree}/.cupola/inputs/`) with documented file names per skill. Those files are materialized from Cupola's persisted snapshots, not from live tracker text fetched at spawn time. The agent never calls the tracker API directly. Source: `cupola-old/docs/commands/start.md` (input files).
 - **R-AR.10** Skill templates are user-editable and are checked in per project. `cupola init --upgrade` overwrites managed skill files; user-owned files are skipped. Source: `cupola-old/docs/commands/init.md`.
 
@@ -114,7 +114,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 
 - **R-AR.13** **New:** the runner abstraction supports zero-or-more configured runners. `try_acquire_slot()` is the single admission method, encoding concurrency cap, rate-limit cooldown, and health into one decision. The pool iterates runners in priority order and admits to the first that grants a slot.
 - **R-AR.14** **New:** rate-limit detection is per-adapter. Adapters parse backend-specific signals (e.g. Claude Code `--print` exit patterns for 5-hour-window or weekly-quota errors) and update the runner's internal cooldown. Where a precise reset hint cannot be extracted, the adapter sets a conservative 1-hour fallback cooldown and logs the imprecision.
-- **R-AR.15** **New:** rate-limit hits do **not** consume `consecutive_failures`. The corresponding ProcessRun is marked `is_stale = true` and excluded from retry accounting. Issues are not pushed to `Paused` because of backend capacity.
+- **R-AR.15** **New:** rate-limit hits do **not** consume `consecutive_failures`. The corresponding ProcessRun is marked `is_stale = true` and excluded from retry accounting. Issues are not pushed to `Paused` because of backend capacity. Runner-local cooldown state is owned and updated by the runner adapter itself.
 - **R-AR.16** **New:** when all runners refuse, the polling loop continues to evolve state (observe PRs, run transitions, fire post-processing); only `SpawnAction`s defer.
 
 ### 3.4 Model parameter
@@ -172,7 +172,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
   - `tracker_actions: Vec<TrackerAction>` (comments, label removal, issue close)
   - `git_actions: Vec<GitAction>` (cleanup worktree)
 - **R-DE.3** Each action variant is specific (e.g. `TrackerAction::RejectUntrustedReadyIssue`), not generic. The list of variants is closed and small.
-- **R-DE.4** Execution order across the action lists is determined by the struct field order plus type ordering inside each list — not by a separate priority field. Source modified from `cupola-old/docs/architecture/effects.md` (effect priority).
+- **R-DE.4** Execution order across the action lists is determined by the struct field order plus type ordering inside each list — not by a separate priority field. This intentionally differs in some cases from cupola-old's numeric effect-priority ordering.
 - **R-DE.5** All actions are either fail-fast (block subsequent actions on failure within the same kind) or best-effort (log and continue) — this property is encoded by type, not a runtime flag. Source modified: `T-E.3`.
 
 ### 5.2 Spawn actions
@@ -182,7 +182,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
   Initialization is not a spawn action.
 - **R-DE.7** Causes (`ReviewComments`, `CiFailure`, `Conflict`) are recomputed from the WorldSnapshot every cycle, not inherited from prior ProcessRun rows. Source: `cupola-old/docs/architecture/effects.md` (SpawnProcess preconditions, "monitor record only").
 - **R-DE.8** **Changed:** for `Process { kind: Impl | ImplFix }`, the impl branch must be checked out and pulled before spawn. This is part of executing the `SpawnAction`, not a separate `SwitchToImplBranch` effect. Source: cupola-old's `SwitchToImplBranch` is folded into the spawn execution.
-- **R-DE.9** **New:** session mode for autospawned processes is configurable. Default per phase: `Design = New`, `DesignFix = Continue` (continue last design or design-fix session if any), `Impl = New`, `ImplFix = Continue`. The user can override per phase in config.
+- **R-DE.9** **New:** the spawn request carries `SessionMode`, but MVP autospawn always uses `New`. Future business logic may choose `Continue(SessionId)` using persisted `ProcessRun.session_id`.
 - **R-DE.10** Initialization is synchronous local setup that runs before Collect. It does not create `ProcessRun`s, does not consume agent runner slots, and records its own failures on `Issue`.
 
 ### 5.3 Tracker / Git actions
@@ -193,9 +193,9 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 - **R-DE.12** `GitAction` variants (closed list):
   - `CleanupWorktree`
 - **R-DE.13** `PostProcessingAction` variants (closed list):
-  - `Push { branch }`
-  - `CreatePr { title, body, head, base, strip_close_keywords }`
-  - `ReplyAndResolveThread { thread_id, body, resolved }`
+  - `Push { run_id, branch }`
+  - `CreatePr { run_id, title, body, head, base, strip_close_keywords }`
+  - `ReplyAndResolveThread { run_id, thread_id, body, resolved }`
 - **R-DE.14** **Changed:** post-processing of completed agent runs (push, PR creation, thread reply) is no longer done in Resolve. Resolve only marks the ProcessRun as completed and records its outputs (parsed structured output). Decide reads "this issue's most recent ProcessRun is `succeeded` with pending post-processing outputs" from the WorldSnapshot and emits `PostProcessingAction`s. Source modified: `cupola-old/docs/architecture/polling-loop.md` (Resolve post-processing).
 
 ### 5.4 Idempotency
@@ -214,7 +214,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 - **R-PL.1** The polling loop runs every `polling_interval_secs` and consists of these phases in order: **Resolve → Discover → Initialize → Collect → Decide → Persist → Execute**.
 - **R-PL.2** **Resolve** — reap finished spawns, read stdout/stderr to disk, parse structured output, mark the `ProcessRun` terminal, apply stale guard. No tracker I/O.
 - **R-PL.3** **Discover** — read tracker for open issues with `agent:ready`, INSERT new ones into DB as `Idle`, and freeze the issue title/body/labels at insert time.
-- **R-PL.4** **Initialize** — synchronously create worktree + branches + spec scaffold for eligible `Idle` issues that do not yet have `worktree_path`. On failure, update `init_failure_count` / `last_init_error`; on success, set `worktree_path`.
+- **R-PL.4** **Initialize** — synchronously create worktree + branches + spec scaffold for eligible `Idle` issues that do not yet have `worktree_path`. On failure, update `init_failure_count` / `last_init_error`; on success, set `worktree_path`. MVP uses a small fixed parallelism cap via blocking tasks; this cap is not user-configurable.
 - **R-PL.5** **Collect** — pure read. Build a `WorldSnapshot` per issue and gather newly trusted review snapshot candidates.
 - **R-PL.6** **Decide / Persist / Execute** — as described in §5. Persist commits `MetadataUpdates` plus trusted review snapshots. Execute runs the action lists.
 
@@ -255,7 +255,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 
 - **R-DM.7** Required config fields: `tracker.kind`, `tracker.{owner,repo,default_branch}` for GitHub, `language`. **Changed:** `owner`/`repo`/`default_branch` are nested under `[tracker]` for tracker-agnostic config.
 - **R-DM.8** Optional config fields with defaults: `polling_interval_secs=60`, `max_retries=3`, `max_ci_fix_cycles=3`, `stall_timeout_secs=1800`, `trusted_associations=[Owner, Member, Collaborator]`, `trusted_reviewers=["copilot-pull-request-reviewer"]`, `[log].level=info`.
-- **R-DM.9** **New:** `[[agent.runners]]` array of tables, each with `id`, `kind`, `priority` (desc), `max_concurrent`. Cupola v1 must accept `kind="claude-code"`; other kinds are reserved for future adapters. Plus `[agent.session_mode_per_phase]` for autospawn session policy.
+- **R-DM.9** **New:** `[[agent.runners]]` array of tables, each with `id`, `kind`, `priority` (desc), `max_concurrent`. Cupola v1 must accept `kind="claude-code"`; other kinds are reserved for future adapters.
 - **R-DM.10** **New:** `tracker.close_issue_on_completed` (bool, default true). Replaces the implicit always-on CloseIssue from cupola-old.
 - **R-DM.11** There is no user-configurable model-selection policy in the MVP. All agent spawns use `claude-sonnet-4-6`; the `AgentRunner` port still accepts a model argument for future extension.
 - **R-DM.12** **New:** trusted review-comment snapshots are persisted separately from live PR observation. Each record stores at least `issue_id`, `pr_kind`, `thread_id`, `comment_id`, `author_login`, `author_association`, `body`, `comment_created_at`, and `trusted_at`.
@@ -264,7 +264,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 ### 7.4 Persistence
 
 - **R-DM.14** SQLite, single file at `.cupola/cupola.db`. Schema initialization is idempotent and applied on every `start`. Source: `cupola-old/docs/commands/start.md`.
-- **R-DM.15** Schema migrations are forward-compatible from any prior released version; old fixtures must continue to migrate cleanly. Source: `cupola-old/docs/tests/migration-test.md`.
+- **R-DM.15** Schema migrations are forward-compatible from any prior released version; old fixtures must continue to migrate cleanly. At minimum, old `state='cancelled'` rows must migrate to `Paused`, old `pending` ProcessRun rows must migrate to `Failed + is_stale=true`, and removed fields such as `close_finished` / `consecutive_failures_epoch` must be dropped or ignored safely.
 
 ### 7.5 Filesystem layout
 
@@ -285,7 +285,9 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 ### 8.1 Retry semantics
 
 - **R-RT.1** `consecutive_failures` for a given `(issue_id, kind, run_generation)` is the count of trailing `state=Failed && !is_stale` ProcessRuns in the Issue's current `run_generation`, ordered by `index DESC`, stopping at the first non-failed entry. Source: `cupola-old/docs/architecture/observations.md` (consecutive_failures), changed to scope retry accounting across explicit resets.
-- **R-RT.2** When `consecutive_failures >= max_retries` for the kind active in the current state, the Issue transitions to `Paused`. Source: `cupola-old/docs/architecture/state-machine.md`.
+- **R-RT.2** The Issue transitions to `Paused` when either:
+  - `consecutive_failures >= max_retries` for the process kind active in the current state, or
+  - `init_failure_count >= max_retries` while the issue is still `Idle` and trusted-ready but uninitialized.
 - **R-RT.3** On entering `Paused`, Cupola records the retry exhaustion in persisted state and logs. No tracker comment is posted in the MVP.
 - **R-RT.4** On entering `Paused`, Cupola does **not** close the GitHub Issue. **Changed** (R-X.7).
 
@@ -310,7 +312,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 ### 9.1 Lifecycle commands (port from cupola-old)
 
 - **R-CMD.1** `cupola init [--upgrade]` — creates `.cupola/`, DB, `cupola.toml` template, and Claude Code agent assets. Source: `cupola-old/docs/commands/init.md`, simplified for v1 scope.
-- **R-CMD.2** `cupola start [-d|--daemon] [--polling-interval-secs N] [--log-level L]` — starts the polling loop, foreground or daemon. PID file at `.cupola/cupola.pid`, two-line format (`pid` + `mode`). Atomic create for daemon double-start prevention. Source: `cupola-old/docs/commands/start.md`.
+- **R-CMD.2** `cupola start [--foreground|-F] [--polling-interval-secs N] [--log-level L]` — starts the polling loop. Default is daemon mode; `--foreground` runs in the invoking process. PID file at `.cupola/cupola.pid`, two-line format (`pid` + `mode`).
 - **R-CMD.3** `cupola stop` — SIGTERM with 30s grace, SIGKILL fallback, removes PID file. Source: `cupola-old/docs/commands/stop.md`.
 - **R-CMD.4** `cupola status [--all]` — process state + per-issue table. Source: `cupola-old/docs/commands/status.md`. **Changed:** `--all` shows `Paused` and `Closed` separately (no longer one merged `Cancelled` row).
 - **R-CMD.5** `cupola doctor` — Start-Readiness + Operational-Readiness checks. Source: `cupola-old/docs/commands/doctor.md`.

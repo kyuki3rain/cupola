@@ -25,7 +25,7 @@ Execution order for one issue:
 4. `tracker_actions`
 5. `git_actions`
 
-`Collect + Decide + Persist` is the control-set core of the loop. `Execute` is the side-effect phase.
+Field order is authoritative. There is no separate numeric priority system.
 
 ## MetadataUpdates
 
@@ -62,27 +62,11 @@ enum SessionMode {
 }
 ```
 
-There is no `Init` spawn action. Initialization is a synchronous ingress phase that runs before Collect.
+There is no `Init` spawn action.
 
-Defaults for automatic spawns:
+MVP automatic spawns always use `SessionMode::New`.
 
-| Kind | Default session |
-|------|-----------------|
-| `Design` | `New` |
-| `Impl` | `New` |
-| `DesignFix` | `Continue(latest design or design_fix session_id)`; fall back to `New` |
-| `ImplFix` | `Continue(latest impl or impl_fix session_id)`; fall back to `New` |
-
-Spawn execution:
-
-1. runner-pool admission
-2. `ProcessRun` INSERT
-3. branch checkout / pull if needed
-4. input bundle materialization
-5. `AgentRunner::spawn(...)`
-6. update `pid` / `session_id`
-
-If steps 3-5 fail synchronously, Execute marks the row failed immediately.
+`Continue(SessionId)` remains in the contract so future business logic can opt into resume using persisted `ProcessRun.session_id`.
 
 ## TrackerAction
 
@@ -123,6 +107,8 @@ enum PostProcessingAction {
 
 `Push`, `CreatePr`, and review-thread replies live in `post_processing` because they need fail-fast ordering.
 
+Compared to cupola-old, some effective action ordering is intentionally different: `tracker_actions` now run before `git_actions` because field order, not numeric priorities, is authoritative.
+
 ## Fail-fast vs best-effort
 
 | Action kind | Behaviour |
@@ -145,22 +131,34 @@ Only for open `Idle` issues:
 - if `snap.issue.has_ready_label && !snap.issue.ready_label_trusted`
   - emit `tracker_actions += [RejectUntrustedReadyIssue]`
 
-No other state emits this action.
-
 ### Per next_state
 
 | `next_state` | spawn | post_processing | tracker_actions | git_actions |
 |--------------|-------|-----------------|-----------------|-------------|
 | `Idle` | none | none | maybe `RejectUntrustedReadyIssue` in the special Idle case above | none |
-| `DesignRunning` | `Process { Design, [], session_default }` if `design` is not already running and there is no pending un-acted-on design output | `Push + CreatePr` if latest `Design` run succeeded with `PrDraft` and `acted_on_output=false` | none | none |
+| `DesignRunning` | `Process { Design, [], SessionMode::New }` if `design` is not already running and there is no pending un-acted-on design output | `Push + CreatePr` if latest `Design` run succeeded with `PrDraft` and `acted_on_output=false` | none | none |
 | `DesignReviewWaiting` | none | none | none | none |
-| `DesignFixing` | `Process { DesignFix, causes, session_default }` if `design_fix` is not already running and there is no pending undelivered reply output | `Push + ReplyAndResolveThread*` for pending `thread_id`s | none | none |
-| `ImplementationRunning` | `Process { Impl, [], session_default }` if `impl` is not already running and there is no pending un-acted-on impl output | `Push + CreatePr` if latest `Impl` run succeeded with `PrDraft` and `acted_on_output=false` | none | none |
+| `DesignFixing` | `Process { DesignFix, causes, SessionMode::New }` if `design_fix` is not already running and there is no pending undelivered reply output | `Push + ReplyAndResolveThread*` for pending `thread_id`s | none | none |
+| `ImplementationRunning` | `Process { Impl, [], SessionMode::New }` if `impl` is not already running and there is no pending un-acted-on impl output | `Push + CreatePr` if latest `Impl` run succeeded with `PrDraft` and `acted_on_output=false` | none | none |
 | `ImplementationReviewWaiting` | none | none | none | none |
-| `ImplementationFixing` | `Process { ImplFix, causes, session_default }` if `impl_fix` is not already running and there is no pending undelivered reply output | `Push + ReplyAndResolveThread*` for pending `thread_id`s | none | none |
+| `ImplementationFixing` | `Process { ImplFix, causes, SessionMode::New }` if `impl_fix` is not already running and there is no pending undelivered reply output | `Push + ReplyAndResolveThread*` for pending `thread_id`s | none | none |
 | `Completed` | none | none | `CloseIssue` if configured and tracker still reports the issue open | `CleanupWorktree` if `worktree_path` is set |
 | `Paused` | none | none | none | none |
 | `Closed` | none | none | none | none |
+
+`Idle` can smart-route to `DesignRunning` / `ImplementationRunning` / waiting states in the same cycle, so spawn can still happen on the first cycle after initialization.
+
+## Pending reply definition
+
+For a successful fix run:
+
+```text
+pending_thread_ids =
+  parsed_output.ThreadReplies.thread_ids
+  minus delivered_thread_ids
+```
+
+If that set is non-empty, Decide emits `ReplyAndResolveThread` only for those remaining thread IDs.
 
 ## Execute responsibilities
 
@@ -186,9 +184,3 @@ Deferred persist updates:
 ## Why reply/resolve stays in MVP
 
 `ReplyAndResolveThread` is not just notification. It is how Cupola reflects completed review fixes back into mutable tracker state so polling can observe progress. Without it, trusted unresolved review threads would stay unresolved and `*ReviewWaiting -> *Fixing` could loop indefinitely.
-
-## Settled choices
-
-- `CloseIssue` is emitted only from `Completed`.
-- `Paused` and `Closed` are human-facing stop states; Cupola does not auto-restart them.
-- Merge outranks issue close in implementation-phase decisions.

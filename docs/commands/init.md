@@ -58,12 +58,6 @@ default_branch = "main"
 # close_issue_on_completed = true
 # strip_close_keywords_from_design_pr = true
 
-[agent.session_mode_per_phase]
-# design = "new"
-# design_fix = "continue"
-# impl = "new"
-# impl_fix = "continue"
-
 [[agent.runners]]
 id = "primary"
 kind = "claude-code"

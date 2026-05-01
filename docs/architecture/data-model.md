@@ -14,7 +14,7 @@ One row per tracker issue Cupola has discovered.
 | `tracker_issue_number` | `u64` | no | Issue number on the tracker |
 | `state` | `State` | no | Current workflow state |
 | `feature_name` | `String` | no | Spec name; default `issue-{N}` |
-| `weight` | `TaskWeight` | no | Task weight derived from labels |
+| `weight` | `TaskWeight` | no | Live workflow-control weight derived from current labels |
 | `worktree_path` | `Option<String>` | yes | Local worktree path. `Some` means initialization succeeded. Cleared by cleanup / hard reset |
 | `init_failure_count` | `u32` | no | Consecutive synchronous initialization failures while `worktree_path` is still NULL |
 | `last_init_error` | `Option<String>` | yes | Most recent initialization error for status/logging |
@@ -26,35 +26,10 @@ One row per tracker issue Cupola has discovered.
 | `created_at` | `DateTime<Utc>` | no | First time this issue was discovered |
 | `updated_at` | `DateTime<Utc>` | no | Last time any field changed |
 
-### Removed vs cupola-old
+`frozen_issue_labels_json` and `weight` intentionally serve different purposes:
 
-- `close_finished` — gone. `Closed`/`Paused` split removes the need for it.
-- `consecutive_failures_epoch` — gone. Reset history is represented directly via `run_generation`.
-- async Init state — gone. Initialization is represented by `worktree_path`, `init_failure_count`, and `last_init_error`.
-
-### State and TaskWeight
-
-`State` is one of:
-
-- `Idle`
-- `DesignRunning`
-- `DesignReviewWaiting`
-- `DesignFixing`
-- `ImplementationRunning`
-- `ImplementationReviewWaiting`
-- `ImplementationFixing`
-- `Completed`
-- `Paused`
-- `Closed`
-
-`TaskWeight` is `Light | Medium | Heavy`.
-
-### Branch convention
-
-Two branches per active feature:
-
-- `cupola/{feature_name}/main` — base for the implementation PR
-- `cupola/{feature_name}/design` — design working branch, branched from the impl branch
+- `frozen_issue_labels_json` is immutable agent input
+- `weight` is live control-plane metadata and may be recomputed from current labels
 
 ## ProcessRun
 
@@ -70,7 +45,7 @@ One row per agent spawn attempt. Created by Execute, updated by Resolve.
 | `state` | `ProcessRunState` | no | `Running | Succeeded | Failed` |
 | `is_stale` | `bool` | no | Excluded from retry accounting when true |
 | `pid` | `Option<u32>` | yes | OS PID while running |
-| `session_id` | `Option<String>` | yes | Agent session ID |
+| `session_id` | `Option<String>` | yes | Agent session ID; persisted now, used for future resume policy |
 | `pr_number` | `Option<u64>` | yes | PR number created from this run's output (`Design` / `Impl` only) |
 | `causes` | `Vec<FixingCause>` | no | Reasons that triggered this run (`*Fix` only); empty for non-fix kinds |
 | `parsed_output` | `Option<ParsedOutput>` | yes | Strongly-typed agent output |
@@ -80,18 +55,13 @@ One row per agent spawn attempt. Created by Execute, updated by Resolve.
 | `started_at` | `DateTime<Utc>` | no | INSERT time |
 | `finished_at` | `Option<DateTime<Utc>>` | yes | Set when Resolve flips state to terminal |
 
-### Removed vs cupola-old
-
-- `pending` state — gone. If all runners refuse, no row is inserted.
-- `stale` state — extracted to `is_stale`.
-- `Init` run kind — gone. Initialization is synchronous and local.
-
-### `ParsedOutput`
+## ParsedOutput
 
 ```rust
 enum ParsedOutput {
     PrDraft { pr_title: String, pr_body: String },
     ThreadReplies(Vec<ThreadReply>),
+    Empty,
 }
 
 struct ThreadReply {
@@ -103,7 +73,9 @@ struct ThreadReply {
 
 Stored as JSON.
 
-### `acted_on_output`
+`Empty` is used for helper-style skills that do not produce PR drafts or review replies. It remains in the shared schema so a later helper-skill rollout does not require an enum-shape migration.
+
+## acted_on_output and delivered_thread_ids
 
 For PR-producing runs:
 
@@ -113,18 +85,12 @@ For PR-producing runs:
 
 For fix runs:
 
-- `acted_on_output=true` only after every reply in `ThreadReplies` has been delivered successfully.
-
-### `delivered_thread_ids`
-
-This provides per-thread idempotency for fix reply delivery:
-
 1. Resolve stores `ThreadReplies(...)` and `delivered_thread_ids=[]`.
 2. Execute attempts each pending thread.
 3. Each success appends that `thread_id`.
 4. Once every reply has been delivered, `acted_on_output=true`.
 
-### `consecutive_failures` derivation
+## consecutive_failures derivation
 
 For `(issue_id, kind, run_generation = issue.run_generation)`, scan `ProcessRun` rows by `index DESC`:
 
@@ -134,7 +100,7 @@ For `(issue_id, kind, run_generation = issue.run_generation)`, scan `ProcessRun`
 
 The count is `consecutive_failures`.
 
-### `run_generation`
+## run_generation
 
 `cupola reset <issue>` increments `Issue.run_generation`.
 
@@ -183,12 +149,6 @@ trusted_reviewers = ["copilot-pull-request-reviewer"]
 close_issue_on_completed = true
 strip_close_keywords_from_design_pr = true
 
-[agent.session_mode_per_phase]
-design = "new"
-design_fix = "continue"
-impl = "new"
-impl_fix = "continue"
-
 [[agent.runners]]
 id = "claude-code-primary"
 kind = "claude-code"
@@ -199,26 +159,7 @@ max_concurrent = 2
 level = "info"
 ```
 
-### Defaults
-
-| Field | Default |
-|-------|---------|
-| `polling_interval_secs` | `60` |
-| `max_retries` | `3` |
-| `max_ci_fix_cycles` | `3` |
-| `stall_timeout_secs` | `1800` |
-| `tracker.trusted_associations` | `["Owner", "Member", "Collaborator"]` |
-| `tracker.trusted_reviewers` | `["copilot-pull-request-reviewer"]` |
-| `tracker.close_issue_on_completed` | `true` |
-| `tracker.strip_close_keywords_from_design_pr` | `true` |
-| `[[agent.runners]]` | one entry: `kind="claude-code"`, `priority=100`, `max_concurrent=2` |
-| `agent.session_mode_per_phase.design` | `"new"` |
-| `agent.session_mode_per_phase.design_fix` | `"continue"` |
-| `agent.session_mode_per_phase.impl` | `"new"` |
-| `agent.session_mode_per_phase.impl_fix` | `"continue"` |
-| `log.level` | `"info"` |
-
-All agent spawns use `claude-sonnet-4-6` in the MVP. The runner port still accepts a `model` argument so later policy changes do not require a trait change.
+All agent autospawns use `claude-sonnet-4-6` in the MVP. The runner port still accepts a `model` argument so later policy changes do not require a trait change.
 
 ## Filesystem layout
 

@@ -43,6 +43,8 @@ The full requirement list is in [`../requirements.md`](../requirements.md). Ever
 
 Dependencies point inward only. `domain` is pure (no I/O, no async). `application` defines ports and orchestrates use cases. `adapter` implements ports against concrete external systems. `bootstrap` is the only place that knows all concrete types.
 
+For MVP ergonomics, object-safe async ports use the `async-trait` pattern. This keeps `Box<dyn Tracker>` / `Box<dyn AgentRunner>` straightforward while the architecture remains adapter-neutral.
+
 ## Rules of thumb
 
 1. **`decide` is pure.** No I/O, no `async`, no DB. Tested by feeding it `(Issue, WorldSnapshot, Config)` triples and asserting on a `Decision` struct.

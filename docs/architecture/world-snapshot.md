@@ -29,14 +29,9 @@ enum IssueSnapshot {
 }
 ```
 
-For Decide, tracker issue state reduces to:
+`ready_label_trusted` is computed only for open `Idle` issues that currently have `agent:ready`. In every other state the value is inert.
 
-- open vs closed
-- ready label presence
-- ready label trust
-- weight
-
-`ready_label_trusted` is computed only for open `Idle` issues that currently have `agent:ready`. In every other state the value is inert and treated as `false`.
+`weight` is live workflow-control metadata; it is intentionally separate from frozen discovery labels.
 
 ## PrSnapshot
 
@@ -80,7 +75,7 @@ There is no `init` process snapshot. Initialization is tracked on `Issue`, not o
 
 ```text
 for each issue in DB.find_all():
-  1. derive IssueSnapshot from open-issue set + trust check cache
+  1. derive IssueSnapshot from open-issue set + trust checks
   2. if issue is terminal and no terminal persistence remains:
        skip it
   3. observe latest Design PR reference across all generations
@@ -106,6 +101,18 @@ Those candidates contain frozen comment text for comments that:
 - have not yet been snapshotted by `comment_id`
 
 Collect does not write them. Persist writes them later in the same cycle.
+
+## Pending reply definition
+
+For completed fix runs:
+
+```text
+pending_thread_ids =
+  parsed_output.ThreadReplies.thread_ids
+  minus delivered_thread_ids
+```
+
+This is the canonical definition used by Decide.
 
 ## Observation budget
 
