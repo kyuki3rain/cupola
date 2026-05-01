@@ -45,6 +45,8 @@ Late write-back produced by Execute is separate:
 - `ProcessRun.acted_on_output`
 - `Issue.worktree_path = NULL` after cleanup
 
+Fields such as `Issue.worktree_path`, `Issue.init_failure_count`, `Issue.last_init_error`, and `Issue.run_generation` are intentionally outside `MetadataUpdates`. They belong to Initialize, reset, or deferred Execute ownership rather than Decide/Persist.
+
 ## SpawnAction
 
 ```rust

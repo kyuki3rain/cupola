@@ -14,7 +14,7 @@ trait AgentRunner: Send + Sync {
 
     fn try_acquire_slot(&self) -> Result<Slot, RunnerUnavailable>;
 
-    async fn spawn(&self, slot: Slot, req: AgentRequest) -> Result<AgentHandle, SpawnError>;
+    async fn spawn(&self, slot: Slot, req: AgentRequest) -> Result<Box<dyn AgentHandle>, SpawnError>;
 
     async fn probe(&self) -> Result<ProbeReport>;
 }
@@ -44,11 +44,11 @@ Cooldown state is runner-local state. The pool does not own it.
 
 `Slot` is a capacity lease. A successful `try_acquire_slot()` reserves one runner slot until one of three things happens:
 
-- spawn fails synchronously
+- spawn fails synchronously and the unconsumed `Slot` is dropped
 - the spawned process is reaped in Resolve
 - the spawned process is force-killed during stall recovery or shutdown and then reaped
 
-This lease-based ownership is what prevents over-admission under concurrent Execute work.
+`spawn(slot, ...)` consumes the lease. Dropping an unconsumed `Slot` returns capacity immediately; once consumed, capacity returns only after reap / forced termination. This lease-based ownership is what prevents over-admission under concurrent Execute work.
 
 ## Request shape
 
@@ -87,13 +87,16 @@ The runner does not search prior sessions by issue/spec on its own.
 ## Handle shape
 
 ```rust
-struct AgentHandle {
-    pid: u32,
-    started_at: DateTime<Utc>,
-    session_id_hint: Option<SessionId>,
-    stdout: Box<dyn AsyncRead + Send + Unpin>,
-    stderr: Box<dyn AsyncRead + Send + Unpin>,
-    wait: BoxFuture<'static, Result<AgentExit>>,
+trait AgentHandle: Send {
+    fn pid(&self) -> u32;
+    fn started_at(&self) -> DateTime<Utc>;
+    async fn request_kill(&mut self, signal: KillSignal) -> Result<()>;
+    async fn wait(self: Box<Self>) -> Result<AgentExit>;
+}
+
+enum KillSignal {
+    Terminate,
+    Kill,
 }
 
 struct AgentExit {
@@ -108,7 +111,9 @@ struct RateLimitHit {
 }
 ```
 
-A backend that knows its session ID at spawn time fills `session_id_hint`. A backend that only reveals it on exit returns it via `final_session_id`. If both exist, the exit-time `final_session_id` is authoritative and Resolve overwrites the earlier hint.
+The handle is intentionally opaque. The adapter owns the child process, drains stdout/stderr internally, writes per-run logs, keeps a small tail buffer for rate-limit detection, and accumulates structured output for `wait()`. Raw `AsyncRead` pipes are not exposed through the trait.
+
+For Claude Code in v1, the authoritative session ID is observed only from runtime output / exit handling, so `final_session_id` is the only session channel the application relies on.
 
 ## InputBundle
 
@@ -190,13 +195,7 @@ enum ParsedOutput {
 }
 ```
 
-Fallbacks on parse failure:
-
-| Kind | Fallback |
-|------|----------|
-| `Design` / `Impl` | fallback `PrDraft` with generic title/body |
-| `DesignFix` / `ImplFix` | `ThreadReplies(vec![])` |
-| `steering` | `Empty` |
+If the adapter cannot produce a valid typed `ParsedOutput`, Resolve marks the run `Failed` with a parse-related `error_message`. Parse failure is a normal retry-consuming failure; it is not converted into synthetic success output.
 
 ## Model parameter
 

@@ -13,7 +13,7 @@ One row per tracker issue Cupola has discovered.
 | `id` | `i64` | no | DB primary key |
 | `tracker_issue_number` | `u64` | no | Issue number on the tracker |
 | `state` | `State` | no | Current workflow state |
-| `feature_name` | `String` | no | Spec name; default `issue-{N}` |
+| `feature_name` | `String` | no | Spec name; default `issue-{N}`. If a generated name collides with existing local artifacts, append a numeric suffix |
 | `weight` | `TaskWeight` | no | Live workflow-control weight derived from current labels |
 | `worktree_path` | `Option<String>` | yes | Local worktree path. `Some` means initialization succeeded. Cleared by cleanup / hard reset |
 | `init_failure_count` | `u32` | no | Consecutive synchronous initialization failures while `worktree_path` is still NULL |
@@ -141,7 +141,7 @@ At runtime:
 - configure a non-zero `busy_timeout`
 - serialize writes through a single writer path / connection
 
-This keeps concurrent Resolve, Persist, and deferred Execute writes from contending unpredictably.
+In the MVP, Execute is also per-issue sequential inside a cycle; this keeps Resolve, Persist, and deferred Execute writes from contending unpredictably.
 
 ## Configuration (`cupola.toml`)
 

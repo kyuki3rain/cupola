@@ -61,7 +61,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 - **R-IT.7** **Remove a label** from an issue. Idempotent — must succeed if label is already absent. Source: `cupola-old/docs/architecture/effects.md` (RejectUntrustedReadyIssue).
 - **R-IT.8** **Close an issue.** Idempotent. Used only for `Completed` state (and only if configured). Source: `cupola-old/docs/architecture/effects.md` (CloseIssue), but **changed** per R-X.7: not used on retry-exhaustion.
 - **R-IT.8a** **Close a PR.** Idempotent. Required by `cupola reset --hard` so open Design/Impl PRs can be removed from the control plane before restart.
-- **R-IT.9** **Create a PR** with a title and body, on a head branch targeting a base branch. Must detect existing open PRs on the same head branch and return their number instead of creating a duplicate. Closed PRs on the same head branch are not reused. Source: `cupola-old/docs/architecture/polling-loop.md` (PR idempotency).
+- **R-IT.9** **Create a PR** with a title and body, on a head branch targeting a base branch. Must detect existing open PRs on the same head branch and return their number instead of creating a duplicate. Closed PRs on the same head branch are not reused. If create races and the backend reports an already-exists/duplicate error, the adapter must re-query the open PR on the same head branch and return that number. Source: `cupola-old/docs/architecture/polling-loop.md` (PR idempotency).
 - **R-IT.10** **Strip auto-close keywords** from PR bodies on creation when configured to. MVP exposes a single flag, `tracker.strip_close_keywords_from_design_pr`, and applies it only to design PR creation. Decide sets `strip_close_keywords=true` for design PR `CreatePr` actions and `false` for implementation PR creation.
 
 ### 2.2 Trust policy
@@ -96,10 +96,10 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 
 ### 3.1 Required agent capabilities
 
-- **R-AR.1** **Spawn a skill** with a working directory (the worktree), a model selection, an input bundle (files in `inputs/`), and a session mode. Returns a handle from which exit status, stdout, stderr, and final session ID can be retrieved. Source: `cupola-old/docs/commands/start.md` (Claude Code prompts).
+- **R-AR.1** **Spawn a skill** with a working directory (the worktree), a model selection, an input bundle (files in `inputs/`), and a session mode. Returns an opaque handle from which the application can observe the PID, request termination, wait for exit, and obtain the final session ID. Source: `cupola-old/docs/commands/start.md` (Claude Code prompts).
 - **R-AR.2** **Session mode is one of `New` or `Continue(SessionId)`.** The `AgentRunner` contract accepts both modes so future business logic can request resume. MVP autospawn always uses `New`. **New** vs cupola-old; cupola-old assumed stateless `--print`.
-- **R-AR.3** **Session ID is observable** on every spawn (whether new or continued) and must be persisted on the corresponding `ProcessRun`. Session selection is application-owned; the runner only executes the supplied mode. **New.**
-- **R-AR.4** **Structured output** — the runner must surface a strongly-typed result per skill kind (e.g. `pr_title` + `pr_body` for design/impl; thread responses for fix). Parse failure falls back to documented strings. Source: `cupola-old/docs/commands/start.md` (structured output).
+- **R-AR.3** **Session ID is observable** for completed runs and must be persisted on the corresponding `ProcessRun` when available. Session selection is application-owned; the runner only executes the supplied mode. **New.**
+- **R-AR.4** **Structured output** — the runner must surface a strongly-typed result per skill kind (e.g. `pr_title` + `pr_body` for design/impl; thread responses for fix). If typed parsing fails, the run is marked `Failed` with a parse-related error and consumes normal retry budget. Source: `cupola-old/docs/commands/start.md` (structured output).
 - **R-AR.5** **Stdout and stderr are streamed** to disk per run and never blocked by pipe-buffer fullness. Source: `cupola-old/docs/architecture/polling-loop.md` (Resolve, stdout/stderr persistence) and `T-CC.1`.
 - **R-AR.6** **Stall detection.** A spawn that exceeds `stall_timeout_secs` is killed; the run is reported as failed with a recognizable error. Source: `cupola-old/docs/architecture/polling-loop.md` (Stall detection).
 - **R-AR.7** **No GitHub permissions in the agent.** The agent is forbidden from invoking `gh` or pushing. Cupola owns push and tracker API access. Source: `cupola-old/docs/architecture/README.md` (responsibility split).
@@ -107,6 +107,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 ### 3.2 Skills
 
 - **R-AR.8** Skills are named: at minimum `design`, `impl`, `design-fix`, `impl-fix`, `steering`. Skill files are installed under a backend-specific directory (e.g. `.claude/commands/cupola/`) by `cupola init`. Claude Code file mapping: `design -> spec-design.md`, `impl -> spec-impl.md`, `design-fix/impl-fix -> fix.md`, `steering -> steering.md`.
+- **R-AR.8a** `steering` is installed in the MVP so projects can customize guidance, but it is not used by autonomous autospawn flows.
 - **R-AR.9** Skills read tracker-derived inputs from a fixed input directory (`{worktree}/.cupola/inputs/`) with documented file names per skill. Those files are materialized from Cupola's persisted snapshots, not from live tracker text fetched at spawn time. Skills may also read normal repository files already present in the worktree (for example `.cupola/specs/**`). The agent never calls the tracker API directly. Source: `cupola-old/docs/commands/start.md` (input files).
 - **R-AR.10** Skill templates are user-editable and are checked in per project. `cupola init --upgrade` overwrites managed skill files; user-owned files are skipped. Source: `cupola-old/docs/commands/init.md`.
 
@@ -216,9 +217,9 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 - **R-PL.1** The polling loop runs every `polling_interval_secs` and consists of these phases in order: **Resolve → Discover → Initialize → Collect → Decide → Persist → Execute**.
 - **R-PL.2** **Resolve** — reap finished spawns, read stdout/stderr to disk, parse structured output, mark the `ProcessRun` terminal, apply stale guard. No tracker I/O.
 - **R-PL.3** **Discover** — read tracker for open issues with `agent:ready`, INSERT new ones into DB as `Idle`, and freeze the issue title/body/labels at insert time.
-- **R-PL.4** **Initialize** — synchronously create worktree + branches + spec scaffold for eligible `Idle` issues that do not yet have `worktree_path`. On failure, update `init_failure_count` / `last_init_error`; on success, set `worktree_path`. MVP uses a small fixed parallelism cap via blocking tasks; this cap is not user-configurable.
+- **R-PL.4** **Initialize** — synchronously create worktree + branches + spec scaffold for eligible `Idle` issues that do not yet have `worktree_path`. On failure, update `init_failure_count` / `last_init_error`; on success, set `worktree_path`. MVP uses a small fixed parallelism cap via blocking tasks; this cap is not user-configurable. Initialization results are applied per issue; one issue's init failure must not discard another issue's success.
 - **R-PL.5** **Collect** — pure read. Build a `WorldSnapshot` per issue and gather newly trusted review snapshot candidates.
-- **R-PL.6** **Decide / Persist / Execute** — as described in §5. Persist commits `MetadataUpdates` plus trusted review snapshots. Execute runs the action lists.
+- **R-PL.6** **Decide / Persist / Execute** — as described in §5. Persist commits `MetadataUpdates` plus trusted review snapshots. In the MVP, Execute runs per issue sequentially inside a cycle so DB writes remain compatible with the single-writer SQLite policy.
 
 ### 6.2 Process management
 
@@ -229,7 +230,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 
 ### 6.3 Failure isolation
 
-- **R-PL.11** A failure in one issue's Decide/Execute does not abort other issues' processing in the same cycle.
+- **R-PL.11** A failure in one issue's Decide/Execute does not change the decisions already computed for other issues in the same cycle and does not abort their later processing.
 - **R-PL.12** A failure in `list_open_issues` (Discover) skips the rest of this cycle for all issues. Resolve still runs first.
 
 ### 6.4 Startup recovery
@@ -244,7 +245,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 ### 7.1 Issue
 
 - **R-DM.1** Issue fields: `id`, `tracker_issue_number`, `state`, `feature_name`, `weight`, `worktree_path`, `init_failure_count`, `last_init_error`, `run_generation`, `ci_fix_count`, `frozen_issue_title`, `frozen_issue_body`, `frozen_issue_labels_json`, `created_at`, `updated_at`.
-- **R-DM.2** Defaults: `state=Idle`, `run_generation=0`, `ci_fix_count=0`, `feature_name="issue-{N}"`, `weight=Medium`. Source: `cupola-old/docs/architecture/data-model.md`.
+- **R-DM.2** Defaults: `state=Idle`, `run_generation=0`, `ci_fix_count=0`, `feature_name="issue-{N}"`, `weight=Medium`. If a generated `feature_name` collides with existing local artifacts, append a numeric suffix. Source: `cupola-old/docs/architecture/data-model.md`.
 
 ### 7.2 ProcessRun
 

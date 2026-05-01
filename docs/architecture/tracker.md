@@ -77,6 +77,7 @@ Review-comment trust does not use that closed-issue short-circuit.
 1. search for open PRs on `req.head`
 2. if found, return the existing PR number
 3. otherwise create and return a new PR
+4. if create races and the backend returns an "already exists / duplicate" style error (for example GitHub 422), re-query the open PR on `req.head` and return that PR number instead of failing hard
 
 Closed PRs are not reused.
 

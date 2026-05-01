@@ -101,6 +101,8 @@ Within a single From-state, rows are evaluated in order; the first match wins. C
 | `snap.issue.has_ready_label && snap.issue.ready_label_trusted && snap.design_pr.state == open` | `DesignReviewWaiting` |
 | `snap.issue.has_ready_label && snap.issue.ready_label_trusted && initialized` | `DesignRunning` |
 
+The untrusted-ready row is a security short-circuit. If it matches, smart-routing rows below it are not considered in that cycle.
+
 If the issue is open but not ready, or ready/trusted but initialization has not yet succeeded and retry budget is not exhausted, it stays `Idle`.
 
 ### `DesignRunning`

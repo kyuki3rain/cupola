@@ -94,7 +94,7 @@ On failure:
 
 Initialization is intentionally synchronous and local-only. It is not an `AgentRunner` spawn, does not create a `ProcessRun`, and does not consume runner slots.
 
-MVP executes Initialize work through a small fixed-cap blocking pool, for example `spawn_blocking` with cap `K=2`. The cap is implementation-owned and not user-configurable.
+MVP executes Initialize work through a small fixed-cap blocking pool, for example `spawn_blocking` with cap `K=2`. The cap is implementation-owned and not user-configurable. Initialization results are collected per issue; one issue's failure must not discard or roll back another issue's successful initialization.
 
 ## Phase 4: Collect
 
@@ -131,6 +131,8 @@ Run the action lists in this order, per issue:
 2. `post_processing` — fail-fast for `Push`/`CreatePr`; per-thread retry for review replies
 3. `tracker_actions` — best-effort
 4. `git_actions` — best-effort
+
+In the MVP, Execute processes issues sequentially inside the cycle. This keeps all DB writes compatible with the single-writer SQLite rule while preserving per-issue failure isolation.
 
 After all issues are processed, Execute flushes the deferred-persist batch:
 

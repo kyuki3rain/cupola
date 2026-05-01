@@ -55,7 +55,12 @@ Performed *before* the state reset:
 3. **Open PRs.** For both Design and Impl PRs whose `pr_number` is recorded in DB: if the PR is currently open, close it (idempotent). Already-closed/merged PRs are skipped.
 4. **DB clear.** Set `ProcessRun.pr_number = NULL` for all Design and Impl runs of this issue. Clear `Issue.worktree_path`.
 
-`--hard` requires a clean tracker reset. If an open Design/Impl PR cannot be closed, the command fails for that issue instead of pretending the clean slate succeeded. Missing local paths/branches remain warnings.
+`--hard` requires a clean tracker reset. The ordering is strict:
+
+1. all required `close_pr` calls must succeed first
+2. only then may Cupola clear DB PR references and perform the final state-reset transaction
+
+If any required `close_pr` fails, the command fails for that issue and does not clear DB PR references or reset state. Missing local paths/branches remain warnings. The command is intended to be safe to re-run after partial cleanup of non-authoritative local artifacts.
 
 ## State reset (always done, even without `--hard`)
 

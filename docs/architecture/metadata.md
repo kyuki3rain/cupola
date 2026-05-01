@@ -135,8 +135,7 @@ There is no `Init` `ProcessRun`.
 
 | Operation | Owner | When |
 |-----------|-------|------|
-| SET | Execute | if backend returns it synchronously |
-| SET / overwrite | Resolve | if backend surfaces final session ID on exit; exit-time value is authoritative |
+| SET | Resolve | if backend surfaces final session ID on exit |
 
 ### `pr_number`
 

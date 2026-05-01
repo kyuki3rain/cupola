@@ -63,6 +63,7 @@ No active issues.
 | `design_pr:#85` or `design_pr:-` | latest recorded Design PR reference |
 | `impl_pr:#86` or omitted | latest recorded Impl PR reference, when present |
 | `retry:0` | `consecutive_failures` for the kind active in the current state |
+| `init_retry:1/3` | `Issue.init_failure_count / max_retries`, only while initialization has not yet succeeded |
 | `.cupola/worktrees/...` | `Issue.worktree_path` |
 | `pid:23456 (alive)` | latest running ProcessRun's `pid`, plus liveness probe |
 | `error_message: …` | latest failed ProcessRun's `error_message`, if relevant |
@@ -78,7 +79,7 @@ For `Paused` and `Closed` rows (only with `--all`), an extra hint suffix indicat
 If initialization is currently failing while an issue remains `Idle`, status may show:
 
 ```text
-  #42  Idle  retry:-  init_error:"worktree add failed"
+  #42  Idle  retry:-  init_retry:1/3  init_error:"worktree add failed"
 ```
 
 `error_message` and `init_error` come from different places:
