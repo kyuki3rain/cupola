@@ -33,7 +33,7 @@ The `(foreground|daemon)` distinction is read from the second line of `.cupola/c
 If active issues exist (and `--all` not specified, terminal states excluded):
 
 ```text
-Agent sessions: 1/2
+Runner slots (aggregate): 1/2
 
   #42  DesignRunning             design_pr:-           retry:0  .cupola/worktrees/issue-42  pid:23456 (alive)
   #43  ImplementationReviewWaiting  design_pr:#85 impl_pr:#86  retry:0  .cupola/worktrees/issue-43  pid:- (n/a)

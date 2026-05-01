@@ -29,9 +29,8 @@ The full requirement list is in [`../requirements.md`](../requirements.md). Ever
 │                Worktree)                     │
 ├─────────────────────────────────────────────┤
 │  application/                                │
-│    polling/   (Resolve/Discover/Initialize/  │
-│                Collect/Decide/Persist/       │
-│                Execute)                      │
+│    polling/   (Resolve/Discover/Collect/     │
+│                Decide/Persist/Execute)       │
 │    use_cases/ (init, doctor, status, …)      │
 │    ports/     (trait definitions)            │
 ├─────────────────────────────────────────────┤
@@ -57,7 +56,7 @@ For MVP ergonomics, object-safe async ports use the `async-trait` pattern. This 
 8. **The daemon owns the live runner pool.** Cupola v1 has no per-phase manual workflow commands, so runner admission stays inside the polling daemon only.
 9. **`Cancelled` does not exist.** It is split into `Closed` (terminal, human closed the issue) and `Paused` (recoverable only by explicit command). Reopen alone does nothing; restart is always explicit (`cupola reset`).
 10. **Persistent actions re-fire until DB confirms success.** `CleanupWorktree`, `CloseIssue`, PR creation, and per-thread reply delivery are all idempotent and retried until the underlying DB state says they are done.
-11. **Initialization is synchronous ingress logic.** It is not a `ProcessRun`, not a runner spawn, and not a workflow state.
+11. **Initialization is a local action.** It is emitted by `decide`, executed inside `Execute`, is not a `ProcessRun`, and is not a workflow state.
 
 ## Polling cycle at a glance
 
@@ -65,11 +64,10 @@ For MVP ergonomics, object-safe async ports use the `async-trait` pattern. This 
 every polling_interval_secs:
   Resolve    → reap finished spawns: parse output, mark succeeded/failed/stale
   Discover   → list open issues with agent:ready, INSERT new ones as Idle
-  Initialize → prepare worktree/branches/spec scaffold for eligible Idle issues
   Collect    → for each issue: build WorldSnapshot + trusted review snapshot candidates
   Decide     → for each issue: (issue, snapshot, config) → Decision  [pure]
-  Persist    → for each issue: apply Decision.metadata_updates + trusted review snapshots
-  Execute    → for each issue: run spawn → post_processing → tracker actions → git actions
+  Persist    → for each issue: apply next_state + metadata updates + trusted review snapshots
+  Execute    → for each issue: run local_actions → spawn → post_processing → tracker actions → git actions
 ```
 
 Phase ordering is non-negotiable: each later phase reads what the earlier ones produced in the same cycle.

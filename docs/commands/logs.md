@@ -7,19 +7,20 @@ Authoritative for: R-CMD.6, R-OB.2, R-OB.4.
 ## Usage
 
 ```sh
-cupola logs [-f|--follow]
+cupola logs [-f|--follow] [-n <N>]
 ```
 
 | Option | Description | Default |
 |--------|-------------|---------|
 | `-f`, `--follow` | Follow appended log lines and switch to newer daily files after rotation | `false` |
+| `-n <N>` | Number of trailing lines to print before exiting or beginning follow mode | `20` |
 
 ## Behavior
 
 1. Resolve `.cupola/logs/`.
 2. Find the latest `cupola.YYYY-MM-DD` file.
-3. Without `--follow`, print its current contents and exit.
-4. With `--follow`, stream appended lines.
+3. Without `--follow`, print the last `N` lines (default 20) and exit.
+4. With `--follow`, print the last `N` lines first, then stream appended lines.
 5. If midnight rotation creates a newer `cupola.YYYY-MM-DD`, reopen the newer file and continue following it.
 
 `cupola logs` follows only the top-level daemon log files. It does **not** descend into `.cupola/logs/process-runs/`.

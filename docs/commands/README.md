@@ -23,7 +23,7 @@ All paths under `.cupola/`:
   cupola.pid            ← ignored; managed by start/stop
   .gitignore            ← committed
   specs/                ← committed; design artifacts
-  steering/             ← committed; project-wide context
+  steering/             ← optional user-owned context
   settings/             ← committed; agent skill assets
   logs/                 ← ignored
   worktrees/            ← ignored

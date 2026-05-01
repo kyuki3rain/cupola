@@ -20,9 +20,12 @@ cupola init [--upgrade]
 2. Initialize `.cupola/cupola.db` (idempotent schema migration).
 3. Generate `.cupola/cupola.toml` template if absent (with `tracker.owner` / `tracker.repo` / `tracker.default_branch` left blank for the user to fill).
 4. Generate `.cupola/.gitignore` if absent (covers runtime files).
-5. Install Claude Code assets at `.claude/commands/cupola/{spec-design,spec-impl,fix,steering}.md`.
-6. Generate `.cupola/settings/` (templates + `.version`).
-7. Runtime log directories such as `.cupola/logs/` are created lazily by `cupola start`, not eagerly by `init`.
+5. Create `.cupola/specs/` if absent.
+6. Install Claude Code assets at `.claude/commands/cupola/{spec-design,spec-impl,fix,steering}.md`.
+7. Generate `.cupola/settings/` (templates + `.version`).
+8. Runtime log directories such as `.cupola/logs/` are created lazily by `cupola start`, not eagerly by `init`.
+
+`init` does not create `.cupola/steering/`. That directory is optional in the MVP and may be added later by the user if they want project-specific steering material.
 
 ### `--upgrade`
 
@@ -31,7 +34,7 @@ Overwrites Cupola-managed files with the latest bundled versions. User-owned fil
 | Class | Examples | `--upgrade` behaviour |
 |-------|----------|------------------------|
 | Cupola-managed | `.cupola/settings/rules/*`, `.cupola/settings/templates/*`, agent skill files (e.g. `.claude/commands/cupola/*`), `.cupola/.gitignore` | overwrite |
-| User-owned | `.cupola/cupola.toml`, `.cupola/steering/*`, `.cupola/specs/*` | skip |
+| User-owned | `.cupola/cupola.toml`, `.cupola/specs/*`, `.cupola/steering/*` if present | skip |
 
 Without `--upgrade`, existing files are preserved; only missing files are created.
 
@@ -90,6 +93,7 @@ $ cupola init
   database:   initialized
   config:     created (.cupola/cupola.toml)
   .gitignore: created (.cupola/.gitignore)
+  specs:      ensured (.cupola/specs/)
   assets:     installed (claude-code)
 ```
 

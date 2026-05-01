@@ -7,13 +7,13 @@ The polling loop runs every `polling_interval_secs` (default 60s).
 Operationally, one cycle is:
 
 ```text
-Resolve -> Discover -> Initialize -> Collect -> Decide -> Persist -> Execute
+Resolve -> Discover -> Collect -> Decide -> Persist -> Execute
 ```
 
-Conceptually, those seven steps form four larger groups:
+Conceptually, those six steps form four larger groups:
 
 - `Resolve`
-- `Discover + Initialize`
+- `Discover`
 - `Collect + Decide + Persist`
 - `Execute`
 
@@ -28,6 +28,9 @@ for entry in spawn_pool.collect_exited():
     persist stdout/stderr to disk
     if entry.registered_state != DB.read_issue_state(entry.issue_id):
         mark run stale + failed/succeeded, drop parsed_output
+        continue
+    if exit carried a known rate-limit signal:
+        mark run failed + is_stale=true + error_message
         continue
     if exit failed:
         mark run failed + error_message
@@ -65,19 +68,60 @@ If `list_open_issues` fails: skip `Discover` onward for this cycle. `Resolve` al
 
 The `open` issue set is reused later in the same cycle; the expensive bulk issue listing is not repeated.
 
-## Phase 3: Initialize
+## Phase 3: Collect
 
-Synchronously prepare local workspace for `Idle` issues that are eligible to enter the workflow and do not yet have a worktree.
+Build `WorldSnapshot` per issue. No DB writes.
 
-Eligibility:
+Collect also gathers any newly trusted review-comment snapshot candidates discovered this cycle. Those candidates are not written here; they are handed to Persist.
 
-- issue is `Idle`
+Trust checks for the `agent:ready` label actor also happen here. `ready_label_trusted` is part of the snapshot, so later phases do not need a second trust lookup just to decide whether initialization is allowed.
+
+See [world-snapshot.md](./world-snapshot.md) for snapshot shape and observation budget.
+
+## Phase 4: Decide
+
+Pure function:
+
+```text
+fn decide(prev: &Issue, snap: &WorldSnapshot, cfg: &Config) -> Decision
+```
+
+`Idle` issues can emit `LocalAction::InitializeWorkspace` when all of these are true:
+
 - tracker still reports the issue open
 - `agent:ready` is present
 - ready-label actor is trusted
 - `Issue.worktree_path IS NULL`
+- `Issue.init_failure_count < max_retries`
 
-For each eligible issue:
+Initialization is therefore a normal Decide/Execute effect, not a standalone polling phase.
+
+Smart routing from `Idle` happens only after a prior cycle has completed initialization and persisted `worktree_path`.
+
+## Phase 5: Persist
+
+Persist applies two kinds of write:
+
+1. `Decision.next_state` plus `Decision.metadata_updates` for the `Issue`
+2. immutable trusted review snapshots gathered during Collect
+
+If either write fails for an issue, Execute is skipped for that issue this cycle. This is the fail-closed boundary for immutable agent inputs.
+
+## Phase 6: Execute
+
+Run the action lists in this order, per issue:
+
+1. `local_actions`
+2. `spawn`
+3. `post_processing`
+4. `tracker_actions`
+5. `git_actions`
+
+In the MVP, Execute processes issues sequentially inside the cycle. This keeps all DB writes compatible with the single-writer SQLite rule while preserving per-issue failure isolation.
+
+### Local actions
+
+`InitializeWorkspace` performs synchronous local setup:
 
 1. create `.cupola/worktrees/{feature_name}/`
 2. create local branches
@@ -88,51 +132,14 @@ For each eligible issue:
 
 On failure:
 
-- leave `Issue.state = Idle`
+- leave `Issue.state` as already persisted for this cycle (normally still `Idle`)
 - increment `init_failure_count`
 - write `last_init_error`
+- stop this issue's Execute path immediately
 
-Initialization is intentionally synchronous and local-only. It is not an `AgentRunner` spawn, does not create a `ProcessRun`, and does not consume runner slots.
+`InitializeWorkspace` is local-only. It does not create a `ProcessRun` and does not consume runner slots.
 
-MVP executes Initialize work through a small fixed-cap blocking pool, for example `spawn_blocking` with cap `K=2`. The cap is implementation-owned and not user-configurable. Initialization results are collected per issue; one issue's failure must not discard or roll back another issue's successful initialization.
-
-## Phase 4: Collect
-
-Build `WorldSnapshot` per issue. No DB writes.
-
-Collect also gathers any newly trusted review-comment snapshot candidates discovered this cycle. Those candidates are not written here; they are handed to Persist.
-
-See [world-snapshot.md](./world-snapshot.md) for snapshot shape and observation budget.
-
-## Phase 5: Decide
-
-Pure function:
-
-```text
-fn decide(prev: &Issue, snap: &WorldSnapshot, cfg: &Config) -> Decision
-```
-
-Smart routing from `Idle` happens here, after synchronous initialization has already had a chance to populate `worktree_path`.
-
-## Phase 6: Persist
-
-Persist applies two kinds of write:
-
-1. `Decision.metadata_updates` for the `Issue`
-2. immutable trusted review snapshots gathered during Collect
-
-If either write fails for an issue, Execute is skipped for that issue this cycle. This is the fail-closed boundary for immutable agent inputs.
-
-## Phase 7: Execute
-
-Run the action lists in this order, per issue:
-
-1. `spawn` — admit to runner pool or defer
-2. `post_processing` — fail-fast for `Push`/`CreatePr`; per-thread retry for review replies
-3. `tracker_actions` — best-effort
-4. `git_actions` — best-effort
-
-In the MVP, Execute processes issues sequentially inside the cycle. This keeps all DB writes compatible with the single-writer SQLite rule while preserving per-issue failure isolation.
+### Deferred persist
 
 After all issues are processed, Execute flushes the deferred-persist batch:
 
@@ -190,11 +197,19 @@ In all three cases:
 
 Post-spawn rate limits are persisted as `ProcessRun.state = Failed` plus `is_stale = true`, so they do not count toward `consecutive_failures`.
 
+Unknown failures must not be classified as rate limits. Only positively identified backend quota signals take the `is_stale=true` rate-limit path; all other failures remain ordinary retry-consuming failures.
+
 ## Stale guard
 
-On reap, if `registered_state != DB.read_issue_state(issue_id)`, the run is marked `is_stale=true`. Stale runs are excluded from retry accounting and their `parsed_output` is discarded.
+`is_stale` is the persisted "excluded from retry accounting" flag on `ProcessRun`.
 
-This prevents obsolete fix replies or PR drafts from acting on a workflow that has already moved on.
+In the MVP it is set for:
+
+- state-mismatch reaps (`registered_state != current_state`)
+- known post-spawn rate-limit exits
+- orphan recovery on startup
+
+When a run is stale, its output must not affect workflow retry logic or post-processing decisions. Resolve therefore discards `parsed_output` for stale runs, and Decide ignores stale runs explicitly even if any output fields were still present.
 
 ## Failure isolation summary
 
@@ -202,8 +217,9 @@ This prevents obsolete fix replies or PR drafts from acting on a workflow that h
 |---------|--------|
 | `list_open_issues` fails | `Resolve` already ran; skip `Discover` onward for this cycle |
 | `observe_pr` fails for one PR | Skip that issue for `Collect -> Execute`; others proceed |
-| `check_label_actor` fails for one issue | Skip initialization / decisioning for that issue this cycle; do not treat as untrusted |
+| ready-label trust lookup fails for one issue | Skip that issue for this cycle; do not treat as untrusted |
 | Decide fails for one issue | Log and skip that issue |
+| Execute `InitializeWorkspace` fails | Record `init_failure_count` / `last_init_error`; later issues continue |
 | Execute `spawn` fails synchronously | Mark that `ProcessRun` failed; retry next cycle |
 | Execute fail-fast post-processing fails | Stop that chain; `acted_on_output` stays false; retry next cycle |
 | Execute best-effort action fails | Log and continue |
@@ -255,43 +271,20 @@ async fn cycle(cfg: &Config, deps: &Deps) -> Result<()> {
     };
     deps.discovery.insert_new_ready_issues(&open_set).await?;
 
-    // 3. Initialize
-    deps.initialize.run(&open_set, cfg).await?;
+    // 3. Collect
+    let snapshots = deps.collect.build_world_snapshots(&open_set).await?;
 
-    // 4. Collect
-    let issues = deps.issue_repo.find_all().await?;
-    let mut collected = Vec::new();
-    for issue in &issues {
-        match deps.collect.build(issue, &open_set).await {
-            Ok(bundle) => collected.push((issue.clone(), bundle)),
-            Err(e) => warn!(issue = issue.tracker_issue_number, ?e, "skip issue"),
-        }
-    }
+    // 4. Decide
+    let decisions = deps.decide_all(&snapshots, cfg);
 
-    // 5. Decide
-    let decisions: Vec<_> = collected
-        .iter()
-        .map(|(issue, bundle)| (issue, decide(issue, &bundle.snapshot, cfg), &bundle.new_review_snapshots))
-        .collect();
+    // 5. Persist
+    deps.persist.apply(&decisions).await?;
 
-    // 6. Persist
-    for (issue, decision, new_review_snapshots) in &decisions {
-        deps.persist.apply(issue.id, &decision.metadata_updates, new_review_snapshots).await?;
-    }
-
-    // 7. Execute
-    for (issue, decision, _) in &decisions {
-        deps.execute.run(issue, decision).await;
-    }
-    deps.execute.flush_deferred_persists().await?;
+    // 6. Execute
+    deps.execute.run(decisions).await?;
 
     Ok(())
 }
 ```
 
-## Ordering rationale
-
-- `Resolve` must run before any tracker step so child-process cleanup is never blocked by tracker outage.
-- `Discover + Initialize` is the ingress set. It turns newly ready issues into locally prepared managed issues.
-- `Collect + Decide + Persist` is the control set.
-- `Execute` is isolated last because it performs side effects against git, tracker, and runners.
+`InitializeWorkspace` is part of step 6. If Decide emitted it for an `Idle` issue, that cycle performs local setup and persists the resulting `worktree_path` / init failure fields before the next cycle decides how to smart-route that issue.

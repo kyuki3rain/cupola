@@ -8,7 +8,7 @@ This document defines every workflow state and every transition. The transition 
 
 | State | Active? | Terminal? | Meaning |
 |-------|---------|-----------|---------|
-| `Idle` | yes | no | Discovered issue. Awaiting trusted `agent:ready`; if trusted and initialized, Decide smart-routes from here. |
+| `Idle` | yes | no | Discovered issue. Awaiting trusted `agent:ready`; if trusted and uninitialized, Decide emits `InitializeWorkspace`; if trusted and initialized, Decide smart-routes from here. |
 | `DesignRunning` | yes | no | Agent is producing the design PR. |
 | `DesignReviewWaiting` | yes | no | Design PR open, awaiting merge or trusted feedback. |
 | `DesignFixing` | yes | no | Agent is producing fixes for the design PR. |
@@ -95,15 +95,15 @@ Within a single From-state, rows are evaluated in order; the first match wins. C
 | `snap.issue is Closed` | `Closed` |
 | `snap.issue.has_ready_label && !snap.issue.ready_label_trusted` | — (emit `RejectUntrustedReadyIssue`) |
 | `snap.issue.has_ready_label && snap.issue.ready_label_trusted && !initialized && prev.init_failure_count >= max_retries` | `Paused` |
-| `snap.issue.has_ready_label && snap.issue.ready_label_trusted && snap.impl_pr.state == merged` | `Completed` |
-| `snap.issue.has_ready_label && snap.issue.ready_label_trusted && snap.impl_pr.state == open` | `ImplementationReviewWaiting` |
-| `snap.issue.has_ready_label && snap.issue.ready_label_trusted && snap.design_pr.state == merged` | `ImplementationRunning` |
-| `snap.issue.has_ready_label && snap.issue.ready_label_trusted && snap.design_pr.state == open` | `DesignReviewWaiting` |
+| `snap.issue.has_ready_label && snap.issue.ready_label_trusted && initialized && snap.impl_pr.state == merged` | `Completed` |
+| `snap.issue.has_ready_label && snap.issue.ready_label_trusted && initialized && snap.impl_pr.state == open` | `ImplementationReviewWaiting` |
+| `snap.issue.has_ready_label && snap.issue.ready_label_trusted && initialized && snap.design_pr.state == merged` | `ImplementationRunning` |
+| `snap.issue.has_ready_label && snap.issue.ready_label_trusted && initialized && snap.design_pr.state == open` | `DesignReviewWaiting` |
 | `snap.issue.has_ready_label && snap.issue.ready_label_trusted && initialized` | `DesignRunning` |
 
-The untrusted-ready row is a security short-circuit. If it matches, smart-routing rows below it are not considered in that cycle.
+The untrusted-ready row is a security short-circuit. If it matches, neither initialization nor smart-routing rows below it are considered in that cycle.
 
-If the issue is open but not ready, or ready/trusted but initialization has not yet succeeded and retry budget is not exhausted, it stays `Idle`.
+If the issue is open but not ready, or ready/trusted but initialization has not yet succeeded and retry budget is not exhausted, it stays `Idle`. In that latter case, Decide emits `InitializeWorkspace`.
 
 ### `DesignRunning`
 
@@ -215,7 +215,7 @@ No snapshot-driven transitions. Reopening the tracker issue alone has no Cupola 
 
 Effects are emitted by Decide; see [decision.md](./decision.md) for the exact mapping. Highlights:
 
-- `Idle` does not spawn `Init`. Initialization is a synchronous ingress phase that runs before Collect.
+- `Idle` does not spawn `Init`. Initialization is a synchronous local action emitted by Decide and executed inside Execute.
 - `* -> Closed`: no tracker notification; state change only.
 - `* -> Paused`: no tracker notification and no issue close.
 - `* -> Completed`: the persistent actions `CleanupWorktree` and, if configured, `CloseIssue` re-fire until done.
@@ -258,7 +258,7 @@ DesignRunning
 
 ```text
 Idle (ready, trusted, no worktree)
-  -> Initialize phase fails repeatedly
+  -> InitializeWorkspace fails repeatedly
   -> Idle while init_failure_count < max_retries
   -> Paused once init_failure_count >= max_retries
 ```

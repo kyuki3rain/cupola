@@ -8,11 +8,10 @@ Every persisted change is owned by exactly one phase or command.
 
 - **Resolve** — updates finished `ProcessRun` rows
 - **Discover** — inserts new `Issue` rows with frozen issue snapshot
-- **Initialize** — updates initialization-related `Issue` fields
 - **Collect** — produces trusted review snapshot candidates; writes nothing
 - **Decide** — pure; writes nothing
-- **Persist** — applies `Decision.metadata_updates` and inserts new trusted review snapshots
-- **Execute** — inserts `ProcessRun`s, updates `pid` / `session_id`, and flushes deferred post-processing writes
+- **Persist** — applies `Decision.next_state`, `Decision.metadata_updates`, and inserts new trusted review snapshots
+- **Execute** — runs local actions, inserts `ProcessRun`s, updates `pid` / `session_id`, and flushes deferred post-processing writes
 
 ## Issue fields
 
@@ -36,13 +35,13 @@ Every persisted change is owned by exactly one phase or command.
 | Operation | Owner | When |
 |-----------|-------|------|
 | INSERT | Discover | initial weight from discovery labels |
-| UPDATE | Persist | weight labels changed on an active issue |
+| UPDATE | Persist | future live weight refresh policy only; not used in MVP |
 
 ### `worktree_path`
 
 | Operation | Owner | When |
 |-----------|-------|------|
-| SET | Initialize | synchronous local initialization succeeded |
+| SET | Execute (`InitializeWorkspace`) | synchronous local initialization succeeded |
 | CLEAR | Execute (deferred) | `CleanupWorktree` succeeded |
 | CLEAR | reset use-case (`--hard`) | hard reset cleanup |
 
@@ -51,8 +50,8 @@ Every persisted change is owned by exactly one phase or command.
 | Operation | Owner | When |
 |-----------|-------|------|
 | INSERT as `0` | Discover | new issue first observed |
-| RESET to `0` | Initialize | initialization succeeded |
-| `+1` | Initialize | initialization failed |
+| RESET to `0` | Execute (`InitializeWorkspace`) | initialization succeeded |
+| `+1` | Execute (`InitializeWorkspace`) | initialization failed |
 | RESET to `0` | reset use-case | soft or hard reset |
 
 ### `last_init_error`
@@ -60,8 +59,8 @@ Every persisted change is owned by exactly one phase or command.
 | Operation | Owner | When |
 |-----------|-------|------|
 | INSERT as `NULL` | Discover | new issue first observed |
-| SET | Initialize | initialization failed |
-| CLEAR | Initialize | initialization succeeded |
+| SET | Execute (`InitializeWorkspace`) | initialization failed |
+| CLEAR | Execute (`InitializeWorkspace`) | initialization succeeded |
 | CLEAR | reset use-case | soft or hard reset |
 
 ### `ci_fix_count`
@@ -122,6 +121,7 @@ There is no `Init` `ProcessRun`.
 | Operation | Owner | When |
 |-----------|-------|------|
 | SET true | Resolve | `registered_state != current_state` at reap |
+| SET true | Resolve | known post-spawn rate-limit exit |
 | SET true | startup recovery | orphaned `Running` rows on startup |
 
 ### `pid`
@@ -135,7 +135,8 @@ There is no `Init` `ProcessRun`.
 
 | Operation | Owner | When |
 |-----------|-------|------|
-| SET | Resolve | if backend surfaces final session ID on exit |
+| SET | Execute | if backend surfaces an immediate session ID at spawn time |
+| SET / overwrite | Resolve | if backend surfaces authoritative final session ID on exit |
 
 ### `pr_number`
 
@@ -209,7 +210,11 @@ With `--hard`, internal cleanup runs first:
    - `Issue.weight`
    - `Issue.ci_fix_count`
    - trusted review snapshots
-2. **Deferred persist at end of Execute**
+2. **Immediate Execute-owned writes**
+   - `Issue.worktree_path` after successful `InitializeWorkspace`
+   - `Issue.init_failure_count`
+   - `Issue.last_init_error`
+3. **Deferred persist at end of Execute**
    - `ProcessRun.pr_number`
    - `ProcessRun.delivered_thread_ids`
    - `ProcessRun.acted_on_output`

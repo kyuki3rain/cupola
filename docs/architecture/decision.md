@@ -10,6 +10,7 @@ This document defines what `decide` returns and how Execute interprets it.
 struct Decision {
     next_state: State,
     metadata_updates: MetadataUpdates,
+    local_actions:    Vec<LocalAction>,
     spawn:           Option<SpawnAction>,
     post_processing: Vec<PostProcessingAction>,
     tracker_actions: Vec<TrackerAction>,
@@ -20,10 +21,11 @@ struct Decision {
 Execution order for one issue:
 
 1. `metadata_updates` are already persisted before Execute starts
-2. `spawn`
-3. `post_processing`
-4. `tracker_actions`
-5. `git_actions`
+2. `local_actions`
+3. `spawn`
+4. `post_processing`
+5. `tracker_actions`
+6. `git_actions`
 
 Field order is authoritative. There is no separate numeric priority system.
 
@@ -31,12 +33,13 @@ Field order is authoritative. There is no separate numeric priority system.
 
 ```rust
 struct MetadataUpdates {
-    state:        Option<State>,
     weight:       Option<TaskWeight>,
     ci_fix_count: Option<u32>,
     feature_name: Option<String>,
 }
 ```
+
+`next_state` is persisted separately from `MetadataUpdates`. `MetadataUpdates` holds only non-state Issue fields that Decide/Persist own.
 
 Late write-back produced by Execute is separate:
 
@@ -45,9 +48,17 @@ Late write-back produced by Execute is separate:
 - `ProcessRun.acted_on_output`
 - `Issue.worktree_path = NULL` after cleanup
 
-Fields such as `Issue.worktree_path`, `Issue.init_failure_count`, `Issue.last_init_error`, and `Issue.run_generation` are intentionally outside `MetadataUpdates`. They belong to Initialize, reset, or deferred Execute ownership rather than Decide/Persist.
+Fields such as `Issue.worktree_path`, `Issue.init_failure_count`, `Issue.last_init_error`, and `Issue.run_generation` are intentionally outside `MetadataUpdates`. They belong to local-action execution, reset, or deferred Execute ownership rather than Decide/Persist.
 
-## SpawnAction
+## LocalAction and SpawnAction
+
+```rust
+enum LocalAction {
+    InitializeWorkspace,
+}
+```
+
+`InitializeWorkspace` is emitted only from `Idle` when the issue is trusted-ready, still uninitialized, and retry budget remains. It is synchronous local setup executed in `Execute`, not a runner spawn.
 
 ```rust
 enum SpawnAction {
@@ -125,6 +136,7 @@ Compared to cupola-old, some effective action ordering is intentionally differen
 
 | Action kind | Behaviour |
 |-------------|-----------|
+| `local_actions` | fail-fast for that issue |
 | `spawn` | fail-fast for that spawn only |
 | `post_processing` | fail-fast within the chain |
 | `tracker_actions` | best-effort |
@@ -143,20 +155,18 @@ Only for open `Idle` issues:
 
 ### Per next_state
 
-| `next_state` | spawn | post_processing | tracker_actions | git_actions |
-|--------------|-------|-----------------|-----------------|-------------|
-| `Idle` | none | none | maybe `RejectUntrustedReadyIssue` in the special Idle case above | none |
-| `DesignRunning` | `Process { Design, [], SessionMode::New }` if `design` is not already running and there is no pending un-acted-on non-stale design output | `Push + CreatePr` if latest non-stale `Design` run succeeded with `PrDraft`, `acted_on_output=false`, and no design PR is already recorded | none | none |
-| `DesignReviewWaiting` | none | none | none | none |
-| `DesignFixing` | `Process { DesignFix, causes, SessionMode::New }` if `design_fix` is not already running and there is no pending undelivered non-stale reply output | `Push + ReplyAndResolveThread*` for pending `thread_id`s | none | none |
-| `ImplementationRunning` | `Process { Impl, [], SessionMode::New }` if `impl` is not already running and there is no pending un-acted-on non-stale impl output | `Push + CreatePr` if latest non-stale `Impl` run succeeded with `PrDraft`, `acted_on_output=false`, and no impl PR is already recorded | none | none |
-| `ImplementationReviewWaiting` | none | none | none | none |
-| `ImplementationFixing` | `Process { ImplFix, causes, SessionMode::New }` if `impl_fix` is not already running and there is no pending undelivered non-stale reply output | `Push + ReplyAndResolveThread*` for pending `thread_id`s | none | none |
-| `Completed` | none | none | `CloseIssue` if configured and tracker still reports the issue open | `CleanupWorktree` if `worktree_path` is set |
-| `Paused` | none | none | none | none |
-| `Closed` | none | none | none | none |
-
-`Idle` can smart-route to `DesignRunning` / `ImplementationRunning` / waiting states in the same cycle, so spawn can still happen on the first cycle after initialization.
+| `next_state` | local_actions | spawn | post_processing | tracker_actions | git_actions |
+|--------------|---------------|-------|-----------------|-----------------|-------------|
+| `Idle` | `InitializeWorkspace` if trusted-ready, uninitialized, and below init retry limit; otherwise none | none | none | maybe `RejectUntrustedReadyIssue` in the special Idle case above | none |
+| `DesignRunning` | none | `Process { Design, [], SessionMode::New }` if `design` is not already running and there is no pending un-acted-on non-stale design output | `Push + CreatePr` if latest non-stale `Design` run succeeded with `PrDraft`, `acted_on_output=false`, and no design PR is already recorded | none | none |
+| `DesignReviewWaiting` | none | none | none | none | none |
+| `DesignFixing` | none | `Process { DesignFix, causes, SessionMode::New }` if `design_fix` is not already running and there is no pending undelivered non-stale reply output | `Push + ReplyAndResolveThread*` for pending `thread_id`s | none | none |
+| `ImplementationRunning` | none | `Process { Impl, [], SessionMode::New }` if `impl` is not already running and there is no pending un-acted-on non-stale impl output | `Push + CreatePr` if latest non-stale `Impl` run succeeded with `PrDraft`, `acted_on_output=false`, and no impl PR is already recorded | none | none |
+| `ImplementationReviewWaiting` | none | none | none | none | none |
+| `ImplementationFixing` | none | `Process { ImplFix, causes, SessionMode::New }` if `impl_fix` is not already running and there is no pending undelivered non-stale reply output | `Push + ReplyAndResolveThread*` for pending `thread_id`s | none | none |
+| `Completed` | none | none | none | `CloseIssue` if configured and tracker still reports the issue open | `CleanupWorktree` if `worktree_path` is set |
+| `Paused` | none | none | none | none | none |
+| `Closed` | none | none | none | none | none |
 
 ## Pending reply definition
 
@@ -182,13 +192,15 @@ Crash recovery relies on explicit idempotency at this layer:
 For one issue:
 
 ```text
-1. spawn (if any)
-2. post_processing
+1. local_actions
+   - `InitializeWorkspace` is fail-fast; on failure it updates `init_failure_count` / `last_init_error` and stops this issue's Execute path
+2. spawn (if any)
+3. post_processing
    - Push/CreatePr chain is fail-fast
    - ReplyAndResolveThread is attempted per remaining thread_id
-3. tracker_actions
-4. git_actions
-5. deferred persist flush
+4. tracker_actions
+5. git_actions
+6. deferred persist flush
 ```
 
 Deferred persist updates:

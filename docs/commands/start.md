@@ -63,7 +63,7 @@ On startup (foreground or daemon-child):
 4. Resolve tracker token (e.g. `gh auth token` for GitHub). Build the `Tracker` adapter.
 5. Probe every configured `AgentRunner`. Startup succeeds if at least one runner is healthy; unhealthy runners are logged and excluded from admission until they recover. If all runner probes fail, startup fails.
 6. Initialize the spawn pool, logger, and signal handlers.
-7. Run startup recovery: orphan `state=Running` ProcessRuns flipped to `Failed` with `is_stale=true` and `error_message="orphaned at startup"`.
+7. Run startup recovery: for every orphan `state=Running` ProcessRun, SIGKILL the recorded PID once if it is still live, then flip the row to `Failed` with `is_stale=true`, `error_message="orphaned at startup"`, and `pid=NULL`.
 8. Begin the polling loop.
 
 ## Signal handling

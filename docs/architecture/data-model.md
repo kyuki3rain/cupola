@@ -191,7 +191,7 @@ All agent autospawns use `claude-sonnet-4-6` in the MVP. The runner port still a
       requirements.md
       design.md
       tasks.md
-  steering/
+  steering/              # optional; may be absent in MVP projects
   settings/
     .version
     rules/

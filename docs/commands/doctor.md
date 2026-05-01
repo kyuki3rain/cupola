@@ -38,7 +38,6 @@ Optional / best-practice. `Warn` does not fail the command.
 |-------|----------------|---------|
 | `assets version` | Bundled-asset version == `.cupola/settings/.version` | Warn with `fix: cupola init --upgrade` |
 | `assets` | Agent skill directory and `.cupola/settings/` populated | Warn |
-| `steering` | At least one visible file in `.cupola/steering/` | Warn |
 | `agent:ready label` | Tracker has `agent:ready` label | Warn with `fix:` hint |
 | `weight labels` | Tracker has `weight:light` and `weight:heavy` (note: `weight:medium` is optional, equivalent to no label) | Warn |
 
@@ -56,7 +55,6 @@ Start Readiness
 Operational Readiness
   ✅ assets version  v1.2.0
   ✅ assets          commands and settings found
-  ✅ steering        3 file(s) found
   ✅ agent:ready label   found
   ✅ weight labels       light, heavy found
 ```
@@ -79,8 +77,7 @@ Symbols:
 
 ## Known caveats
 
-- The `tracker token` check does **not** verify scopes/permissions in detail. A token without `issues:write` will pass `doctor` but `CloseIssue` will fail at runtime, leaving issues stuck in `Completed` (with a Cupola-attempted close that never succeeds; the issue stays open on the tracker but Cupola continues retrying idempotently). This is logged but not surfaced.
-- The `tracker token` check verifies basic authentication, not every write scope in detail.
+- The `tracker token` check verifies basic authentication, not every write scope in detail. A token without `issues:write` will pass `doctor` but `CloseIssue` will fail at runtime; Cupola logs and retries that idempotent close later.
 - `assets version` is a literal string compare against the bundled asset version, not a semver compatibility check.
 
 ## See also
