@@ -2,7 +2,7 @@
 
 Return a `Paused` or `Closed` issue to `Idle` so the workflow can run again. With `--hard`, first run the internal cleanup primitive, then reset state.
 
-Authoritative for: R-CMD.7 (absorbed cleanup behaviour), R-CMD.9, R-RT.6, R-RT.7.
+Authoritative for: R-CMD.7 (absorbed cleanup behaviour), R-CMD.8, R-RT.6, R-RT.7.
 
 ## Usage
 

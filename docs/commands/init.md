@@ -22,6 +22,7 @@ cupola init [--upgrade]
 4. Generate `.cupola/.gitignore` if absent (covers runtime files).
 5. Install Claude Code assets at `.claude/commands/cupola/{spec-design,spec-impl,fix,steering}.md`.
 6. Generate `.cupola/settings/` (templates + `.version`).
+7. Runtime log directories such as `.cupola/logs/` are created lazily by `cupola start`, not eagerly by `init`.
 
 ### `--upgrade`
 
@@ -97,6 +98,7 @@ $ cupola init
 | Condition | Behaviour |
 |-----------|-----------|
 | Not inside a git repository | Exit 1 |
+| Cupola daemon is running | Exit 3 suggesting `cupola stop` first |
 
 ## Idempotency
 

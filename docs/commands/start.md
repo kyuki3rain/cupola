@@ -61,7 +61,7 @@ On startup (foreground or daemon-child):
 2. Open `.cupola/cupola.db`. Fail if absent (suggest `cupola init`).
 3. Apply idempotent schema migrations.
 4. Resolve tracker token (e.g. `gh auth token` for GitHub). Build the `Tracker` adapter.
-5. Probe the `AgentRunner` (e.g. `claude --version` for Claude Code). Fail if probe fails.
+5. Probe every configured `AgentRunner`. Startup succeeds if at least one runner is healthy; unhealthy runners are logged and excluded from admission until they recover. If all runner probes fail, startup fails.
 6. Initialize the spawn pool, logger, and signal handlers.
 7. Run startup recovery: orphan `state=Running` ProcessRuns flipped to `Failed` with `is_stale=true` and `error_message="orphaned at startup"`.
 8. Begin the polling loop.
@@ -92,7 +92,7 @@ Graceful shutdown:
 | `.cupola/cupola.db` missing | Exit 1 suggesting `cupola init` |
 | PID file exists and PID is alive | Exit 3 `cupola is already running (pid=...)` |
 | PID file exists but PID is dead | Treat as stale, delete and proceed |
-| Agent runner probe fails | Exit 1 |
+| All agent runner probes fail | Exit 1 |
 | Tracker auth missing | Exit 1 |
 
 ## Output

@@ -68,6 +68,14 @@ MVP automatic spawns always use `SessionMode::New`.
 
 `Continue(SessionId)` remains in the contract so future business logic can opt into resume using persisted `ProcessRun.session_id`.
 
+`SpawnAction` intentionally omits branch/worktree fields. Execute derives execution context from the persisted `Issue`:
+
+- worktree = `Issue.worktree_path` (must be non-NULL)
+- `Design` / `DesignFix` -> `cupola/{feature_name}/design`
+- `Impl` / `ImplFix` -> `cupola/{feature_name}/main`
+
+For implementation phases, Execute checks out and pulls the impl branch before spawn.
+
 ## TrackerAction
 
 ```rust
@@ -78,6 +86,7 @@ enum TrackerAction {
 ```
 
 `RejectUntrustedReadyIssue` is an `Idle`-entry security action only. It is never emitted for active states.
+In the MVP it removes the untrusted `agent:ready` label only; it does not post a tracker comment.
 
 ## GitAction and PostProcessingAction
 
@@ -94,10 +103,11 @@ enum PostProcessingAction {
         base: String,
         title: String,
         body: String,
-        strip_close_keywords: bool,
+        strip_close_keywords: bool,   // true for design PRs when configured; false for impl PRs
     },
     ReplyAndResolveThread {
         run_id: i64,
+        pr_number: u64,
         thread_id: String,
         body: String,
         resolved: bool,
@@ -117,8 +127,6 @@ Compared to cupola-old, some effective action ordering is intentionally differen
 | `post_processing` | fail-fast within the chain |
 | `tracker_actions` | best-effort |
 | `git_actions` | best-effort |
-
-`RejectUntrustedReadyIssue` is internally fail-fast: if label removal fails, the comment is skipped so Cupola does not spam comments while leaving the label in place.
 
 ## Decision generation rules
 
@@ -161,6 +169,11 @@ pending_thread_ids =
 If that set is non-empty, Decide emits `ReplyAndResolveThread` only for those remaining thread IDs.
 
 Stale runs are ignored when evaluating both "pending un-acted-on output" and `pending_thread_ids`. In practice, Resolve clears `parsed_output` for stale runs, but Decide should treat `is_stale=true` as an explicit exclusion rule rather than relying on that side effect alone.
+
+Crash recovery relies on explicit idempotency at this layer:
+
+- `CreatePr` may re-fire after a crash before deferred persist; this is safe because tracker-side PR creation is idempotent on head branch.
+- `ReplyAndResolveThread` may re-fire after a crash before deferred persist; this is safe because deferred persist records `delivered_thread_ids` per thread and retries only the remainder.
 
 ## Execute responsibilities
 

@@ -19,7 +19,7 @@ trait AgentRunner: Send + Sync {
     async fn probe(&self) -> Result<ProbeReport>;
 }
 
-struct Slot { /* opaque, runner-owned */ }
+struct Slot { /* opaque, runner-owned lease */ }
 
 enum RunnerUnavailable {
     AtConcurrencyLimit,
@@ -41,6 +41,14 @@ enum RateLimitKind {
 ```
 
 Cooldown state is runner-local state. The pool does not own it.
+
+`Slot` is a capacity lease. A successful `try_acquire_slot()` reserves one runner slot until one of three things happens:
+
+- spawn fails synchronously
+- the spawned process is reaped in Resolve
+- the spawned process is force-killed during stall recovery or shutdown and then reaped
+
+This lease-based ownership is what prevents over-admission under concurrent Execute work.
 
 ## Request shape
 
@@ -100,7 +108,7 @@ struct RateLimitHit {
 }
 ```
 
-A backend that knows its session ID at spawn time fills `session_id_hint`. A backend that only reveals it on exit returns it via `final_session_id`. Resolve persists whichever is available.
+A backend that knows its session ID at spawn time fills `session_id_hint`. A backend that only reveals it on exit returns it via `final_session_id`. If both exist, the exit-time `final_session_id` is authoritative and Resolve overwrites the earlier hint.
 
 ## InputBundle
 
@@ -117,7 +125,7 @@ Before spawn, Cupola materializes the bundle to `{worktree}/.cupola/inputs/` and
 | Skill | Required files | Notes |
 |-------|----------------|-------|
 | `design` | `issue.md` | Frozen issue title/body/labels |
-| `impl` | none required | Design output already lives in committed `.cupola/specs/` |
+| `impl` | none required | Design output already lives in committed `.cupola/specs/`; this is normal worktree input, not copied into `inputs/` |
 | `design-fix` | `review_threads.json` and/or `ci_errors.txt` | At least one must exist |
 | `impl-fix` | `review_threads.json` and/or `ci_errors.txt` | At least one must exist |
 | `steering` | none | Not part of MVP autospawn |
@@ -196,7 +204,11 @@ The runner does not choose models. The application layer passes `claude-sonnet-4
 
 ## Doctor probe
 
-`cupola doctor` calls `runner.probe()`.
+`cupola doctor` and `cupola start` probe every configured runner.
+
+- if at least one runner probe succeeds, startup may continue
+- failed runners are reported individually
+- if every configured runner probe fails, startup fails
 
 For Claude Code, the minimal probe is `claude --version`.
 

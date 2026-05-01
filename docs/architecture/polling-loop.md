@@ -206,6 +206,8 @@ This prevents obsolete fix replies or PR drafts from acting on a workflow that h
 | Execute fail-fast post-processing fails | Stop that chain; `acted_on_output` stays false; retry next cycle |
 | Execute best-effort action fails | Log and continue |
 
+If Cupola crashes after a successful `CreatePr` or partial thread replies but before deferred persist, the next cycle may re-emit the same actions. This is safe because PR creation is idempotent on head branch and review replies persist completion per `thread_id`.
+
 ## Startup recovery
 
 On `cupola start`:

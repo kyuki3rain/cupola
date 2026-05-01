@@ -27,7 +27,7 @@ Hard requirements: any failure here means `cupola start` will not work.
 | `config` | `.cupola/cupola.toml` present and `Config::validate()` passes |
 | `git` | `git --version` succeeds |
 | `tracker token` | Tracker adapter's `probe()` succeeds (e.g. for GitHub: `gh auth token` returns a token AND the token authenticates) |
-| `agent runner` | AgentRunner adapter's `probe()` succeeds (e.g. `claude --version`) |
+| `agent runners` | At least one configured AgentRunner `probe()` succeeds. Failed runners are listed individually; only "all runners failed" is fatal. |
 | `database` | `.cupola/cupola.db` exists |
 
 ## Operational Readiness
@@ -50,7 +50,7 @@ Start Readiness
   ✅ config         .cupola/cupola.toml loaded
   ✅ git            git version 2.47.0
   ✅ tracker token  github (authenticated as kyuki3rain)
-  ✅ agent runner   claude 1.2.3
+  ✅ agent runners  1/1 healthy (claude-code-primary)
   ✅ database       .cupola/cupola.db exists
 
 Operational Readiness
@@ -80,6 +80,7 @@ Symbols:
 ## Known caveats
 
 - The `tracker token` check does **not** verify scopes/permissions in detail. A token without `issues:write` will pass `doctor` but `CloseIssue` will fail at runtime, leaving issues stuck in `Completed` (with a Cupola-attempted close that never succeeds; the issue stays open on the tracker but Cupola continues retrying idempotently). This is logged but not surfaced.
+- The `tracker token` check verifies basic authentication, not every write scope in detail.
 - `assets version` is a literal string compare against the bundled asset version, not a semver compatibility check.
 
 ## See also

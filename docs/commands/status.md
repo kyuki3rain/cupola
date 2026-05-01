@@ -66,6 +66,7 @@ No active issues.
 | `.cupola/worktrees/...` | `Issue.worktree_path` |
 | `pid:23456 (alive)` | latest running ProcessRun's `pid`, plus liveness probe |
 | `error_message: …` | latest failed ProcessRun's `error_message`, if relevant |
+| `init_error: …` | `Issue.last_init_error`, only while initialization has not yet succeeded |
 
 For `Paused` and `Closed` rows (only with `--all`), an extra hint suffix indicates the recovery path:
 
@@ -79,6 +80,11 @@ If initialization is currently failing while an issue remains `Idle`, status may
 ```text
   #42  Idle  retry:-  init_error:"worktree add failed"
 ```
+
+`error_message` and `init_error` come from different places:
+
+- `error_message` = failed agent run (`ProcessRun.error_message`)
+- `init_error` = synchronous initialization failure before any spawn (`Issue.last_init_error`)
 
 ## Filtering
 

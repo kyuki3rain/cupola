@@ -52,7 +52,7 @@ For MVP ergonomics, object-safe async ports use the `async-trait` pattern. This 
 3. **Effects are typed.** No generic `Effect` enum; the `Decision` struct names exactly which spawn, post-processing, tracker action, and git action are needed.
 4. **One spawn per issue per cycle.** A `Decision` carries `Option<SpawnAction>`, never a list. This is enforced at the type level.
 5. **All agent invocations go through one runner trait.** Cupola v1 ships only a Claude Code adapter, but the `AgentRunner` interface and multi-runner failover remain architectural requirements.
-6. **All tracker access goes through one tracker trait.** GitHub is the reference; GitLab follows the same shape.
+6. **All tracker access goes through one tracker trait.** GitHub is the reference; GitLab follows the same shape, though some v1 config vocabulary is intentionally GitHub-shaped.
 7. **Resolve does not do I/O against the tracker.** Reaping a finished spawn produces parsed output stored on the `ProcessRun`. Push / PR creation / thread replies happen as `PostProcessingAction`s emitted by Decide on the next cycle.
 8. **The daemon owns the live runner pool.** Cupola v1 has no per-phase manual workflow commands, so runner admission stays inside the polling daemon only.
 9. **`Cancelled` does not exist.** It is split into `Closed` (terminal, human closed the issue) and `Paused` (recoverable only by explicit command). Reopen alone does nothing; restart is always explicit (`cupola reset`).

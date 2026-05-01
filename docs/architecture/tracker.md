@@ -11,7 +11,6 @@ trait Tracker: Send + Sync {
     async fn list_open_issues(&self) -> Result<Vec<OpenIssueRecord>>;
     async fn observe_pr(&self, pr_number: u64) -> Result<Option<PrObservation>>;
     async fn check_label_actor(&self, ctx: LabelActorCtx) -> Result<TrustOutcome>;
-    async fn post_comment(&self, issue_number: u64, body: &str) -> Result<()>;
     async fn remove_label(&self, issue_number: u64, label: &str) -> Result<()>;
     async fn close_issue(&self, issue_number: u64) -> Result<()>;
     async fn close_pr(&self, pr_number: u64) -> Result<()>;
@@ -63,6 +62,8 @@ Trust is the OR of:
 1. username in `trusted_reviewers`
 2. association in `trusted_associations`
 
+In v1, `trusted_associations` is a GitHub-shaped config vocabulary because GitHub is the reference backend. Other backends map their local roles into the same abstract trust decision.
+
 Special case:
 
 - for ready-label trust checks, closed issues short-circuit to `Untrusted`
@@ -95,7 +96,6 @@ The architecture requirement is semantic, not protocol-specific: unchanged PRs s
 | `list_open_issues` | Err | stop the cycle after Resolve |
 | `observe_pr` | Err | skip that issue this cycle |
 | `check_label_actor` | Err | skip that issue this cycle; do not treat as untrusted |
-| `post_comment` | Err | log; retry on later persistent re-fire if applicable |
 | `remove_label` | Err | log; later cycles retry |
 | `close_issue` | Err | log; persistent action re-fires |
 | `close_pr` | Err | hard-reset cleanup for that issue fails |
@@ -108,7 +108,7 @@ The important security rule is: trust-check failure never degrades to "untrusted
 
 ### GitHub adapter
 
-- REST for `list_open_issues`, label/comment/close operations, and `close_pr`
+- REST for `list_open_issues`, label/close operations, and `close_pr`
 - GraphQL for `observe_pr`
 - authentication via `gh auth token`
 
