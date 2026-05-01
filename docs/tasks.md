@@ -8,6 +8,8 @@ It is derived from [build-plan.md](./build-plan.md), but each item here is inten
 - one focused PR
 - one primary test story
 
+Issue bodies should follow [issue-format.md](./issue-format.md).
+
 ## Working Rule
 
 For each issue:
