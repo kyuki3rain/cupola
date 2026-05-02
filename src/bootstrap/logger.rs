@@ -33,11 +33,17 @@ pub enum LoggerError {
     AlreadyInitialized,
 }
 
-/// Resources backing the active daemon logger.
+/// Owns the non-blocking appender's worker thread for the active daemon
+/// logger.
 ///
-/// Drop the guard at the end of the daemon's life (or the test scope) so the
-/// non-blocking appender flushes any buffered lines before the process exits.
-#[must_use = "dropping the LoggerGuard immediately flushes and tears the logger down"]
+/// Dropping the guard joins the appender worker so any buffered lines are
+/// flushed to disk. The global `tracing` subscriber installed by [`bootstrap`]
+/// stays in place for the rest of the process — `tracing` macros called after
+/// the guard is dropped will still be accepted by the subscriber, but their
+/// output will not be flushed because the worker is gone. In production the
+/// guard lives for the lifetime of `main`; in tests it scopes the active
+/// flush window.
+#[must_use = "the LoggerGuard owns the appender worker; dropping it ends log flushing for the rest of the process"]
 pub struct LoggerGuard {
     _worker: WorkerGuard,
 }

@@ -47,8 +47,9 @@ fn bootstrap_creates_daily_log_file_and_records_emitted_line() -> TestResult {
 
 fn daily_log_files(dir: &std::path::Path) -> std::io::Result<Vec<PathBuf>> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
         .filter(|p| {
             p.file_name()
                 .and_then(|name| name.to_str())
