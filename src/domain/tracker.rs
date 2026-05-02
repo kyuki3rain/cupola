@@ -38,21 +38,20 @@ mod tests {
     }
 
     #[test]
-    fn open_issue_record_allows_absent_weight() -> TestResult {
-        let record = OpenIssueRecord {
-            issue_number: 42,
-            title: "Issue without weight".into(),
-            body: String::new(),
-            labels: Vec::new(),
-            weight: None,
-            has_ready_label: false,
-        };
+    fn open_issue_record_deserializes_when_weight_field_is_omitted() -> TestResult {
+        let json = r#"{
+            "issue_number": 42,
+            "title": "Issue without weight",
+            "body": "",
+            "labels": [],
+            "has_ready_label": false
+        }"#;
 
-        let json = serde_json::to_string(&record)?;
-        let parsed: OpenIssueRecord = serde_json::from_str(&json)?;
+        let parsed: OpenIssueRecord = serde_json::from_str(json)?;
 
-        assert_eq!(parsed, record);
+        assert_eq!(parsed.issue_number, 42);
         assert!(parsed.weight.is_none());
+        assert!(!parsed.has_ready_label);
         Ok(())
     }
 }
