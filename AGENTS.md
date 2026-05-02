@@ -48,8 +48,8 @@ devbox run -- cupola --help
 
 - GitHub Actions workflow: `.github/workflows/ci.yml`
 - Triggered on:
-  - push to `master`
-  - pull requests targeting `master`
+  - push to `main`
+  - pull requests targeting `main`
 - Current CI steps:
   - `cargo fmt -- --check`
   - `cargo clippy --all-targets -- -D warnings`
