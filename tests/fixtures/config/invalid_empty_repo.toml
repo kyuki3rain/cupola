@@ -1,0 +1,13 @@
+language = "ja"
+
+[tracker]
+kind = "github"
+owner = "alice"
+repo = ""
+default_branch = "main"
+
+[[agent.runners]]
+id = "primary"
+kind = "claude-code"
+priority = 100
+max_concurrent = 2

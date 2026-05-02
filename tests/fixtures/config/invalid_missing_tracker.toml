@@ -1,0 +1,3 @@
+[[agent.runners]]
+id = "primary"
+kind = "claude-code"

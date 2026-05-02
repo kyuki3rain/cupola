@@ -1,0 +1,10 @@
+language = "ja"
+
+[tracker]
+kind = "github"
+owner = "alice"
+repo = "demo"
+default_branch = "main"
+
+[agent]
+runners = []
