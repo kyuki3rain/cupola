@@ -11,6 +11,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use crate::application::init::{self, InitError, InitOutcome, ItemStatus};
+use crate::application::status::{self, ProcessState, StatusError, StatusReport};
 
 /// Top-level Cupola CLI entry point.
 #[derive(Parser, Debug)]
@@ -28,6 +29,8 @@ struct Cli {
 enum Cmd {
     /// Bootstrap a repository for use with Cupola (R-CMD.1).
     Init,
+    /// Report daemon process state and per-issue workflow status (R-CMD.4).
+    Status,
 }
 
 /// Parse argv from the current process and dispatch to the matching
@@ -36,24 +39,14 @@ pub fn run() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Cmd::Init => run_init_from_cwd(),
+        Cmd::Status => run_status_from_cwd(),
     }
 }
 
 fn run_init_from_cwd() -> ExitCode {
-    let cwd = match env::current_dir() {
+    let repo_root = match resolve_repo_root() {
         Ok(p) => p,
-        Err(err) => {
-            eprintln!("error: failed to read current directory: {err}");
-            return ExitCode::from(1);
-        }
-    };
-
-    let Some(repo_root) = init::find_git_repo_root(&cwd) else {
-        eprintln!(
-            "error: not inside a git repository (no .git directory at or above {})",
-            cwd.display()
-        );
-        return ExitCode::from(1);
+        Err(code) => return code,
     };
 
     match init::run(&repo_root) {
@@ -136,4 +129,71 @@ fn dir_verb(status: ItemStatus) -> &'static str {
 fn relative(repo_root: &Path, path: &Path) -> String {
     let display = path.strip_prefix(repo_root).unwrap_or(path);
     display.display().to_string()
+}
+
+fn run_status_from_cwd() -> ExitCode {
+    let repo_root = match resolve_repo_root() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+
+    match status::run(&repo_root) {
+        Ok(report) => {
+            print_status(&report);
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            // All current variants (ConfigMissing, DatabaseMissing,
+            // NotARegularFile, Inspect) map to exit 1 per
+            // `docs/commands/status.md`. The exhaustive match exists so a new
+            // variant cannot silently slip through with the wrong exit code.
+            match err {
+                StatusError::ConfigMissing { .. }
+                | StatusError::DatabaseMissing { .. }
+                | StatusError::NotARegularFile { .. }
+                | StatusError::Inspect { .. } => {
+                    eprintln!("error: {err}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+    }
+}
+
+/// Resolve the repo root from the current working directory, sharing the
+/// "no .git found" error message between every read-only/read-write
+/// subcommand. Centralising this keeps `init` and `status` from drifting
+/// in wording (and exit code) as more commands land.
+fn resolve_repo_root() -> Result<std::path::PathBuf, ExitCode> {
+    let cwd = match env::current_dir() {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("error: failed to read current directory: {err}");
+            return Err(ExitCode::from(1));
+        }
+    };
+
+    init::find_git_repo_root(&cwd).ok_or_else(|| {
+        eprintln!(
+            "error: not inside a git repository (no .git directory at or above {})",
+            cwd.display()
+        );
+        ExitCode::from(1)
+    })
+}
+
+/// Render a [`StatusReport`] in the format documented in
+/// `docs/commands/status.md`. The active-issue table is intentionally
+/// stubbed to "No active issues." for T1.6 because no insertion path
+/// exists yet — T2.5 introduces that wiring.
+fn print_status(report: &StatusReport) {
+    println!("{}", process_line(&report.process));
+    println!();
+    println!("No active issues.");
+}
+
+fn process_line(state: &ProcessState) -> &'static str {
+    match state {
+        ProcessState::NotRunning => "Process: not running",
+    }
 }
