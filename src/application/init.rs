@@ -62,11 +62,40 @@ pub enum InitError {
         #[source]
         source: io::Error,
     },
+    #[error(
+        "expected {} to be a {expected}, but it already exists as something else",
+        path.display()
+    )]
+    UnexpectedKind {
+        path: PathBuf,
+        expected: ArtifactKind,
+    },
     #[error("failed to bootstrap database: {source}")]
     Database {
         #[source]
         source: SqliteBootstrapError,
     },
+}
+
+/// Kind of artifact that an init step expected to find on disk. Used by
+/// [`InitError::UnexpectedKind`] when a path already exists but is the wrong
+/// kind (e.g. `.cupola/cupola.toml` is a directory, or `.cupola/specs` is a
+/// regular file). Catching this at init time turns a confusing IO failure
+/// later in the daemon into an actionable error up front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtifactKind {
+    File,
+    Directory,
+}
+
+impl std::fmt::Display for ArtifactKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let label = match self {
+            Self::File => "regular file",
+            Self::Directory => "directory",
+        };
+        f.write_str(label)
+    }
 }
 
 impl From<SqliteBootstrapError> for InitError {
@@ -178,23 +207,45 @@ fn create_dir_all(path: &Path) -> Result<(), InitError> {
 }
 
 fn create_dir_if_absent(path: &Path) -> Result<ItemStatus, InitError> {
-    if path.is_dir() {
-        return Ok(ItemStatus::Existed);
+    // `symlink_metadata` so that a symlink pointing to a regular file is
+    // still rejected as the wrong kind, instead of being silently followed.
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(ItemStatus::Existed),
+        Ok(_) => Err(InitError::UnexpectedKind {
+            path: path.to_path_buf(),
+            expected: ArtifactKind::Directory,
+        }),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            create_dir_all(path)?;
+            Ok(ItemStatus::Created)
+        }
+        Err(source) => Err(InitError::CreateDir {
+            path: path.to_path_buf(),
+            source,
+        }),
     }
-    create_dir_all(path)?;
-    Ok(ItemStatus::Created)
 }
 
 fn create_file_if_absent(path: &Path, contents: &str) -> Result<ItemStatus, InitError> {
-    if path.exists() {
-        return Ok(ItemStatus::Existed);
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(ItemStatus::Existed),
+        Ok(_) => Err(InitError::UnexpectedKind {
+            path: path.to_path_buf(),
+            expected: ArtifactKind::File,
+        }),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent() {
+                create_dir_all(parent)?;
+            }
+            fs::write(path, contents).map_err(|source| InitError::Write {
+                path: path.to_path_buf(),
+                source,
+            })?;
+            Ok(ItemStatus::Created)
+        }
+        Err(source) => Err(InitError::Write {
+            path: path.to_path_buf(),
+            source,
+        }),
     }
-    if let Some(parent) = path.parent() {
-        create_dir_all(parent)?;
-    }
-    fs::write(path, contents).map_err(|source| InitError::Write {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    Ok(ItemStatus::Created)
 }

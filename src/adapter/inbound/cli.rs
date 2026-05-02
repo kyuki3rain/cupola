@@ -82,43 +82,58 @@ fn run_init_from_cwd() -> ExitCode {
     }
 }
 
+/// Render the init outcome to stdout in the format documented in
+/// `docs/commands/init.md` (R-CMD.1).
+///
+/// Layout per the spec:
+///
+/// ```text
+///   database:   initialized
+///   config:     created (.cupola/cupola.toml)
+///   .gitignore: created (.cupola/.gitignore)
+///   specs:      ensured (.cupola/specs/)
+/// ```
+///
+/// The `assets:` line documented in the spec is intentionally omitted
+/// until Claude Code asset installation lands in a follow-up slice.
 fn print_outcome(repo_root: &Path, outcome: &InitOutcome) {
+    // The database always reports `initialized` since the schema migration
+    // runs every time and is idempotent.
+    println!("  database:   initialized");
     println!(
-        "  database:   initialized {}",
-        relative(repo_root, &outcome.database_path)
-    );
-    println!(
-        "  config:     {} {}",
-        verb_for_file(outcome.config_status),
+        "  config:     {:<7} ({})",
+        file_verb(outcome.config_status),
         relative(repo_root, &outcome.config_path),
     );
     println!(
-        "  .gitignore: {} {}",
-        verb_for_file(outcome.gitignore_status),
+        "  .gitignore: {:<7} ({})",
+        file_verb(outcome.gitignore_status),
         relative(repo_root, &outcome.gitignore_path),
     );
     println!(
-        "  specs:      {} {}",
-        verb_for_dir(outcome.specs_status),
+        "  specs:      {:<7} ({}/)",
+        dir_verb(outcome.specs_status),
         relative(repo_root, &outcome.specs_path),
     );
 }
 
-fn verb_for_file(status: ItemStatus) -> &'static str {
+fn file_verb(status: ItemStatus) -> &'static str {
     match status {
         ItemStatus::Created => "created",
-        ItemStatus::Existed => "exists ",
+        ItemStatus::Existed => "exists",
     }
 }
 
-fn verb_for_dir(status: ItemStatus) -> &'static str {
+fn dir_verb(status: ItemStatus) -> &'static str {
+    // `ensured` covers both fresh-creation and already-present cases for
+    // directories: the post-condition is "this directory exists", which
+    // matches the spec's word choice in `docs/commands/init.md`.
     match status {
-        ItemStatus::Created => "created",
-        ItemStatus::Existed => "ensured",
+        ItemStatus::Created | ItemStatus::Existed => "ensured",
     }
 }
 
 fn relative(repo_root: &Path, path: &Path) -> String {
     let display = path.strip_prefix(repo_root).unwrap_or(path);
-    format!("({})", display.display())
+    display.display().to_string()
 }

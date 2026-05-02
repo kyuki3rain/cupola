@@ -132,9 +132,15 @@ fn init_fails_outside_a_git_repository() -> TestResult {
     // No `git init` here.
 
     let output = run_init(tmp.path())?;
-    assert!(
-        !output.status.success(),
-        "expected init to fail when not inside a git repo",
+    // Per docs/commands/init.md: "Not inside a git repository → Exit 1".
+    // Asserting the exact code (rather than just `!success()`) prevents
+    // future refactors from silently switching to a different non-zero
+    // code that callers / shell scripts might be reading.
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "expected exit code 1 outside a git repo; stderr=`{}`",
+        String::from_utf8_lossy(&output.stderr),
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -146,6 +152,35 @@ fn init_fails_outside_a_git_repository() -> TestResult {
     assert!(
         !cupola.exists(),
         "init must not create .cupola when refusing to run",
+    );
+
+    Ok(())
+}
+
+#[test]
+fn init_refuses_when_a_managed_path_is_the_wrong_kind() -> TestResult {
+    let tmp = TempDir::new()?;
+    git_init(tmp.path())?;
+
+    // Plant a directory where `cupola.toml` is expected. A naive existence
+    // check would silently treat this as "already there" and `cupola init`
+    // would report success, leaving the daemon to crash later when it tries
+    // to read a non-file. We expect init to refuse up front.
+    let cupola = tmp.path().join(".cupola");
+    std::fs::create_dir_all(&cupola)?;
+    std::fs::create_dir_all(cupola.join("cupola.toml"))?;
+
+    let output = run_init(tmp.path())?;
+    assert!(
+        !output.status.success(),
+        "expected init to refuse when .cupola/cupola.toml is a directory; stdout=`{}` stderr=`{}`",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cupola.toml"),
+        "expected stderr to mention the offending path, got: {stderr}",
     );
 
     Ok(())
