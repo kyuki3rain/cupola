@@ -1,3 +1,8 @@
+pub mod adapter;
+pub mod application;
+pub mod bootstrap;
+pub mod domain;
+
 pub const APP_NAME: &str = "cupola";
 
 pub fn crate_name() -> &'static str {
