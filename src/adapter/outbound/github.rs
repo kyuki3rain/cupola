@@ -1,0 +1,125 @@
+//! GitHub `Tracker` adapter.
+//!
+//! T2.2 only implements `list_open_issues`. The GitHub REST issues endpoint
+//! returns both issues and pull requests in the same response (PRs carry a
+//! `pull_request` link), so the adapter is responsible for filtering PRs out
+//! before producing tracker-neutral [`OpenIssueRecord`]s.
+
+use anyhow::{Context, Result};
+use async_trait::async_trait;
+use octocrab::Octocrab;
+use octocrab::models::issues::Issue;
+use octocrab::params::State;
+
+use crate::application::port::tracker::Tracker;
+use crate::domain::task_weight::TaskWeight;
+use crate::domain::tracker::OpenIssueRecord;
+
+const READY_LABEL: &str = "agent:ready";
+const WEIGHT_LIGHT: &str = "weight:light";
+const WEIGHT_MEDIUM: &str = "weight:medium";
+const WEIGHT_HEAVY: &str = "weight:heavy";
+const PER_PAGE: u8 = 100;
+
+pub struct GithubTracker {
+    client: Octocrab,
+    owner: String,
+    repo: String,
+}
+
+impl GithubTracker {
+    pub fn new(client: Octocrab, owner: impl Into<String>, repo: impl Into<String>) -> Self {
+        Self {
+            client,
+            owner: owner.into(),
+            repo: repo.into(),
+        }
+    }
+}
+
+#[async_trait]
+impl Tracker for GithubTracker {
+    async fn list_open_issues(&self) -> Result<Vec<OpenIssueRecord>> {
+        let first = self
+            .client
+            .issues(&self.owner, &self.repo)
+            .list()
+            .state(State::Open)
+            .per_page(PER_PAGE)
+            .send()
+            .await
+            .with_context(|| {
+                format!(
+                    "GET /repos/{}/{}/issues?state=open failed",
+                    self.owner, self.repo
+                )
+            })?;
+
+        let issues = self.client.all_pages(first).await.with_context(|| {
+            format!(
+                "paginating /repos/{}/{}/issues?state=open failed",
+                self.owner, self.repo
+            )
+        })?;
+
+        Ok(issues
+            .into_iter()
+            .filter(|issue| issue.pull_request.is_none())
+            .map(map_issue)
+            .collect())
+    }
+}
+
+fn map_issue(issue: Issue) -> OpenIssueRecord {
+    let labels: Vec<String> = issue.labels.into_iter().map(|l| l.name).collect();
+    let weight = parse_weight(&labels);
+    let has_ready_label = labels.iter().any(|name| name == READY_LABEL);
+
+    OpenIssueRecord {
+        issue_number: issue.number,
+        title: issue.title,
+        body: issue.body.unwrap_or_default(),
+        labels,
+        weight,
+        has_ready_label,
+    }
+}
+
+fn parse_weight(labels: &[String]) -> Option<TaskWeight> {
+    for name in labels {
+        match name.as_str() {
+            WEIGHT_LIGHT => return Some(TaskWeight::Light),
+            WEIGHT_MEDIUM => return Some(TaskWeight::Medium),
+            WEIGHT_HEAVY => return Some(TaskWeight::Heavy),
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_weight_returns_none_when_no_weight_label_is_present() {
+        let labels = vec!["agent:ready".to_string(), "kind:bug".to_string()];
+        assert_eq!(parse_weight(&labels), None);
+    }
+
+    #[test]
+    fn parse_weight_recognises_each_canonical_weight_label() {
+        assert_eq!(
+            parse_weight(&["weight:light".to_string()]),
+            Some(TaskWeight::Light),
+        );
+        assert_eq!(
+            parse_weight(&["weight:medium".to_string()]),
+            Some(TaskWeight::Medium),
+        );
+        assert_eq!(
+            parse_weight(&["weight:heavy".to_string()]),
+            Some(TaskWeight::Heavy),
+        );
+    }
+}
