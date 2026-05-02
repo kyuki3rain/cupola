@@ -1,11 +1,5 @@
-#[allow(unused_imports)]
-use cupola::adapter;
-#[allow(unused_imports)]
-use cupola::application;
-#[allow(unused_imports)]
-use cupola::bootstrap;
-#[allow(unused_imports)]
-use cupola::domain;
+#![allow(unused_imports)]
+use cupola::{adapter, application, bootstrap, domain};
 
 #[test]
 fn module_skeleton_compiles() {}
