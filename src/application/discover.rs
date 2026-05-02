@@ -1,0 +1,103 @@
+//! Discover phase of the polling loop.
+//!
+//! Authoritative for: R-PL.* (Discover) and the metadata-update rule that
+//! Discover is the sole owner of `Issue` row INSERTs.
+//!
+//! See `docs/architecture/polling-loop.md` (Phase 2) and
+//! `docs/architecture/metadata.md`. Discover is intentionally narrow: it
+//! does not call the tracker itself — the bulk `list_open_issues` result is
+//! reused later in the same cycle, so the cycle orchestrator hands the
+//! already-fetched `OpenIssueRecord`s in. Discover then inserts each
+//! ready-labelled, not-yet-known issue as a new `Idle` row and is silent on
+//! everything else.
+
+use anyhow::Result;
+
+use crate::application::port::issue_repository::IssueRepository;
+use crate::domain::tracker::OpenIssueRecord;
+
+/// Persist every ready-labelled record from `open_set` that is not already
+/// tracked in the database.
+///
+/// Returns the number of new rows actually inserted, primarily for
+/// observability in the daemon's per-cycle log line. Records without
+/// `agent:ready` are intentionally ignored at this stage; the trust check
+/// runs later, in Collect/Decide, against the persisted `Idle` row.
+pub fn insert_new_ready_issues<R: IssueRepository + ?Sized>(
+    repo: &R,
+    open_set: &[OpenIssueRecord],
+) -> Result<usize> {
+    let mut inserted = 0;
+    for record in open_set {
+        if !record.has_ready_label {
+            continue;
+        }
+        if repo.insert_idle_if_absent(record)? {
+            inserted += 1;
+        }
+    }
+    Ok(inserted)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::domain::task_weight::TaskWeight;
+
+    struct InMemoryRepo {
+        seen: Mutex<Vec<u64>>,
+    }
+
+    impl InMemoryRepo {
+        fn new() -> Self {
+            Self {
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl IssueRepository for InMemoryRepo {
+        fn insert_idle_if_absent(&self, record: &OpenIssueRecord) -> Result<bool> {
+            let mut seen = self
+                .seen
+                .lock()
+                .map_err(|_| anyhow::anyhow!("in-memory repo mutex poisoned"))?;
+            if seen.contains(&record.issue_number) {
+                Ok(false)
+            } else {
+                seen.push(record.issue_number);
+                Ok(true)
+            }
+        }
+    }
+
+    fn record(number: u64, has_ready_label: bool) -> OpenIssueRecord {
+        OpenIssueRecord {
+            issue_number: number,
+            title: format!("issue {number}"),
+            body: String::new(),
+            labels: Vec::new(),
+            weight: Some(TaskWeight::Medium),
+            has_ready_label,
+        }
+    }
+
+    #[test]
+    fn inserts_only_ready_records_and_skips_already_known_ones() -> Result<()> {
+        let repo = InMemoryRepo::new();
+
+        let first_pass = vec![record(1, true), record(2, false), record(3, true)];
+        let inserted = insert_new_ready_issues(&repo, &first_pass)?;
+        assert_eq!(inserted, 2);
+
+        let second_pass = vec![record(1, true), record(3, true), record(4, true)];
+        let inserted = insert_new_ready_issues(&repo, &second_pass)?;
+        assert_eq!(
+            inserted, 1,
+            "issues already inserted on a prior cycle must not count again",
+        );
+        Ok(())
+    }
+}
