@@ -12,9 +12,10 @@ fn fixture(name: &str) -> PathBuf {
 fn loads_valid_minimal_config_with_defaults() -> Result<(), ConfigError> {
     let cfg = Config::load(fixture("valid_minimal.toml"))?;
 
+    assert_eq!(cfg.language, "ja");
+    assert_eq!(cfg.tracker.kind, "github");
     assert_eq!(cfg.tracker.owner, "alice");
     assert_eq!(cfg.tracker.repo, "demo");
-    assert_eq!(cfg.tracker.kind, "github");
     assert_eq!(cfg.tracker.default_branch, "main");
     assert_eq!(
         cfg.tracker.trusted_associations,
@@ -27,7 +28,6 @@ fn loads_valid_minimal_config_with_defaults() -> Result<(), ConfigError> {
     assert!(cfg.tracker.close_issue_on_completed);
     assert!(cfg.tracker.strip_close_keywords_from_design_pr);
 
-    assert_eq!(cfg.language, "ja");
     assert_eq!(cfg.polling_interval_secs, 60);
     assert_eq!(cfg.max_retries, 3);
     assert_eq!(cfg.max_ci_fix_cycles, 3);
@@ -39,7 +39,7 @@ fn loads_valid_minimal_config_with_defaults() -> Result<(), ConfigError> {
     assert_eq!(runner.id, "primary");
     assert_eq!(runner.kind, "claude-code");
     assert_eq!(runner.priority, 100);
-    assert_eq!(runner.max_concurrent, 1);
+    assert_eq!(runner.max_concurrent, 2);
 
     Ok(())
 }
@@ -74,56 +74,75 @@ fn loads_valid_full_config_overrides() -> Result<(), ConfigError> {
 }
 
 #[test]
+fn accepts_zero_runners() -> Result<(), ConfigError> {
+    let cfg = Config::load(fixture("valid_zero_runners.toml"))?;
+    assert!(cfg.agent.runners.is_empty());
+    Ok(())
+}
+
+#[test]
+fn rejects_empty_language() {
+    assert_invalid("invalid_empty_language.toml", "language");
+}
+
+#[test]
+fn rejects_empty_tracker_kind() {
+    assert_invalid("invalid_empty_kind.toml", "tracker.kind");
+}
+
+#[test]
 fn rejects_empty_tracker_owner() {
-    match Config::load(fixture("invalid_empty_owner.toml")) {
-        Err(ConfigError::Invalid { message }) => {
-            assert!(
-                message.contains("tracker.owner"),
-                "expected message to mention tracker.owner, got: {message}",
-            );
-        }
-        other => panic!("expected Invalid error, got {other:?}"),
-    }
+    assert_invalid("invalid_empty_owner.toml", "tracker.owner");
 }
 
 #[test]
 fn rejects_empty_tracker_repo() {
-    match Config::load(fixture("invalid_empty_repo.toml")) {
-        Err(ConfigError::Invalid { message }) => {
-            assert!(
-                message.contains("tracker.repo"),
-                "expected message to mention tracker.repo, got: {message}",
-            );
-        }
-        other => panic!("expected Invalid error, got {other:?}"),
-    }
+    assert_invalid("invalid_empty_repo.toml", "tracker.repo");
 }
 
 #[test]
-fn rejects_missing_tracker_section() {
-    match Config::load(fixture("invalid_missing_tracker.toml")) {
-        Err(ConfigError::Parse { .. }) => {}
+fn rejects_empty_tracker_default_branch() {
+    assert_invalid(
+        "invalid_empty_default_branch.toml",
+        "tracker.default_branch",
+    );
+}
+
+#[test]
+fn rejects_missing_required_field_as_parse_error() {
+    let path = fixture("invalid_missing_language.toml");
+    match Config::load(&path) {
+        Err(ConfigError::Parse {
+            path: parsed_path, ..
+        }) => {
+            assert_eq!(parsed_path, path);
+        }
         other => panic!("expected Parse error, got {other:?}"),
     }
 }
 
 #[test]
-fn rejects_empty_runners() {
-    match Config::load(fixture("invalid_no_runners.toml")) {
-        Err(ConfigError::Invalid { message }) => {
-            assert!(
-                message.contains("agent.runners"),
-                "expected message to mention agent.runners, got: {message}",
-            );
+fn rejects_missing_tracker_section() {
+    let path = fixture("invalid_missing_tracker.toml");
+    match Config::load(&path) {
+        Err(ConfigError::Parse {
+            path: parsed_path, ..
+        }) => {
+            assert_eq!(parsed_path, path);
         }
-        other => panic!("expected Invalid error, got {other:?}"),
+        other => panic!("expected Parse error, got {other:?}"),
     }
 }
 
 #[test]
-fn surfaces_parse_error() {
-    match Config::load(fixture("invalid_syntax.toml")) {
-        Err(ConfigError::Parse { .. }) => {}
+fn surfaces_parse_error_with_path() {
+    let path = fixture("invalid_syntax.toml");
+    match Config::load(&path) {
+        Err(ConfigError::Parse {
+            path: parsed_path, ..
+        }) => {
+            assert_eq!(parsed_path, path);
+        }
         other => panic!("expected Parse error, got {other:?}"),
     }
 }
@@ -135,5 +154,17 @@ fn surfaces_missing_file() {
             assert!(path.ends_with("does_not_exist.toml"));
         }
         other => panic!("expected NotFound error, got {other:?}"),
+    }
+}
+
+fn assert_invalid(fixture_name: &str, expected_field: &str) {
+    match Config::load(fixture(fixture_name)) {
+        Err(ConfigError::Invalid { message }) => {
+            assert!(
+                message.contains(expected_field),
+                "expected message to mention {expected_field}, got: {message}",
+            );
+        }
+        other => panic!("expected Invalid error for {fixture_name}, got {other:?}"),
     }
 }

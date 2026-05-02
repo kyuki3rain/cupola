@@ -1,7 +1,13 @@
+language = "ja"
+
 [tracker]
+kind = "github"
 owner = ""
 repo = "demo"
+default_branch = "main"
 
 [[agent.runners]]
 id = "primary"
 kind = "claude-code"
+priority = 100
+max_concurrent = 2

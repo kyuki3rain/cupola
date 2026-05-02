@@ -15,8 +15,9 @@ pub enum ConfigError {
         #[source]
         source: io::Error,
     },
-    #[error("failed to parse config: {source}")]
+    #[error("failed to parse config file {}: {source}", path.display())]
     Parse {
+        path: PathBuf,
         #[source]
         source: toml::de::Error,
     },
@@ -27,7 +28,6 @@ pub enum ConfigError {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    #[serde(default = "defaults::language")]
     pub language: String,
     #[serde(default = "defaults::polling_interval_secs")]
     pub polling_interval_secs: u64,
@@ -38,6 +38,7 @@ pub struct Config {
     #[serde(default = "defaults::stall_timeout_secs")]
     pub stall_timeout_secs: u64,
     pub tracker: TrackerConfig,
+    #[serde(default)]
     pub agent: AgentConfig,
     #[serde(default)]
     pub log: LogConfig,
@@ -46,11 +47,9 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrackerConfig {
-    #[serde(default = "defaults::tracker_kind")]
     pub kind: String,
     pub owner: String,
     pub repo: String,
-    #[serde(default = "defaults::default_branch")]
     pub default_branch: String,
     #[serde(default = "defaults::trusted_associations")]
     pub trusted_associations: Vec<String>,
@@ -62,7 +61,7 @@ pub struct TrackerConfig {
     pub strip_close_keywords_from_design_pr: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentConfig {
     #[serde(default)]
@@ -74,9 +73,7 @@ pub struct AgentConfig {
 pub struct RunnerConfig {
     pub id: String,
     pub kind: String,
-    #[serde(default = "defaults::runner_priority")]
-    pub priority: i32,
-    #[serde(default = "defaults::runner_max_concurrent")]
+    pub priority: u32,
     pub max_concurrent: u32,
 }
 
@@ -107,39 +104,34 @@ impl Config {
                 source,
             },
         })?;
-        Self::parse(&raw)
-    }
-
-    pub fn parse(raw: &str) -> Result<Self, ConfigError> {
-        let cfg: Config = toml::from_str(raw).map_err(|source| ConfigError::Parse { source })?;
+        let cfg: Config = toml::from_str(&raw).map_err(|source| ConfigError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })?;
         cfg.validate()?;
         Ok(cfg)
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
-        if self.tracker.owner.trim().is_empty() {
-            return Err(ConfigError::Invalid {
-                message: "tracker.owner must be a non-empty string".into(),
-            });
-        }
-        if self.tracker.repo.trim().is_empty() {
-            return Err(ConfigError::Invalid {
-                message: "tracker.repo must be a non-empty string".into(),
-            });
-        }
-        if self.agent.runners.is_empty() {
-            return Err(ConfigError::Invalid {
-                message: "agent.runners must contain at least one runner".into(),
-            });
-        }
+        require_non_empty("language", &self.language)?;
+        require_non_empty("tracker.kind", &self.tracker.kind)?;
+        require_non_empty("tracker.owner", &self.tracker.owner)?;
+        require_non_empty("tracker.repo", &self.tracker.repo)?;
+        require_non_empty("tracker.default_branch", &self.tracker.default_branch)?;
         Ok(())
     }
 }
 
-mod defaults {
-    pub(super) fn language() -> String {
-        "ja".into()
+fn require_non_empty(field: &str, value: &str) -> Result<(), ConfigError> {
+    if value.trim().is_empty() {
+        return Err(ConfigError::Invalid {
+            message: format!("{field} must be a non-empty string"),
+        });
     }
+    Ok(())
+}
+
+mod defaults {
     pub(super) fn polling_interval_secs() -> u64 {
         60
     }
@@ -152,12 +144,6 @@ mod defaults {
     pub(super) fn stall_timeout_secs() -> u64 {
         1800
     }
-    pub(super) fn tracker_kind() -> String {
-        "github".into()
-    }
-    pub(super) fn default_branch() -> String {
-        "main".into()
-    }
     pub(super) fn trusted_associations() -> Vec<String> {
         vec!["Owner".into(), "Member".into(), "Collaborator".into()]
     }
@@ -169,12 +155,6 @@ mod defaults {
     }
     pub(super) fn strip_close_keywords() -> bool {
         true
-    }
-    pub(super) fn runner_priority() -> i32 {
-        100
-    }
-    pub(super) fn runner_max_concurrent() -> u32 {
-        1
     }
     pub(super) fn log_level() -> String {
         "info".into()
