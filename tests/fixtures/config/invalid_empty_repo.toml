@@ -1,0 +1,7 @@
+[tracker]
+owner = "alice"
+repo = ""
+
+[[agent.runners]]
+id = "primary"
+kind = "claude-code"
