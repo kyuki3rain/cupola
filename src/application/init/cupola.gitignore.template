@@ -1,0 +1,7 @@
+cupola.db
+cupola.db-wal
+cupola.db-shm
+cupola.pid
+logs/
+worktrees/
+inputs/

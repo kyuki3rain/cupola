@@ -1,0 +1,200 @@
+//! `cupola init` first-run bootstrap.
+//!
+//! Authoritative for: R-CMD.1.
+//!
+//! See `docs/commands/init.md`. This use case creates `.cupola/` and the
+//! artifacts that the daemon needs to come up cleanly: an idempotently
+//! migrated SQLite database, a config template the user must fill in, a
+//! runtime-files `.gitignore`, and an empty `specs/` directory. Runtime
+//! directories such as `.cupola/logs/` are intentionally *not* created here —
+//! those are owned by `cupola start` so that re-running `init` cannot
+//! resurrect log files the user just cleaned up.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use thiserror::Error;
+
+use crate::adapter::outbound::sqlite::{self, SqliteBootstrapError};
+
+/// Directory name that hosts every Cupola-managed file inside a repository.
+pub const CUPOLA_DIR: &str = ".cupola";
+/// Filename of the SQLite control-plane database.
+pub const DATABASE_FILE: &str = "cupola.db";
+/// Filename of the per-repository configuration template.
+pub const CONFIG_FILE: &str = "cupola.toml";
+/// Filename of the `.gitignore` covering runtime files inside `.cupola/`.
+pub const GITIGNORE_FILE: &str = ".gitignore";
+/// Subdirectory that holds per-feature spec scaffolds.
+pub const SPECS_DIR: &str = "specs";
+/// PID file that the daemon uses to signal it is currently running.
+pub const PID_FILE: &str = "cupola.pid";
+
+/// Default `cupola.toml` template generated on first-run init.
+///
+/// Required fields are left blank so `Config::load` will reject the file
+/// until the user fills them in; optional fields are commented examples.
+const CONFIG_TEMPLATE: &str = include_str!("init/cupola.toml.template");
+
+/// Default `.cupola/.gitignore` covering runtime files. The same file is
+/// replicated to each worktree, which is why `inputs/` is listed too.
+const GITIGNORE_TEMPLATE: &str = include_str!("init/cupola.gitignore.template");
+
+#[derive(Debug, Error)]
+pub enum InitError {
+    #[error("not inside a git repository (no .git directory found at or above {})", start.display())]
+    NotInGitRepo { start: PathBuf },
+    #[error(
+        "cupola daemon appears to be running ({}); run `cupola stop` first",
+        pid_path.display()
+    )]
+    DaemonRunning { pid_path: PathBuf },
+    #[error("failed to create directory {}: {source}", path.display())]
+    CreateDir {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("failed to write file {}: {source}", path.display())]
+    Write {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("failed to bootstrap database: {source}")]
+    Database {
+        #[source]
+        source: SqliteBootstrapError,
+    },
+}
+
+impl From<SqliteBootstrapError> for InitError {
+    fn from(source: SqliteBootstrapError) -> Self {
+        Self::Database { source }
+    }
+}
+
+/// Whether an init step had to create a fresh artifact or found one already
+/// present. Tracking this lets the CLI render `created` vs. `exists` per
+/// `docs/commands/init.md` without re-stat'ing the filesystem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemStatus {
+    Created,
+    Existed,
+}
+
+/// Result of one successful init invocation. Paths are absolute so callers
+/// can render them or pass them straight to follow-up operations.
+#[derive(Debug, Clone)]
+pub struct InitOutcome {
+    pub cupola_dir: PathBuf,
+    pub database_path: PathBuf,
+    pub config_path: PathBuf,
+    pub config_status: ItemStatus,
+    pub gitignore_path: PathBuf,
+    pub gitignore_status: ItemStatus,
+    pub specs_path: PathBuf,
+    pub specs_status: ItemStatus,
+}
+
+/// Execute the init flow against a known repository root.
+///
+/// `repo_root` must be the directory that owns `.git/`. The CLI is
+/// responsible for walking up from the user's cwd to find it; keeping that
+/// concern out of the use case lets tests target a known root directly and
+/// avoids leaking process-global state (cwd) into application logic.
+pub fn run(repo_root: impl AsRef<Path>) -> Result<InitOutcome, InitError> {
+    let repo_root = repo_root.as_ref();
+    let cupola_dir = repo_root.join(CUPOLA_DIR);
+
+    // Refuse to run while a daemon is presumed alive. We check this before
+    // creating .cupola so the very first init in a fresh repo can never
+    // trip the guard.
+    refuse_if_daemon_running(&cupola_dir)?;
+
+    create_dir_all(&cupola_dir)?;
+
+    let database_path = cupola_dir.join(DATABASE_FILE);
+    bootstrap_database(&database_path)?;
+
+    let config_path = cupola_dir.join(CONFIG_FILE);
+    let config_status = create_file_if_absent(&config_path, CONFIG_TEMPLATE)?;
+
+    let gitignore_path = cupola_dir.join(GITIGNORE_FILE);
+    let gitignore_status = create_file_if_absent(&gitignore_path, GITIGNORE_TEMPLATE)?;
+
+    let specs_path = cupola_dir.join(SPECS_DIR);
+    let specs_status = create_dir_if_absent(&specs_path)?;
+
+    Ok(InitOutcome {
+        cupola_dir,
+        database_path,
+        config_path,
+        config_status,
+        gitignore_path,
+        gitignore_status,
+        specs_path,
+        specs_status,
+    })
+}
+
+/// Walk up from `start` looking for the directory that contains `.git`.
+///
+/// `.git` may be a directory (normal repo) or a file (submodule / linked
+/// worktree); both are valid entry points, so we only test for existence.
+pub fn find_git_repo_root(start: impl AsRef<Path>) -> Option<PathBuf> {
+    let start = start.as_ref();
+    let mut current = Some(start);
+    while let Some(dir) = current {
+        if dir.join(".git").exists() {
+            return Some(dir.to_path_buf());
+        }
+        current = dir.parent();
+    }
+    None
+}
+
+fn refuse_if_daemon_running(cupola_dir: &Path) -> Result<(), InitError> {
+    let pid = cupola_dir.join(PID_FILE);
+    if pid.exists() {
+        return Err(InitError::DaemonRunning { pid_path: pid });
+    }
+    Ok(())
+}
+
+fn bootstrap_database(path: &Path) -> Result<(), InitError> {
+    // The connection is intentionally dropped: init only needs the schema
+    // applied; the daemon will reopen its own connection later.
+    drop(sqlite::bootstrap(path)?);
+    Ok(())
+}
+
+fn create_dir_all(path: &Path) -> Result<(), InitError> {
+    fs::create_dir_all(path).map_err(|source| InitError::CreateDir {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn create_dir_if_absent(path: &Path) -> Result<ItemStatus, InitError> {
+    if path.is_dir() {
+        return Ok(ItemStatus::Existed);
+    }
+    create_dir_all(path)?;
+    Ok(ItemStatus::Created)
+}
+
+fn create_file_if_absent(path: &Path, contents: &str) -> Result<ItemStatus, InitError> {
+    if path.exists() {
+        return Ok(ItemStatus::Existed);
+    }
+    if let Some(parent) = path.parent() {
+        create_dir_all(parent)?;
+    }
+    fs::write(path, contents).map_err(|source| InitError::Write {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(ItemStatus::Created)
+}
