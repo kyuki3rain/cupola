@@ -44,20 +44,9 @@ pub fn run() -> ExitCode {
 }
 
 fn run_init_from_cwd() -> ExitCode {
-    let cwd = match env::current_dir() {
+    let repo_root = match resolve_repo_root() {
         Ok(p) => p,
-        Err(err) => {
-            eprintln!("error: failed to read current directory: {err}");
-            return ExitCode::from(1);
-        }
-    };
-
-    let Some(repo_root) = init::find_git_repo_root(&cwd) else {
-        eprintln!(
-            "error: not inside a git repository (no .git directory at or above {})",
-            cwd.display()
-        );
-        return ExitCode::from(1);
+        Err(code) => return code,
     };
 
     match init::run(&repo_root) {
@@ -143,22 +132,9 @@ fn relative(repo_root: &Path, path: &Path) -> String {
 }
 
 fn run_status_from_cwd() -> ExitCode {
-    let cwd = match env::current_dir() {
+    let repo_root = match resolve_repo_root() {
         Ok(p) => p,
-        Err(err) => {
-            eprintln!("error: failed to read current directory: {err}");
-            return ExitCode::from(1);
-        }
-    };
-
-    // Reuse `init`'s repo-root walker so the two read-only commands behave
-    // consistently when invoked from a subdirectory of the project.
-    let Some(repo_root) = init::find_git_repo_root(&cwd) else {
-        eprintln!(
-            "error: not inside a git repository (no .git directory at or above {})",
-            cwd.display()
-        );
-        return ExitCode::from(1);
+        Err(code) => return code,
     };
 
     match status::run(&repo_root) {
@@ -166,11 +142,44 @@ fn run_status_from_cwd() -> ExitCode {
             print_status(&report);
             ExitCode::SUCCESS
         }
-        Err(err @ (StatusError::ConfigMissing { .. } | StatusError::DatabaseMissing { .. })) => {
-            eprintln!("error: {err}");
-            ExitCode::from(1)
+        Err(err) => {
+            // All current variants (ConfigMissing, DatabaseMissing,
+            // NotARegularFile, Inspect) map to exit 1 per
+            // `docs/commands/status.md`. The exhaustive match exists so a new
+            // variant cannot silently slip through with the wrong exit code.
+            match err {
+                StatusError::ConfigMissing { .. }
+                | StatusError::DatabaseMissing { .. }
+                | StatusError::NotARegularFile { .. }
+                | StatusError::Inspect { .. } => {
+                    eprintln!("error: {err}");
+                    ExitCode::from(1)
+                }
+            }
         }
     }
+}
+
+/// Resolve the repo root from the current working directory, sharing the
+/// "no .git found" error message between every read-only/read-write
+/// subcommand. Centralising this keeps `init` and `status` from drifting
+/// in wording (and exit code) as more commands land.
+fn resolve_repo_root() -> Result<std::path::PathBuf, ExitCode> {
+    let cwd = match env::current_dir() {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("error: failed to read current directory: {err}");
+            return Err(ExitCode::from(1));
+        }
+    };
+
+    init::find_git_repo_root(&cwd).ok_or_else(|| {
+        eprintln!(
+            "error: not inside a git repository (no .git directory at or above {})",
+            cwd.display()
+        );
+        ExitCode::from(1)
+    })
 }
 
 /// Render a [`StatusReport`] in the format documented in

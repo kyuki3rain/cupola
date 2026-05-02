@@ -4,49 +4,10 @@
 //! interesting path here is "no PID file → Process: not running". Later
 //! slices extend the active-issue table and the running/stale PID branches.
 
-use std::path::Path;
-use std::process::{Command, Output};
+mod common;
 
+use common::{TestResult, git_init, init_repo, run_cmd};
 use tempfile::TempDir;
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn cupola_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_cupola")
-}
-
-fn run_cmd(repo: &Path, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(cupola_bin())
-        .args(args)
-        .current_dir(repo)
-        .output()
-}
-
-fn git_init(repo: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let status = Command::new("git")
-        .arg("init")
-        .arg("--quiet")
-        .arg(repo)
-        .status()?;
-    if !status.success() {
-        return Err(format!("git init failed: {status}").into());
-    }
-    Ok(())
-}
-
-fn init_repo() -> Result<TempDir, Box<dyn std::error::Error>> {
-    let tmp = TempDir::new()?;
-    git_init(tmp.path())?;
-    let init = run_cmd(tmp.path(), &["init"])?;
-    if !init.status.success() {
-        return Err(format!(
-            "cupola init failed: stderr={}",
-            String::from_utf8_lossy(&init.stderr),
-        )
-        .into());
-    }
-    Ok(tmp)
-}
 
 #[test]
 fn status_reports_process_not_running_when_no_pid_file() -> TestResult {

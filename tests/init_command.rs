@@ -5,42 +5,17 @@
 //! filesystem layout, exit codes) is exercised end-to-end. See
 //! `docs/commands/init.md` for the authoritative behaviour.
 
-use std::path::Path;
-use std::process::{Command, Output};
+mod common;
 
+use common::{TestResult, git_init, run_cmd};
 use tempfile::TempDir;
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn cupola_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_cupola")
-}
-
-fn run_init(repo: &Path) -> std::io::Result<Output> {
-    Command::new(cupola_bin())
-        .arg("init")
-        .current_dir(repo)
-        .output()
-}
-
-fn git_init(repo: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let status = Command::new("git")
-        .arg("init")
-        .arg("--quiet")
-        .arg(repo)
-        .status()?;
-    if !status.success() {
-        return Err(format!("git init failed: {status}").into());
-    }
-    Ok(())
-}
 
 #[test]
 fn init_creates_required_artifacts_in_temp_git_repo() -> TestResult {
     let tmp = TempDir::new()?;
     git_init(tmp.path())?;
 
-    let output = run_init(tmp.path())?;
+    let output = run_cmd(tmp.path(), &["init"])?;
     assert!(
         output.status.success(),
         "expected `cupola init` to succeed; stdout=`{}` stderr=`{}`",
@@ -79,7 +54,7 @@ fn init_is_idempotent_and_preserves_user_owned_files() -> TestResult {
     let tmp = TempDir::new()?;
     git_init(tmp.path())?;
 
-    let first = run_init(tmp.path())?;
+    let first = run_cmd(tmp.path(), &["init"])?;
     assert!(
         first.status.success(),
         "first `cupola init` failed: {}",
@@ -91,7 +66,7 @@ fn init_is_idempotent_and_preserves_user_owned_files() -> TestResult {
     std::fs::write(&config_path, "language = \"ja\"\n")?;
     let user_config = std::fs::read_to_string(&config_path)?;
 
-    let second = run_init(tmp.path())?;
+    let second = run_cmd(tmp.path(), &["init"])?;
     assert!(
         second.status.success(),
         "second `cupola init` failed: {}",
@@ -112,7 +87,7 @@ fn init_does_not_eagerly_create_logs_directory() -> TestResult {
     let tmp = TempDir::new()?;
     git_init(tmp.path())?;
 
-    let output = run_init(tmp.path())?;
+    let output = run_cmd(tmp.path(), &["init"])?;
     assert!(output.status.success(), "init must succeed");
 
     // Per docs/commands/init.md: runtime log directories are created lazily by
@@ -131,7 +106,7 @@ fn init_fails_outside_a_git_repository() -> TestResult {
     let tmp = TempDir::new()?;
     // No `git init` here.
 
-    let output = run_init(tmp.path())?;
+    let output = run_cmd(tmp.path(), &["init"])?;
     // Per docs/commands/init.md: "Not inside a git repository → Exit 1".
     // Asserting the exact code (rather than just `!success()`) prevents
     // future refactors from silently switching to a different non-zero
@@ -170,7 +145,7 @@ fn init_refuses_when_a_managed_path_is_the_wrong_kind() -> TestResult {
     std::fs::create_dir_all(&cupola)?;
     std::fs::create_dir_all(cupola.join("cupola.toml"))?;
 
-    let output = run_init(tmp.path())?;
+    let output = run_cmd(tmp.path(), &["init"])?;
     assert!(
         !output.status.success(),
         "expected init to refuse when .cupola/cupola.toml is a directory; stdout=`{}` stderr=`{}`",
@@ -198,7 +173,7 @@ fn init_refuses_to_run_when_daemon_pid_file_is_present() -> TestResult {
     std::fs::create_dir_all(&cupola)?;
     std::fs::write(cupola.join("cupola.pid"), b"12345\nforeground\n")?;
 
-    let output = run_init(tmp.path())?;
+    let output = run_cmd(tmp.path(), &["init"])?;
     assert!(
         !output.status.success(),
         "expected init to refuse to run while daemon pid file exists",
@@ -219,7 +194,7 @@ fn init_works_from_a_subdirectory_of_the_git_repo() -> TestResult {
     let nested = tmp.path().join("src/feature");
     std::fs::create_dir_all(&nested)?;
 
-    let output = run_init(&nested)?;
+    let output = run_cmd(&nested, &["init"])?;
     assert!(
         output.status.success(),
         "expected init to walk up to the repo root from a subdirectory; stderr=`{}`",
