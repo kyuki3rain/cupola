@@ -58,6 +58,21 @@ fn bootstrap_is_idempotent() -> TestResult {
 }
 
 #[test]
+fn bootstrap_enables_wal_journal_mode() -> TestResult {
+    let tmp = TempDir::new()?;
+    let path = tmp.path().join("cupola.db");
+
+    let conn = bootstrap(&path)?;
+    let mode: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+
+    assert!(
+        mode.eq_ignore_ascii_case("wal"),
+        "expected WAL journal mode, got `{mode}`",
+    );
+    Ok(())
+}
+
+#[test]
 fn bootstrap_returns_error_when_parent_directory_cannot_be_created() {
     let tmp = match TempDir::new() {
         Ok(dir) => dir,

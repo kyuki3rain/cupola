@@ -27,6 +27,8 @@ pub enum SqliteBootstrapError {
         #[source]
         source: rusqlite::Error,
     },
+    #[error("failed to enable WAL journal mode (got `{actual}`)")]
+    JournalMode { actual: String },
     #[error("failed to apply schema: {source}")]
     Schema {
         #[source]
@@ -43,13 +45,13 @@ pub fn bootstrap(path: impl AsRef<Path>) -> Result<Connection, SqliteBootstrapEr
     let path = path.as_ref();
     ensure_parent_dir(path)?;
 
-    let conn = Connection::open(path).map_err(|source| SqliteBootstrapError::Open {
+    let mut conn = Connection::open(path).map_err(|source| SqliteBootstrapError::Open {
         path: path.to_path_buf(),
         source,
     })?;
 
     apply_runtime_pragmas(&conn)?;
-    schema::apply(&conn).map_err(|source| SqliteBootstrapError::Schema { source })?;
+    schema::apply(&mut conn).map_err(|source| SqliteBootstrapError::Schema { source })?;
 
     Ok(conn)
 }
@@ -68,7 +70,20 @@ fn ensure_parent_dir(path: &Path) -> Result<(), SqliteBootstrapError> {
 }
 
 fn apply_runtime_pragmas(conn: &Connection) -> Result<(), SqliteBootstrapError> {
-    run_pragma(conn, "PRAGMA journal_mode = WAL")?;
+    // `PRAGMA journal_mode = WAL` returns the resulting mode and does not
+    // surface an error if SQLite silently falls back (e.g. on environments
+    // where WAL is unavailable). WAL is required by the data-model spec, so
+    // verify the effective mode rather than trusting `execute_batch`.
+    let stmt = "PRAGMA journal_mode = WAL";
+    let mode: String = conn
+        .query_row(stmt, [], |row| row.get(0))
+        .map_err(|source| SqliteBootstrapError::Pragma {
+            statement: stmt.to_string(),
+            source,
+        })?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(SqliteBootstrapError::JournalMode { actual: mode });
+    }
     run_pragma(conn, "PRAGMA busy_timeout = 5000")?;
     run_pragma(conn, "PRAGMA foreign_keys = ON")?;
     Ok(())
