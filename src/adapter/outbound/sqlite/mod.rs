@@ -6,9 +6,11 @@ use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
 mod issue_repository;
+mod process_run_repository;
 mod schema;
 
 pub use issue_repository::SqliteIssueRepository;
+pub use process_run_repository::SqliteProcessRunRepository;
 
 #[derive(Debug, Error)]
 pub enum SqliteBootstrapError {

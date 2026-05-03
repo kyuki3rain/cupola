@@ -1,6 +1,7 @@
 pub mod decide;
 pub mod decision;
 pub mod issue;
+pub mod process_run;
 pub mod snapshot;
 pub mod state;
 pub mod task_weight;
@@ -11,6 +12,10 @@ pub use decision::{
     TrackerAction,
 };
 pub use issue::Issue;
+pub use process_run::{
+    FixingCause, NewProcessRun, ParsedOutput, ProcessRun, ProcessRunKind, ProcessRunState,
+    ThreadReply,
+};
 pub use state::State;
 pub use task_weight::TaskWeight;
 pub use tracker::OpenIssueRecord;
