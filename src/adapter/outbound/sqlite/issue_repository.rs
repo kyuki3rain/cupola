@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
 use rusqlite::{Connection, params};
 
-use crate::application::port::issue_repository::{ActiveIssueRow, IssueRepository};
+use crate::application::port::issue_repository::{ActiveIssueRow, IssueRepository, KnownIssueRef};
 use crate::domain::task_weight::TaskWeight;
 use crate::domain::tracker::OpenIssueRecord;
 
@@ -147,29 +147,36 @@ impl IssueRepository for SqliteIssueRepository {
         Ok(out)
     }
 
-    fn list_known_tracker_issue_numbers(&self) -> Result<Vec<u64>> {
+    fn list_known_issues(&self) -> Result<Vec<KnownIssueRef>> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
 
         let mut stmt = conn
-            .prepare("SELECT tracker_issue_number FROM issues ORDER BY tracker_issue_number ASC")
-            .context("preparing list_known_tracker_issue_numbers query")?;
+            .prepare(
+                "SELECT tracker_issue_number, state FROM issues \
+                 ORDER BY tracker_issue_number ASC",
+            )
+            .context("preparing list_known_issues query")?;
         let mapped = stmt
             .query_map([], |row| {
                 let issue_number: i64 = row.get(0)?;
-                Ok(issue_number)
+                let state: String = row.get(1)?;
+                Ok((issue_number, state))
             })
-            .context("executing list_known_tracker_issue_numbers query")?;
+            .context("executing list_known_issues query")?;
 
         let mut out = Vec::new();
         for row in mapped {
-            let issue_number = row.context("reading tracker_issue_number row")?;
+            let (issue_number, state) = row.context("reading known issue row")?;
             let tracker_issue_number = u64::try_from(issue_number).with_context(|| {
                 format!("tracker_issue_number {issue_number} does not fit in u64")
             })?;
-            out.push(tracker_issue_number);
+            out.push(KnownIssueRef {
+                tracker_issue_number,
+                state,
+            });
         }
         Ok(out)
     }

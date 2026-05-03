@@ -3,8 +3,10 @@
 //! T2.3 only needs the single behaviour Discover requires: insert a fresh
 //! `Idle` row when the tracker reports a ready-labelled open issue we have
 //! never seen before. T2.5 extends the port with the read path that the
-//! `cupola status` active-issue table consumes; later slices will grow it
-//! further as state/metadata updates land.
+//! `cupola status` active-issue table consumes; T3.2 grows the Collect-side
+//! read so the per-issue persisted `state` rides along, which gates the
+//! ready-label trust check to `Idle` rows. Later slices will grow it further
+//! as state/metadata updates land.
 
 use anyhow::Result;
 
@@ -34,16 +36,20 @@ pub trait IssueRepository: Send + Sync {
     /// rendered output is stable across cycles.
     fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>>;
 
-    /// Return every persisted `tracker_issue_number`, including terminal
-    /// rows.
+    /// Return every persisted issue with its current `state`, including
+    /// terminal rows.
     ///
     /// Collect builds a `WorldSnapshot` per persisted issue so it can detect
     /// the tracker `Open -> Closed` transition; that visibility must extend
     /// to terminal rows as well, because `Completed` issues still emit
     /// persistent cleanup actions and `Paused` issues remain on the books
-    /// until `cupola reset` reopens them. Rows are returned in ascending
-    /// order to keep cycle output stable for tests and logs.
-    fn list_known_tracker_issue_numbers(&self) -> Result<Vec<u64>>;
+    /// until `cupola reset` reopens them. T3.2 also needs the persisted
+    /// `state` here to gate `check_label_actor` to `Idle` rows — calling it
+    /// for any other state would burn the per-issue trust-check budget on a
+    /// verdict that `decide` would discard. Rows are returned in ascending
+    /// `tracker_issue_number` order to keep cycle output stable for tests
+    /// and logs.
+    fn list_known_issues(&self) -> Result<Vec<KnownIssueRef>>;
 }
 
 /// Minimal projection of one `issues` row as it appears in the active-issue
@@ -52,6 +58,19 @@ pub trait IssueRepository: Send + Sync {
 /// than introduce a parallel one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveIssueRow {
+    pub tracker_issue_number: u64,
+    pub state: String,
+}
+
+/// Reference to one persisted issue row consumed by Collect.
+///
+/// `state` is the textual variant tag stored in the `issues` table. T3.2
+/// only needs to compare it against the literal `"Idle"` to decide whether
+/// `check_label_actor` is worth calling, which is why a typed `State` enum
+/// is intentionally deferred until a slice that actually branches on the
+/// other variants lands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownIssueRef {
     pub tracker_issue_number: u64,
     pub state: String,
 }

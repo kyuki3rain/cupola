@@ -19,7 +19,7 @@ use cupola::adapter::outbound::sqlite::{SqliteIssueRepository, bootstrap};
 use cupola::application::discover;
 use cupola::application::port::tracker::Tracker;
 use cupola::domain::task_weight::TaskWeight;
-use cupola::domain::tracker::OpenIssueRecord;
+use cupola::domain::tracker::{LabelActorCtx, OpenIssueRecord, TrustOutcome};
 
 type TestResult = Result<()>;
 
@@ -43,6 +43,17 @@ impl Tracker for StubTracker {
             .lock()
             .map_err(|_| anyhow::anyhow!("stub tracker mutex poisoned"))?;
         Ok(guard.clone())
+    }
+
+    async fn check_label_actor(&self, ctx: LabelActorCtx) -> Result<TrustOutcome> {
+        // Discover never invokes the trust check — the only purpose of this
+        // stub is to satisfy the trait. A panic surfaces the regression
+        // immediately if Discover ever starts calling into it.
+        panic!(
+            "Discover stub tracker received an unexpected check_label_actor call \
+             for issue #{}, label {:?}",
+            ctx.issue_number, ctx.label,
+        );
     }
 }
 

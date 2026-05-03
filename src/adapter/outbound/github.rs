@@ -5,7 +5,7 @@
 //! `pull_request` link), so the adapter is responsible for filtering PRs out
 //! before producing tracker-neutral [`OpenIssueRecord`]s.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use octocrab::Octocrab;
 use octocrab::models::issues::Issue;
@@ -13,7 +13,7 @@ use octocrab::params::State;
 
 use crate::application::port::tracker::Tracker;
 use crate::domain::task_weight::TaskWeight;
-use crate::domain::tracker::OpenIssueRecord;
+use crate::domain::tracker::{LabelActorCtx, OpenIssueRecord, TrustOutcome};
 
 const READY_LABEL: &str = "agent:ready";
 const WEIGHT_LIGHT: &str = "weight:light";
@@ -67,6 +67,20 @@ impl Tracker for GithubTracker {
             .filter(|issue| issue.pull_request.is_none())
             .map(map_issue)
             .collect())
+    }
+
+    /// Not implemented in T3.2: this slice only wires the trust-check seam
+    /// into Collect using a mock tracker. The real GitHub timeline lookup
+    /// belongs in the adapter slice that lands `check_label_actor` against
+    /// `cupola-old`'s `fetch_label_actor_login` + permissions check, and
+    /// returning an `Err` here keeps the cycle-skip semantics honest if any
+    /// caller wires the adapter in before that lands.
+    async fn check_label_actor(&self, ctx: LabelActorCtx) -> Result<TrustOutcome> {
+        Err(anyhow!(
+            "GithubTracker::check_label_actor is not yet implemented (issue #{}, label {:?})",
+            ctx.issue_number,
+            ctx.label,
+        ))
     }
 }
 
