@@ -5,7 +5,7 @@
 //! `pull_request` link), so the adapter is responsible for filtering PRs out
 //! before producing tracker-neutral [`OpenIssueRecord`]s.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use octocrab::Octocrab;
 use octocrab::models::issues::Issue;
@@ -13,9 +13,8 @@ use octocrab::params::State;
 
 use crate::application::port::tracker::Tracker;
 use crate::domain::task_weight::TaskWeight;
-use crate::domain::tracker::OpenIssueRecord;
+use crate::domain::tracker::{LabelActorCtx, OpenIssueRecord, READY_LABEL, TrustOutcome};
 
-const READY_LABEL: &str = "agent:ready";
 const WEIGHT_LIGHT: &str = "weight:light";
 const WEIGHT_MEDIUM: &str = "weight:medium";
 const WEIGHT_HEAVY: &str = "weight:heavy";
@@ -67,6 +66,20 @@ impl Tracker for GithubTracker {
             .filter(|issue| issue.pull_request.is_none())
             .map(map_issue)
             .collect())
+    }
+
+    /// Not implemented in T3.2: this slice only wires the trust-check seam
+    /// into Collect using a mock tracker. The real GitHub timeline lookup
+    /// belongs in the adapter slice that lands `check_label_actor` against
+    /// `cupola-old`'s `fetch_label_actor_login` + permissions check, and
+    /// returning an `Err` here keeps the cycle-skip semantics honest if any
+    /// caller wires the adapter in before that lands.
+    async fn check_label_actor(&self, ctx: LabelActorCtx) -> Result<TrustOutcome> {
+        Err(anyhow!(
+            "GithubTracker::check_label_actor is not yet implemented (issue #{}, label {:?})",
+            ctx.issue_number,
+            ctx.label,
+        ))
     }
 }
 
@@ -120,6 +133,36 @@ mod tests {
         assert_eq!(
             parse_weight(&["weight:heavy".to_string()]),
             Some(TaskWeight::Heavy),
+        );
+    }
+
+    /// Pin the T3.2 stub contract: `check_label_actor` must return `Err`
+    /// (never silently succeed with `Untrusted`) so Collect's cycle-skip
+    /// path stays in effect until the real GitHub timeline lookup lands in
+    /// a follow-up adapter slice. A `Tracker` impl that quietly returned
+    /// `Ok(Untrusted)` here would degrade trust-check failure into a forged
+    /// untrusted verdict — exactly the regression
+    /// `docs/architecture/tracker.md` calls out and the test suite must
+    /// guard against. Uses no wiremock because the stub never makes an HTTP
+    /// call; a network-level adapter test is appropriate when the real
+    /// implementation lands.
+    #[tokio::test]
+    async fn check_label_actor_stub_returns_err_until_real_impl_lands() {
+        let tracker = GithubTracker::new(
+            Octocrab::default(),
+            "example-org".to_string(),
+            "example-repo".to_string(),
+        );
+        let outcome = tracker
+            .check_label_actor(LabelActorCtx {
+                issue_number: 7,
+                label: READY_LABEL.to_string(),
+            })
+            .await;
+        assert!(
+            outcome.is_err(),
+            "stub must surface Err so Collect drops the issue this cycle \
+             instead of forging an Untrusted verdict",
         );
     }
 }
