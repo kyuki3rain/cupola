@@ -9,12 +9,16 @@
 //! the immediate Execute write that successful `InitializeWorkspace` owns
 //! per `docs/architecture/metadata.md`; T4.5 adds the symmetric failure-side
 //! write so a failed init can be recorded without losing the row's history.
-//! Later slices will grow it further as state/metadata updates land.
+//! T4.6 adds `update_state` so Persist can apply `Decision.next_state` to a
+//! row, which is what flips the retry-exhausted `Idle -> Paused` transition
+//! observably persisted. Later slices will grow it further as
+//! state/metadata updates land.
 
 use std::path::Path;
 
 use anyhow::Result;
 
+use crate::domain::state::State;
 use crate::domain::tracker::OpenIssueRecord;
 
 /// Outbound port for the `issues` table.
@@ -107,6 +111,27 @@ pub trait IssueRepository: Send + Sync {
     /// observable to the next cycle's Decide. Implementations also bump
     /// `updated_at` so the row's last-write timestamp tracks the failure.
     fn record_init_failure(&self, tracker_issue_number: u64, error_message: &str) -> Result<()>;
+
+    /// Apply `Decision.next_state` for one issue per `docs/architecture/metadata.md`'s
+    /// `Issue.state` ownership row (Persist owns the UPDATE). The textual
+    /// variant tag persisted by [`State::as_str`] is what every other write
+    /// site (Discover's INSERT, the future `cupola reset` use case)
+    /// already uses, so this method must round-trip the same vocabulary.
+    ///
+    /// T4.6 introduces this method to make the retry-exhausted
+    /// `Idle -> Paused` transition observably persisted: Decide picks the
+    /// new state, this write commits it, and the next cycle's Collect
+    /// reads `state = "Paused"` so `decide_paused` (not `decide_idle`)
+    /// drives the row from there on. The same surface will carry every
+    /// future state transition Persist owns; no specialised
+    /// "transition `Foo -> Bar`" methods are planned.
+    ///
+    /// `state` arrives as a typed [`State`] rather than a string so the
+    /// adapter cannot accidentally persist an unknown variant — the only
+    /// strings that reach SQLite are the ones [`State::as_str`] emits.
+    /// Implementations also bump `updated_at` so the row's last-write
+    /// timestamp tracks the transition.
+    fn update_state(&self, tracker_issue_number: u64, state: State) -> Result<()>;
 }
 
 /// Minimal projection of one `issues` row as it appears in the active-issue
