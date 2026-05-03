@@ -67,26 +67,26 @@ pub const WORKTREES_SUBDIR: &str = "worktrees";
 /// (`{worktree}/.cupola/specs/`), not at the repo root.
 pub const SPECS_SUBDIR: &str = "specs";
 
-/// Files written by the spec scaffold step, in
-/// `(file_name, default_contents)` form. The list mirrors
-/// `docs/architecture/data-model.md`'s `.cupola/specs/{feature_name}/`
-/// layout: `spec.json` carries machine-readable metadata; the three
-/// markdown files are minimal section headers that the design / impl
-/// agents fill in on later cycles. Default contents are intentionally
-/// terse because no consumer in the current MVP reads them — what matters
-/// is that the files exist on the design branch so the agents have stable
-/// paths to write to.
-const SCAFFOLD_FILES: &[(&str, &str)] = &[
-    ("spec.json", SPEC_JSON_TEMPLATE),
+/// Markdown placeholders written by the spec scaffold step, in
+/// `(file_name, default_contents)` form. The list mirrors the markdown
+/// half of `docs/architecture/data-model.md`'s
+/// `.cupola/specs/{feature_name}/` layout: minimal section headers that
+/// the design / impl agents fill in on later cycles. Default contents
+/// are intentionally terse because no consumer in the current MVP reads
+/// them — what matters is that the files exist on the design branch so
+/// the agents have stable paths to write to. `spec.json` is **not** in
+/// this list because it carries a per-feature value and is built via
+/// `serde_json` to guarantee correct escaping (see `scaffold_specs`).
+const SCAFFOLD_MD_FILES: &[(&str, &str)] = &[
     ("requirements.md", "# Requirements\n"),
     ("design.md", "# Design\n"),
     ("tasks.md", "# Tasks\n"),
 ];
 
-/// Default contents for `spec.json`. Carries `feature_name` so a future
-/// schema reader can identify the scaffold without re-deriving the name
-/// from the directory; everything else stays out of MVP scope.
-const SPEC_JSON_TEMPLATE: &str = "{\n  \"feature_name\": \"{{FEATURE_NAME}}\"\n}\n";
+/// File name of the per-feature spec metadata document, kept as a named
+/// constant so tests and future readers (`status`, `doctor`, schema
+/// migrations) refer to the same string.
+const SPEC_JSON_FILE: &str = "spec.json";
 
 /// Successful outcome of [`initialize_workspace`].
 ///
@@ -179,16 +179,27 @@ where
 }
 
 /// Create `.cupola/specs/{feature_name}/` inside `worktree_path` and
-/// populate it with the files listed by [`SCAFFOLD_FILES`].
+/// populate it with `spec.json` plus the markdown placeholders from
+/// [`SCAFFOLD_MD_FILES`].
 ///
-/// Idempotent: an existing directory is left in place, and existing files
-/// are preserved (not overwritten). This matters because the polling
-/// loop's init-failure semantics may re-enter Execute after a partial
-/// success — for example, the worktree and branches were created on a
-/// previous cycle but the loop crashed before persisting
-/// `Issue.worktree_path`. Re-running the scaffold step in that situation
-/// must not stomp anything the design agent (or a manual user edit)
-/// already wrote.
+/// Idempotent: an existing directory is left in place, and existing
+/// regular files are preserved (not overwritten). Non-file entries
+/// (directory / symlink / device) at any expected file path are
+/// rejected up-front so a broken scaffold cannot be silently
+/// re-published — see [`write_if_absent`]. This matters because the
+/// polling loop's init-failure semantics may re-enter Execute after a
+/// partial success (for example, the worktree and branches were created
+/// on a previous cycle but the loop crashed before persisting
+/// `Issue.worktree_path`); re-running the scaffold step in that
+/// situation must not stomp design-agent / user edits, but it must also
+/// not paper over a structurally invalid scaffold from a prior crash.
+///
+/// `spec.json` is rendered through `serde_json` rather than a string
+/// template so that JSON-significant characters in `feature_name` (e.g.
+/// embedded `"` or backslash) cannot produce malformed output. The
+/// `validate_feature_name` checks below are about path / git-argument
+/// safety; JSON correctness is layered on top defensively rather than
+/// being entangled with that ruleset.
 ///
 /// Errors propagate as `anyhow::Error` so the caller can record them via
 /// the future `Issue.last_init_error` field (T4.5+) without translating a
@@ -204,9 +215,11 @@ pub fn scaffold_specs(worktree_path: &Path, feature_name: &str) -> Result<PathBu
         )
     })?;
 
-    for (file_name, template) in SCAFFOLD_FILES {
-        let path = spec_dir.join(file_name);
-        write_if_absent(&path, &render_template(template, feature_name))?;
+    let spec_json = render_spec_json(feature_name)?;
+    write_if_absent(&spec_dir.join(SPEC_JSON_FILE), &spec_json)?;
+
+    for (file_name, content) in SCAFFOLD_MD_FILES {
+        write_if_absent(&spec_dir.join(file_name), content)?;
     }
 
     Ok(spec_dir)
@@ -226,22 +239,35 @@ fn spec_dir_for(worktree_path: &Path, feature_name: &str) -> PathBuf {
         .join(feature_name)
 }
 
-/// Substitute `{{FEATURE_NAME}}` placeholders in scaffold templates.
-/// Kept as a tiny inline helper instead of pulling in a templating crate
-/// because the substitution surface today is a single token; if the
-/// scaffold grows more variables this is the place to expand.
-fn render_template(template: &str, feature_name: &str) -> String {
-    template.replace("{{FEATURE_NAME}}", feature_name)
+/// Build the default `spec.json` body for `feature_name`. Goes through
+/// `serde_json` so any future addition to the document (or any
+/// permitted-but-still-JSON-significant character in `feature_name`)
+/// cannot produce malformed JSON via string substitution. Trailing
+/// newline added for POSIX file convention.
+fn render_spec_json(feature_name: &str) -> Result<String> {
+    let mut json = serde_json::to_string_pretty(&serde_json::json!({
+        "feature_name": feature_name,
+    }))
+    .context("failed to serialize spec.json default body")?;
+    json.push('\n');
+    Ok(json)
 }
 
 /// Write `contents` to `path` only if no entry exists there yet. Mirrors
-/// the behaviour of `application::init::create_file_if_absent` so the
-/// scaffold step composes the same idempotency contract as the rest of
-/// the init surface, but kept as a private helper here to avoid leaking
-/// `InitError` into the workspace use case.
+/// the behaviour of `application::init::create_file_if_absent`: an
+/// existing regular file is preserved (idempotent retry), but a
+/// directory / symlink / device at the same path is rejected as a
+/// structurally invalid scaffold — a silent skip there would let the
+/// design agent run against a broken layout (e.g. `requirements.md` is
+/// a directory) without surfacing any error. Kept as a private helper
+/// here to avoid leaking `InitError` into the workspace use case.
 fn write_if_absent(path: &Path, contents: &str) -> Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(_) => Ok(()),
+        Ok(meta) if meta.is_file() => Ok(()),
+        Ok(_) => bail!(
+            "expected {} to be a regular file, but it already exists as something else",
+            path.display(),
+        ),
         Err(err) if err.kind() == io::ErrorKind::NotFound => fs::write(path, contents)
             .with_context(|| format!("failed to write spec scaffold file at {}", path.display())),
         Err(err) => Err(anyhow::Error::from(err).context(format!(
@@ -516,15 +542,78 @@ mod tests {
             );
         }
 
-        // `spec.json` must include the rendered feature_name so a future
-        // schema reader can identify the scaffold without re-deriving it
-        // from the directory layout.
+        // `spec.json` must parse as JSON and include the rendered
+        // feature_name so a future schema reader can identify the
+        // scaffold without re-deriving it from the directory layout.
+        // Parsing (rather than substring-matching) is what catches a
+        // future regression that re-introduces unsafe string templating
+        // for a feature_name containing JSON-significant characters.
         let Ok(spec_json) = std::fs::read_to_string(spec_dir.join("spec.json")) else {
             panic!("spec.json must be readable after scaffold");
         };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&spec_json) else {
+            panic!("spec.json must be valid JSON, got: {spec_json}");
+        };
+        assert_eq!(
+            parsed.get("feature_name").and_then(|v| v.as_str()),
+            Some("issue-42"),
+            "spec.json must record the feature_name, got: {spec_json}",
+        );
+    }
+
+    /// `spec.json` is built via `serde_json` precisely so a feature name
+    /// containing JSON-significant characters (e.g. an embedded `"`)
+    /// cannot produce malformed output. `validate_feature_name` does not
+    /// currently reject quotes, so this test guards the JSON-correctness
+    /// invariant directly at the rendering layer.
+    #[test]
+    fn render_spec_json_safely_escapes_json_significant_characters_in_feature_name() {
+        let Ok(rendered) = render_spec_json("bad\"name\\with-control") else {
+            panic!("render_spec_json must succeed on arbitrary feature_name input");
+        };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&rendered) else {
+            panic!(
+                "render_spec_json must always emit valid JSON; \
+                 a string-substitution regression would surface here. got: {rendered}",
+            );
+        };
+        assert_eq!(
+            parsed.get("feature_name").and_then(|v| v.as_str()),
+            Some("bad\"name\\with-control"),
+            "feature_name must round-trip verbatim through the JSON layer, got: {rendered}",
+        );
+    }
+
+    /// `write_if_absent` must reject non-file entries at expected file
+    /// paths so a structurally invalid scaffold (e.g. `requirements.md`
+    /// is a directory left over from a prior crash) cannot be silently
+    /// re-published as if it were healthy. Mirrors the
+    /// `init_refuses_when_a_managed_path_is_the_wrong_kind` integration
+    /// check on the `cupola init` side.
+    #[test]
+    fn scaffold_specs_refuses_when_a_target_file_path_is_a_directory() {
+        let Ok(tmp) = TempDir::new() else {
+            panic!("temp dir for worktree must succeed");
+        };
+        let worktree_path = tmp.path();
+        let spec_dir = worktree_path.join(".cupola/specs/issue-7");
+        if let Err(error) = fs::create_dir_all(spec_dir.join("requirements.md")) {
+            panic!("test setup: planting directory at requirements.md path failed: {error}");
+        }
+
+        let result = scaffold_specs(worktree_path, "issue-7");
         assert!(
-            spec_json.contains("\"feature_name\": \"issue-42\""),
-            "spec.json must render the feature_name placeholder, got: {spec_json}",
+            result.is_err(),
+            "scaffold must refuse to proceed when a scaffolded file path is occupied \
+             by a directory; got Ok({result:?})",
+        );
+        let Err(error) = result else {
+            unreachable!("matched Ok above");
+        };
+        let message = format!("{error}");
+        assert!(
+            message.contains("requirements.md"),
+            "error must name the offending path so operators can act on it, got: {message}",
         );
     }
 }
