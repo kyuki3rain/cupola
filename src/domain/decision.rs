@@ -24,7 +24,11 @@
 //!
 //! Mirroring `IssueSnapshot`, the placeholder enums are introduced now so
 //! `Decision`'s field types are stable from the start; future slices add
-//! variants instead of reshaping the struct.
+//! variants instead of reshaping the struct. Each placeholder enum is
+//! `#[non_exhaustive]` so adding those variants is forward-compatible with
+//! any external `match` and so `match action {}` cannot lock the enum into
+//! its empty form. Within this crate, callers should still treat them as
+//! growing types and avoid empty matches.
 //!
 //! ## `MetadataUpdates` is non-state Issue fields only
 //!
@@ -60,14 +64,17 @@ pub struct MetadataUpdates {
 /// surrounding contract is in place from T3.3 so call sites do not change
 /// shape later.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LocalAction {}
 
 /// Agent-runner spawn request. At most one per issue per Decide cycle.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SpawnAction {}
 
 /// Fail-fast post-spawn chain (Push → CreatePr → ReplyAndResolveThread).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PostProcessingAction {}
 
 /// Best-effort tracker-side mutations.
@@ -76,10 +83,12 @@ pub enum PostProcessingAction {}
 /// order is authoritative; do not reintroduce numeric priorities to swap
 /// the order back to the legacy `cupola-old` behaviour.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TrackerAction {}
 
 /// Best-effort local git mutations executed last in the per-issue chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GitAction {}
 
 /// Result of `decide` for one issue.
