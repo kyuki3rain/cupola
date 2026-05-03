@@ -1,0 +1,45 @@
+//! Persisted-issue view consumed by `decide`.
+//!
+//! Authoritative for: the subset of `docs/architecture/data-model.md`'s
+//! `Issue` table that `decide` actually reads. T3.4 is the first slice where
+//! a typed `Issue` is needed — the `Idle` rows in
+//! `docs/architecture/state-machine.md` branch on `prev.worktree_path` (to
+//! derive `initialized`) and `prev.init_failure_count` (against
+//! `cfg.max_retries`). Other persisted columns are not yet needed by any
+//! decide row, so they are deferred to the slice that introduces the
+//! transition reading them.
+//!
+//! Marked `#[non_exhaustive]` so adding those forthcoming fields does not
+//! force a coordinated update of every external constructor — call sites in
+//! tests and adapters will only need updating for the field they actually
+//! start using.
+//!
+//! ## Read path is not widened yet
+//!
+//! The repository read path (`IssueRepository::list_known_issues` /
+//! `KnownIssueRef`) currently surfaces only `tracker_issue_number` and
+//! `state`. Widening it to project `worktree_path` and
+//! `init_failure_count` is the job of the slice that wires `decide_idle`
+//! into Persist/Execute (T4.x); until then this struct is constructed in
+//! unit tests only, and `decide_idle`'s rows 4–5 are exercised through
+//! those tests rather than through any real persisted row.
+
+use crate::domain::state::State;
+
+/// One persisted issue row, projected to the columns `decide` reads today.
+///
+/// `state` is the current workflow state (the `From` side of the transition
+/// table). `worktree_path` and `init_failure_count` are the only other
+/// columns the `Idle` rows touch:
+///
+/// - `initialized ≡ worktree_path.is_some()` per the state-machine spec.
+/// - `init_failure_count` is compared against `cfg.max_retries` to decide
+///   whether a still-uninitialized trusted-ready `Idle` issue should hold
+///   in `Idle` for another retry or move to `Paused`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Issue {
+    pub state: State,
+    pub worktree_path: Option<String>,
+    pub init_failure_count: u32,
+}

@@ -123,7 +123,20 @@ where
             }
             None => IssueSnapshot::Closed,
         };
-        out.push((issue_number, WorldSnapshot { issue }));
+        // T3.4 widens `WorldSnapshot` with `design_pr` / `impl_pr` so
+        // `decide` can smart-route from `Idle`. The actual PR observation
+        // (`observe_pr`) lands in a later slice; until then Collect emits
+        // `None` for both, which `decide` treats the same as "no PR yet"
+        // — exactly the pre-T3.4 behaviour for any caller that did not
+        // depend on PR routing.
+        out.push((
+            issue_number,
+            WorldSnapshot {
+                issue,
+                design_pr: None,
+                impl_pr: None,
+            },
+        ));
     }
     Ok(out)
 }
