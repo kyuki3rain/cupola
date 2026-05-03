@@ -1,3 +1,4 @@
+pub mod snapshot;
 pub mod task_weight;
 pub mod tracker;
 
