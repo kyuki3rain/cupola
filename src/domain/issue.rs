@@ -43,3 +43,23 @@ pub struct Issue {
     pub worktree_path: Option<String>,
     pub init_failure_count: u32,
 }
+
+impl Issue {
+    /// Construct an [`Issue`] from the columns `decide` reads today.
+    ///
+    /// `Issue` is `#[non_exhaustive]` so external crates (in particular the
+    /// integration tests under `tests/`) cannot use a struct literal even
+    /// for the fields that already exist. Until the SQLite read path
+    /// widens to project these columns and become the production
+    /// constructor, this `new` keeps test setup honest. New fields added
+    /// in later slices belong on a follow-up constructor (e.g.
+    /// `with_run_generation`) or a builder rather than threaded through
+    /// every existing call site.
+    pub fn new(state: State, worktree_path: Option<String>, init_failure_count: u32) -> Self {
+        Self {
+            state,
+            worktree_path,
+            init_failure_count,
+        }
+    }
+}

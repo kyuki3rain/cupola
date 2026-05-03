@@ -55,6 +55,17 @@ impl Tracker for StubTracker {
             ctx.issue_number, ctx.label,
         );
     }
+
+    async fn remove_label(&self, issue_number: u64, label: &str) -> Result<()> {
+        // Discover does no tracker writes. As with `check_label_actor`, a
+        // panic here surfaces a future regression where Discover starts
+        // emitting label removals as a loud failure rather than a silent
+        // mutation.
+        panic!(
+            "Discover stub tracker received an unexpected remove_label call \
+             for issue #{issue_number}, label {label:?}",
+        );
+    }
 }
 
 fn ready_record(number: u64, title: &str) -> OpenIssueRecord {

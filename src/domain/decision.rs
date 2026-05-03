@@ -19,7 +19,7 @@
 //! - `LocalAction::InitializeWorkspace` — Slice 4 (T4.1)
 //! - `SpawnAction::Process` — Slice 5
 //! - `PostProcessingAction::Push` / `CreatePr` / `ReplyAndResolveThread` — Slices 6 and 8
-//! - `TrackerAction::RejectUntrustedReadyIssue` — T3.6
+//! - `TrackerAction::RejectUntrustedReadyIssue` — landed in T3.6
 //! - `TrackerAction::CloseIssue` and `GitAction::CleanupWorktree` — Completed-state slice
 //!
 //! Mirroring `IssueSnapshot`, the placeholder enums are introduced now so
@@ -84,7 +84,14 @@ pub enum PostProcessingAction {}
 /// the order back to the legacy `cupola-old` behaviour.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum TrackerAction {}
+pub enum TrackerAction {
+    /// Remove the untrusted `agent:ready` label so the issue stops looking
+    /// ready in the next cycle. Per `docs/architecture/decision.md`, this is
+    /// emitted only from open `Idle` issues whose `agent:ready` label was
+    /// applied by an untrusted actor; it is never emitted from active states.
+    /// MVP scope is label removal only — no tracker comment is posted.
+    RejectUntrustedReadyIssue,
+}
 
 /// Best-effort local git mutations executed last in the per-issue chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
