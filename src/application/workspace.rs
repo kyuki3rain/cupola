@@ -1,12 +1,11 @@
 //! Workspace initialization use case.
 //!
-//! Authoritative for: the worktree+branch half of
+//! Authoritative for: the worktree+branch+spec-scaffold portion of
 //! `LocalAction::InitializeWorkspace` per `docs/architecture/polling-loop.md`
 //! Phase 6 ("create `.cupola/worktrees/{feature_name}/`" + "create local
-//! branches"). T4.2 owns those two artifacts only; the spec-scaffold
-//! generation (T4.3), `Issue.worktree_path` persistence and init-error
-//! bookkeeping (T4.4+) are handled by their own slices and intentionally
-//! stay out of this module.
+//! branches" + "scaffold spec files"). `Issue.worktree_path` persistence
+//! and init-error bookkeeping (T4.4+) are handled by their own slices and
+//! intentionally stay out of this module.
 //!
 //! ## Branch naming
 //!
@@ -27,6 +26,18 @@
 //! excludes `worktrees/` so the per-feature checkouts never leak into the
 //! parent repo's index).
 //!
+//! ## Spec scaffold path
+//!
+//! The spec scaffold lives **inside** the worktree at
+//! `{worktree_path}/.cupola/specs/{feature_name}/`. That placement is
+//! deliberate: the design agent (Slice 5+) commits these files on the
+//! `cupola/{feature}/design` branch, the design PR carries them into the
+//! parent repo's `.cupola/specs/` tree, and the impl agent reads them as
+//! ordinary worktree input per `docs/architecture/agent-runner.md`.
+//! Scaffolding directly into the parent repo root would either bypass the
+//! design branch (and skip review) or require a separate copy step, both
+//! of which the current architecture intentionally avoids.
+//!
 //! ## Production wiring is deferred on purpose
 //!
 //! As with the other Slice 4 surfaces, `initialize_workspace` has no
@@ -35,10 +46,13 @@
 //! end-to-end only by `tests/initialize_workspace.rs`. The Execute
 //! integration is the explicit job of the next slices.
 
+use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
+use crate::application::init::CUPOLA_DIR;
 use crate::application::port::git_worktree::GitWorktree;
 
 /// Subdirectory under `.cupola/` that hosts every per-feature worktree.
@@ -46,12 +60,41 @@ use crate::application::port::git_worktree::GitWorktree;
 /// to the same constant rather than re-duplicating the string literal.
 pub const WORKTREES_SUBDIR: &str = "worktrees";
 
+/// Subdirectory under `.cupola/` that hosts every per-feature spec
+/// scaffold. Mirrors the `.cupola/specs/` constant used by `cupola init`
+/// (`crate::application::init::SPECS_DIR`); kept as a separate constant
+/// here because the workspace use case writes specs *inside the worktree*
+/// (`{worktree}/.cupola/specs/`), not at the repo root.
+pub const SPECS_SUBDIR: &str = "specs";
+
+/// Markdown placeholders written by the spec scaffold step, in
+/// `(file_name, default_contents)` form. The list mirrors the markdown
+/// half of `docs/architecture/data-model.md`'s
+/// `.cupola/specs/{feature_name}/` layout: minimal section headers that
+/// the design / impl agents fill in on later cycles. Default contents
+/// are intentionally terse because no consumer in the current MVP reads
+/// them — what matters is that the files exist on the design branch so
+/// the agents have stable paths to write to. `spec.json` is **not** in
+/// this list because it carries a per-feature value and is built via
+/// `serde_json` to guarantee correct escaping (see `scaffold_specs`).
+const SCAFFOLD_MD_FILES: &[(&str, &str)] = &[
+    ("requirements.md", "# Requirements\n"),
+    ("design.md", "# Design\n"),
+    ("tasks.md", "# Tasks\n"),
+];
+
+/// File name of the per-feature spec metadata document, kept as a named
+/// constant so tests and future readers (`status`, `doctor`, schema
+/// migrations) refer to the same string.
+const SPEC_JSON_FILE: &str = "spec.json";
+
 /// Successful outcome of [`initialize_workspace`].
 ///
-/// The struct intentionally only carries the artifacts T4.2 commits to.
+/// The struct intentionally only carries the artifacts the workspace use
+/// case commits to today (T4.2 worktree+branches and T4.3 spec scaffold).
 /// `Issue.worktree_path` persistence (T4.4) reads `worktree_path` from
-/// here when it lands; everything else (spec scaffold path, frozen issue
-/// snapshot writes) belongs to its own slice.
+/// here when it lands; frozen-issue snapshot writes belong to their own
+/// slice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitializedWorkspace {
     /// Absolute path of the new worktree
@@ -64,6 +107,11 @@ pub struct InitializedWorkspace {
     /// (`cupola/{feature_name}/design`), checked out inside the new
     /// worktree on success.
     pub design_branch: String,
+    /// Absolute path of the per-feature spec scaffold
+    /// (`{worktree_path}/.cupola/specs/{feature_name}`). The four files
+    /// listed in `docs/architecture/data-model.md` are guaranteed to
+    /// exist under this directory on success.
+    pub spec_dir: PathBuf,
 }
 
 /// Create the worktree and the main / design branches for one feature.
@@ -116,18 +164,117 @@ where
     // tip as `cupola/{feature_name}/main`.
     worktree.create_branch(&worktree_path, &design_branch)?;
 
+    // Step 3: scaffold the spec files inside the worktree on the design
+    // branch. Done last because the worktree must already exist for the
+    // path to resolve, and on the design branch so the design agent's
+    // first commit owns the scaffold.
+    let spec_dir = scaffold_specs(&worktree_path, feature_name)?;
+
     Ok(InitializedWorkspace {
         worktree_path,
         main_branch,
         design_branch,
+        spec_dir,
     })
+}
+
+/// Create `.cupola/specs/{feature_name}/` inside `worktree_path` and
+/// populate it with `spec.json` plus the markdown placeholders from
+/// [`SCAFFOLD_MD_FILES`].
+///
+/// Idempotent: an existing directory is left in place, and existing
+/// regular files are preserved (not overwritten). Non-file entries
+/// (directory / symlink / device) at any expected file path are
+/// rejected up-front so a broken scaffold cannot be silently
+/// re-published — see [`write_if_absent`]. This matters because the
+/// polling loop's init-failure semantics may re-enter Execute after a
+/// partial success (for example, the worktree and branches were created
+/// on a previous cycle but the loop crashed before persisting
+/// `Issue.worktree_path`); re-running the scaffold step in that
+/// situation must not stomp design-agent / user edits, but it must also
+/// not paper over a structurally invalid scaffold from a prior crash.
+///
+/// `spec.json` is rendered through `serde_json` rather than a string
+/// template so that JSON-significant characters in `feature_name` (e.g.
+/// embedded `"` or backslash) cannot produce malformed output. The
+/// `validate_feature_name` checks below are about path / git-argument
+/// safety; JSON correctness is layered on top defensively rather than
+/// being entangled with that ruleset.
+///
+/// Errors propagate as `anyhow::Error` so the caller can record them via
+/// the future `Issue.last_init_error` field (T4.5+) without translating a
+/// custom error enum.
+pub fn scaffold_specs(worktree_path: &Path, feature_name: &str) -> Result<PathBuf> {
+    validate_feature_name(feature_name)?;
+
+    let spec_dir = spec_dir_for(worktree_path, feature_name);
+    fs::create_dir_all(&spec_dir).with_context(|| {
+        format!(
+            "failed to create spec scaffold directory at {}",
+            spec_dir.display(),
+        )
+    })?;
+
+    let spec_json = render_spec_json(feature_name)?;
+    write_if_absent(&spec_dir.join(SPEC_JSON_FILE), &spec_json)?;
+
+    for (file_name, content) in SCAFFOLD_MD_FILES {
+        write_if_absent(&spec_dir.join(file_name), content)?;
+    }
+
+    Ok(spec_dir)
 }
 
 fn worktree_path_for(repo_root: &Path, feature_name: &str) -> PathBuf {
     repo_root
-        .join(crate::application::init::CUPOLA_DIR)
+        .join(CUPOLA_DIR)
         .join(WORKTREES_SUBDIR)
         .join(feature_name)
+}
+
+fn spec_dir_for(worktree_path: &Path, feature_name: &str) -> PathBuf {
+    worktree_path
+        .join(CUPOLA_DIR)
+        .join(SPECS_SUBDIR)
+        .join(feature_name)
+}
+
+/// Build the default `spec.json` body for `feature_name`. Goes through
+/// `serde_json` so any future addition to the document (or any
+/// permitted-but-still-JSON-significant character in `feature_name`)
+/// cannot produce malformed JSON via string substitution. Trailing
+/// newline added for POSIX file convention.
+fn render_spec_json(feature_name: &str) -> Result<String> {
+    let mut json = serde_json::to_string_pretty(&serde_json::json!({
+        "feature_name": feature_name,
+    }))
+    .context("failed to serialize spec.json default body")?;
+    json.push('\n');
+    Ok(json)
+}
+
+/// Write `contents` to `path` only if no entry exists there yet. Mirrors
+/// the behaviour of `application::init::create_file_if_absent`: an
+/// existing regular file is preserved (idempotent retry), but a
+/// directory / symlink / device at the same path is rejected as a
+/// structurally invalid scaffold — a silent skip there would let the
+/// design agent run against a broken layout (e.g. `requirements.md` is
+/// a directory) without surfacing any error. Kept as a private helper
+/// here to avoid leaking `InitError` into the workspace use case.
+fn write_if_absent(path: &Path, contents: &str) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Ok(_) => bail!(
+            "expected {} to be a regular file, but it already exists as something else",
+            path.display(),
+        ),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => fs::write(path, contents)
+            .with_context(|| format!("failed to write spec scaffold file at {}", path.display())),
+        Err(err) => Err(anyhow::Error::from(err).context(format!(
+            "failed to stat spec scaffold path {}",
+            path.display(),
+        ))),
+    }
 }
 
 /// Reject `feature_name` values that would either escape
@@ -174,6 +321,7 @@ mod tests {
     use std::sync::Mutex;
 
     use anyhow::anyhow;
+    use tempfile::TempDir;
 
     use super::*;
 
@@ -225,26 +373,42 @@ mod tests {
 
     #[test]
     fn calls_create_worktree_then_create_branch_with_expected_arguments() {
+        // Use a real temp dir for `repo_root` because the spec-scaffold step
+        // (T4.3) writes into `{worktree}/.cupola/specs/{feature}/`. A stub
+        // `Path::new("/repo")` would let the recording mock pass but the
+        // scaffold's `fs::create_dir_all` would fail with EACCES/ENOENT and
+        // mask the orchestration assertion below.
+        let Ok(tmp) = TempDir::new() else {
+            panic!("temp dir for repo_root must succeed");
+        };
+        let repo_root = tmp.path();
         let worktree = RecordingWorktree::default();
-        let repo_root = Path::new("/repo");
 
         let Ok(outcome) = initialize_workspace(&worktree, repo_root, "issue-7", "main") else {
             panic!("recording worktree must return Ok");
         };
 
-        assert_eq!(
-            outcome.worktree_path,
-            Path::new("/repo/.cupola/worktrees/issue-7"),
-        );
+        let expected_wt = repo_root.join(".cupola/worktrees/issue-7");
+        assert_eq!(outcome.worktree_path, expected_wt);
         assert_eq!(outcome.main_branch, "cupola/issue-7/main");
         assert_eq!(outcome.design_branch, "cupola/issue-7/design");
+        assert_eq!(
+            outcome.spec_dir,
+            expected_wt.join(".cupola/specs/issue-7"),
+            "outcome must report the worktree-internal spec dir",
+        );
 
         assert_eq!(
             worktree.calls(),
             vec![
-                "create_worktree:/repo/.cupola/worktrees/issue-7:cupola/issue-7/main:main"
-                    .to_string(),
-                "create_branch:/repo/.cupola/worktrees/issue-7:cupola/issue-7/design".to_string(),
+                format!(
+                    "create_worktree:{}:cupola/issue-7/main:main",
+                    expected_wt.display(),
+                ),
+                format!(
+                    "create_branch:{}:cupola/issue-7/design",
+                    expected_wt.display(),
+                ),
             ],
             "main branch must be created via worktree add first, design branch second",
         );
@@ -329,10 +493,15 @@ mod tests {
 
     #[test]
     fn passes_caller_supplied_start_point_through_to_port() {
+        // Real temp dir so the post-orchestration scaffold step does not
+        // error out before the recording mock has a chance to capture the
+        // start_point argument we are asserting on.
+        let Ok(tmp) = TempDir::new() else {
+            panic!("temp dir for repo_root must succeed");
+        };
         let worktree = RecordingWorktree::default();
 
-        if let Err(error) =
-            initialize_workspace(&worktree, Path::new("/repo"), "issue-9", "origin/develop")
+        if let Err(error) = initialize_workspace(&worktree, tmp.path(), "issue-9", "origin/develop")
         {
             panic!("recording worktree must return Ok, got error: {error}");
         }
@@ -343,6 +512,108 @@ mod tests {
                 .iter()
                 .any(|call| call.contains(":cupola/issue-9/main:origin/develop")),
             "start_point must reach the port verbatim, got: {calls:?}",
+        );
+    }
+
+    /// Lock the precise file list of the spec scaffold at the unit-test
+    /// layer so a future rename surfaces here without needing the real git
+    /// CLI integration test to run. Mirrors the file names asserted by
+    /// `tests/initialize_workspace.rs::initialize_workspace_scaffolds_spec_directory_inside_worktree`.
+    #[test]
+    fn scaffold_specs_writes_the_documented_files_under_the_worktree() {
+        let Ok(tmp) = TempDir::new() else {
+            panic!("temp dir for worktree must succeed");
+        };
+        let worktree_path = tmp.path();
+
+        let Ok(spec_dir) = scaffold_specs(worktree_path, "issue-42") else {
+            panic!("scaffold must succeed on temp dir");
+        };
+
+        assert_eq!(
+            spec_dir,
+            worktree_path.join(".cupola/specs/issue-42"),
+            "scaffold must report the canonical worktree-internal spec dir",
+        );
+        for file in ["spec.json", "requirements.md", "design.md", "tasks.md"] {
+            assert!(
+                spec_dir.join(file).is_file(),
+                "missing scaffolded file: {file}",
+            );
+        }
+
+        // `spec.json` must parse as JSON and include the rendered
+        // feature_name so a future schema reader can identify the
+        // scaffold without re-deriving it from the directory layout.
+        // Parsing (rather than substring-matching) is what catches a
+        // future regression that re-introduces unsafe string templating
+        // for a feature_name containing JSON-significant characters.
+        let Ok(spec_json) = std::fs::read_to_string(spec_dir.join("spec.json")) else {
+            panic!("spec.json must be readable after scaffold");
+        };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&spec_json) else {
+            panic!("spec.json must be valid JSON, got: {spec_json}");
+        };
+        assert_eq!(
+            parsed.get("feature_name").and_then(|v| v.as_str()),
+            Some("issue-42"),
+            "spec.json must record the feature_name, got: {spec_json}",
+        );
+    }
+
+    /// `spec.json` is built via `serde_json` precisely so a feature name
+    /// containing JSON-significant characters (e.g. an embedded `"`)
+    /// cannot produce malformed output. `validate_feature_name` does not
+    /// currently reject quotes, so this test guards the JSON-correctness
+    /// invariant directly at the rendering layer.
+    #[test]
+    fn render_spec_json_safely_escapes_json_significant_characters_in_feature_name() {
+        let Ok(rendered) = render_spec_json("bad\"name\\with-control") else {
+            panic!("render_spec_json must succeed on arbitrary feature_name input");
+        };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&rendered) else {
+            panic!(
+                "render_spec_json must always emit valid JSON; \
+                 a string-substitution regression would surface here. got: {rendered}",
+            );
+        };
+        assert_eq!(
+            parsed.get("feature_name").and_then(|v| v.as_str()),
+            Some("bad\"name\\with-control"),
+            "feature_name must round-trip verbatim through the JSON layer, got: {rendered}",
+        );
+    }
+
+    /// `write_if_absent` must reject non-file entries at expected file
+    /// paths so a structurally invalid scaffold (e.g. `requirements.md`
+    /// is a directory left over from a prior crash) cannot be silently
+    /// re-published as if it were healthy. Mirrors the
+    /// `init_refuses_when_a_managed_path_is_the_wrong_kind` integration
+    /// check on the `cupola init` side.
+    #[test]
+    fn scaffold_specs_refuses_when_a_target_file_path_is_a_directory() {
+        let Ok(tmp) = TempDir::new() else {
+            panic!("temp dir for worktree must succeed");
+        };
+        let worktree_path = tmp.path();
+        let spec_dir = worktree_path.join(".cupola/specs/issue-7");
+        if let Err(error) = fs::create_dir_all(spec_dir.join("requirements.md")) {
+            panic!("test setup: planting directory at requirements.md path failed: {error}");
+        }
+
+        let result = scaffold_specs(worktree_path, "issue-7");
+        assert!(
+            result.is_err(),
+            "scaffold must refuse to proceed when a scaffolded file path is occupied \
+             by a directory; got Ok({result:?})",
+        );
+        let Err(error) = result else {
+            unreachable!("matched Ok above");
+        };
+        let message = format!("{error}");
+        assert!(
+            message.contains("requirements.md"),
+            "error must name the offending path so operators can act on it, got: {message}",
         );
     }
 }

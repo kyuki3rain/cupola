@@ -1,23 +1,25 @@
-//! Integration test for T4.2 — worktree and design/main branch creation.
+//! Integration tests for T4.2 + T4.3 — worktree, design/main branches, and
+//! spec scaffold creation.
 //!
-//! Primary verification per `docs/tasks.md` (T4.2) and the issue body:
-//! `Integration` on a temp git repo. The test boots a real git repository
-//! with one commit on `main`, runs the workspace initializer through the
-//! production `git` CLI adapter, and asserts the three artifacts the slice
-//! commits to:
+//! Primary verification per `docs/tasks.md`:
 //!
-//! 1. `.cupola/worktrees/{feature_name}/` exists as a real worktree
-//! 2. `cupola/{feature_name}/main` branch exists and points at the
-//!    requested start point
-//! 3. `cupola/{feature_name}/design` branch exists and is currently checked
-//!    out inside the new worktree
+//! - T4.2 (`Integration` on a temp git repo): one
+//!   `initialize_workspace` call leaves the worktree directory and both
+//!   `cupola/{feature}/{main,design}` branches in place, with `design`
+//!   checked out inside the new worktree.
+//! - T4.3 (`Integration` asserting files exist after one Execute path):
+//!   the same call also scaffolds `.cupola/specs/{feature_name}/` inside
+//!   the worktree with the four files named by `docs/architecture/data-model.md`
+//!   (`spec.json`, `requirements.md`, `design.md`, `tasks.md`). Scaffolding
+//!   must be idempotent so a second call against the same worktree path
+//!   does not re-fail or stomp pre-existing user content.
 //!
 //! The use case is exercised through the public `initialize_workspace`
 //! entry point with a real `GitCli` adapter rather than through a mock so
 //! that a regression in either the use-case orchestration or the adapter's
 //! shell invocations surfaces here. The test deliberately stays out of
-//! scope for `Issue.worktree_path` persistence (T4.4) and spec scaffolding
-//! (T4.3): only the three artifacts above are asserted.
+//! scope for `Issue.worktree_path` persistence (T4.4): only the artifacts
+//! above are asserted.
 
 use std::path::Path;
 use std::process::Command;
@@ -132,6 +134,88 @@ fn initialize_workspace_creates_worktree_and_design_main_branches() -> TestResul
         current_branch(&wt_path)?,
         "cupola/issue-7/design",
         "new worktree must be checked out on the design branch",
+    );
+
+    Ok(())
+}
+
+/// Primary T4.3 verification: a single `initialize_workspace` call must
+/// scaffold `.cupola/specs/{feature_name}/` inside the new worktree with
+/// the four files named by `docs/architecture/data-model.md`. The four
+/// files are asserted by name so a future rename surfaces here, not just
+/// downstream when the design agent fails to find an expected input.
+#[test]
+fn initialize_workspace_scaffolds_spec_directory_inside_worktree() -> TestResult {
+    let tmp = TempDir::new()?;
+    let repo = tmp.path();
+    init_repo_with_main_commit(repo)?;
+
+    let cli = GitCli::new(repo);
+    let outcome = workspace::initialize_workspace(&cli, repo, "issue-7", "main")?;
+
+    // The scaffold lives inside the worktree (not at the parent repo root)
+    // so that the design agent can commit it on `cupola/issue-7/design`
+    // and propagate it via the design PR. This mirrors the cupola-old
+    // layout under `.cupola/worktrees/{feature}/.cupola/specs/{feature}/`.
+    let expected_spec_dir = outcome
+        .worktree_path
+        .join(".cupola")
+        .join("specs")
+        .join("issue-7");
+    assert_eq!(
+        outcome.spec_dir, expected_spec_dir,
+        "outcome must report the canonical worktree-internal spec dir",
+    );
+    assert!(
+        expected_spec_dir.is_dir(),
+        "expected spec scaffold directory at {}",
+        expected_spec_dir.display(),
+    );
+
+    for file_name in ["spec.json", "requirements.md", "design.md", "tasks.md"] {
+        let path = expected_spec_dir.join(file_name);
+        assert!(
+            path.is_file(),
+            "expected spec scaffold file at {}",
+            path.display(),
+        );
+    }
+
+    Ok(())
+}
+
+/// T4.3 idempotency contract: re-invoking the scaffold step against an
+/// already-populated worktree must not stomp user-edited content. The
+/// worktree creation itself is single-shot per `tests/initialize_workspace.rs`
+/// (T4.2 docs), so this test invokes the scaffolding helper twice on the
+/// same worktree, simulating a partial-success retry where the worktree
+/// and branches were already created.
+#[test]
+fn scaffold_specs_is_idempotent_and_preserves_existing_files() -> TestResult {
+    let tmp = TempDir::new()?;
+    let repo = tmp.path();
+    init_repo_with_main_commit(repo)?;
+
+    let cli = GitCli::new(repo);
+    let outcome = workspace::initialize_workspace(&cli, repo, "issue-7", "main")?;
+
+    // Simulate the design agent (or a manual edit) populating the
+    // requirements file. A naive "always overwrite" implementation would
+    // wipe this on the next scaffold pass.
+    let req_path = outcome.spec_dir.join("requirements.md");
+    let user_content = "# Custom requirements\n\nDo not stomp me.\n";
+    std::fs::write(&req_path, user_content)?;
+
+    // Re-run scaffolding only. The full `initialize_workspace` is not
+    // idempotent today (see T4.2 docs), but the spec-scaffold step must
+    // be, so a future Execute retry that reaches step 3 with a partial
+    // worktree does not destroy user content.
+    workspace::scaffold_specs(&outcome.worktree_path, "issue-7")?;
+
+    let after = std::fs::read_to_string(&req_path)?;
+    assert_eq!(
+        after, user_content,
+        "existing spec files must be preserved across re-scaffolding",
     );
 
     Ok(())
