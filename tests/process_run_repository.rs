@@ -35,8 +35,12 @@
 //!   storage, and decoding all run on a non-empty, multi-element list.
 //!   A buggy implementation that stored an empty array unconditionally
 //!   would still satisfy a single-cause check but fail this one.
-//! - `index = 1` (not `0`) and `run_generation = 2` (not the default
-//!   `0`) so a regression that hard-coded either column would surface.
+//! - The seeded issue's `run_generation` is bumped to `2` before the
+//!   INSERT so the assertion proves `insert_running` reads it from
+//!   `issues.run_generation` rather than hard-coding `0`. `idx` is
+//!   asserted to start at `0` for the first row of a `(issue_id, kind)`
+//!   pair — both columns are derived inside the INSERT per the data
+//!   model and never accepted from the caller.
 
 use anyhow::Result;
 use rusqlite::{Connection, params};
@@ -82,10 +86,34 @@ fn issue_id_for(db_path: &std::path::Path, tracker_issue_number: u64) -> Result<
     Ok(id)
 }
 
+/// Force the seeded issue's `run_generation` to a non-zero value so the
+/// round-trip below proves `insert_running` reads from `issues.run_generation`
+/// rather than defaulting to `0`. The data model defines
+/// `ProcessRun.run_generation` as a copy of `Issue.run_generation` at INSERT
+/// time, so a buggy implementation that hard-coded `0` would still satisfy
+/// a default-row assertion. The future `cupola reset` use case is what writes
+/// this column in production; until that lands, the test pokes it directly.
+fn bump_issue_run_generation(db_path: &std::path::Path, issue_id: i64, value: u32) -> Result<()> {
+    let conn = Connection::open(db_path)?;
+    conn.execute(
+        "UPDATE issues SET run_generation = ?1 WHERE id = ?2",
+        params![i64::from(value), issue_id],
+    )?;
+    Ok(())
+}
+
 /// Primary T5.1 verification. A freshly-admitted Running row must
 /// round-trip every column through `insert_running` →
 /// `list_running` so the schema and the encode/decode path agree on the
 /// data model defined in `docs/architecture/data-model.md`.
+///
+/// `idx` and `run_generation` are deliberately not surfaced on
+/// `NewProcessRun` — the data model defines them as derived invariants
+/// and the repository computes both atomically inside the INSERT. The
+/// assertions below pin both: `idx` starts at `0` for the first row of
+/// a `(issue_id, kind)` pair, and `run_generation` matches the issue's
+/// current generation (bumped to `2` by the test setup so a buggy
+/// hard-coded `0` would surface here).
 #[test]
 fn insert_running_row_round_trips_through_list_running() -> TestResult {
     let tmp = TempDir::new()?;
@@ -104,6 +132,7 @@ fn insert_running_row_round_trips_through_list_running() -> TestResult {
         );
     }
     let issue_id = issue_id_for(&db_path, 101)?;
+    bump_issue_run_generation(&db_path, issue_id, 2)?;
 
     // Now exercise the new ProcessRun repository. Bootstrap is idempotent
     // so reopening here just hands us a writable connection over the
@@ -114,8 +143,6 @@ fn insert_running_row_round_trips_through_list_running() -> TestResult {
     let new_run = NewProcessRun {
         issue_id,
         kind: ProcessRunKind::DesignFix,
-        index: 1,
-        run_generation: 2,
         causes: vec![FixingCause::ReviewComments, FixingCause::CiFailure],
     };
 
@@ -147,8 +174,14 @@ fn insert_running_row_round_trips_through_list_running() -> TestResult {
     );
     assert_eq!(row.issue_id, issue_id);
     assert_eq!(row.kind, ProcessRunKind::DesignFix);
-    assert_eq!(row.index, 1);
-    assert_eq!(row.run_generation, 2);
+    assert_eq!(
+        row.index, 0,
+        "first row for a (issue_id, kind) pair must derive idx = 0",
+    );
+    assert_eq!(
+        row.run_generation, 2,
+        "run_generation must mirror issues.run_generation at INSERT time",
+    );
     assert_eq!(
         row.state,
         ProcessRunState::Running,
@@ -232,8 +265,6 @@ fn list_running_filters_terminal_rows() -> TestResult {
     let running_id = process_repo.insert_running(&NewProcessRun {
         issue_id,
         kind: ProcessRunKind::Design,
-        index: 0,
-        run_generation: 0,
         causes: vec![],
     })?;
 
@@ -259,6 +290,179 @@ fn list_running_filters_terminal_rows() -> TestResult {
     );
     assert_eq!(running[0].id, running_id);
     assert_eq!(running[0].state, ProcessRunState::Running);
+
+    Ok(())
+}
+
+/// `idx` is the next per-`(issue_id, kind)` sequence number. Inserting two
+/// `Design` rows for the same issue must produce `idx = 0` and `idx = 1`,
+/// while a `DesignFix` insert restarts at `0` because the sequence is per
+/// kind rather than per issue. A regression that scoped the subquery to
+/// `issue_id` only (forgetting the `kind` predicate) would push the
+/// `DesignFix` row to `idx = 2`, which this test rules out.
+#[test]
+fn insert_running_derives_idx_per_issue_and_kind() -> TestResult {
+    let tmp = TempDir::new()?;
+    let db_path = tmp.path().join("cupola.db");
+
+    {
+        let conn = bootstrap(&db_path)?;
+        let issue_repo = SqliteIssueRepository::new(conn);
+        assert!(issue_repo.insert_idle_if_absent(&ready_record(303))?);
+    }
+    let issue_id = issue_id_for(&db_path, 303)?;
+
+    let conn = bootstrap(&db_path)?;
+    let process_repo = SqliteProcessRunRepository::new(conn);
+
+    let new = |kind| NewProcessRun {
+        issue_id,
+        kind,
+        causes: vec![],
+    };
+
+    process_repo.insert_running(&new(ProcessRunKind::Design))?;
+    process_repo.insert_running(&new(ProcessRunKind::Design))?;
+    process_repo.insert_running(&new(ProcessRunKind::DesignFix))?;
+
+    let running = process_repo.list_running()?;
+    let by_id: Vec<(ProcessRunKind, u32)> = running.iter().map(|r| (r.kind, r.index)).collect();
+    assert_eq!(
+        by_id,
+        vec![
+            (ProcessRunKind::Design, 0),
+            (ProcessRunKind::Design, 1),
+            (ProcessRunKind::DesignFix, 0),
+        ],
+        "idx must restart at 0 for each (issue_id, kind) pair",
+    );
+
+    Ok(())
+}
+
+/// The `process_runs.issue_id REFERENCES issues(id)` declaration is only
+/// enforced because `bootstrap` enables `PRAGMA foreign_keys = ON`. A
+/// regression that dropped that pragma — or that filed the declaration
+/// off the schema — would let orphan rows slip in and mis-classify
+/// downstream Decide / Resolve behaviour. Pinning the FK contract here
+/// means such a regression surfaces as a failing test, not as quietly
+/// inserted orphans.
+#[test]
+fn insert_running_rejects_unknown_issue_id() -> TestResult {
+    let tmp = TempDir::new()?;
+    let db_path = tmp.path().join("cupola.db");
+
+    let conn = bootstrap(&db_path)?;
+    let process_repo = SqliteProcessRunRepository::new(conn);
+
+    // Deliberately pick an issue_id that no `issues` row carries.
+    let result = process_repo.insert_running(&NewProcessRun {
+        issue_id: 9999,
+        kind: ProcessRunKind::Design,
+        causes: vec![],
+    });
+
+    assert!(
+        result.is_err(),
+        "FK to issues(id) must reject orphan ProcessRun INSERTs",
+    );
+
+    // And the table really must be empty — a partial INSERT that left a
+    // row behind would be just as bad as a missing FK.
+    let conn = Connection::open(&db_path)?;
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM process_runs", [], |r| r.get(0))?;
+    assert_eq!(
+        count, 0,
+        "no row must persist when the FK constraint rejects the INSERT",
+    );
+
+    Ok(())
+}
+
+/// `list_running` returns whole rows, so the decoder must round-trip
+/// every column — including the `Some(_)` branches for `pid`,
+/// `session_id`, `pr_number`, `parsed_output`, the non-empty
+/// `delivered_thread_ids` JSON array, the `error_message`, and the
+/// `finished_at` timestamp. The two earlier tests only exercise
+/// admission-default values, leaving those branches blind. This test
+/// hand-writes a Running row with all of them populated (a contrived
+/// shape, but a Running row that also carries terminal-style fields is
+/// still valid storage and must round-trip cleanly) so a regression in
+/// the decoder — wrong column order, missing JSON parse, lossy integer
+/// cast — surfaces here rather than in the slice that introduces the
+/// terminal write paths.
+#[test]
+fn list_running_round_trips_all_optional_fields() -> TestResult {
+    use cupola::domain::process_run::{ParsedOutput, ThreadReply};
+
+    let tmp = TempDir::new()?;
+    let db_path = tmp.path().join("cupola.db");
+
+    {
+        let conn = bootstrap(&db_path)?;
+        let issue_repo = SqliteIssueRepository::new(conn);
+        assert!(issue_repo.insert_idle_if_absent(&ready_record(404))?);
+    }
+    let issue_id = issue_id_for(&db_path, 404)?;
+
+    let started_at = chrono::Utc::now() - chrono::Duration::seconds(120);
+    let finished_at = chrono::Utc::now() - chrono::Duration::seconds(30);
+    let parsed_output = ParsedOutput::ThreadReplies(vec![ThreadReply {
+        thread_id: "PRRC_1".into(),
+        body: "ack".into(),
+        resolved: true,
+    }]);
+    let parsed_output_json = serde_json::to_string(&parsed_output)?;
+    let delivered_thread_ids: Vec<String> = vec!["PRRC_1".into(), "PRRC_2".into()];
+    let delivered_thread_ids_json = serde_json::to_string(&delivered_thread_ids)?;
+
+    {
+        let conn = Connection::open(&db_path)?;
+        conn.execute(
+            "INSERT INTO process_runs ( \
+                issue_id, kind, idx, run_generation, state, is_stale, \
+                pid, session_id, pr_number, causes, parsed_output, \
+                acted_on_output, delivered_thread_ids, error_message, \
+                started_at, finished_at \
+             ) VALUES \
+             (?1, 'ImplFix', 7, 3, 'Running', 0, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10)",
+            params![
+                issue_id,
+                4242i64,                   // pid
+                "session-abc",             // session_id
+                314i64,                    // pr_number
+                "[\"Conflict\"]",          // causes JSON
+                parsed_output_json,        // parsed_output JSON
+                delivered_thread_ids_json, // delivered_thread_ids JSON
+                "boom",                    // error_message
+                started_at.to_rfc3339(),   // started_at
+                finished_at.to_rfc3339(),  // finished_at
+            ],
+        )?;
+    }
+
+    let conn = bootstrap(&db_path)?;
+    let process_repo = SqliteProcessRunRepository::new(conn);
+
+    let running = process_repo.list_running()?;
+    assert_eq!(running.len(), 1);
+    let row = &running[0];
+
+    assert_eq!(row.kind, ProcessRunKind::ImplFix);
+    assert_eq!(row.index, 7);
+    assert_eq!(row.run_generation, 3);
+    assert_eq!(row.pid, Some(4242));
+    assert_eq!(row.session_id.as_deref(), Some("session-abc"));
+    assert_eq!(row.pr_number, Some(314));
+    assert_eq!(row.causes, vec![FixingCause::Conflict]);
+    assert_eq!(row.parsed_output, Some(parsed_output));
+    assert!(row.acted_on_output);
+    assert_eq!(row.delivered_thread_ids, delivered_thread_ids);
+    assert_eq!(row.error_message.as_deref(), Some("boom"));
+    // RFC3339 round-trip preserves whole-second precision; chrono's
+    // `to_rfc3339` emits sub-second precision so an exact `==` works.
+    assert_eq!(row.started_at, started_at);
+    assert_eq!(row.finished_at, Some(finished_at));
 
     Ok(())
 }

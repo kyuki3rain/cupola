@@ -58,3 +58,12 @@ CREATE TABLE IF NOT EXISTS process_runs (
     started_at TEXT NOT NULL,
     finished_at TEXT
 );
+
+-- Resolve scans `WHERE state = 'Running' ORDER BY id ASC` every cycle and
+-- startup recovery scans the same predicate once at boot. Without an index
+-- this degrades into a full-table scan as `process_runs` grows, even though
+-- the running set is always tiny relative to the historical tail. A partial
+-- index keyed by `id` (so SQLite can satisfy the ORDER BY directly) and
+-- limited to `state = 'Running'` rows keeps this cheap as the table scales.
+CREATE INDEX IF NOT EXISTS idx_process_runs_running
+    ON process_runs (id) WHERE state = 'Running';

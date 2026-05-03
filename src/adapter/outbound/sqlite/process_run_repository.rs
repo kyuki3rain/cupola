@@ -49,36 +49,49 @@ impl ProcessRunRepository for SqliteProcessRunRepository {
             .lock()
             .map_err(|_| anyhow!("process_run repository mutex poisoned"))?;
 
-        // `index` and `run_generation` are u32 in the domain so the cast
-        // to i64 is widening and infallible. We still go through `From`
-        // to make the intent explicit and defensive against a future
-        // type widening (e.g. u64) — the compiler will then refuse the
-        // narrowing implicitly.
-        let idx = i64::from(new.index);
-        let run_generation = i64::from(new.run_generation);
         let causes_json =
             serde_json::to_string(&new.causes).context("serializing ProcessRun.causes to JSON")?;
         let started_at = Utc::now().to_rfc3339();
 
-        // The INSERT writes every admission-time default explicitly
+        // `idx` and `run_generation` are derived inside the INSERT so a
+        // stale caller view cannot persist the wrong sequence number or
+        // an out-of-date generation. Per `docs/architecture/data-model.md`:
+        //
+        // - `idx`: next sequence number for `(issue_id, kind)` —
+        //   `MAX(idx) + 1`, or `0` if no prior row exists.
+        // - `run_generation`: a copy of `Issue.run_generation` at INSERT
+        //   time — pulled directly from the FK target so the value is
+        //   always current.
+        //
+        // The `INSERT ... SELECT` form lets both subqueries run inside
+        // the same write under SQLite's single-writer rule, so a
+        // concurrent admission cannot interleave between the read and
+        // the write. The `run_generation` subquery has no `COALESCE`
+        // fallback: a missing FK target returns `NULL`, which violates
+        // the column's `NOT NULL` constraint and surfaces as an error
+        // — the same observable failure as the FK constraint itself.
+        //
+        // Every admission-time default is written explicitly
         // (state='Running', is_stale=0, acted_on_output=0,
         // delivered_thread_ids='[]') even though the schema also
         // defaults them. Keeping the SQL self-describing means the
-        // contract this slice ships does not depend on a column
-        // default that a future migration might silently change.
+        // contract this slice ships does not depend on a column default
+        // that a future migration might silently change.
         conn.execute(
             "INSERT INTO process_runs ( \
                 issue_id, kind, idx, run_generation, state, is_stale, \
                 causes, acted_on_output, delivered_thread_ids, started_at \
-             ) VALUES (?1, ?2, ?3, ?4, 'Running', 0, ?5, 0, '[]', ?6)",
-            params![
-                new.issue_id,
-                new.kind.as_str(),
-                idx,
-                run_generation,
-                causes_json,
-                started_at,
-            ],
+             ) \
+             SELECT \
+                ?1, ?2, \
+                COALESCE( \
+                    (SELECT MAX(idx) + 1 FROM process_runs \
+                     WHERE issue_id = ?1 AND kind = ?2), \
+                    0 \
+                ), \
+                (SELECT run_generation FROM issues WHERE id = ?1), \
+                'Running', 0, ?3, 0, '[]', ?4",
+            params![new.issue_id, new.kind.as_str(), causes_json, started_at,],
         )
         .with_context(|| {
             format!(
@@ -139,47 +152,65 @@ fn row_to_process_run(row: &Row<'_>) -> rusqlite::Result<ProcessRun> {
     let started_at_str: String = row.get(15)?;
     let finished_at_str: Option<String> = row.get(16)?;
 
-    let kind = parse_kind(&kind_str).map_err(|e| from_sql_text_err(2, &kind_str, e))?;
-    let state = parse_state(&state_str).map_err(|e| from_sql_text_err(5, &state_str, e))?;
+    let kind =
+        parse_kind(&kind_str).map_err(|e| from_sql_conv_err(2, rusqlite::types::Type::Text, e))?;
+    let state = parse_state(&state_str)
+        .map_err(|e| from_sql_conv_err(5, rusqlite::types::Type::Text, e))?;
 
     let causes: Vec<FixingCause> = serde_json::from_str(&causes_json)
-        .map_err(|e| from_sql_text_err(10, &causes_json, e.to_string()))?;
+        .map_err(|e| from_sql_conv_err(10, rusqlite::types::Type::Text, e.to_string()))?;
     let parsed_output: Option<ParsedOutput> = match parsed_output_json {
-        Some(s) => {
-            Some(serde_json::from_str(&s).map_err(|e| from_sql_text_err(11, &s, e.to_string()))?)
-        }
+        Some(s) => Some(
+            serde_json::from_str(&s)
+                .map_err(|e| from_sql_conv_err(11, rusqlite::types::Type::Text, e.to_string()))?,
+        ),
         None => None,
     };
     let delivered_thread_ids: Vec<String> = serde_json::from_str(&delivered_thread_ids_json)
-        .map_err(|e| from_sql_text_err(13, &delivered_thread_ids_json, e.to_string()))?;
+        .map_err(|e| from_sql_conv_err(13, rusqlite::types::Type::Text, e.to_string()))?;
 
-    let started_at =
-        parse_rfc3339(&started_at_str).map_err(|e| from_sql_text_err(15, &started_at_str, e))?;
+    let started_at = parse_rfc3339(&started_at_str)
+        .map_err(|e| from_sql_conv_err(15, rusqlite::types::Type::Text, e))?;
     let finished_at = match finished_at_str {
-        Some(s) => Some(parse_rfc3339(&s).map_err(|e| from_sql_text_err(16, &s, e))?),
+        Some(s) => Some(
+            parse_rfc3339(&s).map_err(|e| from_sql_conv_err(16, rusqlite::types::Type::Text, e))?,
+        ),
         None => None,
     };
 
     let index = u32::try_from(idx).map_err(|e| {
-        from_sql_text_err(3, &idx.to_string(), format!("idx out of u32 range: {e}"))
+        from_sql_conv_err(
+            3,
+            rusqlite::types::Type::Integer,
+            format!("idx out of u32 range: {e}"),
+        )
     })?;
     let run_generation = u32::try_from(run_generation).map_err(|e| {
-        from_sql_text_err(
+        from_sql_conv_err(
             4,
-            &run_generation.to_string(),
+            rusqlite::types::Type::Integer,
             format!("run_generation out of u32 range: {e}"),
         )
     })?;
     let pid = pid
         .map(|p| {
-            u32::try_from(p)
-                .map_err(|e| from_sql_text_err(7, &p.to_string(), format!("pid out of u32: {e}")))
+            u32::try_from(p).map_err(|e| {
+                from_sql_conv_err(
+                    7,
+                    rusqlite::types::Type::Integer,
+                    format!("pid out of u32: {e}"),
+                )
+            })
         })
         .transpose()?;
     let pr_number = pr_number
         .map(|n| {
             u64::try_from(n).map_err(|e| {
-                from_sql_text_err(9, &n.to_string(), format!("pr_number out of u64: {e}"))
+                from_sql_conv_err(
+                    9,
+                    rusqlite::types::Type::Integer,
+                    format!("pr_number out of u64: {e}"),
+                )
             })
         })
         .transpose()?;
@@ -230,14 +261,24 @@ fn parse_rfc3339(s: &str) -> std::result::Result<DateTime<Utc>, String> {
         .map_err(|e| format!("invalid RFC3339 timestamp: {e}"))
 }
 
-fn from_sql_text_err<E: std::fmt::Display>(
+/// Build a `FromSqlConversionFailure` for a row-decoder error.
+///
+/// `sql_type` matches the actual SQLite storage class for the column
+/// being decoded — `Text` for the textual enum / JSON / RFC3339 columns,
+/// `Integer` for the numeric columns (`idx`, `run_generation`, `pid`,
+/// `pr_number`). Reporting the right type keeps the surfaced error
+/// pointing at the genuine storage shape, which matters when this
+/// surfaces during DB-corruption debugging — a wrong `Type::Text` tag on
+/// a numeric column would send reviewers chasing a non-existent text
+/// encoding bug.
+fn from_sql_conv_err<E: std::fmt::Display>(
     column: usize,
-    _value: &str,
+    sql_type: rusqlite::types::Type,
     message: E,
 ) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
         column,
-        rusqlite::types::Type::Text,
+        sql_type,
         Box::new(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             message.to_string(),

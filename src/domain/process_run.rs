@@ -121,18 +121,23 @@ pub struct ProcessRun {
 /// Inputs to insert a freshly-admitted `Running` row.
 ///
 /// Execute owns the INSERT per `docs/architecture/metadata.md` and only
-/// supplies the columns it actually knows at admission time. The remaining
-/// columns either default at SQL level (`is_stale = 0`,
+/// supplies the columns it actually knows at admission time. The
+/// remaining columns either default at SQL level (`is_stale = 0`,
 /// `acted_on_output = 0`, `delivered_thread_ids = '[]'`,
 /// `state = 'Running'`) or are written by later phases (`pid` /
 /// `session_id` after spawn, `pr_number` deferred, terminal columns at
 /// reap time).
+///
+/// `index` and `run_generation` are intentionally absent from this DTO.
+/// The data model defines both as derived invariants (`index` is the next
+/// `(issue_id, kind)` sequence number; `run_generation` is a copy of
+/// `Issue.run_generation` at INSERT time). The repository computes both
+/// atomically inside the INSERT — surfacing them on the DTO would let a
+/// stale caller view break retry accounting after `cupola reset`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewProcessRun {
     pub issue_id: i64,
     pub kind: ProcessRunKind,
-    pub index: u32,
-    pub run_generation: u32,
     pub causes: Vec<FixingCause>,
 }
 
