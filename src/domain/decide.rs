@@ -2,11 +2,13 @@
 //!
 //! Authoritative for: R-DE.1 (purity) and R-T.1 (per-row test coverage), of
 //! the rows that have landed so far. T3.4 covers the `Idle` rows of
-//! `docs/architecture/state-machine.md`; later slices add the remaining
-//! states. The dispatcher (`decide(prev, snap, cfg) -> Decision`) lands with
-//! T3.5's `Paused` / `Closed` work — `Idle` is the only `From`-state with
-//! tested rows today, so exposing only `decide_idle` keeps unimplemented
-//! states from accidentally being routed through a half-built `match`.
+//! `docs/architecture/state-machine.md`; T3.5 covers the two
+//! command-only / terminal `From`-states (`Paused` and `Closed`) which the
+//! spec defines as having no snapshot-driven transitions. Later slices add
+//! the remaining states. The dispatcher (`decide(prev, snap, cfg) ->
+//! Decision`) is still deliberately not exposed — only three of ten
+//! `From`-states have tested rows today, so a half-built top-level `match`
+//! would risk routing the seven uncovered states through a default arm.
 //!
 //! ## Config view
 //!
@@ -27,6 +29,11 @@
 //! `Decision::stay(...)` from every Idle row here is consistent with that
 //! staging: those slices add the action without changing any `next_state`
 //! the row tests assert on.
+//!
+//! For T3.5's `Paused` and `Closed` rows, `Decision::stay(...)` is the
+//! final shape rather than a placeholder: `decision.md`'s per-`next_state`
+//! table lists "none" across `local_actions` / `spawn` / `post_processing`
+//! / `tracker_actions` / `git_actions` for both states.
 //!
 //! ## Production wiring is deferred on purpose
 //!
@@ -122,6 +129,41 @@ pub fn decide_idle(prev: &Issue, snap: &WorldSnapshot, max_retries: u32) -> Deci
         }
     }
     Decision::stay(State::DesignRunning)
+}
+
+/// Decide for one `Paused` issue.
+///
+/// `Paused` is command-only per `state-machine.md`: the polling loop never
+/// advances it, and the only path back to `Idle` is an explicit
+/// `cupola reset` command which bypasses `decide` entirely. Snapshot
+/// observations — including a tracker-side close, a re-added `agent:ready`
+/// label, or any PR state change — are inert here. The function therefore
+/// takes no `WorldSnapshot` argument: a parameter we never read would
+/// invite future readers to wire in a transition that the spec forbids.
+pub fn decide_paused(prev: &Issue) -> Decision {
+    debug_assert_eq!(
+        prev.state,
+        State::Paused,
+        "decide_paused called with non-Paused prev.state",
+    );
+    Decision::stay(State::Paused)
+}
+
+/// Decide for one `Closed` issue.
+///
+/// `Closed` has no snapshot-driven transitions per `state-machine.md`. The
+/// canonical example is reopen-after-close: even when the tracker reports
+/// the issue as `Open` again, `decide` must hold in `Closed` because the
+/// spec requires `cupola reset` in addition to the reopen before the issue
+/// re-enters the active workflow. As with `decide_paused`, `WorldSnapshot`
+/// is not a parameter — the snapshot is intentionally not consulted.
+pub fn decide_closed(prev: &Issue) -> Decision {
+    debug_assert_eq!(
+        prev.state,
+        State::Closed,
+        "decide_closed called with non-Closed prev.state",
+    );
+    Decision::stay(State::Closed)
 }
 
 #[cfg(test)]
@@ -343,6 +385,92 @@ mod tests {
         snap.impl_pr = Some(pr(PrState::Open));
 
         let decision = decide_idle(&prev, &snap, 3);
+
+        assert_eq!(
+            decision.metadata_updates,
+            crate::domain::decision::MetadataUpdates::default()
+        );
+        assert!(decision.local_actions.is_empty());
+        assert!(decision.spawn.is_none());
+        assert!(decision.post_processing.is_empty());
+        assert!(decision.tracker_actions.is_empty());
+        assert!(decision.git_actions.is_empty());
+    }
+
+    fn paused_issue() -> Issue {
+        Issue {
+            state: State::Paused,
+            worktree_path: None,
+            init_failure_count: 0,
+        }
+    }
+
+    fn closed_issue() -> Issue {
+        Issue {
+            state: State::Closed,
+            worktree_path: None,
+            init_failure_count: 0,
+        }
+    }
+
+    /// `Paused` row: the spec defines a single behaviour — "no
+    /// snapshot-driven transitions". Only an explicit `cupola reset`
+    /// command moves `Paused` back to `Idle`, and that command bypasses
+    /// `decide`. The function therefore takes no snapshot at all; this
+    /// test pins the only outcome `decide_paused` can produce.
+    #[test]
+    fn paused_row_stays_paused() {
+        let prev = paused_issue();
+
+        let decision = decide_paused(&prev);
+
+        assert_eq!(decision.next_state, State::Paused);
+    }
+
+    /// `Paused` decisions emit no metadata updates and no actions per
+    /// `decision.md`'s per-`next_state` table. Pinning the empty-action
+    /// shape mirrors the `idle_decisions_emit_no_metadata_updates_or_actions`
+    /// guard for the `Idle` rows.
+    #[test]
+    fn paused_decisions_emit_no_metadata_updates_or_actions() {
+        let prev = paused_issue();
+
+        let decision = decide_paused(&prev);
+
+        assert_eq!(
+            decision.metadata_updates,
+            crate::domain::decision::MetadataUpdates::default()
+        );
+        assert!(decision.local_actions.is_empty());
+        assert!(decision.spawn.is_none());
+        assert!(decision.post_processing.is_empty());
+        assert!(decision.tracker_actions.is_empty());
+        assert!(decision.git_actions.is_empty());
+    }
+
+    /// `Closed` row: the spec defines a single behaviour — "no
+    /// snapshot-driven transitions", and explicitly notes that reopening
+    /// the tracker issue alone has no Cupola effect (`Closed -> Idle`
+    /// needs both a reopen *and* `cupola reset`). Because `decide_closed`
+    /// does not consume the snapshot, this single test pins the only
+    /// outcome the function can produce; the reopen-doesn't-help guarantee
+    /// is enforced by the type system rather than the assertion.
+    #[test]
+    fn closed_row_stays_closed() {
+        let prev = closed_issue();
+
+        let decision = decide_closed(&prev);
+
+        assert_eq!(decision.next_state, State::Closed);
+    }
+
+    /// `Closed` decisions emit no metadata updates and no actions per
+    /// `decision.md`'s per-`next_state` table.
+    #[test]
+    fn closed_decisions_emit_no_metadata_updates_or_actions() {
+        let prev = closed_issue();
+
+        let decision = decide_closed(&prev);
 
         assert_eq!(
             decision.metadata_updates,
