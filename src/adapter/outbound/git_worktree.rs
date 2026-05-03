@@ -1,0 +1,175 @@
+//! `git` CLI adapter for [`crate::application::port::git_worktree::GitWorktree`].
+//!
+//! This adapter shells out to the host `git` binary rather than linking a
+//! native library. The trade-off is intentional: every developer machine
+//! and CI runner already has `git` available, the workflow only needs a
+//! handful of well-defined porcelain commands, and shelling out lets us
+//! match the exact behaviour an operator would see on the command line.
+//!
+//! Runtime safety properties carried forward from the `cupola-old`
+//! reference adapter, per `AGENTS.md`'s "Notes for Future Work":
+//!
+//! - **stdout/stderr drain.** Stderr is captured into a background thread
+//!   so the child can never block on a full pipe buffer. Without this a
+//!   chatty `git` invocation could hang indefinitely while waiting for the
+//!   parent to read.
+//! - **Subprocess timeout + cleanup.** Every command has a hard deadline;
+//!   if the deadline elapses the child is killed and reaped so we never
+//!   leak orphan `git` processes into the daemon's process tree.
+//!
+//! Other safety items from the same note (environment allowlisting,
+//! `env_clear`) are not strictly required for `git worktree add` /
+//! `git checkout -b`, but the structure here leaves room to add them in a
+//! future slice without reshaping the call sites.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow};
+
+use crate::application::port::git_worktree::GitWorktree;
+
+/// Default upper bound on a single `git` invocation. Worktree creation
+/// against a clean local checkout completes in well under a second; the
+/// 60-second cap is generous on purpose so a one-off slow disk does not
+/// trip the timeout while a genuinely hung child is still killed promptly.
+const DEFAULT_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Polling interval used by [`GitCli::run_git_raw`] when waiting for the
+/// child to exit. Short enough to react to fast commands; long enough that
+/// the busy-wait does not dominate a CPU.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Adapter that runs `git` subcommands as child processes, scoped to a
+/// repository root so use cases pass plain feature names instead of full
+/// paths.
+#[derive(Clone)]
+pub struct GitCli {
+    repo_root: PathBuf,
+    subprocess_timeout: Duration,
+}
+
+impl GitCli {
+    /// Build a `GitCli` rooted at `repo_root`. The path must already point
+    /// at the directory containing `.git`; this constructor does not
+    /// validate that, since the integration tests deliberately exercise
+    /// fresh repositories where the layout is known.
+    pub fn new(repo_root: impl Into<PathBuf>) -> Self {
+        Self {
+            repo_root: repo_root.into(),
+            subprocess_timeout: DEFAULT_SUBPROCESS_TIMEOUT,
+        }
+    }
+
+    /// Override the default per-command timeout. Mainly useful for tests
+    /// that intentionally slow `git` down or for operators tuning a CI
+    /// environment.
+    pub fn with_subprocess_timeout(mut self, timeout: Duration) -> Self {
+        self.subprocess_timeout = timeout;
+        self
+    }
+
+    /// Spawn `git args...` in `dir`, drain stderr in a background thread,
+    /// and either return `(exit_code, stderr)` or kill+reap the child if
+    /// the per-command deadline elapses. Stdout is suppressed because none
+    /// of the workflows here parse it.
+    fn run_git_raw(&self, dir: &Path, args: &[&str]) -> Result<(Option<i32>, String)> {
+        let mut child = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .stderr(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .with_context(|| format!("failed to spawn git {}", args.join(" ")))?;
+
+        // Drain stderr off-thread so the child cannot block on a full pipe
+        // buffer; if it could, the timeout below would fire on what is
+        // really our own back-pressure rather than on a genuine hang.
+        let stderr_handle = child.stderr.take().map(|mut s| {
+            std::thread::spawn(move || {
+                let mut buf = String::new();
+                let _ = s.read_to_string(&mut buf);
+                buf
+            })
+        });
+
+        let deadline = Instant::now() + self.subprocess_timeout;
+
+        let poll_result = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status.code()),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        // Best-effort cleanup: kill + wait so we do not leak
+                        // a zombie. Errors here are intentionally ignored
+                        // because we are already on the failure path.
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break Err(anyhow!(
+                            "git {} timed out after {:?}",
+                            args.join(" "),
+                            self.subprocess_timeout
+                        ));
+                    }
+                    std::thread::sleep(POLL_INTERVAL);
+                }
+                Err(e) => {
+                    break Err(anyhow::Error::from(e)
+                        .context(format!("failed to wait for git {}", args.join(" "))));
+                }
+            }
+        };
+
+        let stderr = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+
+        poll_result.map(|exit_code| (exit_code, stderr))
+    }
+
+    /// Run `git args...` against `dir`, mapping any non-zero exit into a
+    /// single `anyhow::Error` carrying the trimmed stderr so callers can
+    /// log it verbatim without re-formatting.
+    fn run_git_in(&self, dir: &Path, args: &[&str]) -> Result<()> {
+        let (exit_code, stderr) = self.run_git_raw(dir, args)?;
+        if exit_code == Some(0) {
+            Ok(())
+        } else {
+            Err(anyhow!("git {} failed: {}", args.join(" "), stderr.trim()))
+        }
+    }
+}
+
+impl GitWorktree for GitCli {
+    fn create_worktree(&self, path: &Path, branch: &str, start_point: &str) -> Result<()> {
+        // Worktree paths come from the use case, which builds them by
+        // joining the repo root with `.cupola/worktrees/{feature_name}`.
+        // Passing the absolute path through unchanged keeps `git`'s view
+        // of the worktree consistent with what we will later persist as
+        // `Issue.worktree_path` (T4.4).
+        let path_str = path.to_string_lossy();
+        let repo_root = self.repo_root.clone();
+        self.run_git_in(
+            &repo_root,
+            &["worktree", "add", "-b", branch, &path_str, start_point],
+        )
+        .with_context(|| {
+            format!(
+                "failed to create worktree at {} on branch {} from {}",
+                path.display(),
+                branch,
+                start_point,
+            )
+        })
+    }
+
+    fn create_branch(&self, worktree_path: &Path, branch: &str) -> Result<()> {
+        // `checkout -b` runs inside the worktree directory so the new
+        // branch is created against the worktree's HEAD (which the
+        // preceding `create_worktree` set to `cupola/{feature}/main`).
+        self.run_git_in(worktree_path, &["checkout", "-b", branch])
+            .with_context(|| format!("failed to create branch {branch}"))
+    }
+}
