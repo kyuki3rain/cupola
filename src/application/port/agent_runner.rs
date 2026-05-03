@@ -122,9 +122,9 @@ pub struct AgentRequest {
     pub language: String,
 }
 
-/// One-shot capacity-return callback fired by [`Slot::Drop`] (or by the
-/// spawned [`AgentHandle`]'s Drop after the lease has been transferred
-/// via [`Slot::take_release`]). Adapters mint this through
+/// One-shot capacity-return callback fired when a [`Slot`] is dropped
+/// (or by the spawned [`AgentHandle`]'s Drop after the lease has been
+/// transferred via [`Slot::take_release`]). Adapters mint this through
 /// [`Slot::for_runner_with_release`] so the runner-local capacity
 /// counter is decremented exactly once when the lease ends.
 ///
@@ -150,7 +150,7 @@ pub type SlotRelease = Box<dyn FnOnce() + Send>;
 /// capacity stays held until reap. On any path that drops the `Slot`
 /// without transferring its release — synchronous spawn failure,
 /// foreign-runner rejection, deliberate caller-side `drop` — the
-/// callback fires from [`Slot::Drop`] and capacity returns immediately.
+/// callback fires from the `Slot`'s Drop and capacity returns immediately.
 ///
 /// **Adapter-implementation use only.** Application code obtains a
 /// `Slot` exclusively via [`AgentRunner::try_acquire_slot`] and
@@ -159,7 +159,7 @@ pub type SlotRelease = Box<dyn FnOnce() + Send>;
 /// [`Slot::take_release`] directly. The construction surface stays
 /// `pub` (rather than `pub(crate)`) because the fake runners used by
 /// integration tests live in separate test crates.
-#[must_use = "an unconsumed Slot represents an admitted job — pass it to AgentRunner::spawn or drop it deliberately so the runner's capacity counter is reclaimed"]
+#[must_use = "an unconsumed Slot represents an admitted job — pass it to AgentRunner::spawn or drop it deliberately so any reserved runner capacity can be reclaimed"]
 pub struct Slot {
     runner_id: String,
     on_release: Option<SlotRelease>,
@@ -197,10 +197,11 @@ impl Slot {
 
     /// Adapter-only: pull the capacity-return callback out so the
     /// spawned handle can carry it for the rest of the lease. After
-    /// this call [`Slot::Drop`] becomes a no-op, because the lease's
-    /// end is now tied to the handle's reap. Production adapters call
-    /// this on the success branch of `spawn`; refusal branches leave
-    /// the callback in place so the dropped `Slot` releases capacity.
+    /// this call dropping the `Slot` becomes a no-op, because the
+    /// lease's end is now tied to the handle's reap. Production
+    /// adapters call this on the success branch of `spawn`; refusal
+    /// branches leave the callback in place so the dropped `Slot`
+    /// releases capacity.
     pub fn take_release(&mut self) -> Option<SlotRelease> {
         self.on_release.take()
     }
