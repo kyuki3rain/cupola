@@ -34,6 +34,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use thiserror::Error;
 
 /// Authoritative session identifier observed from the runner's runtime
 /// output / exit handling. Persisted in `process_runs.session_id` so
@@ -124,30 +125,49 @@ pub struct AgentRequest {
 /// Opaque, runner-owned capacity lease.
 ///
 /// A successful [`AgentRunner::try_acquire_slot`] returns a `Slot`
-/// stamped with the runner's id. `spawn` consumes the lease by value;
-/// dropping an unconsumed `Slot` is the path that returns capacity to
-/// the runner. T5.3 extends the type with Drop-based capacity
-/// accounting; for now the lease is identity-stamped so adapters can
-/// reject foreign slots loudly.
+/// stamped with the runner's id and `spawn` consumes it by value. T5.3
+/// extends the type with Drop-based capacity-return accounting; for
+/// now the lease is identity-stamped only, so adapters can reject
+/// foreign slots loudly while the capacity-return path is still
+/// pool-side.
+///
+/// **Adapter-implementation use only.** Application code obtains a
+/// `Slot` exclusively via [`AgentRunner::try_acquire_slot`] and
+/// consumes it via [`AgentRunner::spawn`] — it never calls
+/// [`Slot::for_runner`] directly. The construction surface stays
+/// `pub` (rather than `pub(crate)`) because the fake runner used by
+/// integration tests lives in a separate test crate; T5.3 narrows
+/// this surface alongside the lease accounting it owns.
 #[derive(Debug)]
-#[must_use = "an unconsumed Slot drops capacity back to the runner; suppress this lint only when intentional"]
+#[must_use = "an unconsumed Slot represents an admitted job — pass it to AgentRunner::spawn or drop it deliberately so T5.3's Drop-based capacity-return path can reclaim it"]
 pub struct Slot {
     runner_id: String,
 }
 
 impl Slot {
-    /// Construct a fresh lease stamped for the given runner id. Only
-    /// runner adapters call this — application code obtains a `Slot`
-    /// exclusively via [`AgentRunner::try_acquire_slot`] and consumes
-    /// it via [`AgentRunner::spawn`].
-    pub fn new(runner_id: impl Into<String>) -> Self {
+    /// Construct a fresh lease stamped for the given runner id. The
+    /// `&dyn AgentRunner` argument is required (rather than a bare
+    /// `runner_id: &str`) so the call site has to be holding an
+    /// actual runner reference — this is a soft barrier against
+    /// application code minting slots out of thin air. See the type
+    /// docs for the full convention and T5.3 plans.
+    pub fn for_runner(runner: &dyn AgentRunner) -> Self {
         Self {
-            runner_id: runner_id.into(),
+            runner_id: runner.id().to_string(),
         }
     }
 
     pub fn runner_id(&self) -> &str {
         &self.runner_id
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        // T5.3 owns Drop-based capacity-return; today this is a
+        // no-op marker so the future capacity-return site is wired
+        // and discoverable by name rather than appearing as a fresh
+        // impl in a later slice.
     }
 }
 
@@ -168,31 +188,18 @@ pub enum RateLimitKind {
 /// concurrency exhaustion (try another runner), rate-limit cooldown
 /// (defer; the adapter has already recorded internal state), and
 /// backend health failure (report).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum RunnerUnavailable {
+    #[error("runner at concurrency limit")]
     AtConcurrencyLimit,
+    #[error("runner rate limited (kind={kind:?}, until={until:?})")]
     RateLimited {
         until: Option<DateTime<Utc>>,
         kind: RateLimitKind,
     },
-    Unhealthy {
-        reason: String,
-    },
+    #[error("runner unhealthy: {reason}")]
+    Unhealthy { reason: String },
 }
-
-impl std::fmt::Display for RunnerUnavailable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::AtConcurrencyLimit => f.write_str("runner at concurrency limit"),
-            Self::RateLimited { until, kind } => {
-                write!(f, "runner rate limited (kind={kind:?}, until={until:?})")
-            }
-            Self::Unhealthy { reason } => write!(f, "runner unhealthy: {reason}"),
-        }
-    }
-}
-
-impl std::error::Error for RunnerUnavailable {}
 
 /// Why a `spawn` call rejected the request *after* a slot was acquired
 /// but *before* the agent process started.
@@ -202,33 +209,15 @@ impl std::error::Error for RunnerUnavailable {}
 /// its own cooldown state and the pool defers without moving retry
 /// counters. `Other` carries unexpected adapter errors verbatim so
 /// callers can log them without flattening the failure mode.
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum SpawnError {
+    #[error("rate limited at spawn (kind={kind:?}, until={until:?})")]
     RateLimitedAtSpawn {
         until: Option<DateTime<Utc>>,
         kind: RateLimitKind,
     },
-    Other(anyhow::Error),
-}
-
-impl std::fmt::Display for SpawnError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::RateLimitedAtSpawn { until, kind } => {
-                write!(f, "rate limited at spawn (kind={kind:?}, until={until:?})")
-            }
-            Self::Other(e) => write!(f, "spawn failed: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for SpawnError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Other(e) => Some(e.as_ref()),
-            Self::RateLimitedAtSpawn { .. } => None,
-        }
-    }
+    #[error("spawn failed: {0}")]
+    Other(#[source] anyhow::Error),
 }
 
 /// Termination request the pool issues through [`AgentHandle`] when a
@@ -372,12 +361,10 @@ mod tests {
         assert!(!AgentExitStatus::Signal(9).success());
     }
 
-    #[test]
-    fn slot_carries_runner_id_for_admission_check() {
-        // The spawn-side admission rule (T5.3 grows it; T5.2 introduces
-        // the identity stamp) needs the slot to remember which runner
-        // minted it.
-        let slot = Slot::new("claude-code");
-        assert_eq!(slot.runner_id(), "claude-code");
-    }
+    // `Slot::for_runner` round-trip is covered by the integration test
+    // `tests/agent_runner_port.rs::happy_path_round_trip_pins_every_trait_method`,
+    // which asserts the runner-id stamp through the real trait surface.
+    // A unit-level duplicate would need a stub `AgentRunner` impl with
+    // async-trait scaffolding for one assertion, so it is left to the
+    // integration test that already exercises it end-to-end.
 }

@@ -165,7 +165,7 @@ impl AgentRunner for FakeRunner {
                 })?;
         match guard.take() {
             Some(u) => Err(u),
-            None => Ok(Slot::new(&self.0.id)),
+            None => Ok(Slot::for_runner(self)),
         }
     }
 
@@ -418,6 +418,38 @@ async fn agent_exit_carries_post_spawn_rate_limit_hit() -> TestResult {
     assert!(matches!(hit.kind, RateLimitKind::TokenQuota));
     assert_eq!(hit.until, until);
     Ok(())
+}
+
+#[tokio::test]
+async fn spawn_rejects_a_slot_minted_for_a_different_runner() -> TestResult {
+    // The spawn-side admission rule the fake encodes is meaningful only
+    // if a foreign slot actually surfaces an error. Without this test
+    // the rule could silently regress under refactor while still
+    // letting the happy-path round-trip pass.
+    let started_at = fixed_started_at();
+    let runner_a = FakeRunner::ok("runner-a", started_at);
+    let runner_b = FakeRunner::ok("runner-b", started_at);
+
+    let slot_for_a = runner_a
+        .try_acquire_slot()
+        .map_err(|u| anyhow::anyhow!("acquire failed: {u}"))?;
+
+    match runner_b.spawn(slot_for_a, sample_request()).await {
+        Ok(_) => Err(anyhow::anyhow!(
+            "runner-b accepted a slot minted by runner-a"
+        )),
+        Err(SpawnError::Other(e)) => {
+            let msg = e.to_string();
+            assert!(
+                msg.contains("runner-b") && msg.contains("runner-a"),
+                "expected the rejection to name both runners, got: {msg}"
+            );
+            Ok(())
+        }
+        Err(other) => Err(anyhow::anyhow!(
+            "expected SpawnError::Other for foreign slot, got: {other}"
+        )),
+    }
 }
 
 #[tokio::test]
