@@ -2,11 +2,9 @@
 //!
 //! Authoritative for: R-CMD.4.
 //!
-//! See `docs/commands/status.md`. T1.6 is the no-daemon slice: the command
-//! must locate `.cupola/`, refuse to run if `cupola init` has never been
-//! executed, and report `Process: not running` when no PID file exists. The
-//! active-issue table and the daemon-running / stale-PID branches land in
-//! later slices (T2.5 onward).
+//! See `docs/commands/status.md`. T1.6 was the no-daemon slice; T2.5 extends
+//! the report with the active-issue table populated from persisted `Idle`
+//! rows. The daemon-running / stale-PID branches still land in later slices.
 //!
 //! Detecting the missing-config and missing-DB cases here, even though the
 //! corresponding tables are not yet exercised, gives users actionable errors
@@ -20,7 +18,9 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::adapter::outbound::sqlite::{self, SqliteBootstrapError, SqliteIssueRepository};
 use crate::application::init::{CONFIG_FILE, CUPOLA_DIR, DATABASE_FILE};
+use crate::application::port::issue_repository::{ActiveIssueRow, IssueRepository};
 
 /// Failure modes surfaced by [`run`]. Each variant maps to a documented
 /// error condition in `docs/commands/status.md`.
@@ -44,6 +44,16 @@ pub enum StatusError {
         #[source]
         source: io::Error,
     },
+    #[error("failed to open the control-plane database: {source}")]
+    Database {
+        #[source]
+        source: SqliteBootstrapError,
+    },
+    #[error("failed to read active issues: {source}")]
+    ReadIssues {
+        #[source]
+        source: anyhow::Error,
+    },
 }
 
 /// Process-line state, mirroring the table in `docs/commands/status.md`.
@@ -62,6 +72,7 @@ pub enum ProcessState {
 #[derive(Debug, Clone)]
 pub struct StatusReport {
     pub process: ProcessState,
+    pub active_issues: Vec<ActiveIssueRow>,
 }
 
 /// Inspect `repo_root/.cupola/` and produce a [`StatusReport`].
@@ -79,11 +90,21 @@ pub fn run(repo_root: impl AsRef<Path>) -> Result<StatusReport, StatusError> {
     let db_path = cupola_dir.join(DATABASE_FILE);
     require_regular_file(&db_path, |path| StatusError::DatabaseMissing { path })?;
 
+    // Re-running `sqlite::bootstrap` here is intentional: it is idempotent
+    // and applies the same WAL pragma the daemon expects, so a single helper
+    // covers both the read-only `status` path and first-run `init`.
+    let conn = sqlite::bootstrap(&db_path).map_err(|source| StatusError::Database { source })?;
+    let repo = SqliteIssueRepository::new(conn);
+    let active_issues = repo
+        .list_active_issues()
+        .map_err(|source| StatusError::ReadIssues { source })?;
+
     // T1.6 only models the no-daemon path: there is no `cupola start` yet,
     // so the daemon cannot actually be running. A later slice will add
     // PID-file parsing plus a liveness probe and grow [`ProcessState`].
     Ok(StatusReport {
         process: ProcessState::NotRunning,
+        active_issues,
     })
 }
 

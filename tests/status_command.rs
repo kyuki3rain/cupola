@@ -7,6 +7,10 @@
 mod common;
 
 use common::{TestResult, git_init, init_repo, run_cmd};
+use cupola::adapter::outbound::sqlite::{SqliteIssueRepository, bootstrap};
+use cupola::application::discover;
+use cupola::domain::task_weight::TaskWeight;
+use cupola::domain::tracker::OpenIssueRecord;
 use tempfile::TempDir;
 
 #[test]
@@ -72,6 +76,68 @@ fn status_fails_with_exit_1_when_database_is_missing() -> TestResult {
     assert!(
         stderr.to_lowercase().contains("cupola init"),
         "expected stderr to suggest `cupola init`; got: {stderr}",
+    );
+
+    Ok(())
+}
+
+#[test]
+fn status_lists_idle_issues_seeded_in_database() -> TestResult {
+    let tmp = init_repo()?;
+
+    // Seed two ready-labelled records via the Discover use case so the test
+    // exercises the same insert path the daemon will use, then re-open the
+    // DB through `cupola status` running as a separate process.
+    let db_path = tmp.path().join(".cupola/cupola.db");
+    {
+        let conn = bootstrap(&db_path)?;
+        let repo = SqliteIssueRepository::new(conn);
+        let records = vec![
+            OpenIssueRecord {
+                issue_number: 42,
+                title: "First idle".into(),
+                body: String::new(),
+                labels: vec!["agent:ready".into()],
+                weight: Some(TaskWeight::Medium),
+                has_ready_label: true,
+            },
+            OpenIssueRecord {
+                issue_number: 7,
+                title: "Second idle".into(),
+                body: String::new(),
+                labels: vec!["agent:ready".into()],
+                weight: Some(TaskWeight::Light),
+                has_ready_label: true,
+            },
+        ];
+        let inserted = discover::insert_new_ready_issues(&repo, &records)?;
+        assert_eq!(inserted, 2, "test seeding must report two fresh inserts");
+    }
+
+    let output = run_cmd(tmp.path(), &["status"])?;
+    assert!(
+        output.status.success(),
+        "expected `cupola status` to succeed; stdout=`{}` stderr=`{}`",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.contains("#42") && line.contains("Idle")),
+        "expected status to render Idle issue #42; got stdout:\n{stdout}",
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.contains("#7") && line.contains("Idle")),
+        "expected status to render Idle issue #7; got stdout:\n{stdout}",
+    );
+    assert!(
+        !stdout.contains("No active issues."),
+        "expected `No active issues.` placeholder to be omitted when issues exist; got:\n{stdout}",
     );
 
     Ok(())

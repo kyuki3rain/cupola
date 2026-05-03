@@ -71,6 +71,15 @@ mod tests {
                 Ok(true)
             }
         }
+
+        fn list_active_issues(
+            &self,
+        ) -> Result<Vec<crate::application::port::issue_repository::ActiveIssueRow>> {
+            // Discover tests do not exercise the read path; returning an
+            // empty slice keeps the trait satisfied without inflating the
+            // unit test scope.
+            Ok(Vec::new())
+        }
     }
 
     fn record(number: u64, has_ready_label: bool) -> OpenIssueRecord {
