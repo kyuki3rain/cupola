@@ -21,17 +21,22 @@
 //!
 //! ## Action emission scope
 //!
-//! T3.4 covered `next_state` only. T3.6 added
-//! `TrackerAction::RejectUntrustedReadyIssue` for the untrusted ready-label
-//! row of `Idle`. T4.1 wires the second action half of the `Idle` rows:
-//! `LocalAction::InitializeWorkspace` for the trusted-ready, uninitialized,
-//! under-cap row (Row 5 of `state-machine.md`'s `Idle` table). The Row 4
-//! exhaustion partner intentionally does *not* emit it — once the retry
-//! budget is spent the issue moves to `Paused`, and re-driving the failing
-//! init from there would defeat the cap. The remaining `Idle` rows (1–3
-//! and 6–10) still produce a plain [`Decision::stay`]; the smart-route
-//! rows pick up effects in later slices that introduce their concrete
-//! actions.
+//! T3.4 covered `next_state` only. Per-row action wiring has landed in two
+//! steps so far:
+//!
+//! - **Row 3** (untrusted ready label, T3.6) attaches
+//!   `TrackerAction::RejectUntrustedReadyIssue` so Execute removes the
+//!   untrusted label this cycle.
+//! - **Row 5** (trusted-ready, uninitialized, retry budget remains, T4.1)
+//!   attaches `LocalAction::InitializeWorkspace` so Execute runs the
+//!   synchronous local setup this cycle.
+//!
+//! The Row 4 exhaustion partner of Row 5 intentionally does *not* emit
+//! `InitializeWorkspace` — once the budget is spent the issue moves to
+//! `Paused`, and re-driving the failing init from there would defeat the
+//! retry cap. Rows 1, 2, and 6–10 still produce a plain
+//! [`Decision::stay`] today: the smart-route rows pick up their concrete
+//! effects in later slices.
 //!
 //! For T3.5's `Paused` and `Closed` rows, `Decision::stay(...)` is the
 //! final shape rather than a placeholder: `decision.md`'s per-`next_state`
@@ -59,9 +64,12 @@ use crate::domain::state::State;
 /// Decide for one `Idle` issue.
 ///
 /// Rows are evaluated in the order they appear in
-/// `docs/architecture/state-machine.md` — first match wins. The function
-/// returns only `next_state` (via [`Decision::stay`]); see the module-level
-/// note on action staging.
+/// `docs/architecture/state-machine.md` — first match wins. Most rows
+/// return a plain [`Decision::stay`]; the two rows wired in so far also
+/// attach an action — Row 3 emits
+/// [`TrackerAction::RejectUntrustedReadyIssue`] and Row 5 emits
+/// [`LocalAction::InitializeWorkspace`]. See the module-level note on
+/// action staging for the per-row breakdown.
 pub fn decide_idle(prev: &Issue, snap: &WorldSnapshot, max_retries: u32) -> Decision {
     debug_assert_eq!(
         prev.state,
