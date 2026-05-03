@@ -1,8 +1,10 @@
+pub mod agent_runner;
 pub mod git_worktree;
 pub mod issue_repository;
 pub mod process_run_repository;
 pub mod tracker;
 
+pub use agent_runner::{AgentHandle, AgentRunner};
 pub use git_worktree::GitWorktree;
 pub use issue_repository::IssueRepository;
 pub use process_run_repository::ProcessRunRepository;
