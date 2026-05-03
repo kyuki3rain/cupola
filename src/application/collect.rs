@@ -17,6 +17,8 @@
 //! land without inventing a trust verdict no caller is yet ready to
 //! consume.
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 
 use crate::application::port::issue_repository::IssueRepository;
@@ -32,6 +34,11 @@ use crate::domain::tracker::OpenIssueRecord;
 /// here keeps the tracker call count flat at one bulk fetch per cycle, as
 /// required by the observation budget in `world-snapshot.md`.
 ///
+/// `open_set` is indexed once into a [`HashMap`] up front so the per-row
+/// classification is O(1) rather than O(open_set). The persisted-issue list
+/// grows unboundedly with workload, so a linear scan per row would make
+/// Collect quadratic in the long run.
+///
 /// The returned vector is in the same ascending order
 /// `list_known_tracker_issue_numbers` emits, so log lines and test
 /// assertions stay stable across cycles.
@@ -40,10 +47,14 @@ pub fn build_world_snapshots<R: IssueRepository + ?Sized>(
     open_set: &[OpenIssueRecord],
 ) -> Result<Vec<(u64, WorldSnapshot)>> {
     let known = repo.list_known_tracker_issue_numbers()?;
+    let open_by_number: HashMap<u64, &OpenIssueRecord> = open_set
+        .iter()
+        .map(|record| (record.issue_number, record))
+        .collect();
     Ok(known
         .into_iter()
         .map(|number| {
-            let issue = match open_set.iter().find(|record| record.issue_number == number) {
+            let issue = match open_by_number.get(&number) {
                 Some(record) => IssueSnapshot::Open {
                     has_ready_label: record.has_ready_label,
                     ready_label_trusted: false,

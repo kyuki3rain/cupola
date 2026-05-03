@@ -35,7 +35,14 @@ pub enum IssueSnapshot {
 /// retry-budget fields will be added by the slices that need them so the
 /// struct grows in lockstep with `decide`'s input requirements rather than
 /// up-front with optional fields nobody reads.
+///
+/// Marked `#[non_exhaustive]` so adding those forthcoming fields does not
+/// force a coordinated update of every external constructor / exhaustive
+/// match: integration tests in this repo already consume `WorldSnapshot`
+/// across the crate boundary, and Collect itself is the only intended
+/// constructor.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WorldSnapshot {
     pub issue: IssueSnapshot,
 }
