@@ -157,13 +157,14 @@ impl IssueRepository for SqliteIssueRepository {
         let issue_number = i64::try_from(tracker_issue_number).with_context(|| {
             format!("tracker issue number {tracker_issue_number} does not fit in i64")
         })?;
-        // SQLite stores TEXT as UTF-8. Path components on every supported
-        // host (macOS / Linux) are valid UTF-8 in practice, but we route
-        // the conversion through `to_str()` and surface a real error rather
-        // than silently lossy-converting so a future regression that
-        // synthesises a non-UTF-8 worktree path surfaces here, not as a
-        // mojibake row that downstream `cupola status` would render
-        // incorrectly.
+        // SQLite stores TEXT as UTF-8, so the persisted `worktree_path` is
+        // constrained to UTF-8 by this column's encoding — even though Unix
+        // paths are arbitrary bytes at the OS level and may legitimately be
+        // non-UTF-8. We route the conversion through `to_str()` and surface
+        // a real error rather than silently lossy-converting so a future
+        // regression that synthesises a non-UTF-8 worktree path surfaces
+        // here, not as a mojibake row that downstream `cupola status` would
+        // render incorrectly.
         let worktree_path_str = worktree_path.to_str().ok_or_else(|| {
             anyhow!(
                 "worktree_path {} is not valid UTF-8 and cannot be persisted as TEXT",

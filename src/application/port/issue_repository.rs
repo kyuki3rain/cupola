@@ -72,8 +72,9 @@ pub trait IssueRepository: Send + Sync {
     /// is not observable to the next cycle's Decide.
     ///
     /// Implementations also bump `updated_at` so the row's last-write
-    /// timestamp tracks the success, mirroring the convention every other
-    /// `UPDATE` against this table follows.
+    /// timestamp tracks the success. This is the first `UPDATE` site
+    /// against `issues`; later slices that add more writes are expected to
+    /// follow the same pattern so `updated_at` stays meaningful.
     fn record_init_success(&self, tracker_issue_number: u64, worktree_path: &Path) -> Result<()>;
 }
 

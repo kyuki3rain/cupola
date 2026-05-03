@@ -169,11 +169,27 @@ fn init_success_persists_worktree_path_and_clears_failure_fields() -> TestResult
 
     repo_handle.record_init_success(tracker_issue_number, &outcome.worktree_path)?;
 
+    // Build the expected value via `to_str()` (the same conversion the
+    // implementation uses) rather than `to_string_lossy()`, so a future
+    // regression that lets a non-UTF-8 worktree path through would fail
+    // this test instead of being silently masked by replacement chars.
+    let expected_worktree_path = outcome
+        .worktree_path
+        .to_str()
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "test setup produced a non-UTF-8 worktree path ({}); the persistence \
+                 contract requires UTF-8",
+                outcome.worktree_path.display(),
+            )
+        })?
+        .to_owned();
+
     let after = read_init_columns(&db_path, tracker_issue_number)?;
     assert_eq!(
         after,
         InitColumns {
-            worktree_path: Some(outcome.worktree_path.to_string_lossy().into_owned()),
+            worktree_path: Some(expected_worktree_path),
             init_failure_count: 0,
             last_init_error: None,
         },
