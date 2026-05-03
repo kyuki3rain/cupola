@@ -36,11 +36,13 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
-/// Authoritative session identifier observed from the runner's runtime
-/// output / exit handling. Persisted in `process_runs.session_id` so
-/// later business logic can request `SessionMode::Continue(id)` without
-/// the runner having to search by issue / spec.
-pub type SessionId = String;
+// `SessionId` and `SessionMode` are domain types — `SpawnAction::Process`
+// (in `crate::domain::decision`) carries `SessionMode` too, and clean
+// architecture forbids domain depending on application. The port re-
+// exports them so existing imports through `crate::application::port::
+// agent_runner::{SessionId, SessionMode}` keep resolving without churning
+// every call site.
+pub use crate::domain::session::{SessionId, SessionMode};
 
 /// One of the five Cupola skills materialised on disk by `cupola init`
 /// and routed into the runner per
@@ -78,17 +80,6 @@ impl std::fmt::Display for SkillName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
-}
-
-/// Whether to start a fresh agent session or resume a persisted one.
-///
-/// MVP autospawns always pass `New`; `Continue` is part of the contract
-/// so future business logic (operator resume, recovery flows) can
-/// activate session continuation without a trait change.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionMode {
-    New,
-    Continue(SessionId),
 }
 
 /// File payload materialised under `{worktree}/.cupola/inputs/` before
