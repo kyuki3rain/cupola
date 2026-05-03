@@ -7,8 +7,9 @@
 //! read so the per-issue persisted `state` rides along, which gates the
 //! ready-label trust check to `Idle` rows. T4.4 grows the write side with
 //! the immediate Execute write that successful `InitializeWorkspace` owns
-//! per `docs/architecture/metadata.md`. Later slices will grow it further
-//! as state/metadata updates land.
+//! per `docs/architecture/metadata.md`; T4.5 adds the symmetric failure-side
+//! write so a failed init can be recorded without losing the row's history.
+//! Later slices will grow it further as state/metadata updates land.
 
 use std::path::Path;
 
@@ -76,6 +77,36 @@ pub trait IssueRepository: Send + Sync {
     /// against `issues`; later slices that add more writes are expected to
     /// follow the same pattern so `updated_at` stays meaningful.
     fn record_init_success(&self, tracker_issue_number: u64, worktree_path: &Path) -> Result<()>;
+
+    /// Apply the immediate Execute writes a failed `InitializeWorkspace`
+    /// owns per `docs/architecture/metadata.md`'s "Per-cycle persistence
+    /// points" table and `docs/architecture/polling-loop.md`'s
+    /// "Local actions / On failure" list:
+    ///
+    /// - INCREMENT `init_failure_count` by `1` (NOT a blind SET to `1`)
+    ///   so the per-issue retry budget is consumed correctly across
+    ///   repeated failures. T4.6's retry-exhaustion threshold reads this
+    ///   counter directly; an implementation that overwrote it with `1`
+    ///   would silently cap every issue at one failure and break the
+    ///   `Idle -> Paused` transition that slice depends on.
+    /// - SET `last_init_error` to `error_message` so the next cycle's
+    ///   Decide and the `cupola status` failure column can render the
+    ///   most recent reason. The previous error string (if any) is
+    ///   intentionally overwritten — only the most recent attempt is
+    ///   relevant to retry decisions.
+    ///
+    /// `worktree_path` is intentionally left untouched here. A failed
+    /// init may still have created (and not cleaned up) a partial
+    /// worktree directory on disk, but the polling-loop spec keeps
+    /// `worktree_path = NULL` until a *successful* `InitializeWorkspace`
+    /// commits the value, and orphan cleanup is the future
+    /// `cupola reset --hard` path's responsibility — not this write's.
+    ///
+    /// Both writes happen as a single statement so a partial success
+    /// (e.g. counter incremented but error string not stored) is not
+    /// observable to the next cycle's Decide. Implementations also bump
+    /// `updated_at` so the row's last-write timestamp tracks the failure.
+    fn record_init_failure(&self, tracker_issue_number: u64, error_message: &str) -> Result<()>;
 }
 
 /// Minimal projection of one `issues` row as it appears in the active-issue

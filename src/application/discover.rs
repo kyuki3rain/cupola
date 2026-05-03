@@ -100,6 +100,18 @@ mod tests {
             // failing the test loudly, not silently no-opping.
             panic!("InMemoryRepo::record_init_success must not be called from discover unit tests");
         }
+
+        fn record_init_failure(
+            &self,
+            _tracker_issue_number: u64,
+            _error_message: &str,
+        ) -> Result<()> {
+            // Same rationale as `record_init_success` above: the
+            // failure-side write belongs to Execute, never to Discover, so
+            // a call from this layer would be a regression worth surfacing
+            // loudly rather than swallowing.
+            panic!("InMemoryRepo::record_init_failure must not be called from discover unit tests");
+        }
     }
 
     fn record(number: u64, has_ready_label: bool) -> OpenIssueRecord {
