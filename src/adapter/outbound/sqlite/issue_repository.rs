@@ -1,8 +1,10 @@
 //! SQLite-backed [`IssueRepository`] implementation for the `issues` table.
 //!
 //! T2.3 added the Discover insert path; T2.5 adds the read path for the
-//! `cupola status` active-issue table. Further state updates and metadata
-//! writes will be layered in by T3.* as the corresponding use cases land.
+//! `cupola status` active-issue table. T4.4 added the Execute-owned
+//! init-success write; T4.5 adds its symmetric failure-side counterpart.
+//! Further state updates and metadata writes will be layered in by T3.*
+//! and later slices as the corresponding use cases land.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -204,6 +206,52 @@ impl IssueRepository for SqliteIssueRepository {
             return Err(anyhow!(
                 "no issues row found for tracker issue #{tracker_issue_number}; \
                  cannot record init success",
+            ));
+        }
+        Ok(())
+    }
+
+    fn record_init_failure(&self, tracker_issue_number: u64, error_message: &str) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
+
+        let issue_number = i64::try_from(tracker_issue_number).with_context(|| {
+            format!("tracker issue number {tracker_issue_number} does not fit in i64")
+        })?;
+        let now = Utc::now().to_rfc3339();
+
+        // Both writes share one UPDATE so a partial success cannot leave
+        // the row with the counter bumped but the error string still
+        // pointing at a stale previous attempt. The increment is computed
+        // in SQL (`init_failure_count + 1`) rather than in application
+        // code so a concurrent cycle that read-then-wrote could not lose
+        // an increment — even though the single-writer SQLite rule makes
+        // that race unreachable in the current daemon, this keeps the
+        // statement self-consistent under future concurrency relaxations.
+        let updated = conn
+            .execute(
+                "UPDATE issues SET \
+                    init_failure_count = init_failure_count + 1, \
+                    last_init_error = ?1, \
+                    updated_at = ?2 \
+                 WHERE tracker_issue_number = ?3",
+                params![error_message, now, issue_number],
+            )
+            .with_context(|| {
+                format!("recording init failure for tracker issue #{tracker_issue_number}",)
+            })?;
+
+        if updated == 0 {
+            // Same rationale as `record_init_success`: an empty UPDATE
+            // here means Execute fired against an issue number with no
+            // persisted row. Surface it loudly so the regression is
+            // caught at the integration boundary, not weeks later when a
+            // smart-route row mis-classifies an unknown issue.
+            return Err(anyhow!(
+                "no issues row found for tracker issue #{tracker_issue_number}; \
+                 cannot record init failure",
             ));
         }
         Ok(())
