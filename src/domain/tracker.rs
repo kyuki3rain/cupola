@@ -4,10 +4,11 @@ use crate::domain::task_weight::TaskWeight;
 
 /// Canonical name of the ready label trust-checked by `Tracker::check_label_actor`.
 ///
-/// In v1 only `agent:ready` triggers a trust check, but exposing the constant
-/// here keeps the symbol shared between Collect and any future caller (the
-/// GitHub adapter, decide-side guards, CLI tooling) without re-stringifying
-/// it at every call site.
+/// In v1 only `agent:ready` triggers a trust check. Holding the literal in
+/// one place keeps Collect, the GitHub adapter's `has_ready_label` mapping,
+/// and any future decide-side guard / CLI tooling from drifting apart on a
+/// label rename — every consumer imports the same symbol rather than
+/// re-stringifying `"agent:ready"` at the call site.
 pub const READY_LABEL: &str = "agent:ready";
 
 /// Tracker-neutral read model for one open issue returned by `Tracker::list_open_issues`.
