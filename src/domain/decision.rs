@@ -1,0 +1,165 @@
+//! Typed `Decision` returned by `decide`.
+//!
+//! Authoritative for: R-DE.* (shape and ordering) — see
+//! `docs/architecture/decision.md`.
+//!
+//! ## Field order is the contract
+//!
+//! `Decision`'s field order is normative: Execute walks the fields top to
+//! bottom. There is no separate numeric priority system, so reordering
+//! `local_actions` / `spawn` / `post_processing` / `tracker_actions` /
+//! `git_actions` here would silently change runtime behaviour. Keep the
+//! struct layout aligned with the spec.
+//!
+//! ## Action enums start empty on purpose
+//!
+//! T3.3 only defines the typed contract; the variants that decide can emit
+//! land with the slices that introduce each behaviour:
+//!
+//! - `LocalAction::InitializeWorkspace` — Slice 4 (T4.1)
+//! - `SpawnAction::Process` — Slice 5
+//! - `PostProcessingAction::Push` / `CreatePr` / `ReplyAndResolveThread` — Slices 6 and 8
+//! - `TrackerAction::RejectUntrustedReadyIssue` — T3.6
+//! - `TrackerAction::CloseIssue` and `GitAction::CleanupWorktree` — Completed-state slice
+//!
+//! Mirroring `IssueSnapshot`, the placeholder enums are introduced now so
+//! `Decision`'s field types are stable from the start; future slices add
+//! variants instead of reshaping the struct.
+//!
+//! ## `MetadataUpdates` is non-state Issue fields only
+//!
+//! `next_state` is persisted separately. `MetadataUpdates` carries only the
+//! mutable Issue columns that Decide owns through Persist. T3.3 introduces
+//! the single field the Idle/Implementation flows actually need
+//! (`ci_fix_count`); everything else listed in `decision.md` (worktree path,
+//! init failure counters, run generation, immediate Execute writes) lives
+//! outside `MetadataUpdates` by design and stays out of this struct.
+
+use crate::domain::state::State;
+
+/// Sparse update set Decide produces for non-state Issue fields. `None`
+/// means "leave the column unchanged"; `Some(_)` means "write this value".
+///
+/// `Default` is all-`None` so callers that only need to override one field
+/// can use struct update syntax against `MetadataUpdates::default()`. The
+/// type is `Clone` for the same reason `Decision` is — Persist may want to
+/// keep a copy alongside the applied value for retry telemetry.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MetadataUpdates {
+    /// Number of CI/conflict fix cycles consumed. The
+    /// `ImplementationReviewWaiting` rows in `state-machine.md` reset this
+    /// to `0` on merge / closed / review-comment transitions and increment
+    /// it on CI / conflict transitions; every other row leaves it alone.
+    pub ci_fix_count: Option<u32>,
+}
+
+/// Synchronous local setup Execute runs for one issue before any spawn.
+///
+/// Variants are introduced by the slice that emits them (see module docs).
+/// `Vec<LocalAction>` therefore stays empty until Slice 4 lands; the
+/// surrounding contract is in place from T3.3 so call sites do not change
+/// shape later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalAction {}
+
+/// Agent-runner spawn request. At most one per issue per Decide cycle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpawnAction {}
+
+/// Fail-fast post-spawn chain (Push → CreatePr → ReplyAndResolveThread).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PostProcessingAction {}
+
+/// Best-effort tracker-side mutations.
+///
+/// Tracker actions intentionally run *before* `git_actions` because field
+/// order is authoritative; do not reintroduce numeric priorities to swap
+/// the order back to the legacy `cupola-old` behaviour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrackerAction {}
+
+/// Best-effort local git mutations executed last in the per-issue chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitAction {}
+
+/// Result of `decide` for one issue.
+///
+/// Field order matches `docs/architecture/decision.md`'s execution order.
+/// Execute walks the fields in declaration order, so reordering them here
+/// is a behaviour change, not a refactor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decision {
+    pub next_state: State,
+    pub metadata_updates: MetadataUpdates,
+    pub local_actions: Vec<LocalAction>,
+    pub spawn: Option<SpawnAction>,
+    pub post_processing: Vec<PostProcessingAction>,
+    pub tracker_actions: Vec<TrackerAction>,
+    pub git_actions: Vec<GitAction>,
+}
+
+impl Decision {
+    /// "Move to `next_state` and do nothing else this cycle."
+    ///
+    /// The shape every "no actions, only state" row in
+    /// `state-machine.md` produces — the Idle hold rows, terminal `Closed`
+    /// / `Paused`, and the `*ReviewWaiting` quiescent rows. Carrying it as
+    /// a named helper keeps those decide rows from repeating the all-empty
+    /// struct literal and lets the same constructor cover both "stay" and
+    /// "advance" cases without forking the API.
+    pub fn stay(next_state: State) -> Self {
+        Self {
+            next_state,
+            metadata_updates: MetadataUpdates::default(),
+            local_actions: Vec::new(),
+            spawn: None,
+            post_processing: Vec::new(),
+            tracker_actions: Vec::new(),
+            git_actions: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_updates_default_is_all_none() {
+        let updates = MetadataUpdates::default();
+        assert_eq!(updates.ci_fix_count, None);
+    }
+
+    #[test]
+    fn decision_stay_preserves_state_with_no_updates_or_actions() {
+        let decision = Decision::stay(State::Idle);
+
+        assert_eq!(decision.next_state, State::Idle);
+        assert_eq!(decision.metadata_updates, MetadataUpdates::default());
+        assert!(decision.local_actions.is_empty());
+        assert!(decision.spawn.is_none());
+        assert!(decision.post_processing.is_empty());
+        assert!(decision.tracker_actions.is_empty());
+        assert!(decision.git_actions.is_empty());
+    }
+
+    #[test]
+    fn decision_stay_carries_arbitrary_next_state() {
+        let decision = Decision::stay(State::Closed);
+
+        assert_eq!(decision.next_state, State::Closed);
+    }
+
+    #[test]
+    fn decision_can_carry_metadata_updates_alongside_state() {
+        let decision = Decision {
+            metadata_updates: MetadataUpdates {
+                ci_fix_count: Some(0),
+            },
+            ..Decision::stay(State::ImplementationReviewWaiting)
+        };
+
+        assert_eq!(decision.next_state, State::ImplementationReviewWaiting);
+        assert_eq!(decision.metadata_updates.ci_fix_count, Some(0));
+    }
+}
