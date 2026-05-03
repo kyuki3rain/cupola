@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::adapter::outbound::sqlite::{self, SqliteBootstrapError, SqliteIssueRepository};
+use crate::adapter::outbound::sqlite::{self, SqliteIssueRepository, SqliteOpenError};
 use crate::application::init::{CONFIG_FILE, CUPOLA_DIR, DATABASE_FILE};
 use crate::application::port::issue_repository::{ActiveIssueRow, IssueRepository};
 
@@ -47,7 +47,7 @@ pub enum StatusError {
     #[error("failed to open the control-plane database: {source}")]
     Database {
         #[source]
-        source: SqliteBootstrapError,
+        source: SqliteOpenError,
     },
     #[error("failed to read active issues: {source}")]
     ReadIssues {
@@ -90,10 +90,12 @@ pub fn run(repo_root: impl AsRef<Path>) -> Result<StatusReport, StatusError> {
     let db_path = cupola_dir.join(DATABASE_FILE);
     require_regular_file(&db_path, |path| StatusError::DatabaseMissing { path })?;
 
-    // Re-running `sqlite::bootstrap` here is intentional: it is idempotent
-    // and applies the same WAL pragma the daemon expects, so a single helper
-    // covers both the read-only `status` path and first-run `init`.
-    let conn = sqlite::bootstrap(&db_path).map_err(|source| StatusError::Database { source })?;
+    // `status` is read-only by contract — `sqlite::open_read_only` skips the
+    // WAL pragma reapplication and schema migration that `bootstrap` runs,
+    // so this path cannot contend for a write lock or fail on a read-only
+    // filesystem.
+    let conn =
+        sqlite::open_read_only(&db_path).map_err(|source| StatusError::Database { source })?;
     let repo = SqliteIssueRepository::new(conn);
     let active_issues = repo
         .list_active_issues()

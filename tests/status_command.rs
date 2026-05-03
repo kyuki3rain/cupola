@@ -11,6 +11,7 @@ use cupola::adapter::outbound::sqlite::{SqliteIssueRepository, bootstrap};
 use cupola::application::discover;
 use cupola::domain::task_weight::TaskWeight;
 use cupola::domain::tracker::OpenIssueRecord;
+use rusqlite::{Connection, params};
 use tempfile::TempDir;
 
 #[test]
@@ -84,18 +85,19 @@ fn status_fails_with_exit_1_when_database_is_missing() -> TestResult {
 #[test]
 fn status_lists_idle_issues_seeded_in_database() -> TestResult {
     let tmp = init_repo()?;
+    let db_path = tmp.path().join(".cupola/cupola.db");
 
     // Seed two ready-labelled records via the Discover use case so the test
-    // exercises the same insert path the daemon will use, then re-open the
-    // DB through `cupola status` running as a separate process.
-    let db_path = tmp.path().join(".cupola/cupola.db");
+    // exercises the same insert path the daemon will use. Issue numbers are
+    // intentionally inserted out of order (42 before 7) so we can verify
+    // `list_active_issues` re-sorts them by `tracker_issue_number ASC`.
     {
         let conn = bootstrap(&db_path)?;
         let repo = SqliteIssueRepository::new(conn);
         let records = vec![
             OpenIssueRecord {
                 issue_number: 42,
-                title: "First idle".into(),
+                title: "Higher-numbered idle".into(),
                 body: String::new(),
                 labels: vec!["agent:ready".into()],
                 weight: Some(TaskWeight::Medium),
@@ -103,7 +105,7 @@ fn status_lists_idle_issues_seeded_in_database() -> TestResult {
             },
             OpenIssueRecord {
                 issue_number: 7,
-                title: "Second idle".into(),
+                title: "Lower-numbered idle".into(),
                 body: String::new(),
                 labels: vec!["agent:ready".into()],
                 weight: Some(TaskWeight::Light),
@@ -112,6 +114,22 @@ fn status_lists_idle_issues_seeded_in_database() -> TestResult {
         ];
         let inserted = discover::insert_new_ready_issues(&repo, &records)?;
         assert_eq!(inserted, 2, "test seeding must report two fresh inserts");
+    }
+
+    // Discover only ever produces `Idle`, so to exercise the active-state
+    // filter we have to seed a terminal row directly. `Closed` is one of
+    // the three terminal states (`Completed`, `Closed`, `Paused`); covering
+    // any one of them is sufficient because they share the same SQL filter.
+    {
+        let conn = Connection::open(&db_path)?;
+        conn.execute(
+            "INSERT INTO issues (
+                tracker_issue_number, state, feature_name, weight,
+                frozen_issue_title, frozen_issue_body, frozen_issue_labels_json,
+                created_at, updated_at
+             ) VALUES (?1, 'Closed', 'issue-99', 'medium', '', '', '[]', ?2, ?2)",
+            params![99i64, "2026-05-03T00:00:00Z"],
+        )?;
     }
 
     let output = run_cmd(tmp.path(), &["status"])?;
@@ -123,17 +141,25 @@ fn status_lists_idle_issues_seeded_in_database() -> TestResult {
     );
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout
-            .lines()
-            .any(|line| line.contains("#42") && line.contains("Idle")),
-        "expected status to render Idle issue #42; got stdout:\n{stdout}",
+
+    // Pin the rendered table down to its exact lines: this catches both
+    // formatting drift in the CLI adapter and any regression in
+    // `list_active_issues` ordering (`#7` must precede `#42`). Filtering by
+    // the leading two-space indent isolates the issue rows from the
+    // `Process: …` and blank lines.
+    let issue_lines: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("  #"))
+        .collect();
+    assert_eq!(
+        issue_lines,
+        vec!["  #7  Idle", "  #42  Idle"],
+        "expected ascending tracker_issue_number order with the terminal #99 row filtered out; got stdout:\n{stdout}",
     );
+
     assert!(
-        stdout
-            .lines()
-            .any(|line| line.contains("#7") && line.contains("Idle")),
-        "expected status to render Idle issue #7; got stdout:\n{stdout}",
+        !stdout.contains("#99"),
+        "terminal-state row #99 must be filtered out by `list_active_issues`; got stdout:\n{stdout}",
     );
     assert!(
         !stdout.contains("No active issues."),
