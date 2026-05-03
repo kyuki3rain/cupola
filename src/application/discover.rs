@@ -89,6 +89,17 @@ mod tests {
             // to keep the fixture small.
             Ok(Vec::new())
         }
+
+        fn record_init_success(
+            &self,
+            _tracker_issue_number: u64,
+            _worktree_path: &std::path::Path,
+        ) -> Result<()> {
+            // Discover never invokes the init-success write path; a real
+            // call from the use case under test would be a regression worth
+            // failing the test loudly, not silently no-opping.
+            panic!("InMemoryRepo::record_init_success must not be called from discover unit tests");
+        }
     }
 
     fn record(number: u64, has_ready_label: bool) -> OpenIssueRecord {

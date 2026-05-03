@@ -5,8 +5,12 @@
 //! never seen before. T2.5 extends the port with the read path that the
 //! `cupola status` active-issue table consumes; T3.2 grows the Collect-side
 //! read so the per-issue persisted `state` rides along, which gates the
-//! ready-label trust check to `Idle` rows. Later slices will grow it further
+//! ready-label trust check to `Idle` rows. T4.4 grows the write side with
+//! the immediate Execute write that successful `InitializeWorkspace` owns
+//! per `docs/architecture/metadata.md`. Later slices will grow it further
 //! as state/metadata updates land.
+
+use std::path::Path;
 
 use anyhow::Result;
 
@@ -50,6 +54,28 @@ pub trait IssueRepository: Send + Sync {
     /// `tracker_issue_number` order to keep cycle output stable for tests
     /// and logs.
     fn list_known_issues(&self) -> Result<Vec<KnownIssueRef>>;
+
+    /// Apply the immediate Execute writes a successful `InitializeWorkspace`
+    /// owns per `docs/architecture/metadata.md`'s "Per-cycle persistence
+    /// points" table:
+    ///
+    /// - SET `worktree_path` to the freshly created worktree directory.
+    /// - RESET `init_failure_count` to `0` so the retry budget is restored
+    ///   for any future cycle that re-runs initialization (e.g. after a
+    ///   `cupola reset --hard`).
+    /// - CLEAR `last_init_error` so a stale "this issue is in trouble"
+    ///   footprint cannot leak across the boundary between a failed cycle
+    ///   and the next successful one.
+    ///
+    /// The three writes happen as a single statement so a partial success
+    /// (e.g. `worktree_path` set but the failure counters left in place)
+    /// is not observable to the next cycle's Decide.
+    ///
+    /// Implementations also bump `updated_at` so the row's last-write
+    /// timestamp tracks the success. This is the first `UPDATE` site
+    /// against `issues`; later slices that add more writes are expected to
+    /// follow the same pattern so `updated_at` stays meaningful.
+    fn record_init_success(&self, tracker_issue_number: u64, worktree_path: &Path) -> Result<()>;
 }
 
 /// Minimal projection of one `issues` row as it appears in the active-issue

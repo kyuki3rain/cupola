@@ -4,6 +4,7 @@
 //! `cupola status` active-issue table. Further state updates and metadata
 //! writes will be layered in by T3.* as the corresponding use cases land.
 
+use std::path::Path;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
@@ -145,6 +146,67 @@ impl IssueRepository for SqliteIssueRepository {
             });
         }
         Ok(out)
+    }
+
+    fn record_init_success(&self, tracker_issue_number: u64, worktree_path: &Path) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
+
+        let issue_number = i64::try_from(tracker_issue_number).with_context(|| {
+            format!("tracker issue number {tracker_issue_number} does not fit in i64")
+        })?;
+        // SQLite stores TEXT as UTF-8, so the persisted `worktree_path` is
+        // constrained to UTF-8 by this column's encoding — even though Unix
+        // paths are arbitrary bytes at the OS level and may legitimately be
+        // non-UTF-8. We route the conversion through `to_str()` and surface
+        // a real error rather than silently lossy-converting so a future
+        // regression that synthesises a non-UTF-8 worktree path surfaces
+        // here, not as a mojibake row that downstream `cupola status` would
+        // render incorrectly.
+        let worktree_path_str = worktree_path.to_str().ok_or_else(|| {
+            anyhow!(
+                "worktree_path {} is not valid UTF-8 and cannot be persisted as TEXT",
+                worktree_path.display(),
+            )
+        })?;
+        let now = Utc::now().to_rfc3339();
+
+        // The three writes share one UPDATE so a partial success cannot
+        // leave the row in a state where Decide sees `worktree_path`
+        // populated but the failure footprint still in place. RETURNING is
+        // avoided to keep the SQL portable across the rusqlite versions
+        // pinned today; the row-count check below provides the same "row
+        // existed" guard.
+        let updated = conn
+            .execute(
+                "UPDATE issues SET \
+                    worktree_path = ?1, \
+                    init_failure_count = 0, \
+                    last_init_error = NULL, \
+                    updated_at = ?2 \
+                 WHERE tracker_issue_number = ?3",
+                params![worktree_path_str, now, issue_number],
+            )
+            .with_context(|| {
+                format!("recording init success for tracker issue #{tracker_issue_number}",)
+            })?;
+
+        if updated == 0 {
+            // Reaching this branch means Execute fired against an issue
+            // number that has no persisted row — i.e. the orchestrator
+            // raced ahead of Discover, or the row was deleted under us.
+            // Surface it loudly rather than silently swallowing the write
+            // so the regression is caught at the integration boundary,
+            // not weeks later when a smart-route row mis-classifies an
+            // unknown issue.
+            return Err(anyhow!(
+                "no issues row found for tracker issue #{tracker_issue_number}; \
+                 cannot record init success",
+            ));
+        }
+        Ok(())
     }
 
     fn list_known_issues(&self) -> Result<Vec<KnownIssueRef>> {
