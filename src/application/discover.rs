@@ -80,6 +80,13 @@ mod tests {
             // unit test scope.
             Ok(Vec::new())
         }
+
+        fn list_known_tracker_issue_numbers(&self) -> Result<Vec<u64>> {
+            // Same rationale as `list_active_issues` above — Discover unit
+            // tests only assert the insert path, so the read side is stubbed
+            // to keep the fixture small.
+            Ok(Vec::new())
+        }
     }
 
     fn record(number: u64, has_ready_label: bool) -> OpenIssueRecord {

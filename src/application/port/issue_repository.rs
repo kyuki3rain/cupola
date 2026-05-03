@@ -33,6 +33,17 @@ pub trait IssueRepository: Send + Sync {
     /// Rows are returned in ascending `tracker_issue_number` order so the
     /// rendered output is stable across cycles.
     fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>>;
+
+    /// Return every persisted `tracker_issue_number`, including terminal
+    /// rows.
+    ///
+    /// Collect builds a `WorldSnapshot` per persisted issue so it can detect
+    /// the tracker `Open -> Closed` transition; that visibility must extend
+    /// to terminal rows as well, because `Completed` issues still emit
+    /// persistent cleanup actions and `Paused` issues remain on the books
+    /// until `cupola reset` reopens them. Rows are returned in ascending
+    /// order to keep cycle output stable for tests and logs.
+    fn list_known_tracker_issue_numbers(&self) -> Result<Vec<u64>>;
 }
 
 /// Minimal projection of one `issues` row as it appears in the active-issue

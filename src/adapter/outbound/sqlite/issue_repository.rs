@@ -146,4 +146,31 @@ impl IssueRepository for SqliteIssueRepository {
         }
         Ok(out)
     }
+
+    fn list_known_tracker_issue_numbers(&self) -> Result<Vec<u64>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
+
+        let mut stmt = conn
+            .prepare("SELECT tracker_issue_number FROM issues ORDER BY tracker_issue_number ASC")
+            .context("preparing list_known_tracker_issue_numbers query")?;
+        let mapped = stmt
+            .query_map([], |row| {
+                let issue_number: i64 = row.get(0)?;
+                Ok(issue_number)
+            })
+            .context("executing list_known_tracker_issue_numbers query")?;
+
+        let mut out = Vec::new();
+        for row in mapped {
+            let issue_number = row.context("reading tracker_issue_number row")?;
+            let tracker_issue_number = u64::try_from(issue_number).with_context(|| {
+                format!("tracker_issue_number {issue_number} does not fit in u64")
+            })?;
+            out.push(tracker_issue_number);
+        }
+        Ok(out)
+    }
 }
