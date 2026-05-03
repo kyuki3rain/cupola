@@ -45,9 +45,17 @@ fn init_repo_with_main_commit(repo: &Path) -> TestResult {
 }
 
 fn git(dir: &Path, args: &[&str]) -> TestResult {
-    let status = Command::new("git").args(args).current_dir(dir).status()?;
-    if !status.success() {
-        return Err(format!("git {} failed: {status}", args.join(" ")).into());
+    // Capture the child's output instead of inheriting it so a setup
+    // failure on CI surfaces the real stderr, not just an exit code.
+    let output = Command::new("git").args(args).current_dir(dir).output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {} failed ({}): {}",
+            args.join(" "),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
     }
     Ok(())
 }

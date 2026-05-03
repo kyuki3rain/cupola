@@ -35,9 +35,9 @@
 //! end-to-end only by `tests/initialize_workspace.rs`. The Execute
 //! integration is the explicit job of the next slices.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use crate::application::port::git_worktree::GitWorktree;
 
@@ -97,6 +97,8 @@ pub fn initialize_workspace<W>(
 where
     W: GitWorktree + ?Sized,
 {
+    validate_feature_name(feature_name)?;
+
     let worktree_path = worktree_path_for(repo_root, feature_name);
     let main_branch = format!("cupola/{feature_name}/main");
     let design_branch = format!("cupola/{feature_name}/design");
@@ -126,6 +128,31 @@ fn worktree_path_for(repo_root: &Path, feature_name: &str) -> PathBuf {
         .join(crate::application::init::CUPOLA_DIR)
         .join(WORKTREES_SUBDIR)
         .join(feature_name)
+}
+
+/// Reject `feature_name` values that would either escape
+/// `.cupola/worktrees/` on disk or be misread by `git`'s argument parser
+/// once they appear inside the derived branch names. Path-component checks
+/// catch absolute paths, parent-dir traversal, current-dir, and per-host
+/// drive prefixes in one pass; the explicit separator/NUL guard handles
+/// hosts whose component parser keeps backslashes as a normal character;
+/// the leading-dash guard prevents a name like `-rf` from being parsed as
+/// a flag by `git checkout -b` or `git worktree add -b`.
+fn validate_feature_name(name: &str) -> Result<()> {
+    if name.is_empty() {
+        bail!("feature_name must not be empty");
+    }
+    if name.starts_with('-') {
+        bail!("feature_name must not start with '-': {name:?}");
+    }
+    if name.contains('/') || name.contains('\\') || name.contains('\0') {
+        bail!("feature_name must not contain path separators or NUL: {name:?}");
+    }
+    let mut components = Path::new(name).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => bail!("feature_name must be a single normal path segment: {name:?}"),
+    }
 }
 
 #[cfg(test)]
@@ -262,6 +289,41 @@ mod tests {
             calls.len(),
             2,
             "create_branch must run after a successful create_worktree: {calls:?}",
+        );
+    }
+
+    #[test]
+    fn rejects_feature_names_that_could_escape_or_be_misread() {
+        // Each input either escapes `.cupola/worktrees/` on disk (absolute
+        // path, parent-dir, embedded separator) or would be re-parsed by
+        // `git`'s argument splitter (leading dash) once it lands in a
+        // branch-name argument. The use case must reject all of them
+        // before any port call is attempted.
+        let worktree = RecordingWorktree::default();
+        let bad_names = [
+            "",
+            ".",
+            "..",
+            "/abs",
+            "../escape",
+            "feat/sub",
+            "feat\\sub",
+            "-rf",
+            "with\0nul",
+        ];
+
+        for name in bad_names {
+            let result = initialize_workspace(&worktree, Path::new("/repo"), name, "main");
+            assert!(
+                result.is_err(),
+                "feature_name {name:?} must be rejected before any port call",
+            );
+        }
+
+        assert!(
+            worktree.calls().is_empty(),
+            "validation must short-circuit before the port is touched: {:?}",
+            worktree.calls(),
         );
     }
 

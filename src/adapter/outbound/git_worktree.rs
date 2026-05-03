@@ -17,6 +17,12 @@
 //!   if the deadline elapses the child is killed and reaped so we never
 //!   leak orphan `git` processes into the daemon's process tree.
 //!
+//! - **Non-interactive child.** Stdin is closed (`Stdio::null()`) and
+//!   `GIT_TERMINAL_PROMPT=0` is exported so `git` cannot block waiting for
+//!   credentials or a tty prompt in the daemon context. A failure surfaces
+//!   immediately as a non-zero exit instead of silently consuming the
+//!   subprocess timeout budget.
+//!
 //! Other safety items from the same note (environment allowlisting,
 //! `env_clear`) are not strictly required for `git worktree add` /
 //! `git checkout -b`, but the structure here leaves room to add them in a
@@ -79,6 +85,11 @@ impl GitCli {
         let mut child = Command::new("git")
             .args(args)
             .current_dir(dir)
+            // Close stdin and disable git's terminal prompts so an
+            // unexpected credential/tty prompt fails immediately instead of
+            // hanging until the per-command timeout.
+            .stdin(std::process::Stdio::null())
+            .env("GIT_TERMINAL_PROMPT", "0")
             .stderr(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .spawn()
@@ -129,15 +140,27 @@ impl GitCli {
         poll_result.map(|exit_code| (exit_code, stderr))
     }
 
-    /// Run `git args...` against `dir`, mapping any non-zero exit into a
-    /// single `anyhow::Error` carrying the trimmed stderr so callers can
-    /// log it verbatim without re-formatting.
+    /// Run `git args...` against `dir`, mapping any non-zero exit (or a
+    /// signal-induced termination) into a single `anyhow::Error` carrying
+    /// the working directory and trimmed stderr so callers can log it
+    /// verbatim without re-formatting. Signal termination is reported
+    /// distinctly from a normal non-zero exit so operators can tell
+    /// "git rejected this" apart from "git was killed".
     fn run_git_in(&self, dir: &Path, args: &[&str]) -> Result<()> {
         let (exit_code, stderr) = self.run_git_raw(dir, args)?;
-        if exit_code == Some(0) {
-            Ok(())
-        } else {
-            Err(anyhow!("git {} failed: {}", args.join(" "), stderr.trim()))
+        let stderr = stderr.trim();
+        match exit_code {
+            Some(0) => Ok(()),
+            Some(code) => Err(anyhow!(
+                "git {} (in {}) exited with status {code}: {stderr}",
+                args.join(" "),
+                dir.display(),
+            )),
+            None => Err(anyhow!(
+                "git {} (in {}) was terminated by signal: {stderr}",
+                args.join(" "),
+                dir.display(),
+            )),
         }
     }
 }
