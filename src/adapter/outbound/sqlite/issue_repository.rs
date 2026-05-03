@@ -1,8 +1,8 @@
 //! SQLite-backed [`IssueRepository`] implementation for the `issues` table.
 //!
-//! T2.3 only exercises the Discover insert path. Reads, state updates, and
-//! metadata writes will be added in T2.5 / T3.* as the corresponding use
-//! cases land.
+//! T2.3 added the Discover insert path; T2.5 adds the read path for the
+//! `cupola status` active-issue table. Further state updates and metadata
+//! writes will be layered in by T3.* as the corresponding use cases land.
 
 use std::sync::Mutex;
 
@@ -10,9 +10,23 @@ use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
 use rusqlite::{Connection, params};
 
-use crate::application::port::issue_repository::IssueRepository;
+use crate::application::port::issue_repository::{ActiveIssueRow, IssueRepository};
 use crate::domain::task_weight::TaskWeight;
 use crate::domain::tracker::OpenIssueRecord;
+
+/// Workflow states that count as active per `docs/architecture/state-machine.md`.
+/// The list is duplicated as a SQL `IN` clause inside [`SqliteIssueRepository::list_active_issues`];
+/// keeping the canonical Rust slice here documents intent and makes the SQL
+/// rebuild trivial when later slices grow the set.
+const ACTIVE_STATES: &[&str] = &[
+    "Idle",
+    "DesignRunning",
+    "DesignReviewWaiting",
+    "DesignFixing",
+    "ImplementationRunning",
+    "ImplementationReviewWaiting",
+    "ImplementationFixing",
+];
 
 /// Default weight when the discovered issue carries no `weight:*` label.
 /// Documented in `docs/architecture/polling-loop.md` as
@@ -87,5 +101,49 @@ impl IssueRepository for SqliteIssueRepository {
             })?;
 
         Ok(rows > 0)
+    }
+
+    fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
+
+        // The `IN` placeholder list is built dynamically so the canonical
+        // active-state list lives in one place (`ACTIVE_STATES`) and the SQL
+        // grows automatically when new states are added.
+        let placeholders = (1..=ACTIVE_STATES.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT tracker_issue_number, state FROM issues \
+             WHERE state IN ({placeholders}) \
+             ORDER BY tracker_issue_number ASC",
+        );
+
+        let mut stmt = conn
+            .prepare(&sql)
+            .context("preparing list_active_issues query")?;
+        let mapped = stmt
+            .query_map(rusqlite::params_from_iter(ACTIVE_STATES.iter()), |row| {
+                let issue_number: i64 = row.get(0)?;
+                let state: String = row.get(1)?;
+                Ok((issue_number, state))
+            })
+            .context("executing list_active_issues query")?;
+
+        let mut out = Vec::new();
+        for row in mapped {
+            let (issue_number, state) = row.context("reading active issue row")?;
+            let tracker_issue_number = u64::try_from(issue_number).with_context(|| {
+                format!("tracker_issue_number {issue_number} does not fit in u64")
+            })?;
+            out.push(ActiveIssueRow {
+                tracker_issue_number,
+                state,
+            });
+        }
+        Ok(out)
     }
 }

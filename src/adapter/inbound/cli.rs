@@ -143,15 +143,16 @@ fn run_status_from_cwd() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(err) => {
-            // All current variants (ConfigMissing, DatabaseMissing,
-            // NotARegularFile, Inspect) map to exit 1 per
+            // Every documented status failure maps to exit 1 per
             // `docs/commands/status.md`. The exhaustive match exists so a new
             // variant cannot silently slip through with the wrong exit code.
             match err {
                 StatusError::ConfigMissing { .. }
                 | StatusError::DatabaseMissing { .. }
                 | StatusError::NotARegularFile { .. }
-                | StatusError::Inspect { .. } => {
+                | StatusError::Inspect { .. }
+                | StatusError::Database { .. }
+                | StatusError::ReadIssues { .. } => {
                     eprintln!("error: {err}");
                     ExitCode::from(1)
                 }
@@ -183,13 +184,20 @@ fn resolve_repo_root() -> Result<std::path::PathBuf, ExitCode> {
 }
 
 /// Render a [`StatusReport`] in the format documented in
-/// `docs/commands/status.md`. The active-issue table is intentionally
-/// stubbed to "No active issues." for T1.6 because no insertion path
-/// exists yet — T2.5 introduces that wiring.
+/// `docs/commands/status.md`. T2.5 wires the active-issue table to
+/// `Issue` rows persisted by Discover; per-issue field expansion (PR refs,
+/// retry counts, worktree paths) lands as the corresponding columns become
+/// populated in later slices.
 fn print_status(report: &StatusReport) {
     println!("{}", process_line(&report.process));
     println!();
-    println!("No active issues.");
+    if report.active_issues.is_empty() {
+        println!("No active issues.");
+    } else {
+        for issue in &report.active_issues {
+            println!("  #{}  {}", issue.tracker_issue_number, issue.state);
+        }
+    }
 }
 
 fn process_line(state: &ProcessState) -> &'static str {

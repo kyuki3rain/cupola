@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
 mod issue_repository;
@@ -37,6 +37,39 @@ pub enum SqliteBootstrapError {
         #[source]
         source: rusqlite::Error,
     },
+}
+
+#[derive(Debug, Error)]
+pub enum SqliteOpenError {
+    #[error("failed to open database {} read-only: {source}", path.display())]
+    Open {
+        path: PathBuf,
+        #[source]
+        source: rusqlite::Error,
+    },
+}
+
+/// Open the database at `path` in read-only mode for inspection-only
+/// commands such as `cupola status`.
+///
+/// Calling [`bootstrap`] from a read path is wrong on three counts: it
+/// reapplies WAL pragmas, reruns the schema migration (DDL writes), and
+/// requests a writable connection. That can fail on a read-only filesystem,
+/// race with the daemon's write lock, or touch sidecar files unnecessarily.
+/// This helper opens the same database with `SQLITE_OPEN_READ_ONLY` so the
+/// status path stays strictly side-effect free.
+pub fn open_read_only(path: impl AsRef<Path>) -> Result<Connection, SqliteOpenError> {
+    let path = path.as_ref();
+    // `URI` and `NO_MUTEX` mirror rusqlite's default `Connection::open` flag
+    // set; only the read-only / read-write distinction differs from
+    // [`bootstrap`].
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    Connection::open_with_flags(path, flags).map_err(|source| SqliteOpenError::Open {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 /// Open or create a SQLite database at `path`, apply the runtime pragmas

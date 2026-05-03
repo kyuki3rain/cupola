@@ -2,8 +2,9 @@
 //!
 //! T2.3 only needs the single behaviour Discover requires: insert a fresh
 //! `Idle` row when the tracker reports a ready-labelled open issue we have
-//! never seen before. Later slices will extend the trait with reads and
-//! state/metadata updates as those use cases land.
+//! never seen before. T2.5 extends the port with the read path that the
+//! `cupola status` active-issue table consumes; later slices will grow it
+//! further as state/metadata updates land.
 
 use anyhow::Result;
 
@@ -22,4 +23,24 @@ pub trait IssueRepository: Send + Sync {
     /// re-entered every cycle: an issue that was inserted last cycle must
     /// not be touched again.
     fn insert_idle_if_absent(&self, record: &OpenIssueRecord) -> Result<bool>;
+
+    /// Return the issue rows that should populate the `cupola status`
+    /// active-issue table — i.e. every row whose `state` is one of the
+    /// non-terminal active states from the state machine. Terminal states
+    /// (`Completed`, `Closed`, `Paused`) are filtered out at the SQL layer
+    /// so the use case does not need to know that list.
+    ///
+    /// Rows are returned in ascending `tracker_issue_number` order so the
+    /// rendered output is stable across cycles.
+    fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>>;
+}
+
+/// Minimal projection of one `issues` row as it appears in the active-issue
+/// table. T2.5 only renders `tracker_issue_number` and `state`; later slices
+/// (worktree path, retry counts, PR references) extend this struct rather
+/// than introduce a parallel one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveIssueRow {
+    pub tracker_issue_number: u64,
+    pub state: String,
 }
