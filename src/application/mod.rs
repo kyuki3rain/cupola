@@ -1,4 +1,5 @@
 pub mod config;
+pub mod discover;
 pub mod init;
 pub mod port;
 pub mod status;

@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 use thiserror::Error;
 
+mod issue_repository;
 mod schema;
+
+pub use issue_repository::SqliteIssueRepository;
 
 #[derive(Debug, Error)]
 pub enum SqliteBootstrapError {
