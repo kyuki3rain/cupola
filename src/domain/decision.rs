@@ -16,7 +16,7 @@
 //! T3.3 only defines the typed contract; the variants that decide can emit
 //! land with the slices that introduce each behaviour:
 //!
-//! - `LocalAction::InitializeWorkspace` — Slice 4 (T4.1)
+//! - `LocalAction::InitializeWorkspace` — landed in T4.1
 //! - `SpawnAction::Process` — Slice 5
 //! - `PostProcessingAction::Push` / `CreatePr` / `ReplyAndResolveThread` — Slices 6 and 8
 //! - `TrackerAction::RejectUntrustedReadyIssue` — landed in T3.6
@@ -60,12 +60,25 @@ pub struct MetadataUpdates {
 /// Synchronous local setup Execute runs for one issue before any spawn.
 ///
 /// Variants are introduced by the slice that emits them (see module docs).
-/// `Vec<LocalAction>` therefore stays empty until Slice 4 lands; the
-/// surrounding contract is in place from T3.3 so call sites do not change
-/// shape later.
+/// T4.1 adds the first variant — `InitializeWorkspace` — emitted only from
+/// the `Idle` trusted-ready, uninitialized, under-cap row. Future slices
+/// add their own variants behind the `#[non_exhaustive]` boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum LocalAction {}
+pub enum LocalAction {
+    /// Synchronous local workspace setup for one `Idle` issue. Emitted only
+    /// when the issue is trusted-ready, still uninitialized
+    /// (`prev.worktree_path.is_none()`), and the init retry budget remains
+    /// (`prev.init_failure_count < max_retries`). Per
+    /// `docs/architecture/decision.md`, Execute must run this fail-fast for
+    /// the issue: on success it sets `Issue.worktree_path` and clears the
+    /// init error fields; on failure it bumps `init_failure_count` /
+    /// `last_init_error` and stops the issue's Execute path for this cycle.
+    /// The execution side lands in T4.2+ — this variant is the contract
+    /// Decide commits to from T4.1 onward so the Execute and persistence
+    /// slices can plug in without reshaping `Decision`.
+    InitializeWorkspace,
+}
 
 /// Agent-runner spawn request. At most one per issue per Decide cycle.
 #[derive(Debug, Clone, PartialEq, Eq)]
