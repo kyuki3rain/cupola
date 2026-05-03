@@ -13,6 +13,16 @@
 //! force a coordinated update of every external constructor — call sites in
 //! tests and adapters will only need updating for the field they actually
 //! start using.
+//!
+//! ## Read path is not widened yet
+//!
+//! The repository read path (`IssueRepository::list_known_issues` /
+//! `KnownIssueRef`) currently surfaces only `tracker_issue_number` and
+//! `state`. Widening it to project `worktree_path` and
+//! `init_failure_count` is the job of the slice that wires `decide_idle`
+//! into Persist/Execute (T4.x); until then this struct is constructed in
+//! unit tests only, and `decide_idle`'s rows 4–5 are exercised through
+//! those tests rather than through any real persisted row.
 
 use crate::domain::state::State;
 

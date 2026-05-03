@@ -27,6 +27,19 @@
 //! `Decision::stay(...)` from every Idle row here is consistent with that
 //! staging: those slices add the action without changing any `next_state`
 //! the row tests assert on.
+//!
+//! ## Production wiring is deferred on purpose
+//!
+//! `decide_idle` has **no production caller** in this slice. The polling
+//! loop's Persist/Execute phases are not yet built, Collect emits `None`
+//! for `design_pr` / `impl_pr` until PR observation lands (T6.x), and the
+//! repository read path (`IssueRepository::list_known_issues` /
+//! `KnownIssueRef`) still projects only `state` — `worktree_path` and
+//! `init_failure_count` are not surfaced yet. Today `decide_idle` is
+//! exercised end-to-end only by the unit tests below; widening the
+//! production read paths so the smart-route rows are reachable in real
+//! cycles is the explicit job of the later slices that introduce those
+//! rows' production effects.
 
 use crate::domain::decision::Decision;
 use crate::domain::issue::Issue;
