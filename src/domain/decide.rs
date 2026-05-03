@@ -21,15 +21,22 @@
 //!
 //! ## Action emission scope
 //!
-//! T3.4 covered `next_state` only. T3.6 adds the
-//! `TrackerAction::RejectUntrustedReadyIssue` emission for the untrusted
-//! ready-label row of `Idle`; this is the only `Idle` row whose action half
-//! is wired in so far. The other associated effect per
-//! `docs/architecture/decision.md`'s Idle breakdown —
-//! `LocalAction::InitializeWorkspace` (T4.1) — is still an empty enum in
-//! `decision.rs` and lands with its own slice. Every `Idle` row aside from
-//! the untrusted-ready one therefore still produces a plain
-//! [`Decision::stay`] until the slice that owns its action lands.
+//! T3.4 covered `next_state` only. Per-row action wiring has landed in two
+//! steps so far:
+//!
+//! - **Row 3** (untrusted ready label, T3.6) attaches
+//!   `TrackerAction::RejectUntrustedReadyIssue` so Execute removes the
+//!   untrusted label this cycle.
+//! - **Row 5** (trusted-ready, uninitialized, retry budget remains, T4.1)
+//!   attaches `LocalAction::InitializeWorkspace` so Execute runs the
+//!   synchronous local setup this cycle.
+//!
+//! The Row 4 exhaustion partner of Row 5 intentionally does *not* emit
+//! `InitializeWorkspace` — once the budget is spent the issue moves to
+//! `Paused`, and re-driving the failing init from there would defeat the
+//! retry cap. Rows 1, 2, and 6–10 still produce a plain
+//! [`Decision::stay`] today: the smart-route rows pick up their concrete
+//! effects in later slices.
 //!
 //! For T3.5's `Paused` and `Closed` rows, `Decision::stay(...)` is the
 //! final shape rather than a placeholder: `decision.md`'s per-`next_state`
@@ -49,7 +56,7 @@
 //! cycles is the explicit job of the later slices that introduce those
 //! rows' production effects.
 
-use crate::domain::decision::{Decision, TrackerAction};
+use crate::domain::decision::{Decision, LocalAction, TrackerAction};
 use crate::domain::issue::Issue;
 use crate::domain::snapshot::{IssueSnapshot, PrState, WorldSnapshot};
 use crate::domain::state::State;
@@ -57,9 +64,12 @@ use crate::domain::state::State;
 /// Decide for one `Idle` issue.
 ///
 /// Rows are evaluated in the order they appear in
-/// `docs/architecture/state-machine.md` — first match wins. The function
-/// returns only `next_state` (via [`Decision::stay`]); see the module-level
-/// note on action staging.
+/// `docs/architecture/state-machine.md` — first match wins. Most rows
+/// return a plain [`Decision::stay`]; the two rows wired in so far also
+/// attach an action — Row 3 emits
+/// [`TrackerAction::RejectUntrustedReadyIssue`] and Row 5 emits
+/// [`LocalAction::InitializeWorkspace`]. See the module-level note on
+/// action staging for the per-row breakdown.
 pub fn decide_idle(prev: &Issue, snap: &WorldSnapshot, max_retries: u32) -> Decision {
     debug_assert_eq!(
         prev.state,
@@ -103,11 +113,22 @@ pub fn decide_idle(prev: &Issue, snap: &WorldSnapshot, max_retries: u32) -> Deci
     // Rows 4–5: trusted-ready, still uninitialized. Compare against
     // `max_retries` per `state-machine.md`'s
     // `prev.init_failure_count >= max_retries` boundary.
+    //
+    // Row 4 stays action-free per `decision.md`'s per-`next_state` table
+    // (`Paused` has no local actions). Row 5 emits
+    // `LocalAction::InitializeWorkspace` so Execute runs the synchronous
+    // local setup this cycle. The action is *not* emitted on Row 4: once
+    // the budget is exhausted the issue moves to `Paused`, and re-driving
+    // the failing init from there would defeat the retry cap.
     if !initialized {
         if prev.init_failure_count >= max_retries {
             return Decision::stay(State::Paused);
         }
-        return Decision::stay(State::Idle);
+        let mut decision = Decision::stay(State::Idle);
+        decision
+            .local_actions
+            .push(LocalAction::InitializeWorkspace);
+        return decision;
     }
 
     // Rows 6–10: trusted-ready and initialized → smart-route by observed
@@ -285,7 +306,11 @@ mod tests {
 
     /// Row 4: trusted-ready, uninitialized, retry budget exhausted →
     /// `Paused`. Boundary: `>=` matches the spec, so `count == limit`
-    /// pauses.
+    /// pauses. The `local_actions` half is also pinned empty so a future
+    /// regression that lets `InitializeWorkspace` leak into the Paused row
+    /// (which `decision.md`'s per-`next_state` table forbids) shows up
+    /// here, not just downstream when Execute starts spending the retry
+    /// budget that was supposed to be exhausted.
     #[test]
     fn idle_row_4_trusted_uninitialized_retry_exhausted_goes_paused() {
         let prev = idle_issue(None, 3);
@@ -294,18 +319,27 @@ mod tests {
         let decision = decide_idle(&prev, &snap, 3);
 
         assert_eq!(decision.next_state, State::Paused);
+        assert!(decision.local_actions.is_empty());
     }
 
     /// Row 5: trusted-ready, uninitialized, retry budget remains → stay
-    /// `Idle`. `LocalAction::InitializeWorkspace` lands in T4.1.
+    /// `Idle` and emit `LocalAction::InitializeWorkspace` so Execute runs the
+    /// synchronous local setup this cycle. The `local_actions` half is
+    /// asserted alongside `next_state` so a future regression that drops
+    /// the emission shows up as a row-test failure rather than only as the
+    /// initialization integration tests (T4.2+) going red.
     #[test]
-    fn idle_row_5_trusted_uninitialized_retry_under_cap_stays_idle() {
+    fn idle_row_5_trusted_uninitialized_retry_under_cap_emits_initialize_workspace() {
         let prev = idle_issue(None, 2);
         let snap = snap(open_issue(true, true));
 
         let decision = decide_idle(&prev, &snap, 3);
 
         assert_eq!(decision.next_state, State::Idle);
+        assert_eq!(
+            decision.local_actions,
+            vec![LocalAction::InitializeWorkspace],
+        );
     }
 
     /// Row 6: smart route — initialized + merged impl PR → `Completed`.
