@@ -112,6 +112,18 @@ mod tests {
             // loudly rather than swallowing.
             panic!("InMemoryRepo::record_init_failure must not be called from discover unit tests");
         }
+
+        fn update_state(
+            &self,
+            _tracker_issue_number: u64,
+            _state: crate::domain::state::State,
+        ) -> Result<()> {
+            // Same rationale as the `record_init_*` stubs: state writes
+            // belong to Persist, never to Discover. A call from this
+            // layer would be a regression worth failing the test loudly,
+            // not silently no-opping.
+            panic!("InMemoryRepo::update_state must not be called from discover unit tests");
+        }
     }
 
     fn record(number: u64, has_ready_label: bool) -> OpenIssueRecord {
