@@ -1,15 +1,22 @@
 //! Integration tests for `T2.4 Frozen issue payload persistence`.
 //!
-//! Locks the per-field write-once contract documented in
-//! `docs/architecture/metadata.md` (`frozen issue payload`):
+//! Two related invariants are documented separately in
+//! `docs/architecture/metadata.md` but are both owned exclusively by
+//! Discover, so they are pinned together here:
 //!
-//! - On first insert, Discover persists the discovery-time
-//!   `title`, `body`, `labels`, and `weight`.
-//! - Subsequent Discover cycles MUST NOT overwrite those fields, even when
-//!   the upstream tracker payload has mutated since the original discovery.
+//! - **Frozen issue payload — write-once for the row lifetime**: the
+//!   `frozen issue payload` section names `frozen_issue_title`,
+//!   `frozen_issue_body`, and `frozen_issue_labels_json` as Discover-owned
+//!   first-insert-only fields that must not be overwritten on later cycles.
+//! - **Discovery-time weight**: the `weight` section gives Discover the
+//!   `INSERT` slot with no MVP `UPDATE` owner (a future weight-refresh
+//!   policy is reserved but unused). In practice the column is therefore
+//!   also fixed at first insert in the MVP, even though it is not part of
+//!   the formal write-once contract above.
 //!
-//! These cover the snapshot semantics that T2.3 silently relied on but never
-//! verified at the integration level.
+//! Together these properties let later slices (T2.5, T3.*) read both the
+//! frozen agent-input fields and the control-plane weight without worrying
+//! about Discover mutating them on subsequent cycles.
 
 use anyhow::{Result, anyhow};
 use rusqlite::{Connection, params};
