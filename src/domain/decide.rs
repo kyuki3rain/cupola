@@ -21,14 +21,15 @@
 //!
 //! ## Action emission scope
 //!
-//! T3.4 covers `next_state` only. The two associated effects per
+//! T3.4 covered `next_state` only. T3.6 adds the
+//! `TrackerAction::RejectUntrustedReadyIssue` emission for the untrusted
+//! ready-label row of `Idle`; this is the only `Idle` row whose action half
+//! is wired in so far. The other associated effect per
 //! `docs/architecture/decision.md`'s Idle breakdown —
-//! `TrackerAction::RejectUntrustedReadyIssue` (T3.6) and
-//! `LocalAction::InitializeWorkspace` (T4.1) — are still empty enums in
-//! `decision.rs` and are wired in by their own slices. Producing
-//! `Decision::stay(...)` from every Idle row here is consistent with that
-//! staging: those slices add the action without changing any `next_state`
-//! the row tests assert on.
+//! `LocalAction::InitializeWorkspace` (T4.1) — is still an empty enum in
+//! `decision.rs` and lands with its own slice. Every `Idle` row aside from
+//! the untrusted-ready one therefore still produces a plain
+//! [`Decision::stay`] until the slice that owns its action lands.
 //!
 //! For T3.5's `Paused` and `Closed` rows, `Decision::stay(...)` is the
 //! final shape rather than a placeholder: `decision.md`'s per-`next_state`
@@ -48,7 +49,7 @@
 //! cycles is the explicit job of the later slices that introduce those
 //! rows' production effects.
 
-use crate::domain::decision::Decision;
+use crate::domain::decision::{Decision, TrackerAction};
 use crate::domain::issue::Issue;
 use crate::domain::snapshot::{IssueSnapshot, PrState, WorldSnapshot};
 use crate::domain::state::State;
@@ -84,14 +85,17 @@ pub fn decide_idle(prev: &Issue, snap: &WorldSnapshot, max_retries: u32) -> Deci
         return Decision::stay(State::Idle);
     }
 
-    // Row 3: ready label present but the actor is untrusted. T3.6 will
-    // attach `RejectUntrustedReadyIssue`; until then the row only
-    // contributes its `next_state`, which is still `Idle`. The
-    // intentionally-not-distinct return value is what makes the
-    // untrusted-ready row a security short-circuit per the spec — neither
-    // the initialization rows nor the smart-route rows below it run.
+    // Row 3: ready label present but the actor is untrusted. T3.6 attaches
+    // `RejectUntrustedReadyIssue` so Execute removes the untrusted label
+    // this cycle. `next_state` is still `Idle`: per the spec the row is a
+    // security short-circuit, so neither the initialization rows nor the
+    // smart-route rows below it run.
     if !ready_label_trusted {
-        return Decision::stay(State::Idle);
+        let mut decision = Decision::stay(State::Idle);
+        decision
+            .tracker_actions
+            .push(TrackerAction::RejectUntrustedReadyIssue);
+        return decision;
     }
 
     let initialized = prev.worktree_path.is_some();
@@ -240,22 +244,31 @@ mod tests {
         assert_eq!(decision.next_state, State::Idle);
     }
 
-    /// Row 3: ready label present but untrusted → stay `Idle`.
-    /// `RejectUntrustedReadyIssue` is added in T3.6; T3.4 only locks the
-    /// `next_state` half of the row.
+    /// Row 3: ready label present but untrusted → stay `Idle` and emit
+    /// `RejectUntrustedReadyIssue` so Execute removes the untrusted label
+    /// this cycle (T3.6). The `tracker_actions` half is asserted here in
+    /// addition to `next_state` so a future regression that drops the
+    /// emission shows up as a row-test failure rather than only as the
+    /// integration test going red.
     #[test]
-    fn idle_row_3_untrusted_ready_label_stays_idle() {
+    fn idle_row_3_untrusted_ready_label_stays_idle_and_rejects() {
         let prev = idle_issue(None, 0);
         let snap = snap(open_issue(true, false));
 
         let decision = decide_idle(&prev, &snap, 3);
 
         assert_eq!(decision.next_state, State::Idle);
+        assert_eq!(
+            decision.tracker_actions,
+            vec![TrackerAction::RejectUntrustedReadyIssue],
+        );
     }
 
     /// Row 3 short-circuit: untrusted ready label must win even when the
     /// init retry budget is already exhausted. Without the short-circuit
-    /// this issue would otherwise match row 4 (`Paused`).
+    /// this issue would otherwise match row 4 (`Paused`). The
+    /// `RejectUntrustedReadyIssue` action must still be emitted in this
+    /// boundary case.
     #[test]
     fn idle_row_3_untrusted_ready_label_short_circuits_paused() {
         let prev = idle_issue(None, 5);
@@ -264,6 +277,10 @@ mod tests {
         let decision = decide_idle(&prev, &snap, 3);
 
         assert_eq!(decision.next_state, State::Idle);
+        assert_eq!(
+            decision.tracker_actions,
+            vec![TrackerAction::RejectUntrustedReadyIssue],
+        );
     }
 
     /// Row 4: trusted-ready, uninitialized, retry budget exhausted →

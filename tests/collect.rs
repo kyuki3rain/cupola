@@ -127,6 +127,16 @@ impl Tracker for MockTracker {
             ),
         }
     }
+
+    async fn remove_label(&self, issue_number: u64, label: &str) -> Result<()> {
+        // Collect never writes back to the tracker; only T3.6's Execute
+        // path does. A panic surfaces a future regression where Collect
+        // accidentally drives label removal.
+        panic!(
+            "Collect MockTracker received an unexpected remove_label call \
+             for issue #{issue_number}, label {label:?}",
+        );
+    }
 }
 
 /// Tracker that refuses every `check_label_actor` call. Used by the T3.1
@@ -147,6 +157,13 @@ impl Tracker for NoTrustCheckTracker {
             "NoTrustCheckTracker::check_label_actor was called for issue #{}; \
              this test seeds rows that should never trip the trust check",
             ctx.issue_number,
+        );
+    }
+
+    async fn remove_label(&self, issue_number: u64, label: &str) -> Result<()> {
+        panic!(
+            "NoTrustCheckTracker::remove_label was called for issue #{issue_number}, \
+             label {label:?}; Collect must not drive any tracker writes",
         );
     }
 }

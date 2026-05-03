@@ -81,6 +81,22 @@ impl Tracker for GithubTracker {
             ctx.label,
         ))
     }
+
+    /// Not implemented in T3.6: this slice only wires the
+    /// `RejectUntrustedReadyIssue` emit + execute path through a mock
+    /// tracker integration test. The real GitHub `DELETE
+    /// /repos/:owner/:repo/issues/:n/labels/:label` call (with 404 → Ok
+    /// idempotency) lands in the adapter slice that takes `Tracker`
+    /// adapters live; returning `Err` here keeps the polling loop's
+    /// best-effort warning path honest if any caller wires the real
+    /// adapter in before that.
+    async fn remove_label(&self, issue_number: u64, label: &str) -> Result<()> {
+        Err(anyhow!(
+            "GithubTracker::remove_label is not yet implemented (issue #{}, label {:?})",
+            issue_number,
+            label,
+        ))
+    }
 }
 
 fn map_issue(issue: Issue) -> OpenIssueRecord {
@@ -163,6 +179,28 @@ mod tests {
             outcome.is_err(),
             "stub must surface Err so Collect drops the issue this cycle \
              instead of forging an Untrusted verdict",
+        );
+    }
+
+    /// Pin the T3.6 stub contract: `remove_label` must return `Err` until
+    /// the real GitHub `DELETE /repos/:owner/:repo/issues/:n/labels/:label`
+    /// implementation lands. `tracker_actions` are best-effort, so a stub
+    /// that silently returned `Ok(())` would let
+    /// `RejectUntrustedReadyIssue` look like a successful label removal and
+    /// allow the same untrusted ready-label cycle to be reported as
+    /// completed. Returning `Err` keeps the warning path honest.
+    #[tokio::test]
+    async fn remove_label_stub_returns_err_until_real_impl_lands() {
+        let tracker = GithubTracker::new(
+            Octocrab::default(),
+            "example-org".to_string(),
+            "example-repo".to_string(),
+        );
+        let outcome = tracker.remove_label(7, READY_LABEL).await;
+        assert!(
+            outcome.is_err(),
+            "stub must surface Err so Execute logs the failure rather than \
+             reporting a forged successful label removal",
         );
     }
 }
