@@ -195,23 +195,24 @@ pub fn decide_closed(prev: &Issue) -> Decision {
 }
 
 /// Build the `Push + CreatePr` chain Decide emits for a successful design
-/// run that has produced a `PrDraft` and not yet been acted on.
+/// or impl run that has produced a `PrDraft` and not yet been acted on.
 ///
 /// Centralised because both `decide_design_running` (Row 4 in
-/// `state-machine.md`) and a future caller in `DesignReviewWaiting`'s
-/// `design_pr == None` row would otherwise reproduce the same chain. Today
-/// only `decide_design_running` calls it; lifting it to a free helper now
-/// keeps the single call site small while reserving the shape for that
-/// later slice.
-fn build_design_push_and_create_pr(
+/// `state-machine.md`) and `decide_impl_running` (Row 5) emit the same
+/// shape — only the head branch and `strip_close_keywords` differ between
+/// the two. The helper takes the head branch precomputed so the per-state
+/// kind→branch mapping
+/// (`Design` → `cupola/{feature_name}/design`,
+/// `Impl` → `cupola/{feature_name}/main`) lives in the caller, keeping
+/// this helper purely a structural builder.
+fn build_push_and_create_pr(
     process: &ProcessSnapshot,
-    feature_name: &str,
+    branch: String,
     base_branch: &str,
-    strip_close_keywords_from_design_pr: bool,
+    strip_close_keywords: bool,
     pr_title: &str,
     pr_body: &str,
 ) -> Vec<PostProcessingAction> {
-    let branch = format!("cupola/{feature_name}/design");
     vec![
         PostProcessingAction::Push {
             run_id: process.run_id,
@@ -223,7 +224,7 @@ fn build_design_push_and_create_pr(
             base: base_branch.to_owned(),
             title: pr_title.to_owned(),
             body: pr_body.to_owned(),
-            strip_close_keywords: strip_close_keywords_from_design_pr,
+            strip_close_keywords,
         },
     ]
 }
@@ -345,9 +346,9 @@ fn decide_design_running_succeeded(
         && let Some(ParsedOutput::PrDraft { pr_title, pr_body }) = &process.parsed_output
     {
         let mut decision = Decision::stay(State::DesignRunning);
-        decision.post_processing = build_design_push_and_create_pr(
+        decision.post_processing = build_push_and_create_pr(
             process,
-            feature_name,
+            format!("cupola/{feature_name}/design"),
             base_branch,
             strip_close_keywords_from_design_pr,
             pr_title,
@@ -427,6 +428,265 @@ pub fn decide_design_review_waiting(prev: &Issue, snap: &WorldSnapshot) -> Decis
                 // `ci_fix_count` unchanged. Design-phase CI/conflict
                 // are intentionally ignored per the spec.
                 Decision::stay(State::DesignReviewWaiting)
+            }
+        }
+    }
+}
+
+/// Decide for one `ImplementationRunning` issue.
+///
+/// Mirrors `decide_design_running` for the implementation side; rows are
+/// evaluated in the order `docs/architecture/state-machine.md` lists them
+/// — first match wins. Two impl-side specifics distinguish this from the
+/// design row table:
+///
+/// 1. **Merge outranks issue close.** Per `state-machine.md` ("Merge
+///    outranks issue close here and in every implementation-phase
+///    state"), Row 1 is `impl_pr.state == Merged → Completed`, not the
+///    `issue is Closed → Closed` short-circuit `decide_design_running`
+///    leads with. Without this priority a merged impl PR could be
+///    swallowed by a tracker-side close that races the merge, leaving
+///    the issue in `Closed` when the spec requires `Completed`.
+/// 2. **Branch convention is `cupola/{feature_name}/main`** per
+///    `docs/architecture/decision.md`, not `/design`. Carried through to
+///    the `Push + CreatePr` chain below.
+///
+/// Per `docs/architecture/decision.md`, the
+/// `SpawnAction::Process { Impl, .. }` emission for the failed / running
+/// / succeeded-but-PR-vanished / no-process rows is owned by the
+/// spawn-pool admission slice (T5.4). `decide_impl_running` therefore
+/// stays in `ImplementationRunning` for those rows without attaching a
+/// `SpawnAction`. The transitions Decide *does* own here are the
+/// spec-driven ones: merged-PR → `Completed`, retry-exhausted →
+/// `Paused`, and succeeded-with-open-PR → `ImplementationReviewWaiting`,
+/// plus the `Push + CreatePr` post-processing emission for the
+/// not-yet-acted-on `PrDraft` row.
+///
+/// `base_branch` is the tracker configuration's default branch — the
+/// impl PR's `base`. Unlike the design helper, no
+/// `strip_close_keywords` flag is taken: impl PRs intentionally keep
+/// "closes #N" so merging the impl PR closes the tracker issue. The
+/// helper hardcodes `false` for that flag rather than threading a
+/// constant the way the design row threads `true`.
+///
+/// `is_stale = true` runs are excluded from the post-processing row per
+/// `docs/architecture/decision.md`'s "Stale runs are ignored" rule, even
+/// though Resolve already clears `parsed_output` on stale: the explicit
+/// guard here keeps Decide self-consistent rather than relying on a
+/// side-effect at the storage layer.
+pub fn decide_impl_running(
+    prev: &Issue,
+    snap: &WorldSnapshot,
+    max_retries: u32,
+    base_branch: &str,
+) -> Decision {
+    debug_assert_eq!(
+        prev.state,
+        State::ImplementationRunning,
+        "decide_impl_running called with non-ImplementationRunning prev.state",
+    );
+
+    // Row 1: merged impl PR outranks every other row, including the
+    // issue-closed short-circuit. The spec is explicit: "Merge outranks
+    // issue close here and in every implementation-phase state."
+    if let Some(pr) = &snap.impl_pr
+        && pr.state == PrState::Merged
+    {
+        return Decision::stay(State::Completed);
+    }
+
+    // Row 2: tracker reports the issue closed → `Closed`, only after the
+    // merged-PR row has had its chance.
+    if matches!(snap.issue, IssueSnapshot::Closed) {
+        return Decision::stay(State::Closed);
+    }
+
+    let process = match &snap.processes.impl_ {
+        // Row 9 (last in the spec): no impl process recorded yet —
+        // Decide stays in `ImplementationRunning` and the spawn-pool
+        // admission slice owns the
+        // `SpawnAction::Process { Impl, .. }` emission.
+        None => return Decision::stay(State::ImplementationRunning),
+        Some(p) => p,
+    };
+
+    // Row 3: retry budget exhausted → `Paused`. Compared with `>=` so
+    // `count == limit` pauses, matching every other retry-cap row.
+    if process.consecutive_failures >= max_retries {
+        return Decision::stay(State::Paused);
+    }
+
+    match process.state {
+        // Row 4: the previous run failed; Decide stays in
+        // `ImplementationRunning` and the spawn-pool admission slice
+        // will re-emit a fresh Impl run on the next cycle.
+        ProcessRunState::Failed => Decision::stay(State::ImplementationRunning),
+        // Running rows are the implicit "wait for Resolve" fall-through,
+        // matching the same shape `decide_design_running` uses.
+        ProcessRunState::Running => Decision::stay(State::ImplementationRunning),
+        ProcessRunState::Succeeded => {
+            decide_impl_running_succeeded(process, snap, &prev.feature_name, base_branch)
+        }
+    }
+}
+
+/// Inner branch of `decide_impl_running` for the four succeeded-state
+/// rows. Split out so the dispatcher above stays linearly readable —
+/// same shape as `decide_design_running_succeeded`.
+fn decide_impl_running_succeeded(
+    process: &ProcessSnapshot,
+    snap: &WorldSnapshot,
+    feature_name: &str,
+    base_branch: &str,
+) -> Decision {
+    // Smart-route by observed PR state when one exists. The merged-PR
+    // case is handled by Row 1 in the dispatcher above; only `Open` and
+    // `Closed` need branches here.
+    if let Some(pr) = &snap.impl_pr {
+        return match pr.state {
+            // Already covered by Row 1. Defensive duplicate so a future
+            // refactor that pulls the merged-PR check out of the
+            // dispatcher does not silently drop the transition.
+            PrState::Merged => Decision::stay(State::Completed),
+            PrState::Open => Decision::stay(State::ImplementationReviewWaiting),
+            // Row 6: closed PR — Decide stays in `ImplementationRunning`
+            // and the spawn-pool admission slice re-emits an Impl run.
+            PrState::Closed => Decision::stay(State::ImplementationRunning),
+        };
+    }
+
+    // Row 5: succeeded with non-stale `PrDraft`, not yet acted on, and
+    // no impl PR observed → emit `Push + CreatePr`. Stale runs are
+    // skipped per `decision.md`'s "Stale runs are ignored" rule.
+    if !process.is_stale
+        && !process.acted_on_output
+        && let Some(ParsedOutput::PrDraft { pr_title, pr_body }) = &process.parsed_output
+    {
+        let mut decision = Decision::stay(State::ImplementationRunning);
+        decision.post_processing = build_push_and_create_pr(
+            process,
+            format!("cupola/{feature_name}/main"),
+            base_branch,
+            // Impl PRs intentionally retain "closes #N" so a merge
+            // closes the tracker issue. The flag is hardcoded here per
+            // `docs/architecture/decision.md`'s
+            // `strip_close_keywords_from_impl_pr`-equivalent semantics:
+            // there is no toggle to surface to the caller.
+            false,
+            pr_title,
+            pr_body,
+        );
+        return decision;
+    }
+
+    // Succeeded but the chain has already produced a PR (now hidden
+    // from this snapshot, e.g. deleted), the run is stale, or the
+    // parsed output is something other than `PrDraft`. Decide stays in
+    // `ImplementationRunning`; the spawn-pool admission slice will
+    // re-emit Impl as needed on the next cycle.
+    Decision::stay(State::ImplementationRunning)
+}
+
+/// Decide for one `ImplementationReviewWaiting` issue.
+///
+/// Mirrors `decide_design_review_waiting` for the implementation side
+/// for the rows whose inputs `WorldSnapshot` already carries:
+///
+/// - Row 1: `impl_pr.state == Merged → Completed`, reset `ci_fix_count`.
+///   Merge outranks every other row, including the issue-closed
+///   short-circuit (`state-machine.md`: "Merge outranks issue close
+///   here and in every implementation-phase state").
+/// - Row 2: `issue is Closed → Closed`, `ci_fix_count` unchanged.
+/// - Row 3: `impl_pr.state == Closed → ImplementationRunning`, reset
+///   `ci_fix_count`.
+/// - Row 4: open + `has_review_comments → ImplementationFixing`, reset
+///   `ci_fix_count`.
+/// - Row 9 (last): `impl_pr == None → ImplementationRunning`,
+///   `ci_fix_count` unchanged.
+/// - Open + no review comments + nothing-else-observable → quiescent
+///   `ImplementationReviewWaiting`.
+///
+/// Rows 5–8 (`ci_status == failure` / `has_conflict` with /without
+/// `ci_fix_exhausted`) are intentionally **not** wired here. Their
+/// inputs (`PrSnapshot::ci_status` / `has_conflict`,
+/// `WorldSnapshot::ci_fix_exhausted`) are still deferred per
+/// `docs/architecture/world-snapshot.md`'s per-slice growth pattern,
+/// and the `ci_fix_count` increment / `ci_fix_exhausted` semantics are
+/// owned by T7.6 (`docs/tasks.md`: "implement increment/reset semantics
+/// for CI/conflict/review-driven fixing"). Until those slices land, the
+/// quiescent fallback below correctly holds in
+/// `ImplementationReviewWaiting` for an open-but-clean PR; the row
+/// table grows behind that fallback when T7.6 widens `PrSnapshot`.
+pub fn decide_impl_review_waiting(prev: &Issue, snap: &WorldSnapshot) -> Decision {
+    debug_assert_eq!(
+        prev.state,
+        State::ImplementationReviewWaiting,
+        "decide_impl_review_waiting called with non-ImplementationReviewWaiting prev.state",
+    );
+
+    let reset_ci_fix_count = MetadataUpdates {
+        ci_fix_count: Some(0),
+    };
+
+    // Row 1: merged impl PR → `Completed` and reset `ci_fix_count`.
+    // Merge outranks issue-close per the spec; check before the
+    // issue-closed short-circuit and the PR-vanished row.
+    if let Some(pr) = &snap.impl_pr
+        && pr.state == PrState::Merged
+    {
+        return Decision {
+            metadata_updates: reset_ci_fix_count,
+            ..Decision::stay(State::Completed)
+        };
+    }
+
+    // Row 2: tracker close, `ci_fix_count` unchanged.
+    if matches!(snap.issue, IssueSnapshot::Closed) {
+        return Decision::stay(State::Closed);
+    }
+
+    let pr = match &snap.impl_pr {
+        // Row 9: impl PR vanished from the tracker view (deleted /
+        // 404). Drop back to `ImplementationRunning`; `ci_fix_count`
+        // unchanged per the per-row table.
+        None => return Decision::stay(State::ImplementationRunning),
+        Some(pr) => pr,
+    };
+
+    match pr.state {
+        // Already covered by Row 1 above. Defensive duplicate so a
+        // refactor that pulls the merged-PR check out of the early
+        // return does not silently drop the transition.
+        PrState::Merged => Decision {
+            metadata_updates: reset_ci_fix_count,
+            ..Decision::stay(State::Completed)
+        },
+        // Row 3: PR closed → re-spawn impl on next cycle, reset
+        // `ci_fix_count`.
+        PrState::Closed => Decision {
+            metadata_updates: reset_ci_fix_count,
+            ..Decision::stay(State::ImplementationRunning)
+        },
+        PrState::Open => {
+            if pr.has_review_comments {
+                // Row 4: trusted review present → `ImplementationFixing`
+                // and reset `ci_fix_count`. The
+                // `causes ⊇ {ReviewComments}` half of the spec table is
+                // owned by the slice that wires the
+                // `SpawnAction::Process { ImplFix, .. }` emission, just
+                // as `decide_design_review_waiting` defers the
+                // `DesignFix` half.
+                Decision {
+                    metadata_updates: reset_ci_fix_count,
+                    ..Decision::stay(State::ImplementationFixing)
+                }
+            } else {
+                // Open PR with no review comments → quiescent. The
+                // CI/conflict rows (5–8) that would otherwise fire here
+                // are deferred to T7.6; until then `ci_fix_count` stays
+                // unchanged, which matches the spec for the rows that
+                // *are* wired today.
+                Decision::stay(State::ImplementationReviewWaiting)
             }
         }
     }
@@ -839,6 +1099,7 @@ mod tests {
             impl_pr: None,
             processes: ProcessesSnapshot {
                 design: Some(process),
+                impl_: None,
             },
         }
     }
@@ -1244,6 +1505,506 @@ mod tests {
         let decision = decide_design_review_waiting(&prev, &snap);
 
         assert_eq!(decision.next_state, State::ImplementationRunning);
+        assert_eq!(decision.metadata_updates.ci_fix_count, Some(0));
+    }
+
+    // -- ImplementationRunning rows ----------------------------------------
+    //
+    // Row-by-row coverage of the `ImplementationRunning` transition table in
+    // `state-machine.md`. Mirrors the `DesignRunning` block above, with the
+    // two impl-side specifics asserted explicitly: (1) merge outranks issue
+    // close (the spec note "Merge outranks issue close here and in every
+    // implementation-phase state"), and (2) the post-processing branch
+    // emits `cupola/{feature_name}/main` with `strip_close_keywords = false`.
+
+    fn impl_running_issue() -> Issue {
+        Issue {
+            state: State::ImplementationRunning,
+            worktree_path: Some("/tmp/wt".to_owned()),
+            init_failure_count: 0,
+            feature_name: FEATURE_NAME.to_owned(),
+        }
+    }
+
+    fn impl_review_waiting_issue() -> Issue {
+        Issue {
+            state: State::ImplementationReviewWaiting,
+            worktree_path: Some("/tmp/wt".to_owned()),
+            init_failure_count: 0,
+            feature_name: FEATURE_NAME.to_owned(),
+        }
+    }
+
+    fn impl_process(state: ProcessRunState, consecutive_failures: u32) -> ProcessSnapshot {
+        ProcessSnapshot {
+            run_id: 200,
+            state,
+            is_stale: false,
+            acted_on_output: false,
+            parsed_output: None,
+            consecutive_failures,
+        }
+    }
+
+    fn impl_pr_draft() -> ParsedOutput {
+        ParsedOutput::PrDraft {
+            pr_title: "Impl draft".into(),
+            pr_body: "impl body".into(),
+        }
+    }
+
+    fn snap_with_impl(process: ProcessSnapshot) -> WorldSnapshot {
+        WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: None,
+            impl_pr: None,
+            processes: ProcessesSnapshot {
+                design: None,
+                impl_: Some(process),
+            },
+        }
+    }
+
+    fn call_impl_running(prev: &Issue, snap: &WorldSnapshot) -> Decision {
+        decide_impl_running(prev, snap, 3, BASE_BRANCH)
+    }
+
+    /// Row 1: merged impl PR → `Completed`. Per `state-machine.md`'s "Merge
+    /// outranks issue close here and in every implementation-phase state",
+    /// this row outranks every other, including the issue-closed
+    /// short-circuit. Without the priority a merged PR could be swallowed
+    /// by a tracker-side close that races the merge.
+    #[test]
+    fn impl_running_row_1_merged_pr_goes_completed() {
+        let prev = impl_running_issue();
+        let mut snap = snap_with_impl(impl_process(ProcessRunState::Succeeded, 0));
+        snap.impl_pr = Some(pr_with_review_comments(PrState::Merged, false));
+
+        let decision = call_impl_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::Completed);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 1 supersedes Row 2: a merged impl PR must drive `Completed` even
+    /// when the tracker now reports the issue closed. Pinning this guards
+    /// against a regression that swaps the two short-circuits and silently
+    /// loses the merge transition.
+    #[test]
+    fn impl_running_row_1_merged_pr_beats_closed_issue() {
+        let prev = impl_running_issue();
+        let mut snap = snap_with_impl(impl_process(ProcessRunState::Succeeded, 0));
+        snap.issue = IssueSnapshot::Closed;
+        snap.impl_pr = Some(pr_with_review_comments(PrState::Merged, false));
+
+        let decision = call_impl_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::Completed);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 2: tracker reports the issue closed (and no merged PR) →
+    /// `Closed`. Mirrors `decide_design_running`'s row 1.
+    #[test]
+    fn impl_running_row_2_closed_issue_goes_to_closed() {
+        let prev = impl_running_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Closed,
+            design_pr: None,
+            impl_pr: None,
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = call_impl_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::Closed);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 2 also beats the post-processing row: even a successful run
+    /// with `PrDraft` must move to `Closed` when the tracker drops the
+    /// issue and no merge has happened.
+    #[test]
+    fn impl_running_row_2_closed_issue_beats_push_create_pr_row() {
+        let prev = impl_running_issue();
+        let mut snap = snap_with_impl(ProcessSnapshot {
+            parsed_output: Some(impl_pr_draft()),
+            ..impl_process(ProcessRunState::Succeeded, 0)
+        });
+        snap.issue = IssueSnapshot::Closed;
+
+        let decision = call_impl_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::Closed);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 3: consecutive failures hit the cap → `Paused`. Boundary: `>=`
+    /// matches the spec, so `count == limit` pauses.
+    #[test]
+    fn impl_running_row_3_consecutive_failures_at_cap_goes_paused() {
+        let prev = impl_running_issue();
+        let snap = snap_with_impl(impl_process(ProcessRunState::Failed, 3));
+
+        let decision = call_impl_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::Paused);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 4: failed run under the retry cap → stay `ImplementationRunning`
+    /// so the spawn-pool admission slice can re-spawn Impl next cycle.
+    #[test]
+    fn impl_running_row_4_failed_under_cap_stays_impl_running() {
+        let prev = impl_running_issue();
+        let snap = snap_with_impl(impl_process(ProcessRunState::Failed, 1));
+
+        let decision = call_impl_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationRunning);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 5: succeeded with `PrDraft`, not yet acted on, and no impl PR →
+    /// emit `Push + CreatePr` in field order. The branch is
+    /// `cupola/{feature_name}/main` and `strip_close_keywords = false`,
+    /// matching `docs/architecture/decision.md`'s impl-side conventions.
+    #[test]
+    fn impl_running_row_5_succeeded_pr_draft_emits_push_and_create_pr() {
+        let prev = impl_running_issue();
+        let process = ProcessSnapshot {
+            run_id: 5151,
+            parsed_output: Some(ParsedOutput::PrDraft {
+                pr_title: "Impl: T6.6".into(),
+                pr_body: "closes #38".into(),
+            }),
+            ..impl_process(ProcessRunState::Succeeded, 0)
+        };
+        let snap = snap_with_impl(process);
+
+        let decision = call_impl_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationRunning);
+        let expected_branch = format!("cupola/{FEATURE_NAME}/main");
+        assert_eq!(decision.post_processing.len(), 2);
+        assert_eq!(
+            decision.post_processing[0],
+            PostProcessingAction::Push {
+                run_id: 5151,
+                branch: expected_branch.clone(),
+            },
+        );
+        assert_eq!(
+            decision.post_processing[1],
+            PostProcessingAction::CreatePr {
+                run_id: 5151,
+                head: expected_branch,
+                base: BASE_BRANCH.into(),
+                title: "Impl: T6.6".into(),
+                body: "closes #38".into(),
+                strip_close_keywords: false,
+            },
+        );
+    }
+
+    /// Stale runs are ignored on Row 5 per `decision.md`'s "Stale runs are
+    /// ignored" rule. Even with `parsed_output = PrDraft` and
+    /// `acted_on_output = false`, a stale run must NOT emit
+    /// `Push + CreatePr`. Mirrors the design-side stale guard.
+    #[test]
+    fn impl_running_row_5_stale_succeeded_run_does_not_emit() {
+        let prev = impl_running_issue();
+        let process = ProcessSnapshot {
+            is_stale: true,
+            parsed_output: Some(impl_pr_draft()),
+            ..impl_process(ProcessRunState::Succeeded, 0)
+        };
+        let snap = snap_with_impl(process);
+
+        let decision = call_impl_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationRunning);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// `acted_on_output = true` blocks Row 5 even when `parsed_output`
+    /// still carries a `PrDraft`: Decide's gate is `acted_on_output`,
+    /// matching `mark_pr_created`'s post-condition.
+    #[test]
+    fn impl_running_row_5_acted_on_output_blocks_emit() {
+        let prev = impl_running_issue();
+        let process = ProcessSnapshot {
+            acted_on_output: true,
+            parsed_output: Some(impl_pr_draft()),
+            ..impl_process(ProcessRunState::Succeeded, 0)
+        };
+        let snap = snap_with_impl(process);
+
+        let decision = call_impl_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationRunning);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 6: succeeded + impl PR open → `ImplementationReviewWaiting`.
+    /// The post-processing chain stays empty because the PR already exists.
+    #[test]
+    fn impl_running_row_6_succeeded_pr_open_goes_review_waiting() {
+        let prev = impl_running_issue();
+        let mut snap = snap_with_impl(ProcessSnapshot {
+            parsed_output: Some(impl_pr_draft()),
+            ..impl_process(ProcessRunState::Succeeded, 0)
+        });
+        snap.impl_pr = Some(pr_with_review_comments(PrState::Open, false));
+
+        let decision = call_impl_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationReviewWaiting);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 7: succeeded + impl PR closed → stay `ImplementationRunning`.
+    /// The spawn-pool admission slice will re-emit Impl on the next cycle.
+    #[test]
+    fn impl_running_row_7_succeeded_pr_closed_stays_impl_running() {
+        let prev = impl_running_issue();
+        let mut snap = snap_with_impl(ProcessSnapshot {
+            parsed_output: Some(impl_pr_draft()),
+            ..impl_process(ProcessRunState::Succeeded, 0)
+        });
+        snap.impl_pr = Some(pr_with_review_comments(PrState::Closed, false));
+
+        let decision = call_impl_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationRunning);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 8: no impl process recorded yet → stay `ImplementationRunning`
+    /// so the spawn-pool admission slice can spawn Impl next cycle.
+    #[test]
+    fn impl_running_row_8_no_process_stays_impl_running() {
+        let prev = impl_running_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: None,
+            impl_pr: None,
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = call_impl_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationRunning);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Implicit Running row (not numbered in the spec): a still-running
+    /// impl process holds in `ImplementationRunning` without emitting
+    /// actions. Mirrors `design_running_running_process_stays_design_running`.
+    #[test]
+    fn impl_running_running_process_stays_impl_running() {
+        let prev = impl_running_issue();
+        let snap = snap_with_impl(impl_process(ProcessRunState::Running, 0));
+
+        let decision = call_impl_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationRunning);
+        assert!(decision.post_processing.is_empty());
+        assert!(decision.spawn.is_none());
+    }
+
+    // -- ImplementationReviewWaiting rows ---------------------------------
+    //
+    // Coverage of the rows that land in this slice. Per the doc comment on
+    // `decide_impl_review_waiting`, the CI failure / conflict rows
+    // (`ci_status == failure`, `has_conflict`, with /without
+    // `ci_fix_exhausted`) are deferred to T7.6 because that slice owns the
+    // `ci_fix_count` increment / reset semantics end-to-end. The rows
+    // exercised here are merge / closed-issue / closed-PR / review-comments
+    // / no-PR / open-quiescent.
+
+    /// Row 1: merged impl PR → `Completed` and reset `ci_fix_count`. Merge
+    /// outranks every other row, including the tracker-close short-circuit.
+    #[test]
+    fn impl_review_waiting_row_1_merged_pr_goes_completed_with_reset() {
+        let prev = impl_review_waiting_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: None,
+            impl_pr: Some(pr_with_review_comments(PrState::Merged, false)),
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = decide_impl_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::Completed);
+        assert_eq!(decision.metadata_updates.ci_fix_count, Some(0));
+    }
+
+    /// Row 1 supersedes Row 2: even if the tracker reports the issue
+    /// closed, a merged impl PR must still drive `Completed`. Mirrors the
+    /// `impl_running_row_1_merged_pr_beats_closed_issue` priority guard.
+    #[test]
+    fn impl_review_waiting_row_1_merged_pr_beats_closed_issue() {
+        let prev = impl_review_waiting_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Closed,
+            design_pr: None,
+            impl_pr: Some(pr_with_review_comments(PrState::Merged, false)),
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = decide_impl_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::Completed);
+        assert_eq!(decision.metadata_updates.ci_fix_count, Some(0));
+    }
+
+    /// Row 2: tracker close (no merged PR) → `Closed`, `ci_fix_count`
+    /// unchanged per the per-row table.
+    #[test]
+    fn impl_review_waiting_row_2_closed_issue_goes_to_closed() {
+        let prev = impl_review_waiting_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Closed,
+            design_pr: None,
+            impl_pr: Some(pr_with_review_comments(PrState::Open, true)),
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = decide_impl_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::Closed);
+        assert_eq!(decision.metadata_updates.ci_fix_count, None);
+    }
+
+    /// Row 3: impl PR closed → `ImplementationRunning` and reset
+    /// `ci_fix_count`.
+    #[test]
+    fn impl_review_waiting_row_3_pr_closed_goes_impl_running_with_reset() {
+        let prev = impl_review_waiting_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: None,
+            impl_pr: Some(pr_with_review_comments(PrState::Closed, false)),
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = decide_impl_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationRunning);
+        assert_eq!(decision.metadata_updates.ci_fix_count, Some(0));
+    }
+
+    /// Row 4: open + `has_review_comments` → `ImplementationFixing` and
+    /// reset `ci_fix_count`.
+    #[test]
+    fn impl_review_waiting_row_4_review_comments_goes_impl_fixing_with_reset() {
+        let prev = impl_review_waiting_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: None,
+            impl_pr: Some(pr_with_review_comments(PrState::Open, true)),
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = decide_impl_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationFixing);
+        assert_eq!(decision.metadata_updates.ci_fix_count, Some(0));
+    }
+
+    /// Row 9: impl PR observation vanished → `ImplementationRunning`,
+    /// `ci_fix_count` unchanged. Mirrors
+    /// `decide_design_review_waiting`'s row 5.
+    #[test]
+    fn impl_review_waiting_row_9_no_pr_goes_impl_running() {
+        let prev = impl_review_waiting_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: None,
+            impl_pr: None,
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = decide_impl_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationRunning);
+        assert_eq!(decision.metadata_updates.ci_fix_count, None);
+    }
+
+    /// Open PR with no review comments → quiescent
+    /// `ImplementationReviewWaiting`, `ci_fix_count` unchanged. The
+    /// CI/conflict rows that would otherwise fire on this row are deferred
+    /// to T7.6.
+    #[test]
+    fn impl_review_waiting_open_pr_without_review_comments_stays_waiting() {
+        let prev = impl_review_waiting_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: None,
+            impl_pr: Some(pr_with_review_comments(PrState::Open, false)),
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = decide_impl_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationReviewWaiting);
+        assert_eq!(decision.metadata_updates.ci_fix_count, None);
+        assert!(decision.post_processing.is_empty());
+        assert!(decision.tracker_actions.is_empty());
+    }
+
+    /// Priority guard: merge outranks closed outranks review even when the
+    /// PR carries `has_review_comments = true`. Without this guard a
+    /// regression that reorders the rows would move a merged-with-review
+    /// PR to `ImplementationFixing` instead of `Completed`. Mirrors the
+    /// design-side priority guard.
+    #[test]
+    fn impl_review_waiting_priority_merge_beats_closed_beats_review() {
+        let prev = impl_review_waiting_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: None,
+            impl_pr: Some(pr_with_review_comments(PrState::Merged, true)),
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = decide_impl_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::Completed);
         assert_eq!(decision.metadata_updates.ci_fix_count, Some(0));
     }
 }
