@@ -172,6 +172,60 @@ impl ProcessRunRepository for SqliteProcessRunRepository {
 
         Ok(())
     }
+
+    fn mark_failed(
+        &self,
+        run_id: i64,
+        error_message: &str,
+        final_session_id: Option<&str>,
+    ) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("process_run repository mutex poisoned"))?;
+
+        let finished_at = Utc::now().to_rfc3339();
+
+        // `parsed_output = NULL` is written explicitly even though the
+        // INSERT default already leaves it NULL: a future Execute or
+        // adapter slice could conceivably attach a partial parse before
+        // Resolve reaps the row, and the metadata doc requires the
+        // failure path to "SET None" rather than just "leave alone".
+        // Writing NULL closes that door now instead of relying on a
+        // never-written-elsewhere invariant.
+        //
+        // `is_stale` is intentionally not in the SET list: rows arrive
+        // here with `is_stale = false` from the INSERT default, and the
+        // two writers that set it true (stale guard, post-spawn
+        // rate-limit) own their own write paths. Touching it here would
+        // either silently re-flip a future stale-guard write or duplicate
+        // the column ownership.
+        //
+        // `COALESCE(?2, session_id)` and the `WHERE state = 'Running'`
+        // gate carry the same justifications as `mark_succeeded` above.
+        let rows_changed = conn
+            .execute(
+                "UPDATE process_runs \
+                 SET state = 'Failed', \
+                     pid = NULL, \
+                     session_id = COALESCE(?2, session_id), \
+                     parsed_output = NULL, \
+                     error_message = ?3, \
+                     finished_at = ?4 \
+                 WHERE id = ?1 AND state = 'Running'",
+                params![run_id, final_session_id, error_message, finished_at],
+            )
+            .with_context(|| format!("marking ProcessRun id={run_id} failed"))?;
+
+        if rows_changed == 0 {
+            return Err(anyhow!(
+                "mark_failed: no Running ProcessRun matched id={run_id} \
+                 (row missing or already terminal)"
+            ));
+        }
+
+        Ok(())
+    }
 }
 
 /// Decode one `process_runs` row into a [`ProcessRun`].
