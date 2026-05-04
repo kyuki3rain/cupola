@@ -39,11 +39,55 @@
 //! shape would silently no-op on the new variant and let it ship as a
 //! dropped action.
 
-use anyhow::Result;
+use std::path::Path;
 
+use anyhow::{Context, Result};
+
+use crate::application::port::git_worktree::GitWorktree;
 use crate::application::port::tracker::Tracker;
-use crate::domain::decision::{Decision, TrackerAction};
+use crate::domain::decision::{Decision, PostProcessingAction, TrackerAction};
 use crate::domain::tracker::READY_LABEL;
+
+/// Run the `post_processing` half of `decision` for one issue.
+///
+/// `worktree_path` is the absolute path of the issue's worktree
+/// (`{repo_root}/.cupola/worktrees/{feature_name}`). It lives outside
+/// [`PostProcessingAction`] because Decide's pure-function output stays
+/// branch-aware but filesystem-agnostic per
+/// `docs/architecture/decision.md`; the per-issue dispatcher (a future
+/// polling-loop slice) reads `Issue.worktree_path` and supplies it here.
+///
+/// Per `decision.md`'s "Fail-fast vs best-effort" table, the chain is
+/// fail-fast: the first error short-circuits the loop and propagates as
+/// `Err` so Execute can stop subsequent post-processing for this issue
+/// (`acted_on_output` stays `false`; the next cycle re-emits the same
+/// chain). T6.1 only knows how to run `Push`; subsequent slices add
+/// `CreatePr` (T6.2) and `ReplyAndResolveThread` (T7.4) arms here.
+pub fn execute_post_processing<W>(
+    worktree: &W,
+    worktree_path: &Path,
+    actions: &[PostProcessingAction],
+) -> Result<()>
+where
+    W: GitWorktree + ?Sized,
+{
+    for action in actions {
+        // Exhaustive match by design — see the module doc. Adding a new
+        // `PostProcessingAction` variant must require an explicit arm here,
+        // not a silent no-op via `_ => {}` or `if let`.
+        match action {
+            PostProcessingAction::Push { run_id, branch } => {
+                worktree.push(worktree_path, branch).with_context(|| {
+                    format!(
+                        "Push (run_id={run_id}) failed for branch {branch} in worktree {}",
+                        worktree_path.display(),
+                    )
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Run the `tracker_actions` half of `decision` for one issue.
 ///

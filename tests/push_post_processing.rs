@@ -1,0 +1,189 @@
+//! Integration test for T6.1 — `Push` post-processing.
+//!
+//! Primary verification per `docs/tasks.md`:
+//!
+//! - T6.1 (`Integration` against temp git repo / fake remote): one
+//!   `Push { run_id, branch }` post-processing action causes the configured
+//!   `origin` remote to receive the branch tip from the worktree directory.
+//!   Fail-fast semantics are exercised via a second test that asserts a
+//!   pushless remote configuration surfaces as `Err`, halting the chain
+//!   before any subsequent action would run.
+//!
+//! The use case is exercised through the public `execute_post_processing`
+//! entry point with a real `GitCli` adapter, mirroring the pattern used in
+//! `tests/initialize_workspace.rs`. A bare repository on the local
+//! filesystem stands in for the GitHub remote so the test stays
+//! self-contained and offline.
+
+use std::path::Path;
+use std::process::Command;
+
+use cupola::adapter::outbound::git_worktree::GitCli;
+use cupola::application::execute::execute_post_processing;
+use cupola::domain::decision::PostProcessingAction;
+use tempfile::TempDir;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// Convert a path argument to `&str` or fail the surrounding test cleanly.
+/// Centralised because the temp-dir paths used here are guaranteed to be
+/// UTF-8 on the systems CI runs on, but `.expect()` on `Option` trips the
+/// `clippy::expect_used` lint enabled for `--all-targets`.
+fn path_str(path: &Path) -> Result<&str, Box<dyn std::error::Error>> {
+    path.to_str()
+        .ok_or_else(|| format!("test setup: non-UTF-8 path {}", path.display()).into())
+}
+
+/// Initialize a bare repo at `path` with `main` as the default branch so the
+/// test does not depend on the developer's `init.defaultBranch` config.
+fn init_bare_remote(path: &Path) -> TestResult {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("test setup: bare path {} has no parent", path.display()))?;
+    git(
+        parent,
+        &["init", "--bare", "--initial-branch=main", path_str(path)?],
+    )?;
+    Ok(())
+}
+
+/// Initialize a working repo, point `origin` at `remote`, and commit one
+/// file on `main` so subsequent worktree branches have history to share.
+fn init_repo_with_origin(repo: &Path, remote: &Path) -> TestResult {
+    git(repo, &["init", "--quiet"])?;
+    git(repo, &["symbolic-ref", "HEAD", "refs/heads/main"])?;
+    git(repo, &["config", "user.email", "test@example.com"])?;
+    git(repo, &["config", "user.name", "Test"])?;
+    git(repo, &["remote", "add", "origin", path_str(remote)?])?;
+    std::fs::write(repo.join("README.md"), "test repo\n")?;
+    git(repo, &["add", "README.md"])?;
+    git(repo, &["commit", "--quiet", "-m", "initial"])?;
+    Ok(())
+}
+
+fn git(dir: &Path, args: &[&str]) -> TestResult {
+    let output = Command::new("git").args(args).current_dir(dir).output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {} failed ({}): {}",
+            args.join(" "),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn git_stdout(dir: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+    let output = Command::new("git").args(args).current_dir(dir).output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into());
+    }
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+/// Primary T6.1 verification: a single `Push` post-processing action against
+/// a worktree branch with one fresh commit must leave that branch present on
+/// the configured `origin` remote, pointing at the same commit the worktree
+/// HEAD does.
+#[test]
+fn push_post_processing_publishes_worktree_branch_to_origin() -> TestResult {
+    let tmp = TempDir::new()?;
+    let remote = tmp.path().join("remote.git");
+    init_bare_remote(&remote)?;
+
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    init_repo_with_origin(&repo, &remote)?;
+
+    // Use the same worktree+branch shape as the design phase will at
+    // runtime (`cupola/{feature}/design`). The branch must carry a real
+    // commit that does not yet exist on `origin` so the assertion below
+    // can compare local vs remote SHAs.
+    let wt_path = repo.join(".cupola").join("worktrees").join("issue-7");
+    let branch = "cupola/issue-7/design";
+    git(
+        &repo,
+        &["worktree", "add", "-b", branch, path_str(&wt_path)?, "main"],
+    )?;
+    std::fs::write(wt_path.join("design.md"), "# Design\n\nfirst draft\n")?;
+    git(&wt_path, &["add", "design.md"])?;
+    git(&wt_path, &["commit", "--quiet", "-m", "first draft"])?;
+    let local_sha = git_stdout(&wt_path, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_string();
+
+    let cli = GitCli::new(&repo);
+    let actions = [PostProcessingAction::Push {
+        run_id: 1,
+        branch: branch.to_string(),
+    }];
+
+    execute_post_processing(&cli, &wt_path, &actions)?;
+
+    // The bare remote must now resolve the pushed branch to the same SHA
+    // the worktree's HEAD points at. Comparing the SHA (rather than just
+    // asserting the ref exists) guards against a regression that pushes an
+    // empty ref or a stale tip.
+    let remote_sha = git_stdout(&remote, &["rev-parse", &format!("refs/heads/{branch}")])?
+        .trim()
+        .to_string();
+    assert_eq!(
+        remote_sha, local_sha,
+        "remote {branch} must point at the worktree HEAD after push",
+    );
+
+    Ok(())
+}
+
+/// Fail-fast semantics: a `Push` whose remote is unreachable must surface as
+/// `Err` so the per-issue Execute path stops the chain before any
+/// subsequent action (e.g. `CreatePr`) runs. Per
+/// `docs/architecture/polling-loop.md`'s "Failure isolation" table:
+/// "Execute fail-fast post-processing fails | Stop that chain;
+/// `acted_on_output` stays false; retry next cycle".
+#[test]
+fn push_post_processing_returns_err_when_push_fails() -> TestResult {
+    let tmp = TempDir::new()?;
+
+    // Point `origin` at a path that does not exist so `git push` cannot
+    // possibly succeed. This is the simplest way to provoke a fail-fast
+    // scenario without depending on network state.
+    let bogus_remote = tmp.path().join("does-not-exist.git");
+
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    init_repo_with_origin(&repo, &bogus_remote)?;
+
+    let wt_path = repo.join(".cupola").join("worktrees").join("issue-7");
+    let branch = "cupola/issue-7/design";
+    git(
+        &repo,
+        &["worktree", "add", "-b", branch, path_str(&wt_path)?, "main"],
+    )?;
+    std::fs::write(wt_path.join("design.md"), "# Design\n")?;
+    git(&wt_path, &["add", "design.md"])?;
+    git(&wt_path, &["commit", "--quiet", "-m", "draft"])?;
+
+    let cli = GitCli::new(&repo);
+    let actions = [PostProcessingAction::Push {
+        run_id: 1,
+        branch: branch.to_string(),
+    }];
+
+    let result = execute_post_processing(&cli, &wt_path, &actions);
+
+    assert!(
+        result.is_err(),
+        "fail-fast contract: push against an unreachable remote must \
+         return Err so Execute stops the post_processing chain",
+    );
+
+    Ok(())
+}

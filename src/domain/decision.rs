@@ -113,9 +113,27 @@ pub enum SpawnAction {
 }
 
 /// Fail-fast post-spawn chain (Push → CreatePr → ReplyAndResolveThread).
+///
+/// T6.1 introduces the first variant — `Push` — matching
+/// `docs/architecture/decision.md` verbatim. Future slices add `CreatePr`
+/// (T6.2) and `ReplyAndResolveThread` (T7.4) behind the `#[non_exhaustive]`
+/// boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum PostProcessingAction {}
+pub enum PostProcessingAction {
+    /// Push the worktree's `branch` to its configured `origin` remote so the
+    /// upcoming `CreatePr` (or `ReplyAndResolveThread`) call sees the local
+    /// commits the agent made. `run_id` identifies the `ProcessRun` whose
+    /// output this push completes; later slices use it to attribute the
+    /// downstream `pr_number` write back to the correct row, but T6.1 only
+    /// needs it for telemetry.
+    ///
+    /// Per `docs/architecture/decision.md`, the worktree path is
+    /// intentionally absent from the action: Execute derives it from
+    /// `Issue.worktree_path` rather than carrying filesystem state inside
+    /// Decide's pure-function output.
+    Push { run_id: i64, branch: String },
+}
 
 /// Best-effort tracker-side mutations.
 ///

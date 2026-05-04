@@ -38,4 +38,20 @@ pub trait GitWorktree: Send + Sync {
     /// branch already exists so the use case sees a clean failure rather
     /// than silently switching to a stale ref.
     fn create_branch(&self, worktree_path: &Path, branch: &str) -> Result<()>;
+
+    /// Push `branch` from `worktree_path` to its configured `origin` remote
+    /// so the upcoming tracker-side action (PR creation, review-thread
+    /// reply) observes the worktree's commits.
+    ///
+    /// Mirrors `git push -u origin {branch}` executed with `worktree_path`
+    /// as the working directory; the `-u` flag sets upstream tracking on
+    /// the first push so subsequent operator-side `git pull` / `git status`
+    /// in the worktree behave normally.
+    ///
+    /// Per `docs/architecture/decision.md`, `Push` is fail-fast within the
+    /// `post_processing` chain: a non-zero exit (auth failure, network
+    /// outage, non-fast-forward, etc.) must surface as `Err` so Execute
+    /// stops the chain and `acted_on_output` stays `false` for retry on
+    /// the next cycle.
+    fn push(&self, worktree_path: &Path, branch: &str) -> Result<()>;
 }
