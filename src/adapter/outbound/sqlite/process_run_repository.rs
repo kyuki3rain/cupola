@@ -226,6 +226,64 @@ impl ProcessRunRepository for SqliteProcessRunRepository {
 
         Ok(())
     }
+
+    fn mark_stale(
+        &self,
+        run_id: i64,
+        error_message: &str,
+        final_session_id: Option<&str>,
+    ) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("process_run repository mutex poisoned"))?;
+
+        let finished_at = Utc::now().to_rfc3339();
+
+        // The stale guard combines `mark_failed`'s terminal-Failed write
+        // with the `is_stale = 1` flag and the explicit `parsed_output =
+        // NULL` discard. Folding them into a single statement keeps the
+        // guarantee `polling-loop.md`'s "Stale guard" section requires —
+        // a partial write where `state` flipped Failed but `is_stale`
+        // stayed false would silently consume retry budget.
+        //
+        // Rationale for the individual SET clauses mirrors `mark_failed`:
+        // - `parsed_output = NULL` discards anything the agent surfaced;
+        //   a future Execute / adapter slice could attach a partial parse
+        //   before reap, so writing NULL closes that door rather than
+        //   relying on a never-written-elsewhere invariant.
+        // - `COALESCE(?2, session_id)` preserves a pre-existing
+        //   `session_id` (e.g. from a future Execute spawn-time write)
+        //   when the adapter surfaces no final id at exit.
+        // - `WHERE state = 'Running'` is the contract gate — startup
+        //   recovery / a concurrent reap / the rate-limit slice's own
+        //   `is_stale = true` write all flip the row terminal through
+        //   different code paths, and the `rows_changed == 0` Err
+        //   surfaces the violation rather than swallowing it.
+        let rows_changed = conn
+            .execute(
+                "UPDATE process_runs \
+                 SET state = 'Failed', \
+                     is_stale = 1, \
+                     pid = NULL, \
+                     session_id = COALESCE(?2, session_id), \
+                     parsed_output = NULL, \
+                     error_message = ?3, \
+                     finished_at = ?4 \
+                 WHERE id = ?1 AND state = 'Running'",
+                params![run_id, final_session_id, error_message, finished_at],
+            )
+            .with_context(|| format!("marking ProcessRun id={run_id} stale"))?;
+
+        if rows_changed == 0 {
+            return Err(anyhow!(
+                "mark_stale: no Running ProcessRun matched id={run_id} \
+                 (row missing or already terminal)"
+            ));
+        }
+
+        Ok(())
+    }
 }
 
 /// Decode one `process_runs` row into a [`ProcessRun`].

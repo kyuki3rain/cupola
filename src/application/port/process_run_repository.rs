@@ -5,14 +5,16 @@
 //! that Resolve / startup recovery uses to find still-running rows. T5.5
 //! adds the success-path terminal write (`mark_succeeded`); T5.6 adds the
 //! parse-failure (and, by re-use, future non-zero-exit) terminal write
-//! (`mark_failed`).
+//! (`mark_failed`); T5.7 adds the stale-guard terminal write
+//! (`mark_stale`) that flips the row to `Failed` + `is_stale = true` when
+//! the issue's `state` changed between admission and reap.
 //!
-//! Later slices grow the surface as their owners land — the stale-guard
-//! write (Resolve, T5.7), the consecutive-failure scan (Decide), the
-//! immediate `pid` / `session_id` writes (Execute), and the deferred
-//! `pr_number` / `acted_on_output` writes (Execute). Adding them ahead
-//! of their owning slice would couple this port to behaviors whose
-//! semantics are not yet pinned by a failing test.
+//! Later slices grow the surface as their owners land — the
+//! consecutive-failure scan (Decide), the immediate `pid` / `session_id`
+//! writes (Execute), and the deferred `pr_number` / `acted_on_output`
+//! writes (Execute). Adding them ahead of their owning slice would couple
+//! this port to behaviors whose semantics are not yet pinned by a failing
+//! test.
 
 use anyhow::Result;
 
@@ -110,6 +112,52 @@ pub trait ProcessRunRepository: Send + Sync {
     ///   reap) is not overwritten. A no-op match surfaces as `Err` so
     ///   callers see the contract violation rather than a silent skip.
     fn mark_failed(
+        &self,
+        run_id: i64,
+        error_message: &str,
+        final_session_id: Option<&str>,
+    ) -> Result<()>;
+
+    /// Flip a `Running` row to terminal `Failed` + `is_stale = true` and
+    /// drop any agent-surfaced output. Resolve's stale-guard write per
+    /// the `is_stale SET true | Resolve | registered_state !=
+    /// current_state at reap`, `parsed_output SET None | ... or stale
+    /// guard`, and `error_message SET | ... or stale guard` rows in
+    /// `docs/architecture/metadata.md`.
+    ///
+    /// T5.7 introduces this surface for the case where the issue's
+    /// `state` column changed between admission (`registered_state`) and
+    /// reap (`current_state`). Per `docs/architecture/polling-loop.md`'s
+    /// "Stale guard" section: "When a run is stale, its output must not
+    /// affect workflow retry logic or post-processing decisions. Resolve
+    /// therefore discards `parsed_output` for stale runs."
+    ///
+    /// Behaviour:
+    ///
+    /// - Sets `state = 'Failed'`, `is_stale = 1`, clears `pid`, stamps
+    ///   `finished_at = now()`, writes `error_message`, and explicitly
+    ///   clears `parsed_output` so a payload the agent surfaced cannot
+    ///   leak past the guard. Even though stale runs are skipped by
+    ///   `consecutive_failures` accounting (per the `is_stale=true` rule
+    ///   in `docs/architecture/data-model.md`), Decide also relies on
+    ///   `parsed_output` being absent so post-processing can never act on
+    ///   discarded output by mistake.
+    /// - When `final_session_id` is `Some(_)`, overwrites the existing
+    ///   `session_id` column. When `None`, the existing value is left
+    ///   untouched. A future `Continue` retry needs the authoritative
+    ///   session id even though *this* run is being discarded.
+    /// - Gated by `state = 'Running'` so a row already flipped terminal
+    ///   (by startup recovery, by a concurrent reap, or by the rate-limit
+    ///   slice's own `is_stale = true` write surface) is not overwritten.
+    ///   A no-op match surfaces as `Err` so callers see the contract
+    ///   violation rather than a silent skip.
+    ///
+    /// The post-spawn rate-limit branch (`AgentExit.rate_limit =
+    /// Some(_)`) also needs `Failed + is_stale = true`, but its
+    /// `error_message` shape and the failing test that pins it belong to
+    /// a separate slice. The two write surfaces are deliberately distinct
+    /// so each slice's primary verification can pin the wording it owns.
+    fn mark_stale(
         &self,
         run_id: i64,
         error_message: &str,

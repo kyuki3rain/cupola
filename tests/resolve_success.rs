@@ -52,6 +52,7 @@ use cupola::application::spawn_pool::{AdmissionContext, AdmissionOutcome, admit_
 use cupola::domain::decision::SpawnAction;
 use cupola::domain::process_run::ProcessRunKind;
 use cupola::domain::session::SessionMode;
+use cupola::domain::state::State;
 use cupola::domain::task_weight::TaskWeight;
 use cupola::domain::tracker::{OpenIssueRecord, READY_LABEL};
 
@@ -335,8 +336,18 @@ async fn resolve_persists_succeeded_with_parsed_output_and_session_id() -> TestR
 
     // Drive Resolve's success path. The function is intentionally
     // narrow at T5.5: caller hands over the live handle and the
-    // resolver awaits the exit + persists the terminal row.
-    resolve_exited_run(&process_repo, admitted.run_id, admitted.handle).await?;
+    // resolver awaits the exit + persists the terminal row. T5.7
+    // added the `(registered_state, current_state)` pair the stale
+    // guard compares — passing matching `Idle` values keeps this
+    // test on the success branch.
+    resolve_exited_run(
+        &process_repo,
+        admitted.run_id,
+        State::Idle,
+        State::Idle,
+        admitted.handle,
+    )
+    .await?;
 
     // (1)–(6) — assert through the persisted columns directly.
     let terminal = read_terminal(&db_path, admitted.run_id)?;
@@ -451,7 +462,14 @@ async fn resolve_leaves_session_id_untouched_when_exit_carries_none() -> TestRes
         )?;
     }
 
-    resolve_exited_run(&process_repo, admitted.run_id, admitted.handle).await?;
+    resolve_exited_run(
+        &process_repo,
+        admitted.run_id,
+        State::Idle,
+        State::Idle,
+        admitted.handle,
+    )
+    .await?;
 
     let terminal = read_terminal(&db_path, admitted.run_id)?;
     assert_eq!(terminal.state, "Succeeded");
