@@ -2,6 +2,7 @@ pub mod collect;
 pub mod config;
 pub mod discover;
 pub mod execute;
+pub mod fix_input;
 pub mod init;
 pub mod port;
 pub mod recover_orphans;
