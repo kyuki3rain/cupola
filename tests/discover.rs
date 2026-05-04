@@ -19,7 +19,7 @@ use cupola::adapter::outbound::sqlite::{SqliteIssueRepository, bootstrap};
 use cupola::application::discover;
 use cupola::application::port::tracker::Tracker;
 use cupola::domain::task_weight::TaskWeight;
-use cupola::domain::tracker::{LabelActorCtx, OpenIssueRecord, TrustOutcome};
+use cupola::domain::tracker::{CreatePrRequest, LabelActorCtx, OpenIssueRecord, TrustOutcome};
 
 type TestResult = Result<()>;
 
@@ -64,6 +64,16 @@ impl Tracker for StubTracker {
         panic!(
             "Discover stub tracker received an unexpected remove_label call \
              for issue #{issue_number}, label {label:?}",
+        );
+    }
+
+    async fn create_or_find_pr(&self, req: CreatePrRequest) -> Result<u64> {
+        // Discover never reaches post-processing — same regression-guard
+        // rationale as the other write methods above.
+        panic!(
+            "Discover stub tracker received an unexpected create_or_find_pr call \
+             (head {:?})",
+            req.head,
         );
     }
 }

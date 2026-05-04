@@ -1,7 +1,7 @@
 use anyhow::Result;
 use async_trait::async_trait;
 
-use crate::domain::tracker::{LabelActorCtx, OpenIssueRecord, TrustOutcome};
+use crate::domain::tracker::{CreatePrRequest, LabelActorCtx, OpenIssueRecord, TrustOutcome};
 
 /// Read-side contract any tracker adapter must satisfy.
 ///
@@ -30,6 +30,23 @@ pub trait Tracker: Send + Sync {
     /// issues from the world snapshots so `decide` never sees a forged
     /// untrusted verdict.
     async fn check_label_actor(&self, ctx: LabelActorCtx) -> Result<TrustOutcome>;
+
+    /// Create a PR for `req.head` against `req.base`, or return the open PR
+    /// already pointed at `req.head` if one exists.
+    ///
+    /// Per `docs/architecture/tracker.md`, the search-then-create idempotency
+    /// is the load-bearing contract: callers in the post-processing chain
+    /// rely on this method to safely re-fire after a partial failure (push
+    /// succeeded, persistence to `process_runs.pr_number` did not) without
+    /// producing a duplicate PR. T6.2 nails down that primary path; T6.3 is
+    /// the follow-up that handles a backend racing the create with another
+    /// caller and returning a duplicate-style error.
+    ///
+    /// Closed PRs are not reused — only open PRs on `req.head` count as
+    /// existing. `req.strip_close_keywords` is honoured by the adapter when
+    /// the backend recognises GitHub-style auto-close references and
+    /// design-PR ownership rules require keeping the parent issue open.
+    async fn create_or_find_pr(&self, req: CreatePrRequest) -> Result<u64>;
 
     /// Remove `label` from the issue identified by `issue_number`.
     ///
