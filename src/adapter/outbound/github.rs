@@ -221,6 +221,21 @@ impl Tracker for GithubTracker {
     /// stuck-cursor backend bug; in practice `pageInfo.hasNextPage`
     /// terminates the loop well before it.
     async fn observe_pr(&self, pr_number: u64) -> Result<Option<PrObservation>> {
+        // GitHub GraphQL's `Int` scalar is a signed 32-bit integer
+        // (https://docs.github.com/en/graphql/reference/scalars#int).
+        // The schema declares `$pr: Int!`, so a `u64` that exceeds
+        // `i32::MAX` would otherwise be serialised into a JSON number
+        // GitHub rejects with an opaque GraphQL type error mid-cycle.
+        // Convert up-front and surface the cycle-skip signal here, where
+        // the failure mode is clear, rather than at the network seam.
+        let pr_number_i32: i32 = i32::try_from(pr_number).map_err(|_| {
+            anyhow!(
+                "observe_pr pr_number {pr_number} on {}/{} does not fit GitHub GraphQL Int (i32); \
+                 cannot encode as the $pr variable",
+                self.owner,
+                self.repo,
+            )
+        })?;
         let mut threads: Vec<ReviewThread> = Vec::new();
         let mut cursor: Option<String> = None;
 
@@ -234,7 +249,7 @@ impl Tracker for GithubTracker {
                 "variables": {
                     "owner": self.owner,
                     "repo": self.repo,
-                    "pr": pr_number,
+                    "pr": pr_number_i32,
                     "threadAfter": after,
                 },
             });
@@ -276,26 +291,45 @@ impl Tracker for GithubTracker {
                 }
             }
 
+            // T7.2's correctness requirement is "fetch to completion", so
+            // a missing or non-bool `hasNextPage` cannot be silently
+            // treated as `false` — that would truncate the thread list
+            // and be exactly the regression the pagination loop is here
+            // to prevent. Surface it as `Err` (cycle-skip) instead.
             let has_next = review_threads["pageInfo"]["hasNextPage"]
                 .as_bool()
-                .unwrap_or(false);
+                .ok_or_else(|| {
+                    anyhow!(
+                        "observe_pr(pr={}) on {}/{} page {}: GraphQL response is missing or has \
+                         non-bool reviewThreads.pageInfo.hasNextPage; refusing to risk a truncated \
+                         review-thread list",
+                        pr_number,
+                        self.owner,
+                        self.repo,
+                        page_index,
+                    )
+                })?;
             if !has_next {
                 return Ok(Some(PrObservation::new(threads)));
             }
             match review_threads["pageInfo"]["endCursor"].as_str() {
                 Some(next) => cursor = Some(next.to_string()),
                 None => {
-                    // hasNextPage=true with a null endCursor is a backend
-                    // anomaly: continuing would refetch page 1 forever.
-                    // Stop pagination and return what we have rather than
-                    // looping; a subsequent observation cycle will retry.
-                    tracing::warn!(
+                    // `hasNextPage=true` with a null `endCursor` is a
+                    // backend anomaly: there are more threads but no
+                    // cursor to fetch them. Returning `Ok(Some(..))`
+                    // here would silently truncate the thread list,
+                    // which is precisely the regression this loop
+                    // exists to prevent. Surface `Err` so Collect skips
+                    // this PR for the cycle and retries on the next.
+                    return Err(anyhow!(
+                        "observe_pr(pr={}) on {}/{} page {}: GraphQL reported hasNextPage=true \
+                         with a null endCursor; refusing to return a truncated review-thread list",
                         pr_number,
-                        owner = %self.owner,
-                        repo = %self.repo,
-                        "GraphQL hasNextPage=true with null endCursor; stopping pagination"
-                    );
-                    return Ok(Some(PrObservation::new(threads)));
+                        self.owner,
+                        self.repo,
+                        page_index,
+                    ));
                 }
             }
         }

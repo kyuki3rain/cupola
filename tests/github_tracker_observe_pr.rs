@@ -196,3 +196,148 @@ async fn observe_pr_paginates_review_threads_to_completion() -> TestResult {
 
     Ok(())
 }
+
+/// `hasNextPage=true` with a null `endCursor` is a backend anomaly that
+/// would otherwise leave the loop with no cursor to advance. Returning
+/// `Ok(Some(..))` would silently truncate the thread list — exactly the
+/// failure mode T7.2 exists to eliminate. The adapter must surface
+/// `Err` so Collect skips this PR for the cycle and retries on the
+/// next, matching the cycle-skip semantics in
+/// `docs/architecture/tracker.md`.
+#[tokio::test]
+async fn observe_pr_errors_when_has_next_page_but_end_cursor_is_null() -> TestResult {
+    let server = MockServer::start().await;
+    let pr_number: u64 = 42;
+
+    let body = json!({
+        "data": {
+            "repository": {
+                "pullRequest": {
+                    "reviewThreads": {
+                        "pageInfo": {
+                            "hasNextPage": true,
+                            "endCursor": null,
+                        },
+                        "nodes": [
+                            { "id": "T1" },
+                        ],
+                    }
+                }
+            }
+        }
+    });
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+
+    let tracker = GithubTracker::new(octocrab_for(&server)?, OWNER, REPO);
+    let result = tracker.observe_pr(pr_number).await;
+
+    let err = match result {
+        Ok(_) => panic!(
+            "hasNextPage=true with null endCursor must be Err so Collect cycle-skips this PR \
+             instead of acting on a truncated review-thread list"
+        ),
+        Err(e) => e,
+    };
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("hasNextPage=true") && msg.contains("null endCursor"),
+        "error must explain the backend anomaly so the operator can diagnose it; got: {msg}",
+    );
+
+    Ok(())
+}
+
+/// A malformed or missing `pageInfo.hasNextPage` (anything that is not
+/// a JSON boolean) must surface `Err`, not silently terminate the loop
+/// with `unwrap_or(false)`. Otherwise a backend that accidentally
+/// returned a non-bool `hasNextPage` could be interpreted as "no more
+/// pages" and the adapter would return a truncated thread list — the
+/// exact regression T7.2's correctness contract forbids.
+#[tokio::test]
+async fn observe_pr_errors_when_has_next_page_is_missing_or_non_bool() -> TestResult {
+    let server = MockServer::start().await;
+    let pr_number: u64 = 42;
+
+    // `hasNextPage` is a string here instead of a boolean. Any non-bool
+    // value is sufficient to exercise the error path; a missing key
+    // would also reach the same branch.
+    let body = json!({
+        "data": {
+            "repository": {
+                "pullRequest": {
+                    "reviewThreads": {
+                        "pageInfo": {
+                            "hasNextPage": "yes",
+                            "endCursor": "cursor_2",
+                        },
+                        "nodes": [
+                            { "id": "T1" },
+                        ],
+                    }
+                }
+            }
+        }
+    });
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+
+    let tracker = GithubTracker::new(octocrab_for(&server)?, OWNER, REPO);
+    let result = tracker.observe_pr(pr_number).await;
+
+    let err = match result {
+        Ok(_) => panic!(
+            "non-bool hasNextPage must be Err so the adapter does not silently truncate to \
+             page 1 on a malformed GraphQL response"
+        ),
+        Err(e) => e,
+    };
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("hasNextPage"),
+        "error must name the offending field; got: {msg}",
+    );
+
+    Ok(())
+}
+
+/// GitHub GraphQL `Int` is a signed 32-bit integer. A `pr_number` that
+/// exceeds `i32::MAX` cannot be encoded into the `$pr: Int!` variable
+/// without lossy / silently-wrapping conversion, and would otherwise
+/// surface as an opaque GraphQL type error mid-cycle. The adapter
+/// rejects the request up-front so the failure mode is clear and
+/// localised; PR numbers that large are not realistic, but the
+/// boundary check is cheap and the alternative would be a runtime
+/// schema mismatch.
+#[tokio::test]
+async fn observe_pr_errors_when_pr_number_exceeds_i32_max() -> TestResult {
+    // No mock server needed — the conversion check happens before any
+    // network request, and asserting "no request was made" is implied
+    // by the absence of a mounted mock that would otherwise fail loudly.
+    let server = MockServer::start().await;
+    let tracker = GithubTracker::new(octocrab_for(&server)?, OWNER, REPO);
+
+    let too_big = u64::from(u32::MAX); // i32::MAX + many billion
+    let result = tracker.observe_pr(too_big).await;
+
+    let err = match result {
+        Ok(_) => panic!(
+            "pr_number > i32::MAX must be Err so the adapter does not send a $pr value \
+             GitHub will reject as an Int overflow"
+        ),
+        Err(e) => e,
+    };
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("does not fit") || msg.contains("Int"),
+        "error must explain why the conversion failed; got: {msg}",
+    );
+
+    Ok(())
+}
