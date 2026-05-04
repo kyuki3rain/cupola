@@ -7,14 +7,17 @@
 //! parse-failure (and, by re-use, future non-zero-exit) terminal write
 //! (`mark_failed`); T5.7 adds the stale-guard terminal write
 //! (`mark_stale`) that flips the row to `Failed` + `is_stale = true` when
-//! the issue's `state` changed between admission and reap.
+//! the issue's `state` changed between admission and reap. T6.4 adds the
+//! deferred Execute-owned write (`mark_pr_created`) that persists
+//! `pr_number` and flips `acted_on_output` to `true` after a successful
+//! `Push + CreatePr` post-processing chain.
 //!
 //! Later slices grow the surface as their owners land — the
 //! consecutive-failure scan (Decide), the immediate `pid` / `session_id`
-//! writes (Execute), and the deferred `pr_number` / `acted_on_output`
-//! writes (Execute). Adding them ahead of their owning slice would couple
-//! this port to behaviors whose semantics are not yet pinned by a failing
-//! test.
+//! writes (Execute), and the immediate `delivered_thread_ids` append
+//! plus its own `acted_on_output` flip (Execute, T7.4). Adding them
+//! ahead of their owning slice would couple this port to behaviors
+//! whose semantics are not yet pinned by a failing test.
 
 use anyhow::Result;
 
@@ -163,4 +166,40 @@ pub trait ProcessRunRepository: Send + Sync {
         error_message: &str,
         final_session_id: Option<&str>,
     ) -> Result<()>;
+
+    /// Persist the PR number returned by a successful `CreatePr` and flip
+    /// `acted_on_output` to `true` so Decide stops re-emitting `Push +
+    /// CreatePr` for this run. The deferred Execute write per the
+    /// `pr_number SET | Execute (deferred) | CreatePr succeeded` and
+    /// `acted_on_output SET true | Execute (deferred) | all
+    /// post-processing for the run completed` rows in
+    /// `docs/architecture/metadata.md`, and the
+    /// `(run_id, pr_number) and acted_on_output=true` line in
+    /// `docs/architecture/decision.md`.
+    ///
+    /// Behaviour:
+    ///
+    /// - Sets `pr_number = ?2` and `acted_on_output = 1` in one UPDATE
+    ///   so a partial write where one column lands without the other is
+    ///   not observable. Decide's gate keys off `acted_on_output`; an
+    ///   intermediate state with `pr_number` set but `acted_on_output`
+    ///   still false would silently re-emit `CreatePr` and look like a
+    ///   duplicate write.
+    /// - Gated by `state = 'Succeeded' AND acted_on_output = 0`. The
+    ///   crash-replay contract per `docs/architecture/polling-loop.md`
+    ///   re-fires `Push + CreatePr` after a crash before deferred
+    ///   persist, so a row already past this gate must surface as `Err`
+    ///   rather than silently overwrite a previously-persisted PR
+    ///   number with a freshly-returned (idempotent) one. The
+    ///   `state = 'Succeeded'` predicate also rejects rows that were
+    ///   reclassified as `Failed` (parse failure, stale guard) between
+    ///   the prior cycle and this one — Decide would not have re-emitted
+    ///   for them, but the gate makes the contract explicit instead of
+    ///   trusting a caller invariant.
+    /// - Leaves every other column (`parsed_output`, `session_id`,
+    ///   `error_message`, `is_stale`, `finished_at`, etc.) untouched.
+    ///   `parsed_output` in particular must remain the original
+    ///   `PrDraft`: Decide and the deferred chain both re-read it on
+    ///   crash-replay, and clearing it here would break that path.
+    fn mark_pr_created(&self, run_id: i64, pr_number: u64) -> Result<()>;
 }
