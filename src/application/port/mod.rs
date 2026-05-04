@@ -4,6 +4,7 @@ pub mod issue_repository;
 pub mod process_alive;
 pub mod process_run_repository;
 pub mod tracker;
+pub mod trusted_review_snapshot_repository;
 
 pub use agent_runner::{AgentHandle, AgentRunner};
 pub use git_worktree::GitWorktree;
@@ -11,3 +12,4 @@ pub use issue_repository::IssueRepository;
 pub use process_alive::ProcessAlivePort;
 pub use process_run_repository::ProcessRunRepository;
 pub use tracker::Tracker;
+pub use trusted_review_snapshot_repository::TrustedReviewSnapshotRepository;

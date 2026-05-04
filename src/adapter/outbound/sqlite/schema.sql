@@ -67,3 +67,42 @@ CREATE TABLE IF NOT EXISTS process_runs (
 -- limited to `state = 'Running'` rows keeps this cheap as the table scales.
 CREATE INDEX IF NOT EXISTS idx_process_runs_running
     ON process_runs (id) WHERE state = 'Running';
+
+-- T7.1 lays down the trusted review-comment snapshot table per
+-- `docs/architecture/data-model.md`'s "Trusted review snapshots"
+-- section. Persist owns the only write surface (`INSERT OR IGNORE` on
+-- the unique key); snapshot text is immutable once written, so there is
+-- no UPDATE path.
+--
+-- Column notes:
+-- - `pr_kind` stores the textual `Design | Impl` variant tag emitted by
+--   `PrKind::as_str` so the table joins cleanly against the matching
+--   `process_runs.kind` text values for the same variants.
+-- - `comment_created_at` is the original tracker-side timestamp; it is
+--   intentionally distinct from `trusted_at`, which records when Cupola
+--   first accepted and persisted the snapshot.
+-- - Both timestamps are stored as RFC3339 text, matching every other
+--   timestamp column in this schema (`created_at`, `started_at`, etc.).
+-- - The `(issue_id, pr_kind, comment_id)` UNIQUE constraint is what
+--   `docs/architecture/data-model.md` specifies and what makes the
+--   adapter's `INSERT ... ON CONFLICT DO NOTHING` idempotent. Scoping
+--   uniqueness to all three columns lets a tracker that reuses the
+--   same `comment_id` value across PRs (e.g. by happenstance numbering)
+--   still record both observations — a same-issue cross-PR collision
+--   produces two rows with different `pr_kind` values.
+-- - The `REFERENCES issues(id)` declaration is enforced because the
+--   bootstrap path enables `PRAGMA foreign_keys = ON`, mirroring the
+--   `process_runs` FK guarantee.
+CREATE TABLE IF NOT EXISTS trusted_review_snapshots (
+    id INTEGER PRIMARY KEY,
+    issue_id INTEGER NOT NULL REFERENCES issues(id),
+    pr_kind TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    comment_id TEXT NOT NULL,
+    author_login TEXT NOT NULL,
+    author_association TEXT NOT NULL,
+    body TEXT NOT NULL,
+    comment_created_at TEXT NOT NULL,
+    trusted_at TEXT NOT NULL,
+    UNIQUE (issue_id, pr_kind, comment_id)
+);
