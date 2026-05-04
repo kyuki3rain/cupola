@@ -77,11 +77,8 @@ pub trait ProcessRunRepository: Send + Sync {
     /// Flip a `Running` row to terminal `Failed` and persist a
     /// human-readable failure detail. Resolve's failure-path write per
     /// the `state UPDATE -> Failed`, `pid CLEAR`, `session_id SET /
-    /// overwrite`, and `parsed_output SET None` rows in
-    /// `docs/architecture/metadata.md`. The `error_message` /
-    /// `finished_at` columns themselves are pinned in
-    /// `docs/architecture/data-model.md`; the trigger flows that write
-    /// them are in `docs/architecture/polling-loop.md`.
+    /// overwrite`, `parsed_output SET None`, `finished_at SET`, and
+    /// `error_message SET` rows in `docs/architecture/metadata.md`.
     ///
     /// T5.6 introduces this surface for the parse-failure branch (clean
     /// exit, adapter could not produce a typed `ParsedOutput`). Per the
