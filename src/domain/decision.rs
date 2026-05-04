@@ -17,7 +17,7 @@
 //! land with the slices that introduce each behaviour:
 //!
 //! - `LocalAction::InitializeWorkspace` — landed in T4.1
-//! - `SpawnAction::Process` — Slice 5
+//! - `SpawnAction::Process` — landed in T5.4 (spawn pool admission path)
 //! - `PostProcessingAction::Push` / `CreatePr` / `ReplyAndResolveThread` — Slices 6 and 8
 //! - `TrackerAction::RejectUntrustedReadyIssue` — landed in T3.6
 //! - `TrackerAction::CloseIssue` and `GitAction::CleanupWorktree` — Completed-state slice
@@ -39,6 +39,8 @@
 //! init failure counters, run generation, immediate Execute writes) lives
 //! outside `MetadataUpdates` by design and stays out of this struct.
 
+use crate::domain::process_run::{FixingCause, ProcessRunKind};
+use crate::domain::session::SessionMode;
 use crate::domain::state::State;
 
 /// Sparse update set Decide produces for non-state Issue fields. `None`
@@ -81,9 +83,34 @@ pub enum LocalAction {
 }
 
 /// Agent-runner spawn request. At most one per issue per Decide cycle.
+///
+/// T5.4 introduces the only variant the MVP emits — `Process` —
+/// matching `docs/architecture/decision.md` verbatim. The variant
+/// captures only what Decide can derive from the persisted `Issue`:
+///
+/// - `kind` selects the skill the runner runs (`Design` / `DesignFix` /
+///   `Impl` / `ImplFix`); see the `kind`→skill mapping in the
+///   architecture doc.
+/// - `causes` records why a fix run was triggered (review comments, CI
+///   failure, conflict). Empty for non-fix kinds.
+/// - `session` is `New` for every MVP autospawn; `Continue(SessionId)`
+///   stays in the contract so a future resume policy can flow through
+///   without reshaping `Decision` or the `AgentRequest` port.
+///
+/// Per `docs/architecture/decision.md`, branch and worktree paths are
+/// intentionally absent: Execute derives them from
+/// `Issue.worktree_path` plus the kind→branch convention. Putting them
+/// on the action would make Decide's pure-function output dependent on
+/// filesystem state, which it isn't.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum SpawnAction {}
+pub enum SpawnAction {
+    Process {
+        kind: ProcessRunKind,
+        causes: Vec<FixingCause>,
+        session: SessionMode,
+    },
+}
 
 /// Fail-fast post-spawn chain (Push → CreatePr → ReplyAndResolveThread).
 #[derive(Debug, Clone, PartialEq, Eq)]
