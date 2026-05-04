@@ -8,7 +8,7 @@
 //! ```text
 //! for entry in spawn_pool.collect_exited():
 //!     if entry.registered_state != DB.read_issue_state(entry.issue_id):
-//!         mark run stale + failed/succeeded, drop parsed_output
+//!         mark run failed + is_stale=true + error_message, drop parsed_output
 //!         continue
 //! ```
 //!

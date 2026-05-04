@@ -7,7 +7,7 @@
 //! for entry in spawn_pool.collect_exited():
 //!     persist stdout/stderr to disk
 //!     if entry.registered_state != DB.read_issue_state(entry.issue_id):
-//!         mark run stale + failed/succeeded, drop parsed_output
+//!         mark run failed + is_stale=true + error_message, drop parsed_output
 //!         continue
 //!     if exit carried a known rate-limit signal:
 //!         mark run failed + is_stale=true + error_message
@@ -134,14 +134,11 @@ pub async fn resolve_exited_run(
     // it without depending on the exact wording, mirroring the
     // `parse failure` substring T5.6 established.
     if registered_state != current_state {
-        repo.mark_stale(
-            run_id,
-            &format!(
-                "stale guard: registered_state {registered_state} != current_state {current_state}"
-            ),
-            exit.final_session_id.as_deref(),
-        )
-        .with_context(|| format!("persisting stale Failed for ProcessRun id={run_id}"))?;
+        let error_message = format!(
+            "stale guard: registered_state {registered_state} != current_state {current_state}"
+        );
+        repo.mark_stale(run_id, &error_message, exit.final_session_id.as_deref())
+            .with_context(|| format!("persisting stale Failed for ProcessRun id={run_id}"))?;
         return Ok(());
     }
 
