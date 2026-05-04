@@ -161,11 +161,14 @@ pub enum AdmissionOutcome {
 ///
 /// - on success, `spawn` consumes the lease and the spawned handle
 ///   carries the capacity-return callback until reap.
-/// - on rate-limit refusal, `spawn` is responsible for dropping the
-///   slot (the `take_release` happens before the refusal branch in the
-///   adapter) so capacity returns immediately.
-/// - on the next-runner-refusal path, the slot was never consumed: the
-///   lease's `Drop` returns capacity for that runner before we move on.
+/// - on `SpawnError::RateLimitedAtSpawn`, the adapter leaves the
+///   capacity-return callback inside the consumed `Slot` (per
+///   `Slot::take_release` docs: refusal branches do not pull the
+///   callback out), so the `Slot`'s `Drop` fires the release and
+///   capacity returns immediately.
+/// - on the pre-spawn next-runner-refusal path, the slot was never
+///   consumed: the lease's `Drop` returns capacity for that runner
+///   before we move on.
 pub async fn admit_spawn(
     repo: &dyn ProcessRunRepository,
     runners: &[Box<dyn AgentRunner>],
