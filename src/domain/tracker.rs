@@ -54,6 +54,69 @@ pub struct CreatePrRequest {
     pub strip_close_keywords: bool,
 }
 
+/// One review thread observed on a PR by `Tracker::observe_pr`.
+///
+/// T7.2 only carries the `id` field because the issue scope is "fetch
+/// review threads to completion": the pagination loop in the adapter
+/// must accumulate every thread across cursor pages, and the primary
+/// adapter test asserts that by checking the returned `id` set. Other
+/// fields named in `docs/architecture/tracker.md` (resolved flag, path,
+/// line, comment text + author + association) belong to the later
+/// slices that read them — T7.4 (`reply_and_resolve_thread` execution)
+/// and T7.3 (frozen-input materialization from snapshots), respectively
+/// — so adding them here would widen the surface beyond what this issue
+/// implements.
+///
+/// Marked `#[non_exhaustive]` so those forthcoming fields land without
+/// breaking external constructors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReviewThread {
+    pub id: String,
+}
+
+impl ReviewThread {
+    /// Construct a `ReviewThread` from the columns T7.2 reads. Mirrors
+    /// the `new` constructors on `PrSnapshot` / `ProcessSnapshot` so
+    /// adapter tests can build expected values without touching a
+    /// `#[non_exhaustive]` struct literal.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self { id: id.into() }
+    }
+}
+
+/// Tracker-neutral read model for one PR returned by `Tracker::observe_pr`.
+///
+/// T7.2 only carries `review_threads` because the issue scope is the
+/// pagination loop: the adapter test mocks paginated GraphQL responses
+/// and asserts that every thread across every cursor page is present in
+/// the accumulated vector. The other fields named in
+/// `docs/architecture/tracker.md` (`state`, `mergeable`, `head_sha`,
+/// `ci_status`) are deferred to the slices whose `decide` rows actually
+/// read them, mirroring the per-slice growth pattern used by
+/// `PrSnapshot` / `WorldSnapshot`.
+///
+/// Marked `#[non_exhaustive]` so those forthcoming fields land without
+/// breaking external constructors. `Option<PrObservation>` is the
+/// "PR exists / does not exist" signal — the empty-vector case means
+/// "PR exists but has no review threads".
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PrObservation {
+    pub review_threads: Vec<ReviewThread>,
+}
+
+impl PrObservation {
+    /// Construct a `PrObservation` from the columns T7.2 emits. Mirrors
+    /// the `new` constructor on `PrSnapshot` for the same
+    /// `#[non_exhaustive]` reason: external callers (in particular
+    /// adapter tests under `tests/`) cannot use a struct literal even
+    /// for the field that already exists.
+    pub fn new(review_threads: Vec<ReviewThread>) -> Self {
+        Self { review_threads }
+    }
+}
+
 /// Verdict returned by `Tracker::check_label_actor`.
 ///
 /// Only the binary `Trusted` / `Untrusted` distinction is needed by the

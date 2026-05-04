@@ -10,17 +10,44 @@ use async_trait::async_trait;
 use octocrab::Octocrab;
 use octocrab::models::issues::Issue;
 use octocrab::params::State;
+use serde_json::{Value, json};
 
 use crate::application::port::tracker::Tracker;
 use crate::domain::task_weight::TaskWeight;
 use crate::domain::tracker::{
-    CreatePrRequest, LabelActorCtx, OpenIssueRecord, READY_LABEL, TrustOutcome,
+    CreatePrRequest, LabelActorCtx, OpenIssueRecord, PrObservation, READY_LABEL, ReviewThread,
+    TrustOutcome,
 };
 
 const WEIGHT_LIGHT: &str = "weight:light";
 const WEIGHT_MEDIUM: &str = "weight:medium";
 const WEIGHT_HEAVY: &str = "weight:heavy";
 const PER_PAGE: u8 = 100;
+/// Defensive ceiling on the review-thread pagination loop. GitHub's
+/// `pageInfo.hasNextPage` is authoritative, so under normal conditions
+/// the loop terminates well before this bound; the cap exists only so a
+/// backend bug returning a stuck cursor cannot wedge the polling cycle
+/// in an infinite GraphQL loop. 50 pages × 100 threads/page = 5000
+/// review threads, far above any realistic PR.
+const REVIEW_THREADS_PAGE_CAP: u32 = 50;
+/// GraphQL query for `observe_pr`. The `first: 100` page size is ported
+/// from `cupola-old`; per `docs/architecture/world-snapshot.md`, v1
+/// starts from those practical fetch caps and only revisits them under
+/// measured pressure. T7.2 selects only the fields the issue scope
+/// requires (`reviewThreads.nodes.id` for "fetch to completion") — the
+/// remaining fields named in `docs/architecture/tracker.md` (PR state,
+/// mergeable, head_sha, CI checks, comment text + author + association)
+/// land in the slices that read them.
+const OBSERVE_PR_QUERY: &str = r#"query($owner: String!, $repo: String!, $pr: Int!, $threadAfter: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $pr) {
+      reviewThreads(first: 100, after: $threadAfter) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id }
+      }
+    }
+  }
+}"#;
 
 pub struct GithubTracker {
     client: Octocrab,
@@ -172,6 +199,149 @@ impl Tracker for GithubTracker {
                 )
             }),
         }
+    }
+
+    /// Cursor-paginate review threads to completion via GitHub's
+    /// GraphQL API.
+    ///
+    /// Per `docs/architecture/tracker.md`, observation is the batched
+    /// unit for trust-sensitive PR-side data; the v1 contract requires
+    /// every unresolved review thread to be returned, not just the
+    /// first page. Per `docs/architecture/world-snapshot.md`, the
+    /// per-cycle observation budget assumes the adapter can skip
+    /// unchanged PRs cheaply but must remain correct for the PRs it
+    /// does fetch. T7.2 nails down that pagination loop only — the
+    /// remaining fields named in the spec (`state`, `mergeable`,
+    /// `head_sha`, `ci_status`, comment metadata) belong to later
+    /// slices that read them.
+    ///
+    /// Returns `Ok(None)` when GitHub reports the PR does not exist
+    /// (the GraphQL `pullRequest` node is null). The
+    /// [`REVIEW_THREADS_PAGE_CAP`] is a defensive ceiling against a
+    /// stuck-cursor backend bug; in practice `pageInfo.hasNextPage`
+    /// terminates the loop well before it.
+    async fn observe_pr(&self, pr_number: u64) -> Result<Option<PrObservation>> {
+        // GitHub GraphQL's `Int` scalar is a signed 32-bit integer
+        // (https://docs.github.com/en/graphql/reference/scalars#int).
+        // The schema declares `$pr: Int!`, so a `u64` that exceeds
+        // `i32::MAX` would otherwise be serialised into a JSON number
+        // GitHub rejects with an opaque GraphQL type error mid-cycle.
+        // Convert up-front and surface the cycle-skip signal here, where
+        // the failure mode is clear, rather than at the network seam.
+        let pr_number_i32: i32 = i32::try_from(pr_number).map_err(|_| {
+            anyhow!(
+                "observe_pr pr_number {pr_number} on {}/{} does not fit GitHub GraphQL Int (i32); \
+                 cannot encode as the $pr variable",
+                self.owner,
+                self.repo,
+            )
+        })?;
+        let mut threads: Vec<ReviewThread> = Vec::new();
+        let mut cursor: Option<String> = None;
+
+        for page_index in 0..REVIEW_THREADS_PAGE_CAP {
+            let after = match &cursor {
+                Some(c) => Value::String(c.clone()),
+                None => Value::Null,
+            };
+            let payload = json!({
+                "query": OBSERVE_PR_QUERY,
+                "variables": {
+                    "owner": self.owner,
+                    "repo": self.repo,
+                    "pr": pr_number_i32,
+                    "threadAfter": after,
+                },
+            });
+
+            let response: Value = self.client.graphql(&payload).await.with_context(|| {
+                format!(
+                    "POST /graphql for observe_pr(pr={pr_number}) on {}/{} page {} failed",
+                    self.owner, self.repo, page_index,
+                )
+            })?;
+
+            if let Some(errors) = response.get("errors").and_then(Value::as_array)
+                && !errors.is_empty()
+            {
+                let messages: Vec<&str> = errors
+                    .iter()
+                    .filter_map(|e| e.get("message").and_then(Value::as_str))
+                    .collect();
+                return Err(anyhow!(
+                    "GraphQL errors observing PR #{} on {}/{}: {}",
+                    pr_number,
+                    self.owner,
+                    self.repo,
+                    messages.join("; "),
+                ));
+            }
+
+            let pr_node = &response["data"]["repository"]["pullRequest"];
+            if pr_node.is_null() {
+                return Ok(None);
+            }
+
+            let review_threads = &pr_node["reviewThreads"];
+            if let Some(nodes) = review_threads["nodes"].as_array() {
+                for node in nodes {
+                    if let Some(id) = node.get("id").and_then(Value::as_str) {
+                        threads.push(ReviewThread::new(id));
+                    }
+                }
+            }
+
+            // T7.2's correctness requirement is "fetch to completion", so
+            // a missing or non-bool `hasNextPage` cannot be silently
+            // treated as `false` — that would truncate the thread list
+            // and be exactly the regression the pagination loop is here
+            // to prevent. Surface it as `Err` (cycle-skip) instead.
+            let has_next = review_threads["pageInfo"]["hasNextPage"]
+                .as_bool()
+                .ok_or_else(|| {
+                    anyhow!(
+                        "observe_pr(pr={}) on {}/{} page {}: GraphQL response is missing or has \
+                         non-bool reviewThreads.pageInfo.hasNextPage; refusing to risk a truncated \
+                         review-thread list",
+                        pr_number,
+                        self.owner,
+                        self.repo,
+                        page_index,
+                    )
+                })?;
+            if !has_next {
+                return Ok(Some(PrObservation::new(threads)));
+            }
+            match review_threads["pageInfo"]["endCursor"].as_str() {
+                Some(next) => cursor = Some(next.to_string()),
+                None => {
+                    // `hasNextPage=true` with a null `endCursor` is a
+                    // backend anomaly: there are more threads but no
+                    // cursor to fetch them. Returning `Ok(Some(..))`
+                    // here would silently truncate the thread list,
+                    // which is precisely the regression this loop
+                    // exists to prevent. Surface `Err` so Collect skips
+                    // this PR for the cycle and retries on the next.
+                    return Err(anyhow!(
+                        "observe_pr(pr={}) on {}/{} page {}: GraphQL reported hasNextPage=true \
+                         with a null endCursor; refusing to return a truncated review-thread list",
+                        pr_number,
+                        self.owner,
+                        self.repo,
+                        page_index,
+                    ));
+                }
+            }
+        }
+
+        Err(anyhow!(
+            "observe_pr(pr={}) on {}/{} hit the {}-page review-thread cap; \
+             refusing to loop further on a likely stuck cursor",
+            pr_number,
+            self.owner,
+            self.repo,
+            REVIEW_THREADS_PAGE_CAP,
+        ))
     }
 
     /// Not implemented in T3.6: this slice only wires the
