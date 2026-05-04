@@ -167,6 +167,22 @@ There is no `Init` `ProcessRun`.
 | INSERT as `[]` | Execute | default at INSERT |
 | APPEND one id | Execute (immediate) | one `ReplyAndResolveThread` succeeded; persisted before the next thread is attempted |
 
+### `finished_at`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| SET | Resolve | process exit detected (row flips to terminal `Succeeded` or `Failed`) |
+| SET | Execute | synchronous spawn/setup failure |
+| SET | startup recovery | orphaned `Running` row reconciled on daemon start |
+
+### `error_message`
+
+| Operation | Owner | When |
+|-----------|-------|------|
+| SET | Resolve | row flips to terminal `Failed` (non-zero exit, parse failure, or stale guard) |
+| SET | Execute | synchronous spawn/setup failure |
+| SET | startup recovery | orphaned `Running` row reconciled on daemon start |
+
 ## Trusted review snapshots
 
 | Operation | Owner | When |

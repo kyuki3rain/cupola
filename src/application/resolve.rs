@@ -19,32 +19,36 @@
 //!     mark run succeeded + parsed_output
 //! ```
 //!
-//! T5.5 lands the smallest viable end of that flow: given one admitted
-//! `Running` `ProcessRun` and the live [`AgentHandle`] the spawn-pool
-//! admission returned, await the handle and persist `state =
-//! Succeeded` + `parsed_output` when the agent reports a clean exit.
+//! T5.5 landed the smallest viable end of that flow: given one
+//! admitted `Running` `ProcessRun` and the live [`AgentHandle`] the
+//! spawn-pool admission returned, await the handle and persist `state
+//! = Succeeded` + `parsed_output` when the agent reports a clean
+//! exit. T5.6 closes the adjacent parse-failure branch: a clean exit
+//! whose adapter could not produce a typed `ParsedOutput` becomes a
+//! `Failed` row with a parse-related `error_message`.
 //!
 //! ## Out of scope here
 //!
-//! Each branch below has a dedicated future slice; folding them in now
-//! would couple this slice to a write surface (`mark_failed`, the
-//! stale guard's combined update) the failing test does not exercise:
+//! Each remaining branch has a dedicated future slice; folding them
+//! in now would couple this slice to a write surface (the stale
+//! guard's combined update, the post-spawn rate-limit's `is_stale =
+//! true` flag) the failing test does not exercise:
 //!
-//! - **T5.6 — parse-failure path.** `AgentExit.parsed_output = None`
-//!   means the adapter could not produce a typed `ParsedOutput`; T5.6
-//!   will translate that into a `Failed` row with a parse-related
-//!   `error_message`. Until then, the resolver propagates an `Err` so
-//!   a missing parse cannot land as a pretend-succeeded row.
 //! - **T5.7 — stale guard.** The `registered_state != current_state`
 //!   check that drops `parsed_output` and marks `is_stale = true` is
 //!   T5.7's territory. T5.5's primary test ensures `is_stale = false`
-//!   on the success branch.
-//! - **Non-zero exit handling.** Exit codes outside `Code(0)` and
-//!   post-spawn rate-limit hits (`AgentExit.rate_limit = Some(_)`)
-//!   feed into the `Failed` paths owned by T5.6 / the rate-limit
-//!   slice. The resolver guards each unhandled branch with an `Err`
-//!   today so a regression cannot silently re-route through the
-//!   success path.
+//!   on the success branch; T5.6's primary test pins the same on the
+//!   parse-failure branch.
+//! - **Non-zero exit handling.** Exit codes outside `Code(0)` flow
+//!   into the same `mark_failed` write that T5.6 wires up, but the
+//!   error-message shape and the test surface that pin it down
+//!   belong to a later slice. Until that slice lands, the resolver
+//!   continues to refuse the branch with an `Err` so a regression
+//!   cannot silently re-route through the success path.
+//! - **Post-spawn rate-limit handling.** `AgentExit.rate_limit =
+//!   Some(_)` requires the `Failed + is_stale=true` combined write
+//!   that lives with the rate-limit slice. The resolver continues to
+//!   refuse this branch for the same reason.
 //!
 //! ## Why a free function and not a `Resolver` struct
 //!
@@ -100,27 +104,40 @@ pub async fn resolve_exited_run(
         ));
     }
 
-    // Non-zero exit handling lands with T5.6's `Failed + error_message`
-    // surface. Surfacing the observed exit status keeps the test
-    // expectations honest while that slice is still pending.
+    // Non-zero exit handling reuses T5.6's `mark_failed` write but the
+    // error-message shape and the failing test that pins it belong to a
+    // later slice. Surfacing the observed exit status keeps the test
+    // expectations honest while that slice is still pending — a
+    // regression that re-routed a non-zero exit through `mark_succeeded`
+    // would still fail loudly here.
     if !exit.exit_status.success() {
         return Err(anyhow!(
-            "non-zero exit handling is owned by T5.6+ (Failed path); \
+            "non-zero exit handling is owned by a later slice (Failed path); \
              ProcessRun id={run_id} reported {:?}",
             exit.exit_status,
         ));
     }
 
     // `parsed_output = None` on a clean exit means the adapter could
-    // not produce a typed `ParsedOutput`. T5.6 turns that into a
-    // `Failed` row with a parse-related `error_message`; until then,
-    // refuse rather than persist a half-empty success.
-    let parsed = exit.parsed_output.ok_or_else(|| {
-        anyhow!(
-            "parse-failure handling is owned by T5.6; ProcessRun id={run_id} \
-             reported a clean exit but the adapter surfaced no ParsedOutput"
+    // not produce a typed `ParsedOutput`. Per
+    // `docs/architecture/agent-runner.md` and `docs/architecture/
+    // polling-loop.md`, parse failure is an ordinary `Failed` run that
+    // consumes retry budget — there is no fallback that converts it
+    // into synthetic success output. The error-message phrasing is
+    // intentionally short and substring-stable (`parse failure`) so
+    // log scans and downstream surfaces can route on it without
+    // depending on the exact wording. The final session id (when the
+    // adapter surfaced one) is still propagated so a future
+    // `Continue` retry can resume the same session.
+    let Some(parsed) = exit.parsed_output else {
+        repo.mark_failed(
+            run_id,
+            "parse failure: agent exited cleanly but adapter surfaced no ParsedOutput",
+            exit.final_session_id.as_deref(),
         )
-    })?;
+        .with_context(|| format!("persisting Failed (parse failure) for ProcessRun id={run_id}"))?;
+        return Ok(());
+    };
 
     repo.mark_succeeded(run_id, &parsed, exit.final_session_id.as_deref())
         .with_context(|| format!("persisting Succeeded for ProcessRun id={run_id}"))?;
