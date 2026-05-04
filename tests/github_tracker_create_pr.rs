@@ -1,20 +1,20 @@
-//! Adapter tests for `GithubTracker::create_or_find_pr` (T6.2).
-//!
-//! Primary verification per `docs/tasks.md`:
-//!
-//! - T6.2 (`Adapter` test with mocked tracker transport): the tracker creates
-//!   a PR when no open PR exists on `req.head`, and returns the existing PR
-//!   number when one does. The duplicate-create race (`T6.3`) is intentionally
-//!   out of scope here.
+//! Adapter tests for `GithubTracker::create_or_find_pr` (T6.2 + T6.3).
 //!
 //! Per `docs/architecture/tracker.md`:
 //!
 //! 1. search for open PRs on `req.head`
 //! 2. if found, return the existing PR number
 //! 3. otherwise create and return the new PR
+//! 4. if create races and the backend returns an "already exists" 422,
+//!    re-query the open PR on `req.head` and return that PR number
 //!
-//! These tests pin (1)+(2) on the existing-PR side and (1)+(3) on the
-//! create side. They use `wiremock` to mock GitHub's REST endpoints and
+//! T6.2 pins (1)+(2) on the existing-PR side and (1)+(3) on the create
+//! side. T6.3 pins (4): a duplicate-create race must recover the racing
+//! PR's number via re-query rather than failing the post-processing chain
+//! (`docs/architecture/decision.md` guarantees `CreatePr` may re-fire after
+//! a crash before persistence and must stay idempotent on head branch).
+//!
+//! These tests use `wiremock` to mock GitHub's REST endpoints and
 //! `octocrab` configured against the mock server's base URI, mirroring the
 //! shape of `tests/github_tracker.rs`.
 
@@ -36,6 +36,7 @@ const REPO: &str = "example-repo";
 
 const LIST_PULLS_EXISTING_FIXTURE: &str = include_str!("fixtures/github/list_pulls_existing.json");
 const CREATED_PR_FIXTURE: &str = include_str!("fixtures/github/created_pr.json");
+const DUPLICATE_PR_422_FIXTURE: &str = include_str!("fixtures/github/duplicate_pr_422.json");
 
 fn octocrab_for(server: &MockServer) -> Result<Octocrab, octocrab::Error> {
     Octocrab::builder().base_uri(server.uri())?.build()
@@ -232,6 +233,163 @@ async fn create_or_find_pr_strips_close_keywords_from_body_when_flag_is_set() ->
         create_calls.load(Ordering::SeqCst),
         1,
         "create must be called once with the stripped body"
+    );
+
+    Ok(())
+}
+
+/// T6.3 primary verification: another caller raced ahead between our
+/// initial empty list and our create POST, so GitHub responds 422 with the
+/// duplicate-PR error shape. The adapter must re-query the open PR on
+/// `req.head` and return that racing PR's number rather than failing.
+///
+/// Without this branch, `CreatePr` re-firing after a crash before the
+/// `pr_number` persistence step (the case `docs/architecture/decision.md`
+/// explicitly admits) would surface as a hard 422 and break the
+/// post-processing chain.
+///
+/// The mock server registers two GET responders for the same head-filter
+/// query. Wiremock breaks priority ties by insertion order — the
+/// first-mounted mock wins — so the empty-array responder is mounted
+/// first with `up_to_n_times(1)` to satisfy the initial pre-create
+/// lookup, and the duplicate-returning responder is mounted second to
+/// take over for the post-422 re-query once the empty mock exhausts.
+#[tokio::test]
+async fn create_or_find_pr_requeries_when_create_returns_duplicate_422_race() -> TestResult {
+    let server = MockServer::start().await;
+    let head = "cupola/issue-7/design";
+    let title = "feat(T6.3): create design PR";
+    let body = "Body goes here.";
+
+    // Registered first (highest tie-break priority): the initial
+    // pre-create empty lookup. Bounded to one match so subsequent calls
+    // fall through to the duplicate-returning mock below.
+    let initial_list_calls = Arc::new(AtomicUsize::new(0));
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/{OWNER}/{REPO}/pulls")))
+        .and(query_param("state", "open"))
+        .and(query_param("head", format!("{OWNER}:{head}")))
+        .respond_with(CountingResponse {
+            count: initial_list_calls.clone(),
+            template: ResponseTemplate::new(200).set_body_json(serde_json::json!([])),
+        })
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    // Registered second (lower tie-break priority): the post-422
+    // re-query response. Only matched once the empty mock above has
+    // exhausted its `up_to_n_times`.
+    let requery_calls = Arc::new(AtomicUsize::new(0));
+    let list_existing_body: serde_json::Value = serde_json::from_str(LIST_PULLS_EXISTING_FIXTURE)?;
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/{OWNER}/{REPO}/pulls")))
+        .and(query_param("state", "open"))
+        .and(query_param("head", format!("{OWNER}:{head}")))
+        .respond_with(CountingResponse {
+            count: requery_calls.clone(),
+            template: ResponseTemplate::new(200).set_body_json(list_existing_body),
+        })
+        .mount(&server)
+        .await;
+
+    let create_calls = Arc::new(AtomicUsize::new(0));
+    let duplicate_body: serde_json::Value = serde_json::from_str(DUPLICATE_PR_422_FIXTURE)?;
+    Mock::given(method("POST"))
+        .and(path(format!("/repos/{OWNER}/{REPO}/pulls")))
+        .respond_with(CountingResponse {
+            count: create_calls.clone(),
+            template: ResponseTemplate::new(422).set_body_json(duplicate_body),
+        })
+        .mount(&server)
+        .await;
+
+    let tracker = GithubTracker::new(octocrab_for(&server)?, OWNER, REPO);
+
+    let pr_number = tracker
+        .create_or_find_pr(CreatePrRequest {
+            head: head.to_string(),
+            base: "main".to_string(),
+            title: title.to_string(),
+            body: body.to_string(),
+            strip_close_keywords: false,
+        })
+        .await?;
+
+    assert_eq!(
+        pr_number, 77,
+        "duplicate-create race must recover the racing PR number via re-query"
+    );
+    assert_eq!(
+        initial_list_calls.load(Ordering::SeqCst),
+        1,
+        "the pre-create list-by-head must run exactly once",
+    );
+    assert_eq!(
+        create_calls.load(Ordering::SeqCst),
+        1,
+        "create must be attempted exactly once before the race recovery kicks in",
+    );
+    assert_eq!(
+        requery_calls.load(Ordering::SeqCst),
+        1,
+        "after the 422, the adapter must re-query open PRs on head exactly once",
+    );
+
+    Ok(())
+}
+
+/// Negative companion to the T6.3 race test: a non-duplicate 422 (for
+/// example, an invalid base ref) must surface as `Err`. The duplicate
+/// branch is the only safe place to swallow a 422 response — generic
+/// validation failures must keep failing the post-processing chain so
+/// they show up in logs instead of silently returning a stale PR number.
+#[tokio::test]
+async fn create_or_find_pr_propagates_non_duplicate_422_errors() -> TestResult {
+    let server = MockServer::start().await;
+    let head = "cupola/issue-7/design";
+
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/{OWNER}/{REPO}/pulls")))
+        .and(query_param("state", "open"))
+        .and(query_param("head", format!("{OWNER}:{head}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(format!("/repos/{OWNER}/{REPO}/pulls")))
+        .respond_with(ResponseTemplate::new(422).set_body_json(serde_json::json!({
+            "message": "Validation Failed",
+            "errors": [
+                {
+                    "resource": "PullRequest",
+                    "code": "invalid",
+                    "field": "base",
+                    "message": "Base branch is invalid"
+                }
+            ],
+            "documentation_url": "https://docs.github.com/rest/pulls/pulls#create-a-pull-request",
+            "status": "422"
+        })))
+        .mount(&server)
+        .await;
+
+    let tracker = GithubTracker::new(octocrab_for(&server)?, OWNER, REPO);
+
+    let outcome = tracker
+        .create_or_find_pr(CreatePrRequest {
+            head: head.to_string(),
+            base: "main".to_string(),
+            title: "feat(T6.3): create design PR".to_string(),
+            body: "Body goes here.".to_string(),
+            strip_close_keywords: false,
+        })
+        .await;
+
+    assert!(
+        outcome.is_err(),
+        "non-duplicate 422 must surface as Err so post-processing fails fast",
     );
 
     Ok(())

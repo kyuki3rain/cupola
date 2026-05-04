@@ -36,6 +36,30 @@ impl GithubTracker {
             repo: repo.into(),
         }
     }
+
+    /// Look up the first open PR whose head ref matches `full_head`
+    /// (the `owner:branch` form GitHub expects on `?head=`). Returns
+    /// `Ok(None)` when no open PR matches. Used both for the
+    /// pre-create lookup and for the duplicate-422 re-query in
+    /// `create_or_find_pr`.
+    async fn find_open_pr_number_on_head(&self, full_head: &str) -> Result<Option<u64>> {
+        let page = self
+            .client
+            .pulls(&self.owner, &self.repo)
+            .list()
+            .state(State::Open)
+            .head(full_head.to_string())
+            .per_page(1)
+            .send()
+            .await
+            .with_context(|| {
+                format!(
+                    "GET /repos/{}/{}/pulls?state=open&head={} failed",
+                    self.owner, self.repo, full_head,
+                )
+            })?;
+        Ok(page.items.into_iter().next().map(|pr| pr.number))
+    }
 }
 
 #[async_trait]
@@ -90,33 +114,19 @@ impl Tracker for GithubTracker {
     /// 1. ask GitHub for any open PR on `req.head`
     /// 2. if found, return its number unchanged (closed PRs do not count)
     /// 3. otherwise create a new PR and return its number
+    /// 4. if the create races and GitHub returns the duplicate-PR variant
+    ///    of 422, re-query open PRs on `req.head` and return the racing
+    ///    PR's number — this keeps `CreatePr` idempotent under the
+    ///    re-fire-after-crash semantics in `docs/architecture/decision.md`
     ///
-    /// The duplicate-create race (`T6.3`) — where the create call returns a
-    /// 422 because another caller raced ahead — is intentionally not handled
-    /// here. The design PR ownership rule from the same doc is honoured by
+    /// The design PR ownership rule from the same doc is honoured by
     /// stripping GitHub auto-close keywords from the body when
     /// `req.strip_close_keywords` is set, so a merged design PR does not
     /// auto-close the parent issue (the issue lifecycle is owned by cupola).
     async fn create_or_find_pr(&self, req: CreatePrRequest) -> Result<u64> {
         let full_head = format!("{}:{}", self.owner, req.head);
-        let existing = self
-            .client
-            .pulls(&self.owner, &self.repo)
-            .list()
-            .state(State::Open)
-            .head(full_head.clone())
-            .per_page(1)
-            .send()
-            .await
-            .with_context(|| {
-                format!(
-                    "GET /repos/{}/{}/pulls?state=open&head={} failed",
-                    self.owner, self.repo, full_head,
-                )
-            })?;
-
-        if let Some(pr) = existing.items.into_iter().next() {
-            return Ok(pr.number);
+        if let Some(number) = self.find_open_pr_number_on_head(&full_head).await? {
+            return Ok(number);
         }
 
         let body = if req.strip_close_keywords {
@@ -125,21 +135,43 @@ impl Tracker for GithubTracker {
             req.body.clone()
         };
 
-        let created = self
+        let create_attempt = self
             .client
             .pulls(&self.owner, &self.repo)
             .create(&req.title, &req.head, &req.base)
             .body(body)
             .send()
-            .await
-            .with_context(|| {
+            .await;
+
+        match create_attempt {
+            Ok(created) => Ok(created.number),
+            Err(err) if is_duplicate_pr_error(&err) => {
+                // Another caller (or our own re-fire after a crash before
+                // pr_number persisted) won the race between (1) and (3).
+                // Re-query the open PR on head and return that number;
+                // this branch is the explicit T6.3 idempotency contract.
+                self.find_open_pr_number_on_head(&full_head)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "re-query of open PR on head {} after duplicate-422 from POST /repos/{}/{}/pulls failed",
+                            full_head, self.owner, self.repo,
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "POST /repos/{}/{}/pulls returned duplicate-PR 422 for head {} but the follow-up list returned no open PR",
+                            self.owner, self.repo, full_head,
+                        )
+                    })
+            }
+            Err(err) => Err(err).with_context(|| {
                 format!(
                     "POST /repos/{}/{}/pulls failed (head {}, base {})",
                     self.owner, self.repo, req.head, req.base,
                 )
-            })?;
-
-        Ok(created.number)
+            }),
+        }
     }
 
     /// Not implemented in T3.6: this slice only wires the
@@ -268,6 +300,48 @@ fn strip_closing_keywords(body: &str) -> String {
     // We only skip ASCII byte runs (verbs + ASCII separators + `#` + digits)
     // and copy every other byte verbatim, so UTF-8 boundaries are preserved.
     String::from_utf8(out).unwrap_or_else(|_| body.to_string())
+}
+
+/// Detect the duplicate-PR variant of GitHub's 422 response on
+/// `POST /repos/:owner/:repo/pulls`.
+///
+/// Per `docs/architecture/tracker.md`, the duplicate-create race is the
+/// only 422 we may safely swallow — generic validation failures (invalid
+/// base ref, bad head format, etc.) must keep failing the
+/// post-processing chain. `octocrab` does not expose a typed signal for
+/// this, so we inspect the wrapped [`octocrab::error::GitHubError`]:
+/// status 422 plus an "already exists" needle on either the top-level
+/// `message` or any of the inner per-field errors. This narrowing is
+/// conservative on purpose — false negatives surface as the existing
+/// hard-fail behaviour, false positives would silently return a stale PR
+/// number which is much worse.
+fn is_duplicate_pr_error(err: &octocrab::Error) -> bool {
+    let octocrab::Error::GitHub { source, .. } = err else {
+        return false;
+    };
+    if source.status_code.as_u16() != 422 {
+        return false;
+    }
+    const DUPLICATE_NEEDLE: &str = "already exists";
+    if source
+        .message
+        .to_ascii_lowercase()
+        .contains(DUPLICATE_NEEDLE)
+    {
+        return true;
+    }
+    source
+        .errors
+        .as_ref()
+        .map(|inner| {
+            inner.iter().any(|item| {
+                item.get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| s.to_ascii_lowercase().contains(DUPLICATE_NEEDLE))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
 }
 
 fn parse_weight(labels: &[String]) -> Option<TaskWeight> {
