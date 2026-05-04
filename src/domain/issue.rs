@@ -23,6 +23,15 @@
 //! into Persist/Execute (T4.x); until then this struct is constructed in
 //! unit tests only, and `decide_idle`'s rows 4–5 are exercised through
 //! those tests rather than through any real persisted row.
+//!
+//! T6.5 extends `Issue` with `feature_name` so `decide_design_running` /
+//! `decide_design_review_waiting` can derive `cupola/{feature_name}/design`,
+//! and that field joins `worktree_path` / `init_failure_count` on the same
+//! deferred-projection list. `KnownIssueRef` is still the two-field Collect
+//! read, so `feature_name` only flows through unit and integration tests
+//! until the slice that wires the design rows into the daemon widens the
+//! SQL projection to include it (alongside `worktree_path` /
+//! `init_failure_count`) on the existing read path.
 
 use crate::domain::state::State;
 

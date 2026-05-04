@@ -129,6 +129,21 @@ where
         // `None` for both, which `decide` treats the same as "no PR yet"
         // — exactly the pre-T3.4 behaviour for any caller that did not
         // depend on PR routing.
+        //
+        // T6.5 adds the `processes` envelope for the same reason and on
+        // the same deferral schedule: `decide_design_running` /
+        // `decide_design_review_waiting` read it, but the read-side
+        // adapter that projects `process_runs` rows into a
+        // [`ProcessSnapshot`] (and the matching `IssueRepository` widen
+        // that lets daemon Collect rebuild `Issue.feature_name` etc.)
+        // lands with the spawn-pool / process-observation slice. Until
+        // then Collect emits the default empty envelope, which the new
+        // rows treat as "no design process yet" — the same `Design`
+        // spawn fall-through `decide_design_running` already takes for
+        // `processes.design == None`. The new T6.5 `Push + CreatePr`
+        // and review-comment transitions are exercised end-to-end via
+        // `tests/decide_design_post_processing.rs`; reaching them from
+        // the daemon is the next-slice's job, not this one's.
         out.push((
             issue_number,
             WorldSnapshot {
