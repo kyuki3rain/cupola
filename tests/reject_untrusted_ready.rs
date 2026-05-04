@@ -37,7 +37,9 @@ use cupola::domain::decision::TrackerAction;
 use cupola::domain::issue::Issue;
 use cupola::domain::snapshot::IssueSnapshot;
 use cupola::domain::state::State;
-use cupola::domain::tracker::{LabelActorCtx, OpenIssueRecord, READY_LABEL, TrustOutcome};
+use cupola::domain::tracker::{
+    CreatePrRequest, LabelActorCtx, OpenIssueRecord, READY_LABEL, TrustOutcome,
+};
 use tempfile::TempDir;
 
 const MAX_RETRIES: u32 = 3;
@@ -100,6 +102,18 @@ impl Tracker for MockTracker {
             guard.push((issue_number, label.to_string()));
         }
         Ok(())
+    }
+
+    async fn create_or_find_pr(&self, req: CreatePrRequest) -> Result<u64> {
+        // T3.6 only exercises the `RejectUntrustedReadyIssue` write path;
+        // post-processing must not run for an untrusted-ready row, so a
+        // panic here surfaces a future regression rather than a silently
+        // created PR.
+        panic!(
+            "T3.6 MockTracker received an unexpected create_or_find_pr call \
+             (head {:?})",
+            req.head,
+        );
     }
 }
 

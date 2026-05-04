@@ -13,7 +13,9 @@ use octocrab::params::State;
 
 use crate::application::port::tracker::Tracker;
 use crate::domain::task_weight::TaskWeight;
-use crate::domain::tracker::{LabelActorCtx, OpenIssueRecord, READY_LABEL, TrustOutcome};
+use crate::domain::tracker::{
+    CreatePrRequest, LabelActorCtx, OpenIssueRecord, READY_LABEL, TrustOutcome,
+};
 
 const WEIGHT_LIGHT: &str = "weight:light";
 const WEIGHT_MEDIUM: &str = "weight:medium";
@@ -82,6 +84,64 @@ impl Tracker for GithubTracker {
         ))
     }
 
+    /// Search-then-create idempotency for design / impl PR creation, per
+    /// `docs/architecture/tracker.md`:
+    ///
+    /// 1. ask GitHub for any open PR on `req.head`
+    /// 2. if found, return its number unchanged (closed PRs do not count)
+    /// 3. otherwise create a new PR and return its number
+    ///
+    /// The duplicate-create race (`T6.3`) — where the create call returns a
+    /// 422 because another caller raced ahead — is intentionally not handled
+    /// here. The design PR ownership rule from the same doc is honoured by
+    /// stripping GitHub auto-close keywords from the body when
+    /// `req.strip_close_keywords` is set, so a merged design PR does not
+    /// auto-close the parent issue (the issue lifecycle is owned by cupola).
+    async fn create_or_find_pr(&self, req: CreatePrRequest) -> Result<u64> {
+        let full_head = format!("{}:{}", self.owner, req.head);
+        let existing = self
+            .client
+            .pulls(&self.owner, &self.repo)
+            .list()
+            .state(State::Open)
+            .head(full_head.clone())
+            .per_page(1)
+            .send()
+            .await
+            .with_context(|| {
+                format!(
+                    "GET /repos/{}/{}/pulls?state=open&head={} failed",
+                    self.owner, self.repo, full_head,
+                )
+            })?;
+
+        if let Some(pr) = existing.items.into_iter().next() {
+            return Ok(pr.number);
+        }
+
+        let body = if req.strip_close_keywords {
+            strip_closing_keywords(&req.body)
+        } else {
+            req.body.clone()
+        };
+
+        let created = self
+            .client
+            .pulls(&self.owner, &self.repo)
+            .create(&req.title, &req.head, &req.base)
+            .body(body)
+            .send()
+            .await
+            .with_context(|| {
+                format!(
+                    "POST /repos/{}/{}/pulls failed (head {}, base {})",
+                    self.owner, self.repo, req.head, req.base,
+                )
+            })?;
+
+        Ok(created.number)
+    }
+
     /// Not implemented in T3.6: this slice only wires the
     /// `RejectUntrustedReadyIssue` emit + execute path through a mock
     /// tracker integration test. The real GitHub `DELETE
@@ -114,6 +174,102 @@ fn map_issue(issue: Issue) -> OpenIssueRecord {
     }
 }
 
+/// Remove GitHub auto-close keyword references (e.g. `Closes #42`,
+/// `Fixes owner/repo#5`) from a PR body.
+///
+/// Used for design PRs only — per `docs/architecture/tracker.md`, merging a
+/// design PR must not auto-close the parent issue, because the issue
+/// lifecycle is owned by cupola (an implementation PR merge is the
+/// legitimate close trigger). Matches the case-insensitive verbs GitHub
+/// recognises (close/closes/closed, fix/fixes/fixed, resolve/resolves/
+/// resolved) followed by an issue reference of the form `#N` or
+/// `owner/repo#N`. Non-issue sentences like "this closes the gap" are left
+/// alone because they lack a `#number`.
+///
+/// Ported from `cupola-old`'s `strip_closing_keywords`.
+fn strip_closing_keywords(body: &str) -> String {
+    const VERBS: &[&str] = &[
+        "closes", "closed", "close", "fixes", "fixed", "fix", "resolves", "resolved", "resolve",
+    ];
+
+    let bytes = body.as_bytes();
+    let lower: Vec<u8> = bytes.iter().map(u8::to_ascii_lowercase).collect();
+    let mut out: Vec<u8> = Vec::with_capacity(body.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let at_boundary = i == 0 || !lower[i - 1].is_ascii_alphanumeric();
+        let mut matched = None;
+        if at_boundary {
+            for verb in VERBS {
+                let vb = verb.as_bytes();
+                if i + vb.len() <= lower.len()
+                    && lower[i..i + vb.len()] == *vb
+                    && (i + vb.len() == lower.len() || !lower[i + vb.len()].is_ascii_alphanumeric())
+                {
+                    let mut j = i + vb.len();
+                    let ws_start = j;
+                    while j < lower.len() && (lower[j] == b' ' || lower[j] == b'\t') {
+                        j += 1;
+                    }
+                    if j == ws_start {
+                        continue;
+                    }
+                    let or_start = j;
+                    while j < lower.len()
+                        && (lower[j].is_ascii_alphanumeric()
+                            || matches!(lower[j], b'_' | b'.' | b'-'))
+                    {
+                        j += 1;
+                    }
+                    if j > or_start && j < lower.len() && lower[j] == b'/' {
+                        j += 1;
+                        let repo_start = j;
+                        while j < lower.len()
+                            && (lower[j].is_ascii_alphanumeric()
+                                || matches!(lower[j], b'_' | b'.' | b'-'))
+                        {
+                            j += 1;
+                        }
+                        if j == repo_start {
+                            continue;
+                        }
+                    } else {
+                        j = or_start;
+                    }
+                    if j >= lower.len() || lower[j] != b'#' {
+                        continue;
+                    }
+                    j += 1;
+                    let num_start = j;
+                    while j < lower.len() && lower[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                    if j == num_start {
+                        continue;
+                    }
+                    if j < lower.len() && matches!(lower[j], b',' | b'.' | b';' | b':') {
+                        j += 1;
+                    }
+                    while j < lower.len() && (lower[j] == b' ' || lower[j] == b'\t') {
+                        j += 1;
+                    }
+                    matched = Some(j);
+                    break;
+                }
+            }
+        }
+        if let Some(end) = matched {
+            i = end;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    // We only skip ASCII byte runs (verbs + ASCII separators + `#` + digits)
+    // and copy every other byte verbatim, so UTF-8 boundaries are preserved.
+    String::from_utf8(out).unwrap_or_else(|_| body.to_string())
+}
+
 fn parse_weight(labels: &[String]) -> Option<TaskWeight> {
     for name in labels {
         match name.as_str() {
@@ -134,6 +290,39 @@ mod tests {
     fn parse_weight_returns_none_when_no_weight_label_is_present() {
         let labels = vec!["agent:ready".to_string(), "kind:bug".to_string()];
         assert_eq!(parse_weight(&labels), None);
+    }
+
+    /// Pin the basic strip behaviour ported from `cupola-old`. The adapter
+    /// test in `tests/github_tracker_create_pr.rs` covers the end-to-end
+    /// path through `create_or_find_pr`; these unit tests guard the
+    /// individual matching rules so a refactor that drops a verb or breaks
+    /// the cross-repo form is caught immediately rather than as a single
+    /// integration regression.
+    #[test]
+    fn strip_closing_keywords_removes_each_recognised_form() {
+        assert_eq!(strip_closing_keywords("Closes #42"), "");
+        assert_eq!(strip_closing_keywords("fixes #5 "), "");
+        assert_eq!(strip_closing_keywords("Resolved #7."), "");
+        assert_eq!(strip_closing_keywords("Fixes owner/repo#5"), "");
+    }
+
+    #[test]
+    fn strip_closing_keywords_respects_word_boundary() {
+        // "fix" without `#N` is normal English, not a close keyword.
+        assert_eq!(strip_closing_keywords("fix a bug"), "fix a bug");
+        // "prefixes" must not be matched as a verb because it starts mid-word.
+        assert_eq!(
+            strip_closing_keywords("prefixes #1 should match"),
+            "prefixes #1 should match",
+        );
+    }
+
+    #[test]
+    fn strip_closing_keywords_preserves_non_ascii() {
+        assert_eq!(
+            strip_closing_keywords("設計PR. Closes #42 完了"),
+            "設計PR. 完了",
+        );
     }
 
     #[test]

@@ -27,7 +27,9 @@ use cupola::application::port::tracker::Tracker;
 use cupola::application::{collect, discover};
 use cupola::domain::snapshot::{IssueSnapshot, WorldSnapshot};
 use cupola::domain::task_weight::TaskWeight;
-use cupola::domain::tracker::{LabelActorCtx, OpenIssueRecord, READY_LABEL, TrustOutcome};
+use cupola::domain::tracker::{
+    CreatePrRequest, LabelActorCtx, OpenIssueRecord, READY_LABEL, TrustOutcome,
+};
 use rusqlite::{Connection, params};
 use tempfile::TempDir;
 
@@ -137,6 +139,16 @@ impl Tracker for MockTracker {
              for issue #{issue_number}, label {label:?}",
         );
     }
+
+    async fn create_or_find_pr(&self, req: CreatePrRequest) -> Result<u64> {
+        // Same regression-guard rationale as `remove_label` — Collect must
+        // not drive any tracker writes.
+        panic!(
+            "Collect MockTracker received an unexpected create_or_find_pr call \
+             (head {:?})",
+            req.head,
+        );
+    }
 }
 
 /// Tracker that refuses every `check_label_actor` call. Used by the T3.1
@@ -164,6 +176,14 @@ impl Tracker for NoTrustCheckTracker {
         panic!(
             "NoTrustCheckTracker::remove_label was called for issue #{issue_number}, \
              label {label:?}; Collect must not drive any tracker writes",
+        );
+    }
+
+    async fn create_or_find_pr(&self, req: CreatePrRequest) -> Result<u64> {
+        panic!(
+            "NoTrustCheckTracker::create_or_find_pr was called (head {:?}); \
+             Collect must not drive any tracker writes",
+            req.head,
         );
     }
 }

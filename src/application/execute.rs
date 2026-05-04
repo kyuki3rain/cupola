@@ -165,7 +165,7 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
-    use crate::domain::tracker::{LabelActorCtx, OpenIssueRecord, TrustOutcome};
+    use crate::domain::tracker::{CreatePrRequest, LabelActorCtx, OpenIssueRecord, TrustOutcome};
 
     /// Tracker fake whose `remove_label` always fails. Counts invocations
     /// so the test asserts the dispatcher reached the call site (and is
@@ -203,6 +203,10 @@ mod tests {
         async fn remove_label(&self, _issue_number: u64, _label: &str) -> Result<()> {
             self.remove_label_calls.fetch_add(1, Ordering::SeqCst);
             Err(anyhow!("simulated tracker outage"))
+        }
+
+        async fn create_or_find_pr(&self, _req: CreatePrRequest) -> Result<u64> {
+            panic!("FailingTracker::create_or_find_pr must not be called from execute tests");
         }
     }
 

@@ -91,7 +91,9 @@ use cupola::domain::decide::decide_idle;
 use cupola::domain::issue::Issue;
 use cupola::domain::state::State;
 use cupola::domain::task_weight::TaskWeight;
-use cupola::domain::tracker::{LabelActorCtx, OpenIssueRecord, READY_LABEL, TrustOutcome};
+use cupola::domain::tracker::{
+    CreatePrRequest, LabelActorCtx, OpenIssueRecord, READY_LABEL, TrustOutcome,
+};
 
 /// `max_retries` value the test pins the boundary against. Kept low (`3`)
 /// so the loop body reads as a literal restatement of the spec's
@@ -153,6 +155,13 @@ impl Tracker for AlwaysTrustedTracker {
         // T3.6 already covers the negative path; this panic guards against
         // a future regression that emitted the action unconditionally.
         panic!("AlwaysTrustedTracker::remove_label must not be called from T4.6 test");
+    }
+
+    async fn create_or_find_pr(&self, _req: CreatePrRequest) -> Result<u64> {
+        // T4.6 only exercises the init retry-exhaustion path, which never
+        // reaches post-processing. A panic surfaces a future regression
+        // rather than a silently-forged PR number.
+        panic!("AlwaysTrustedTracker::create_or_find_pr must not be called from T4.6 test");
     }
 }
 

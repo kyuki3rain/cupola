@@ -35,6 +35,25 @@ pub struct LabelActorCtx {
     pub label: String,
 }
 
+/// Inputs to `Tracker::create_or_find_pr`.
+///
+/// Tracker-neutral by design: the architecture (`docs/architecture/tracker.md`)
+/// defines the same struct shape regardless of backend. `strip_close_keywords`
+/// is carried as data (rather than two separate trait methods) because the
+/// caller — Decide via `PostProcessingAction::CreatePr` — already decides per
+/// PR whether the body should have GitHub-style close references stripped:
+/// design PRs strip (the issue lifecycle is owned by cupola, not by the design
+/// PR merge), implementation PRs do not. Trackers that have no equivalent
+/// concept of auto-close keywords simply ignore the flag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatePrRequest {
+    pub head: String,
+    pub base: String,
+    pub title: String,
+    pub body: String,
+    pub strip_close_keywords: bool,
+}
+
 /// Verdict returned by `Tracker::check_label_actor`.
 ///
 /// Only the binary `Trusted` / `Untrusted` distinction is needed by the
