@@ -56,9 +56,12 @@
 //! cycles is the explicit job of the later slices that introduce those
 //! rows' production effects.
 
-use crate::domain::decision::{Decision, LocalAction, TrackerAction};
+use crate::domain::decision::{
+    Decision, LocalAction, MetadataUpdates, PostProcessingAction, TrackerAction,
+};
 use crate::domain::issue::Issue;
-use crate::domain::snapshot::{IssueSnapshot, PrState, WorldSnapshot};
+use crate::domain::process_run::{ParsedOutput, ProcessRunState};
+use crate::domain::snapshot::{IssueSnapshot, PrState, ProcessSnapshot, WorldSnapshot};
 use crate::domain::state::State;
 
 /// Decide for one `Idle` issue.
@@ -191,6 +194,244 @@ pub fn decide_closed(prev: &Issue) -> Decision {
     Decision::stay(State::Closed)
 }
 
+/// Build the `Push + CreatePr` chain Decide emits for a successful design
+/// run that has produced a `PrDraft` and not yet been acted on.
+///
+/// Centralised because both `decide_design_running` (Row 4 in
+/// `state-machine.md`) and a future caller in `DesignReviewWaiting`'s
+/// `design_pr == None` row would otherwise reproduce the same chain. Today
+/// only `decide_design_running` calls it; lifting it to a free helper now
+/// keeps the single call site small while reserving the shape for that
+/// later slice.
+fn build_design_push_and_create_pr(
+    process: &ProcessSnapshot,
+    feature_name: &str,
+    base_branch: &str,
+    strip_close_keywords_from_design_pr: bool,
+    pr_title: &str,
+    pr_body: &str,
+) -> Vec<PostProcessingAction> {
+    let branch = format!("cupola/{feature_name}/design");
+    vec![
+        PostProcessingAction::Push {
+            run_id: process.run_id,
+            branch: branch.clone(),
+        },
+        PostProcessingAction::CreatePr {
+            run_id: process.run_id,
+            head: branch,
+            base: base_branch.to_owned(),
+            title: pr_title.to_owned(),
+            body: pr_body.to_owned(),
+            strip_close_keywords: strip_close_keywords_from_design_pr,
+        },
+    ]
+}
+
+/// Decide for one `DesignRunning` issue.
+///
+/// Rows are evaluated in the order `docs/architecture/state-machine.md`
+/// lists them — first match wins. Most rows return [`Decision::stay`];
+/// the post-processing row attaches `Push + CreatePr`. Per
+/// `docs/architecture/decision.md`, the `SpawnAction::Process { Design,
+/// .. }` emission for the failed / running / succeeded-but-PR-vanished /
+/// no-process rows is owned by the spawn-pool admission slice (T5.4),
+/// which gates spawns on slot availability and other Cupola-side
+/// invariants `decide` deliberately does not see. `decide_design_running`
+/// therefore stays in `DesignRunning` for those rows without attaching a
+/// `SpawnAction`; the caller composes spawn admission separately. The two
+/// transitions Decide *does* own here are the spec-driven ones:
+/// retry-exhausted → `Paused`, succeeded-with-merged-PR →
+/// `ImplementationRunning`, and succeeded-with-open-PR →
+/// `DesignReviewWaiting`.
+///
+/// `feature_name` is the per-issue identifier the design branch is built
+/// from (`cupola/{feature_name}/design`). `base_branch` is the tracker
+/// configuration's default branch — the design PR's `base`.
+/// `strip_close_keywords_from_design_pr` is the matching tracker
+/// configuration toggle for whether the design PR should suppress
+/// auto-close references.
+///
+/// `is_stale = true` runs are excluded from the post-processing row per
+/// `docs/architecture/decision.md`'s "Stale runs are ignored" rule, even
+/// though Resolve already clears `parsed_output` on stale: the explicit
+/// guard here keeps Decide self-consistent rather than relying on a
+/// side-effect at the storage layer.
+pub fn decide_design_running(
+    prev: &Issue,
+    snap: &WorldSnapshot,
+    max_retries: u32,
+    base_branch: &str,
+    strip_close_keywords_from_design_pr: bool,
+) -> Decision {
+    debug_assert_eq!(
+        prev.state,
+        State::DesignRunning,
+        "decide_design_running called with non-DesignRunning prev.state",
+    );
+
+    // Row 1: tracker reports the issue closed → `Closed` regardless of
+    // any other field. Mirrors `decide_idle`'s row 1 short-circuit.
+    if matches!(snap.issue, IssueSnapshot::Closed) {
+        return Decision::stay(State::Closed);
+    }
+
+    let process = match &snap.processes.design {
+        // Row 8: no design process recorded yet — Decide stays in
+        // `DesignRunning` and the spawn-pool admission slice owns the
+        // `SpawnAction::Process { Design, .. }` emission.
+        None => return Decision::stay(State::DesignRunning),
+        Some(p) => p,
+    };
+
+    // Row 2: retry budget exhausted → `Paused`. Compared against
+    // `max_retries` with `>=` so `count == limit` pauses, matching
+    // `state-machine.md`'s `prev.processes.design.consecutive_failures
+    // >= max_retries` boundary and the `decide_idle` row 4 boundary.
+    if process.consecutive_failures >= max_retries {
+        return Decision::stay(State::Paused);
+    }
+
+    // Rows 3–7 split on the design `ProcessRunState`.
+    match process.state {
+        // Row 3: the previous run failed; Decide stays in `DesignRunning`
+        // and the spawn-pool admission slice will re-emit a fresh Design
+        // run on the next cycle.
+        ProcessRunState::Failed => Decision::stay(State::DesignRunning),
+        // Running rows are an implicit "wait for Resolve to flip the row
+        // terminal" — no spawn, no post-processing, no transition. Not a
+        // numbered spec row; the spec lists only the terminal-state rows
+        // explicitly and treats `Running` as the implicit fall-through.
+        ProcessRunState::Running => Decision::stay(State::DesignRunning),
+        ProcessRunState::Succeeded => decide_design_running_succeeded(
+            process,
+            snap,
+            &prev.feature_name,
+            base_branch,
+            strip_close_keywords_from_design_pr,
+        ),
+    }
+}
+
+/// Inner branch of `decide_design_running` for the four succeeded-state
+/// rows. Split out so the dispatcher above stays linearly readable.
+fn decide_design_running_succeeded(
+    process: &ProcessSnapshot,
+    snap: &WorldSnapshot,
+    feature_name: &str,
+    base_branch: &str,
+    strip_close_keywords_from_design_pr: bool,
+) -> Decision {
+    // Smart-route by observed PR state when one exists (rows 5/6/7).
+    // Rows 5 and 7 are pure transitions; row 6 stays in `DesignRunning`
+    // and lets the spawn-pool admission slice re-emit Design.
+    if let Some(pr) = &snap.design_pr {
+        return match pr.state {
+            PrState::Merged => Decision::stay(State::ImplementationRunning),
+            PrState::Open => Decision::stay(State::DesignReviewWaiting),
+            // Closed PR: Decide stays in `DesignRunning`; spawn-pool
+            // admission re-emits a Design run on the next cycle.
+            PrState::Closed => Decision::stay(State::DesignRunning),
+        };
+    }
+
+    // Row 4: succeeded with non-stale `PrDraft`, not yet acted on, and
+    // no design PR observed → emit `Push + CreatePr`. Stale runs are
+    // skipped per `decision.md`'s "Stale runs are ignored" rule even
+    // though Resolve also clears `parsed_output` on stale; the explicit
+    // guard keeps Decide self-consistent.
+    if !process.is_stale
+        && !process.acted_on_output
+        && let Some(ParsedOutput::PrDraft { pr_title, pr_body }) = &process.parsed_output
+    {
+        let mut decision = Decision::stay(State::DesignRunning);
+        decision.post_processing = build_design_push_and_create_pr(
+            process,
+            feature_name,
+            base_branch,
+            strip_close_keywords_from_design_pr,
+            pr_title,
+            pr_body,
+        );
+        return decision;
+    }
+
+    // Succeeded but the chain has already produced a PR (now hidden
+    // from this snapshot, e.g. deleted), the run is stale, or the
+    // parsed output is something other than `PrDraft`. Decide stays in
+    // `DesignRunning`; the spawn-pool admission slice will re-emit
+    // Design as needed on the next cycle.
+    Decision::stay(State::DesignRunning)
+}
+
+/// Decide for one `DesignReviewWaiting` issue.
+///
+/// Rows are evaluated in `state-machine.md`'s declared priority — merge
+/// outranks closed, closed outranks trusted-review-comments, the
+/// PR-vanished row is the fallback. Per the spec, design-PR CI failure
+/// and conflict are intentionally ignored at this state; the rows that
+/// would handle them on the implementation side are explicitly absent
+/// here. `DesignReviewWaiting` itself emits no actions today; transitions
+/// are pure state changes plus the `ci_fix_count` reset on the merge /
+/// closed / review rows.
+pub fn decide_design_review_waiting(prev: &Issue, snap: &WorldSnapshot) -> Decision {
+    debug_assert_eq!(
+        prev.state,
+        State::DesignReviewWaiting,
+        "decide_design_review_waiting called with non-DesignReviewWaiting prev.state",
+    );
+
+    // Row 1: tracker close beats every other row. `ci_fix_count` is
+    // unchanged per the per-row table.
+    if matches!(snap.issue, IssueSnapshot::Closed) {
+        return Decision::stay(State::Closed);
+    }
+
+    let pr = match &snap.design_pr {
+        // Row 5: design PR vanished from the tracker view (deleted /
+        // 404). Drop back to `DesignRunning` so the next cycle re-spawns
+        // Design. `ci_fix_count` is unchanged per the per-row table.
+        None => return Decision::stay(State::DesignRunning),
+        Some(pr) => pr,
+    };
+
+    let reset_ci_fix_count = MetadataUpdates {
+        ci_fix_count: Some(0),
+    };
+
+    // Row 2 (merge), Row 3 (closed), Row 4 (review comments). All three
+    // reset `ci_fix_count` to 0 per `state-machine.md`'s per-row table.
+    match pr.state {
+        PrState::Merged => Decision {
+            metadata_updates: reset_ci_fix_count,
+            ..Decision::stay(State::ImplementationRunning)
+        },
+        PrState::Closed => Decision {
+            metadata_updates: reset_ci_fix_count,
+            ..Decision::stay(State::DesignRunning)
+        },
+        PrState::Open => {
+            if pr.has_review_comments {
+                // Row 4: trusted review present → `DesignFixing` and
+                // reset `ci_fix_count`. The `causes ⊇ {ReviewComments}`
+                // half of the spec table is owned by the slice that
+                // wires the `SpawnAction::Process { DesignFix, .. }`
+                // emission; today this row stays focused on the state
+                // transition and metadata reset.
+                Decision {
+                    metadata_updates: reset_ci_fix_count,
+                    ..Decision::stay(State::DesignFixing)
+                }
+            } else {
+                // No review comments and the PR is open → quiescent;
+                // `ci_fix_count` unchanged. Design-phase CI/conflict
+                // are intentionally ignored per the spec.
+                Decision::stay(State::DesignReviewWaiting)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! Row-by-row coverage of the `Idle` transition table in
@@ -199,13 +440,14 @@ mod tests {
     //! test reads as a literal restatement of its row.
 
     use super::*;
-    use crate::domain::snapshot::PrSnapshot;
+    use crate::domain::snapshot::{PrSnapshot, ProcessesSnapshot};
 
     fn idle_issue(worktree_path: Option<&str>, init_failure_count: u32) -> Issue {
         Issue {
             state: State::Idle,
             worktree_path: worktree_path.map(str::to_owned),
             init_failure_count,
+            feature_name: "issue-1".to_owned(),
         }
     }
 
@@ -222,11 +464,15 @@ mod tests {
             issue,
             design_pr: None,
             impl_pr: None,
+            processes: ProcessesSnapshot::default(),
         }
     }
 
     fn pr(state: PrState) -> PrSnapshot {
-        PrSnapshot { state }
+        PrSnapshot {
+            state,
+            has_review_comments: false,
+        }
     }
 
     /// Row 1: tracker reports the issue closed → `Closed` regardless of
@@ -453,6 +699,7 @@ mod tests {
             state: State::Paused,
             worktree_path: None,
             init_failure_count: 0,
+            feature_name: "issue-1".to_owned(),
         }
     }
 
@@ -461,6 +708,7 @@ mod tests {
             state: State::Closed,
             worktree_path: None,
             init_failure_count: 0,
+            feature_name: "issue-1".to_owned(),
         }
     }
 
@@ -532,5 +780,470 @@ mod tests {
         assert!(decision.post_processing.is_empty());
         assert!(decision.tracker_actions.is_empty());
         assert!(decision.git_actions.is_empty());
+    }
+
+    // -- DesignRunning rows ------------------------------------------------
+    //
+    // Row-by-row coverage of the `DesignRunning` transition table in
+    // `state-machine.md`. Helpers are kept tiny so each test reads as a
+    // literal restatement of its row.
+
+    const FEATURE_NAME: &str = "issue-37";
+    const BASE_BRANCH: &str = "main";
+    const STRIP_CLOSE_KEYWORDS: bool = true;
+
+    fn design_running_issue() -> Issue {
+        Issue {
+            state: State::DesignRunning,
+            worktree_path: Some("/tmp/wt".to_owned()),
+            init_failure_count: 0,
+            feature_name: FEATURE_NAME.to_owned(),
+        }
+    }
+
+    fn design_review_waiting_issue() -> Issue {
+        Issue {
+            state: State::DesignReviewWaiting,
+            worktree_path: Some("/tmp/wt".to_owned()),
+            init_failure_count: 0,
+            feature_name: FEATURE_NAME.to_owned(),
+        }
+    }
+
+    fn design_process(state: ProcessRunState, consecutive_failures: u32) -> ProcessSnapshot {
+        ProcessSnapshot {
+            run_id: 100,
+            state,
+            is_stale: false,
+            acted_on_output: false,
+            parsed_output: None,
+            consecutive_failures,
+        }
+    }
+
+    fn pr_draft() -> ParsedOutput {
+        ParsedOutput::PrDraft {
+            pr_title: "Design draft".into(),
+            pr_body: "design body".into(),
+        }
+    }
+
+    fn snap_with_design(process: ProcessSnapshot) -> WorldSnapshot {
+        WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: None,
+            impl_pr: None,
+            processes: ProcessesSnapshot {
+                design: Some(process),
+            },
+        }
+    }
+
+    fn pr_with_review_comments(state: PrState, has_review_comments: bool) -> PrSnapshot {
+        PrSnapshot {
+            state,
+            has_review_comments,
+        }
+    }
+
+    fn call_design_running(prev: &Issue, snap: &WorldSnapshot) -> Decision {
+        decide_design_running(prev, snap, 3, BASE_BRANCH, STRIP_CLOSE_KEYWORDS)
+    }
+
+    /// Row 1: tracker reports the issue closed → `Closed` regardless of
+    /// any other field.
+    #[test]
+    fn design_running_row_1_closed_issue_goes_to_closed() {
+        let prev = design_running_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Closed,
+            design_pr: None,
+            impl_pr: None,
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = call_design_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::Closed);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 1 supersedes everything: even a successful run with a `PrDraft`
+    /// must move to `Closed` once the tracker drops the issue. Without the
+    /// short-circuit this would otherwise match the `Push + CreatePr` row.
+    #[test]
+    fn design_running_row_1_closed_issue_beats_push_create_pr_row() {
+        let prev = design_running_issue();
+        let mut snap = snap_with_design(ProcessSnapshot {
+            parsed_output: Some(pr_draft()),
+            ..design_process(ProcessRunState::Succeeded, 0)
+        });
+        snap.issue = IssueSnapshot::Closed;
+
+        let decision = call_design_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::Closed);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 2: consecutive failures hit the cap → `Paused`. Boundary: `>=`
+    /// matches the spec, so `count == limit` pauses.
+    #[test]
+    fn design_running_row_2_consecutive_failures_at_cap_goes_paused() {
+        let prev = design_running_issue();
+        let snap = snap_with_design(design_process(ProcessRunState::Failed, 3));
+
+        let decision = call_design_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::Paused);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 3: failed run under the retry cap → stay `DesignRunning` so
+    /// the spawn-pool admission slice can re-spawn Design next cycle.
+    #[test]
+    fn design_running_row_3_failed_under_cap_stays_design_running() {
+        let prev = design_running_issue();
+        let snap = snap_with_design(design_process(ProcessRunState::Failed, 1));
+
+        let decision = call_design_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::DesignRunning);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 4: succeeded with `PrDraft`, not yet acted on, and no design
+    /// PR → emit `Push + CreatePr` in field order with title / body
+    /// taken from the `PrDraft` payload.
+    #[test]
+    fn design_running_row_4_succeeded_pr_draft_emits_push_and_create_pr() {
+        let prev = design_running_issue();
+        let process = ProcessSnapshot {
+            run_id: 4242,
+            parsed_output: Some(ParsedOutput::PrDraft {
+                pr_title: "Design: T6.5".into(),
+                pr_body: "closes #37".into(),
+            }),
+            ..design_process(ProcessRunState::Succeeded, 0)
+        };
+        let snap = snap_with_design(process);
+
+        let decision = call_design_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::DesignRunning);
+        let expected_branch = format!("cupola/{FEATURE_NAME}/design");
+        assert_eq!(decision.post_processing.len(), 2);
+        assert_eq!(
+            decision.post_processing[0],
+            PostProcessingAction::Push {
+                run_id: 4242,
+                branch: expected_branch.clone(),
+            },
+        );
+        assert_eq!(
+            decision.post_processing[1],
+            PostProcessingAction::CreatePr {
+                run_id: 4242,
+                head: expected_branch,
+                base: BASE_BRANCH.into(),
+                title: "Design: T6.5".into(),
+                body: "closes #37".into(),
+                strip_close_keywords: STRIP_CLOSE_KEYWORDS,
+            },
+        );
+    }
+
+    /// Stale runs are ignored when evaluating Row 4 per `decision.md`'s
+    /// "Stale runs are ignored" rule. Even with `parsed_output = PrDraft`
+    /// and `acted_on_output = false`, a stale run must NOT emit
+    /// `Push + CreatePr`. Pinning this row guards against a regression
+    /// that drops the explicit `is_stale` guard and starts relying solely
+    /// on Resolve clearing `parsed_output` for stale rows.
+    #[test]
+    fn design_running_row_4_stale_succeeded_run_does_not_emit() {
+        let prev = design_running_issue();
+        let process = ProcessSnapshot {
+            is_stale: true,
+            parsed_output: Some(pr_draft()),
+            ..design_process(ProcessRunState::Succeeded, 0)
+        };
+        let snap = snap_with_design(process);
+
+        let decision = call_design_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::DesignRunning);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// `acted_on_output = true` blocks Row 4 even when `parsed_output`
+    /// still carries a `PrDraft`: Decide's gate is `acted_on_output`,
+    /// matching `mark_pr_created`'s post-condition (`acted_on_output = 1`
+    /// after the deferred persist write).
+    #[test]
+    fn design_running_row_4_acted_on_output_blocks_emit() {
+        let prev = design_running_issue();
+        let process = ProcessSnapshot {
+            acted_on_output: true,
+            parsed_output: Some(pr_draft()),
+            ..design_process(ProcessRunState::Succeeded, 0)
+        };
+        let snap = snap_with_design(process);
+
+        let decision = call_design_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::DesignRunning);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 5: succeeded + design PR merged → `ImplementationRunning`.
+    /// Merge outranks the post-processing emission; even a row that
+    /// would otherwise match Row 4 (no `acted_on_output`, fresh
+    /// `PrDraft`) must move on once the PR is in.
+    #[test]
+    fn design_running_row_5_succeeded_pr_merged_goes_impl_running() {
+        let prev = design_running_issue();
+        let mut snap = snap_with_design(ProcessSnapshot {
+            parsed_output: Some(pr_draft()),
+            ..design_process(ProcessRunState::Succeeded, 0)
+        });
+        snap.design_pr = Some(pr_with_review_comments(PrState::Merged, false));
+
+        let decision = call_design_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationRunning);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 6: succeeded + design PR closed → stay `DesignRunning`. The
+    /// spawn-pool admission slice will re-emit Design on the next cycle.
+    #[test]
+    fn design_running_row_6_succeeded_pr_closed_stays_design_running() {
+        let prev = design_running_issue();
+        let mut snap = snap_with_design(ProcessSnapshot {
+            parsed_output: Some(pr_draft()),
+            ..design_process(ProcessRunState::Succeeded, 0)
+        });
+        snap.design_pr = Some(pr_with_review_comments(PrState::Closed, false));
+
+        let decision = call_design_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::DesignRunning);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 7: succeeded + design PR open → `DesignReviewWaiting`.
+    #[test]
+    fn design_running_row_7_succeeded_pr_open_goes_review_waiting() {
+        let prev = design_running_issue();
+        let mut snap = snap_with_design(ProcessSnapshot {
+            parsed_output: Some(pr_draft()),
+            ..design_process(ProcessRunState::Succeeded, 0)
+        });
+        snap.design_pr = Some(pr_with_review_comments(PrState::Open, false));
+
+        let decision = call_design_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::DesignReviewWaiting);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Row 8: no design process recorded yet → stay `DesignRunning` so
+    /// the spawn-pool admission slice can spawn Design next cycle.
+    #[test]
+    fn design_running_row_8_no_process_stays_design_running() {
+        let prev = design_running_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: None,
+            impl_pr: None,
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = call_design_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::DesignRunning);
+        assert!(decision.post_processing.is_empty());
+    }
+
+    /// Implicit Running row (not numbered in the spec but listed as the
+    /// fall-through "no spawn, no transition"): a still-running design
+    /// process holds in `DesignRunning` without emitting actions.
+    #[test]
+    fn design_running_running_process_stays_design_running() {
+        let prev = design_running_issue();
+        let snap = snap_with_design(design_process(ProcessRunState::Running, 0));
+
+        let decision = call_design_running(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::DesignRunning);
+        assert!(decision.post_processing.is_empty());
+        assert!(decision.spawn.is_none());
+    }
+
+    // -- DesignReviewWaiting rows ------------------------------------------
+
+    /// Row 1: tracker close beats every other row. `ci_fix_count` is
+    /// unchanged per the per-row table.
+    #[test]
+    fn design_review_waiting_row_1_closed_issue_goes_to_closed() {
+        let prev = design_review_waiting_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Closed,
+            design_pr: Some(pr_with_review_comments(PrState::Open, true)),
+            impl_pr: None,
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = decide_design_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::Closed);
+        assert_eq!(decision.metadata_updates.ci_fix_count, None);
+    }
+
+    /// Row 2: design PR merged → `ImplementationRunning` and reset
+    /// `ci_fix_count`.
+    #[test]
+    fn design_review_waiting_row_2_pr_merged_goes_impl_running_with_reset() {
+        let prev = design_review_waiting_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: Some(pr_with_review_comments(PrState::Merged, false)),
+            impl_pr: None,
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = decide_design_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationRunning);
+        assert_eq!(decision.metadata_updates.ci_fix_count, Some(0));
+    }
+
+    /// Row 3: design PR closed → `DesignRunning` and reset
+    /// `ci_fix_count`.
+    #[test]
+    fn design_review_waiting_row_3_pr_closed_goes_design_running_with_reset() {
+        let prev = design_review_waiting_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: Some(pr_with_review_comments(PrState::Closed, false)),
+            impl_pr: None,
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = decide_design_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::DesignRunning);
+        assert_eq!(decision.metadata_updates.ci_fix_count, Some(0));
+    }
+
+    /// Row 4: open + `has_review_comments` → `DesignFixing` and reset
+    /// `ci_fix_count`.
+    #[test]
+    fn design_review_waiting_row_4_review_comments_goes_design_fixing_with_reset() {
+        let prev = design_review_waiting_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: Some(pr_with_review_comments(PrState::Open, true)),
+            impl_pr: None,
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = decide_design_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::DesignFixing);
+        assert_eq!(decision.metadata_updates.ci_fix_count, Some(0));
+    }
+
+    /// Row 5: design PR observation vanished → `DesignRunning`.
+    /// `ci_fix_count` is unchanged per the per-row table.
+    #[test]
+    fn design_review_waiting_row_5_no_pr_goes_design_running() {
+        let prev = design_review_waiting_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: None,
+            impl_pr: None,
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = decide_design_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::DesignRunning);
+        assert_eq!(decision.metadata_updates.ci_fix_count, None);
+    }
+
+    /// Open PR with no review comments → quiescent `DesignReviewWaiting`.
+    /// `ci_fix_count` unchanged. Pinning this also asserts that
+    /// design-phase CI/conflict are intentionally ignored: the row makes
+    /// no decision regardless of PR-side CI/conflict fields once those
+    /// land.
+    #[test]
+    fn design_review_waiting_open_pr_without_review_comments_stays_waiting() {
+        let prev = design_review_waiting_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: Some(pr_with_review_comments(PrState::Open, false)),
+            impl_pr: None,
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = decide_design_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::DesignReviewWaiting);
+        assert_eq!(decision.metadata_updates.ci_fix_count, None);
+        assert!(decision.post_processing.is_empty());
+        assert!(decision.tracker_actions.is_empty());
+    }
+
+    /// Priority guard: merge outranks closed outranks review even when
+    /// the PR carries `has_review_comments = true`. Without this guard a
+    /// regression that reorders the rows would move a merged-with-review
+    /// PR to `DesignFixing` instead of `ImplementationRunning`.
+    #[test]
+    fn design_review_waiting_priority_merge_beats_closed_beats_review() {
+        let prev = design_review_waiting_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: Some(pr_with_review_comments(PrState::Merged, true)),
+            impl_pr: None,
+            processes: ProcessesSnapshot::default(),
+        };
+
+        let decision = decide_design_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationRunning);
+        assert_eq!(decision.metadata_updates.ci_fix_count, Some(0));
     }
 }

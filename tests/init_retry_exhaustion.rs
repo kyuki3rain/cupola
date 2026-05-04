@@ -296,7 +296,12 @@ async fn idle_transitions_to_paused_after_max_retries_init_failures() -> TestRes
             "cycle {cycle}: worktree_path must remain NULL across failure cycles \
              (only successful InitializeWorkspace sets it, per T4.4)",
         );
-        let prev = Issue::new(State::Idle, row.worktree_path, row.init_failure_count);
+        let prev = Issue::new(
+            State::Idle,
+            row.worktree_path,
+            row.init_failure_count,
+            "issue-9",
+        );
 
         // (4) Decide for this cycle. The `>=` boundary is the contract
         //     under test: cycles 1..MAX_RETRIES stay `Idle` (under cap);

@@ -29,19 +29,26 @@ use crate::domain::state::State;
 /// One persisted issue row, projected to the columns `decide` reads today.
 ///
 /// `state` is the current workflow state (the `From` side of the transition
-/// table). `worktree_path` and `init_failure_count` are the only other
-/// columns the `Idle` rows touch:
+/// table). `worktree_path`, `init_failure_count`, and `feature_name` are the
+/// columns Decide currently touches:
 ///
 /// - `initialized ≡ worktree_path.is_some()` per the state-machine spec.
 /// - `init_failure_count` is compared against `cfg.max_retries` to decide
 ///   whether a still-uninitialized trusted-ready `Idle` issue should hold
 ///   in `Idle` for another retry or move to `Paused`.
+/// - `feature_name` is the per-issue identifier
+///   (`docs/architecture/data-model.md`) used to derive the design / impl
+///   branch names (`cupola/{feature_name}/design`,
+///   `cupola/{feature_name}/main`). T6.5's `decide_design_running` reads
+///   it to populate `PostProcessingAction::Push.branch` and
+///   `PostProcessingAction::CreatePr.head` for the design row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Issue {
     pub state: State,
     pub worktree_path: Option<String>,
     pub init_failure_count: u32,
+    pub feature_name: String,
 }
 
 impl Issue {
@@ -55,11 +62,17 @@ impl Issue {
     /// in later slices belong on a follow-up constructor (e.g.
     /// `with_run_generation`) or a builder rather than threaded through
     /// every existing call site.
-    pub fn new(state: State, worktree_path: Option<String>, init_failure_count: u32) -> Self {
+    pub fn new(
+        state: State,
+        worktree_path: Option<String>,
+        init_failure_count: u32,
+        feature_name: impl Into<String>,
+    ) -> Self {
         Self {
             state,
             worktree_path,
             init_failure_count,
+            feature_name: feature_name.into(),
         }
     }
 }

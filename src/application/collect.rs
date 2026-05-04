@@ -32,7 +32,7 @@ use anyhow::Result;
 
 use crate::application::port::issue_repository::IssueRepository;
 use crate::application::port::tracker::Tracker;
-use crate::domain::snapshot::{IssueSnapshot, WorldSnapshot};
+use crate::domain::snapshot::{IssueSnapshot, ProcessesSnapshot, WorldSnapshot};
 use crate::domain::tracker::{LabelActorCtx, OpenIssueRecord, READY_LABEL, TrustOutcome};
 
 /// Persisted-state value that gates the ready-label trust check. Compared
@@ -135,6 +135,7 @@ where
                 issue,
                 design_pr: None,
                 impl_pr: None,
+                processes: ProcessesSnapshot::default(),
             },
         ));
     }
