@@ -218,6 +218,7 @@ impl AgentHandle for FakeHandle {
             exit_status: AgentExitStatus::Code(0),
             final_session_id: None,
             rate_limit: None,
+            parsed_output: None,
         })
     }
 }

@@ -44,6 +44,14 @@ use thiserror::Error;
 // every call site.
 pub use crate::domain::session::{SessionId, SessionMode};
 
+// `ParsedOutput` is the domain shape of structured agent output. The
+// runner adapter parses runtime output into this enum and delivers it
+// through `AgentExit.parsed_output` so Resolve can persist it verbatim
+// without re-implementing per-skill parsing on the application side.
+// Re-exporting it through the port keeps existing `crate::application::
+// port::agent_runner::ParsedOutput` imports stable as the trait grows.
+pub use crate::domain::process_run::ParsedOutput;
+
 /// One of the five Cupola skills materialised on disk by `cupola init`
 /// and routed into the runner per
 /// `docs/architecture/agent-runner.md#skill-installation`.
@@ -315,6 +323,16 @@ pub struct AgentExit {
     /// the run. Resolve treats this as adapter-internal cooldown
     /// state, not a workflow failure.
     pub rate_limit: Option<RateLimitHit>,
+    /// Strongly-typed agent output the adapter parsed from runtime
+    /// output. `Some` on a clean exit when parsing succeeded; `None`
+    /// when the exit failed or the adapter could not produce a valid
+    /// `ParsedOutput`. Per `docs/architecture/agent-runner.md` the
+    /// adapter "accumulates structured output for `wait()`" and
+    /// surfaces it here; Resolve persists it verbatim into
+    /// `process_runs.parsed_output` on the success path (T5.5). The
+    /// parse-failure branch (T5.6) translates `None` into a `Failed`
+    /// row with a parse-related `error_message`.
+    pub parsed_output: Option<ParsedOutput>,
 }
 
 /// `cupola doctor` / `cupola start` probe result.

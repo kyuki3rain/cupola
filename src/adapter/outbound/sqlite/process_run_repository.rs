@@ -124,6 +124,54 @@ impl ProcessRunRepository for SqliteProcessRunRepository {
         }
         Ok(out)
     }
+
+    fn mark_succeeded(
+        &self,
+        run_id: i64,
+        parsed_output: &ParsedOutput,
+        final_session_id: Option<&str>,
+    ) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("process_run repository mutex poisoned"))?;
+
+        let parsed_json =
+            serde_json::to_string(parsed_output).context("serializing ParsedOutput to JSON")?;
+        let finished_at = Utc::now().to_rfc3339();
+
+        // `COALESCE(?2, session_id)` keeps the column unchanged when the
+        // adapter surfaces no final id — see `mark_succeeded`'s port
+        // comment for why that asymmetry matters.
+        //
+        // `WHERE state = 'Running'` is the contract gate: the stale guard
+        // / startup recovery / a concurrent reap all flip the row terminal
+        // through different code paths, and a regression that overwrote
+        // those rows would silently revive cancelled work or replay a
+        // post-processing chain. The `rows_changed == 0` branch surfaces
+        // the violation as an `Err` so it cannot be swallowed.
+        let rows_changed = conn
+            .execute(
+                "UPDATE process_runs \
+                 SET state = 'Succeeded', \
+                     pid = NULL, \
+                     session_id = COALESCE(?2, session_id), \
+                     parsed_output = ?3, \
+                     finished_at = ?4 \
+                 WHERE id = ?1 AND state = 'Running'",
+                params![run_id, final_session_id, parsed_json, finished_at],
+            )
+            .with_context(|| format!("marking ProcessRun id={run_id} succeeded"))?;
+
+        if rows_changed == 0 {
+            return Err(anyhow!(
+                "mark_succeeded: no Running ProcessRun matched id={run_id} \
+                 (row missing or already terminal)"
+            ));
+        }
+
+        Ok(())
+    }
 }
 
 /// Decode one `process_runs` row into a [`ProcessRun`].

@@ -2,20 +2,20 @@
 //!
 //! T5.1 introduces the storage primitive itself: the Execute-owned INSERT
 //! that admits a freshly-spawned agent as `Running`, plus the read path
-//! that Resolve / startup recovery uses to find still-running rows.
+//! that Resolve / startup recovery uses to find still-running rows. T5.5
+//! adds the success-path terminal write (`mark_succeeded`).
 //!
-//! Later slices grow the surface as their owners land — `mark_succeeded`
-//! and `mark_failed` (Resolve, T5.5/T5.6), the stale-guard write
-//! (Resolve, T5.7), the consecutive-failure scan (Decide), the immediate
-//! `pid` / `session_id` writes (Execute), and the deferred `pr_number` /
-//! `acted_on_output` writes (Execute). Adding them now would couple T5.1
-//! to behaviors whose owners are not yet implemented and would burden
-//! the failing test this slice ships with assertions it cannot
-//! meaningfully exercise.
+//! Later slices grow the surface as their owners land — `mark_failed`
+//! (Resolve, T5.6), the stale-guard write (Resolve, T5.7), the
+//! consecutive-failure scan (Decide), the immediate `pid` / `session_id`
+//! writes (Execute), and the deferred `pr_number` / `acted_on_output`
+//! writes (Execute). Adding them ahead of their owning slice would
+//! couple this port to behaviors whose semantics are not yet pinned by a
+//! failing test.
 
 use anyhow::Result;
 
-use crate::domain::process_run::{NewProcessRun, ProcessRun};
+use crate::domain::process_run::{NewProcessRun, ParsedOutput, ProcessRun};
 
 /// Outbound port for the `process_runs` table.
 ///
@@ -44,4 +44,32 @@ pub trait ProcessRunRepository: Send + Sync {
     /// just primary keys, so the projection includes every field
     /// `ProcessRun` exposes.
     fn list_running(&self) -> Result<Vec<ProcessRun>>;
+
+    /// Flip a `Running` row to terminal `Succeeded` and persist the
+    /// adapter-parsed output. Resolve's success-path write per the
+    /// `state UPDATE -> Succeeded`, `pid CLEAR`,
+    /// `session_id SET / overwrite`, and `parsed_output SET` rows in
+    /// `docs/architecture/metadata.md`.
+    ///
+    /// Behaviour:
+    ///
+    /// - Sets `state = 'Succeeded'`, clears `pid`, stamps `finished_at =
+    ///   now()`, and writes `parsed_output` as JSON.
+    /// - When `final_session_id` is `Some(_)`, overwrites the existing
+    ///   `session_id` column. When `None`, the existing value is left
+    ///   untouched (per metadata: "SET / overwrite ... if backend
+    ///   surfaces authoritative final session ID on exit"). This
+    ///   protects a future Execute-side write that records `session_id`
+    ///   immediately after spawn from being clobbered when the adapter
+    ///   has no final id to surface.
+    /// - Gated by `state = 'Running'` so a row already flipped terminal
+    ///   (by the stale guard, by startup recovery, or by a concurrent
+    ///   reap) is not overwritten. A no-op match surfaces as `Err` so
+    ///   callers see the contract violation rather than a silent skip.
+    fn mark_succeeded(
+        &self,
+        run_id: i64,
+        parsed_output: &ParsedOutput,
+        final_session_id: Option<&str>,
+    ) -> Result<()>;
 }
