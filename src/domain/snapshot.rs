@@ -16,6 +16,16 @@
 //! to the slices that actually read them, mirroring the per-slice growth
 //! pattern used by `IssueSnapshot` and `WorldSnapshot` itself.
 //!
+//! T6.6 widens the snapshot again for the implementation-side rows:
+//! `ProcessesSnapshot.impl_` is added so `decide_impl_running` can read the
+//! latest impl `ProcessSnapshot`, and `decide_impl_review_waiting` reuses
+//! the `has_review_comments` field T6.5 already added on `PrSnapshot`. The
+//! remaining PR-side fields (`ci_status`, `has_conflict`) and the
+//! `WorldSnapshot.ci_fix_exhausted` envelope flag stay deferred to T7.6,
+//! which owns the CI/conflict rows and the `ci_fix_count` increment
+//! semantics together. The other process kinds (`design_fix` / `impl_fix`
+//! slots) stay deferred to the T7.x slices that read them.
+//!
 //! See `docs/architecture/world-snapshot.md`. Field naming intentionally
 //! drops the `Github` prefix used in the legacy code so the type stays
 //! tracker-agnostic, matching how the spec already names it.
@@ -54,11 +64,15 @@ pub enum PrState {
 ///
 /// T3.4 introduced `state` for the `Idle` smart-route rows. T6.5 widens
 /// the struct with `has_review_comments` because `decide_design_review_waiting`
-/// branches on it to decide whether to enter `DesignFixing`. The remaining
-/// PR-side fields named in `docs/architecture/world-snapshot.md`
-/// (`ci_status`, `has_conflict`) stay deferred to the slices that read
-/// them — Design-phase CI/conflict are intentionally ignored per the
-/// state-machine spec, so this slice does not need them.
+/// branches on it to decide whether to enter `DesignFixing`, and T6.6
+/// reuses the same field for the matching `decide_impl_review_waiting`
+/// row 4. The remaining PR-side fields named in
+/// `docs/architecture/world-snapshot.md` (`ci_status`, `has_conflict`)
+/// stay deferred to T7.6, which owns the CI/conflict rows of
+/// `state-machine.md`'s `ImplementationReviewWaiting` table together with
+/// the `ci_fix_count` increment semantics those rows drive. Design-phase
+/// CI/conflict are intentionally ignored per the spec, so this slice does
+/// not need them either.
 ///
 /// Per `docs/architecture/world-snapshot.md`, `has_review_comments` is
 /// trust-filtered: it counts only unresolved review threads with at least
@@ -83,7 +97,7 @@ impl PrSnapshot {
     /// particular the integration tests under `tests/`) cannot use a
     /// struct literal even for the fields that already exist. This `new`
     /// keeps that surface honest while the remaining `world-snapshot.md`
-    /// fields (`ci_status`, `has_conflict`) wait for their owning slice.
+    /// fields (`ci_status`, `has_conflict`) wait for T7.6.
     pub fn new(state: PrState, has_review_comments: bool) -> Self {
         Self {
             state,
@@ -143,10 +157,15 @@ impl ProcessSnapshot {
 /// Per-issue process snapshot envelope.
 ///
 /// Holds the latest `ProcessSnapshot` per kind in the current generation,
-/// per `docs/architecture/world-snapshot.md`. T6.5 only wires the design
-/// slot — the only one `decide_design_running` reads — and leaves the
-/// other slots `None` for now. The other kinds are added by their own
-/// slices (T6.6 for `impl_`, T7.x for `design_fix` / `impl_fix`).
+/// per `docs/architecture/world-snapshot.md`. T6.5 wired the `design`
+/// slot for `decide_design_running`; T6.6 wires the `impl_` slot for
+/// `decide_impl_running` / `decide_impl_review_waiting`. The remaining
+/// slots (`design_fix` / `impl_fix`) are added by the T7.x slices that
+/// introduce them.
+///
+/// The `impl_` field name carries a trailing underscore because `impl`
+/// is a Rust keyword. The trailing-underscore spelling matches
+/// `docs/architecture/world-snapshot.md`'s `ProcessesSnapshot` shape.
 ///
 /// Marked `#[non_exhaustive]` so adding those forthcoming slots does not
 /// force a coordinated update of every external constructor / exhaustive
@@ -155,6 +174,7 @@ impl ProcessSnapshot {
 #[non_exhaustive]
 pub struct ProcessesSnapshot {
     pub design: Option<ProcessSnapshot>,
+    pub impl_: Option<ProcessSnapshot>,
 }
 
 impl ProcessesSnapshot {
@@ -165,6 +185,17 @@ impl ProcessesSnapshot {
     pub fn with_design(design: ProcessSnapshot) -> Self {
         Self {
             design: Some(design),
+            impl_: None,
+        }
+    }
+
+    /// Construct a `ProcessesSnapshot` populated only with the impl slot.
+    /// Mirrors `with_design` for `decide_impl_running` /
+    /// `decide_impl_review_waiting`'s test setup.
+    pub fn with_impl(impl_: ProcessSnapshot) -> Self {
+        Self {
+            design: None,
+            impl_: Some(impl_),
         }
     }
 }
@@ -173,11 +204,11 @@ impl ProcessesSnapshot {
 ///
 /// T3.1 carried only the `issue` field; T3.4 added `design_pr` and
 /// `impl_pr` for the `Idle` smart-route rows. T6.5 adds `processes` so
-/// `decide_design_running` can read the design `ProcessSnapshot`. Other
-/// fields named in `docs/architecture/world-snapshot.md`
-/// (`ci_fix_exhausted`) will be added by their owning slices so the
-/// struct grows in lockstep with `decide`'s input requirements rather
-/// than up-front with optional fields nobody reads.
+/// `decide_design_running` can read the design `ProcessSnapshot`; T6.6
+/// only widens `processes` (with `impl_`) — the CI/conflict-driven
+/// `ci_fix_exhausted` flag named in `docs/architecture/world-snapshot.md`
+/// stays deferred to T7.6 along with the matching `ci_status` /
+/// `has_conflict` fields on `PrSnapshot`.
 ///
 /// Marked `#[non_exhaustive]` so adding those forthcoming fields does not
 /// force a coordinated update of every external constructor / exhaustive
