@@ -1,5 +1,5 @@
 //! Integration test for T6.6 — Implementation-side `ImplementationRunning`
-//! row 4 wired through to post-processing.
+//! row 5 wired through to post-processing.
 //!
 //! Primary verification per `docs/tasks.md` (T6.6) and the issue body:
 //! `Unit` row tests plus one integration path. The unit row coverage lives

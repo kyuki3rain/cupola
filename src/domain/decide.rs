@@ -502,7 +502,7 @@ pub fn decide_impl_running(
     }
 
     let process = match &snap.processes.impl_ {
-        // Row 9 (last in the spec): no impl process recorded yet —
+        // Row 8 (last in the spec): no impl process recorded yet —
         // Decide stays in `ImplementationRunning` and the spawn-pool
         // admission slice owns the
         // `SpawnAction::Process { Impl, .. }` emission.
