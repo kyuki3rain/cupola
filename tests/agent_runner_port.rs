@@ -75,6 +75,7 @@ impl FakeRunner {
             exit_status: AgentExitStatus::Code(0),
             final_session_id: Some("session-ok".to_string()),
             rate_limit: None,
+            parsed_output: None,
         };
         let probe = ProbeReport {
             runner_id: id.to_string(),
@@ -399,6 +400,7 @@ async fn agent_exit_carries_post_spawn_rate_limit_hit() -> TestResult {
             kind: RateLimitKind::TokenQuota,
             until,
         }),
+        parsed_output: None,
     };
     let runner = FakeRunner::ok("claude-code", started_at).with_exit(exit)?;
 
