@@ -27,7 +27,7 @@ Reap finished spawns, parse output, mark `ProcessRun` final state. No tracker I/
 for entry in spawn_pool.collect_exited():
     persist stdout/stderr to disk
     if entry.registered_state != DB.read_issue_state(entry.issue_id):
-        mark run stale + failed/succeeded, drop parsed_output
+        mark run failed + is_stale=true + error_message, drop parsed_output
         continue
     if exit carried a known rate-limit signal:
         mark run failed + is_stale=true + error_message

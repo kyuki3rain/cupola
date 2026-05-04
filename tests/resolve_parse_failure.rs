@@ -65,6 +65,7 @@ use cupola::application::spawn_pool::{AdmissionContext, AdmissionOutcome, admit_
 use cupola::domain::decision::SpawnAction;
 use cupola::domain::process_run::ProcessRunKind;
 use cupola::domain::session::SessionMode;
+use cupola::domain::state::State;
 use cupola::domain::task_weight::TaskWeight;
 use cupola::domain::tracker::{OpenIssueRecord, READY_LABEL};
 
@@ -345,8 +346,18 @@ async fn resolve_persists_failed_with_error_message_when_parse_fails() -> TestRe
     };
 
     // Drive Resolve. The parse-failure branch must persist a terminal
-    // `Failed` row rather than propagating an `Err`.
-    resolve_exited_run(&process_repo, admitted.run_id, admitted.handle).await?;
+    // `Failed` row rather than propagating an `Err`. T5.7 added the
+    // `(registered_state, current_state)` pair the stale guard
+    // compares — passing matching `Idle` values keeps this test on
+    // the parse-failure branch.
+    resolve_exited_run(
+        &process_repo,
+        admitted.run_id,
+        State::Idle,
+        State::Idle,
+        admitted.handle,
+    )
+    .await?;
 
     // (1)–(7) — assert through the persisted columns directly.
     let terminal = read_terminal(&db_path, admitted.run_id)?;
