@@ -87,6 +87,69 @@ async fn wait_returns_clean_exit_after_draining_oversized_stdout_and_stderr() ->
     Ok(())
 }
 
+/// `Drop` must best-effort kill a still-live child so a handle that
+/// is dropped without `wait()` (task cancellation, shutdown panic)
+/// does not leak an orphan agent process. The spawning Command does
+/// **not** set `kill_on_drop` so this test exclusively measures
+/// `ClaudeCodeHandle::Drop`'s own behaviour, not Tokio's.
+#[cfg(unix)]
+#[tokio::test]
+async fn drop_kills_live_child_to_avoid_orphan_agent_process() -> TestResult {
+    use std::time::Instant;
+
+    use nix::errno::Errno;
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    let mut command = Command::new("/bin/sh");
+    command
+        .arg("-c")
+        // `exec sleep 60` so the shell replaces itself with sleep —
+        // otherwise SIGKILL hits the shell while sleep keeps running
+        // as a grandchild we can't observe.
+        .arg("exec sleep 60")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Deliberately omit kill_on_drop(true): if it were set, Tokio's
+    // own teardown would mask whether ClaudeCodeHandle::Drop did its
+    // job.
+
+    let started_at = Utc::now();
+    let child = command.spawn()?;
+    let handle = ClaudeCodeHandle::from_spawned(child, started_at)?;
+    let pid_u32 = handle.pid();
+    let pid = Pid::from_raw(i32::try_from(pid_u32)?);
+
+    drop(handle);
+
+    // Poll signal-0 (existence probe) until the kernel reports the
+    // process is gone. After SIGKILL the process becomes a zombie;
+    // it remains visible to `kill 0` until something reaps it. Tokio
+    // reaps via its global SIGCHLD handler shortly after the Child
+    // value drops, so a 5-second deadline is generous.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match kill(pid, None) {
+            // Process gone (reaped or never existed): kill succeeded.
+            Err(Errno::ESRCH) => break,
+            // Still visible — either alive or zombie. Loop until reap.
+            Ok(()) | Err(_) => {
+                if Instant::now() > deadline {
+                    return Err(anyhow::anyhow!(
+                        "child pid {pid_u32} still visible 5s after handle drop — Drop did not kill",
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        // Defensive belt: send SIGCHLD to ourselves to nudge the
+        // reaper if the runtime is idle. Cheap and harmless.
+        let _ = kill(Pid::this(), Signal::SIGCHLD);
+    }
+    Ok(())
+}
+
 /// `request_kill` must drive the child to terminate and `wait()` must
 /// then resolve to a non-success exit. A long-sleeping child without
 /// the kill would otherwise outlast the test's outer timeout.
