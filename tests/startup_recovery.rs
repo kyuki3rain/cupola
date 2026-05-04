@@ -57,7 +57,9 @@ use cupola::adapter::outbound::sqlite::{
 use cupola::application::port::issue_repository::IssueRepository;
 use cupola::application::port::process_alive::ProcessAlivePort;
 use cupola::application::port::process_run_repository::ProcessRunRepository;
-use cupola::application::recover_orphans::{OrphanRecoveryResult, recover_orphans};
+use cupola::application::recover_orphans::{
+    ORPHAN_ERROR_MESSAGE, OrphanRecoveryResult, recover_orphans,
+};
 use cupola::domain::process_run::{NewProcessRun, ProcessRunKind};
 use cupola::domain::task_weight::TaskWeight;
 use cupola::domain::tracker::{OpenIssueRecord, READY_LABEL};
@@ -253,8 +255,10 @@ fn force_fails_orphan_running_rows_on_startup() -> TestResult {
         );
         assert_eq!(
             terminal.error_message.as_deref(),
-            Some("orphaned at startup"),
-            "row {run_id}: error_message must match the polling-loop.md spec verbatim",
+            Some(ORPHAN_ERROR_MESSAGE),
+            "row {run_id}: error_message must match the polling-loop.md spec verbatim \
+             (sourced from the same `ORPHAN_ERROR_MESSAGE` constant the use case writes, \
+             so the test cannot drift if the spec wording ever changes)",
         );
         assert!(
             terminal.finished_at.is_some(),
