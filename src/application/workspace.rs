@@ -369,6 +369,14 @@ mod tests {
             }
             Ok(())
         }
+
+        fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+            // The workspace use case never calls `push`; only T6.1's
+            // post-processing dispatcher does. Recording the call would be
+            // dead code and panicking would crash any future test that
+            // happens to share this mock with a Push action, so we no-op.
+            Ok(())
+        }
     }
 
     #[test]

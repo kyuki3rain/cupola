@@ -195,4 +195,18 @@ impl GitWorktree for GitCli {
         self.run_git_in(worktree_path, &["checkout", "-b", branch])
             .with_context(|| format!("failed to create branch {branch}"))
     }
+
+    fn push(&self, worktree_path: &Path, branch: &str) -> Result<()> {
+        // `git push -u origin {branch}` runs inside the worktree directory
+        // so the push originates from the same checkout the agent committed
+        // on. `-u` sets upstream tracking on the first push so a later
+        // operator-side `git status` / `git pull` from the same worktree
+        // does not require manual `--set-upstream` plumbing.
+        //
+        // The remote is hard-coded to `origin` to mirror cupola-old's
+        // contract; the cupola init flow is the only path that creates the
+        // remote, so there is exactly one valid name in the MVP.
+        self.run_git_in(worktree_path, &["push", "-u", "origin", branch])
+            .with_context(|| format!("failed to push branch {branch}"))
+    }
 }
