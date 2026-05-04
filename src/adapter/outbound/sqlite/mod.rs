@@ -8,9 +8,11 @@ use thiserror::Error;
 mod issue_repository;
 mod process_run_repository;
 mod schema;
+mod trusted_review_snapshot_repository;
 
 pub use issue_repository::SqliteIssueRepository;
 pub use process_run_repository::SqliteProcessRunRepository;
+pub use trusted_review_snapshot_repository::SqliteTrustedReviewSnapshotRepository;
 
 #[derive(Debug, Error)]
 pub enum SqliteBootstrapError {
