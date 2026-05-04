@@ -1,7 +1,9 @@
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 
-use crate::domain::tracker::{CreatePrRequest, LabelActorCtx, OpenIssueRecord, TrustOutcome};
+use crate::domain::tracker::{
+    CreatePrRequest, LabelActorCtx, OpenIssueRecord, PrObservation, TrustOutcome,
+};
 
 /// Read-side contract any tracker adapter must satisfy.
 ///
@@ -47,6 +49,38 @@ pub trait Tracker: Send + Sync {
     /// the backend recognises GitHub-style auto-close references and
     /// design-PR ownership rules require keeping the parent issue open.
     async fn create_or_find_pr(&self, req: CreatePrRequest) -> Result<u64>;
+
+    /// Observe one PR's review-side state, paginating any cursor-based
+    /// fields to completion before returning.
+    ///
+    /// Per `docs/architecture/tracker.md`, `observe_pr` is the batched
+    /// unit for PR-side trust-sensitive data. T7.2 lands the
+    /// review-thread pagination loop only — the surface intentionally
+    /// returns the smallest [`PrObservation`] the issue requires
+    /// (`review_threads` accumulated across every page). The remaining
+    /// fields named in the spec (`state`, `mergeable`, `head_sha`,
+    /// `ci_status`) are populated by the slices that read them, mirroring
+    /// the per-slice growth pattern used by `WorldSnapshot`.
+    ///
+    /// Returns `Ok(None)` when the PR does not exist on the backend.
+    /// Per `docs/architecture/tracker.md`'s failure semantics table, an
+    /// `Err` here is a single-issue cycle-skip signal — Collect drops
+    /// the issue from this cycle's world snapshots rather than
+    /// continuing with stale data.
+    ///
+    /// A default implementation is provided so test mocks that do not
+    /// exercise PR observation (Discover stubs, trust-check fakes, the
+    /// design / impl post-processing recorders, ...) keep compiling
+    /// without per-suite stub edits. The default surfaces an `Err` so
+    /// any caller that *does* invoke it on a mock without overriding
+    /// receives the cycle-skip signal documented above instead of a
+    /// silent default observation; integration tests that need a real
+    /// observation must override the method explicitly.
+    async fn observe_pr(&self, pr_number: u64) -> Result<Option<PrObservation>> {
+        Err(anyhow!(
+            "Tracker::observe_pr not implemented for this Tracker (pr_number={pr_number})"
+        ))
+    }
 
     /// Remove `label` from the issue identified by `issue_number`.
     ///
