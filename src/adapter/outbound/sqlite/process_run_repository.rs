@@ -227,6 +227,59 @@ impl ProcessRunRepository for SqliteProcessRunRepository {
         Ok(())
     }
 
+    fn mark_pr_created(&self, run_id: i64, pr_number: u64) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("process_run repository mutex poisoned"))?;
+
+        // SQLite stores INTEGER as i64. The doc model exposes
+        // `pr_number` as `u64` because GitHub's REST envelope is
+        // unsigned, but no real PR number ever exceeds `i64::MAX` —
+        // surfacing the conversion failure here (rather than panicking
+        // on `as i64`) keeps the contract honest if a hostile or
+        // synthetic value ever flows through.
+        let pr_number_i64 = i64::try_from(pr_number)
+            .with_context(|| format!("pr_number {pr_number} does not fit in i64 storage"))?;
+
+        // `pr_number` and `acted_on_output` flip together inside one
+        // UPDATE so a partial write is not observable. Decide's gate
+        // keys off `acted_on_output`; persisting the PR number first
+        // and then crashing before the boolean flip would silently
+        // re-emit `CreatePr` and look like a duplicate write the next
+        // cycle. Folding both into the same statement closes that door.
+        //
+        // The `state = 'Succeeded' AND acted_on_output = 0` gate is
+        // the crash-replay boundary per
+        // `docs/architecture/polling-loop.md`'s "Failure isolation
+        // summary": the next cycle re-fires `Push + CreatePr` for any
+        // row Decide still sees as un-acted-on, so a row already past
+        // this gate must surface as `Err` rather than silently
+        // overwrite the previously-persisted `pr_number` with the
+        // freshly-returned (idempotent) one. The
+        // `rows_changed == 0` branch surfaces the violation rather
+        // than swallowing it, matching the contract every other
+        // terminal write surface in this adapter carries.
+        let rows_changed = conn
+            .execute(
+                "UPDATE process_runs \
+                 SET pr_number = ?2, acted_on_output = 1 \
+                 WHERE id = ?1 AND state = 'Succeeded' AND acted_on_output = 0",
+                params![run_id, pr_number_i64],
+            )
+            .with_context(|| format!("marking ProcessRun id={run_id} as PR-created"))?;
+
+        if rows_changed == 0 {
+            return Err(anyhow!(
+                "mark_pr_created: no Succeeded ProcessRun with acted_on_output=false \
+                 matched id={run_id} (row missing, not yet resolved, or already \
+                 past deferred persist)"
+            ));
+        }
+
+        Ok(())
+    }
+
     fn mark_stale(
         &self,
         run_id: i64,
