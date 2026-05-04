@@ -8,14 +8,19 @@
 //! that needs PR observation — the `Idle` smart-route rows branch on
 //! `snap.design_pr.state` and `snap.impl_pr.state` — so `PrState`,
 //! `PrSnapshot`, and the two `Option<PrSnapshot>` envelope fields land
-//! here. Other PR-side fields (`has_review_comments`, `ci_status`,
-//! `has_conflict`) are deferred to the `*ReviewWaiting` / `*Fixing`
-//! slices that actually read them.
+//! here. T6.5 widens it again for the design-side rows: `decide_design_running`
+//! reads the design `ProcessSnapshot`, and `decide_design_review_waiting`
+//! branches on `snap.design_pr.has_review_comments` to decide whether to
+//! enter `DesignFixing`. The other PR-side fields (`ci_status`, `has_conflict`)
+//! and process kinds (`design_fix`, `impl`, `impl_fix`) are still deferred
+//! to the slices that actually read them, mirroring the per-slice growth
+//! pattern used by `IssueSnapshot` and `WorldSnapshot` itself.
 //!
 //! See `docs/architecture/world-snapshot.md`. Field naming intentionally
 //! drops the `Github` prefix used in the legacy code so the type stays
 //! tracker-agnostic, matching how the spec already names it.
 
+use crate::domain::process_run::{ParsedOutput, ProcessRunState};
 use crate::domain::task_weight::TaskWeight;
 
 /// Snapshot of the tracker-side issue observed during Collect.
@@ -47,11 +52,18 @@ pub enum PrState {
 
 /// Tracker-side PR observation.
 ///
-/// T3.4 only needs `state`; that's the single field every `Idle`
-/// smart-route row touches. `has_review_comments`, `ci_status`, and
-/// `has_conflict` are deferred to the `*ReviewWaiting` / `*Fixing` slices
-/// that actually read them, mirroring the per-slice growth pattern used by
-/// `IssueSnapshot` and `WorldSnapshot` itself.
+/// T3.4 introduced `state` for the `Idle` smart-route rows. T6.5 widens
+/// the struct with `has_review_comments` because `decide_design_review_waiting`
+/// branches on it to decide whether to enter `DesignFixing`. The remaining
+/// PR-side fields named in `docs/architecture/world-snapshot.md`
+/// (`ci_status`, `has_conflict`) stay deferred to the slices that read
+/// them — Design-phase CI/conflict are intentionally ignored per the
+/// state-machine spec, so this slice does not need them.
+///
+/// Per `docs/architecture/world-snapshot.md`, `has_review_comments` is
+/// trust-filtered: it counts only unresolved review threads with at least
+/// one trusted comment. The trust filtering itself is the adapter's job;
+/// `decide` reads the boolean as authoritative.
 ///
 /// Marked `#[non_exhaustive]` for the same reason as `WorldSnapshot`: the
 /// remaining fields on the `world-snapshot.md` spec will land in later
@@ -61,16 +73,111 @@ pub enum PrState {
 #[non_exhaustive]
 pub struct PrSnapshot {
     pub state: PrState,
+    pub has_review_comments: bool,
+}
+
+impl PrSnapshot {
+    /// Construct a `PrSnapshot` from the columns `decide` reads today.
+    ///
+    /// `PrSnapshot` is `#[non_exhaustive]` so external constructors (in
+    /// particular the integration tests under `tests/`) cannot use a
+    /// struct literal even for the fields that already exist. This `new`
+    /// keeps that surface honest while the remaining `world-snapshot.md`
+    /// fields (`ci_status`, `has_conflict`) wait for their owning slice.
+    pub fn new(state: PrState, has_review_comments: bool) -> Self {
+        Self {
+            state,
+            has_review_comments,
+        }
+    }
+}
+
+/// Per-process-kind observation slice of one issue's `process_runs`.
+///
+/// `decide_design_running` reads the design slice to drive the row table
+/// in `docs/architecture/state-machine.md`: `consecutive_failures` for the
+/// retry-exhausted row, `state` to choose between spawn and post-processing
+/// rows, and `parsed_output` / `acted_on_output` / `is_stale` together with
+/// `snap.design_pr` for the `Push + CreatePr` row. `run_id` is carried
+/// through to `PostProcessingAction::Push` / `CreatePr` so Execute's
+/// deferred `mark_pr_created` write targets the right row.
+///
+/// Marked `#[non_exhaustive]` for the same reason as the other snapshot
+/// types: `index` and `session_id` (per `world-snapshot.md`) will land
+/// when their owning slice introduces them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ProcessSnapshot {
+    pub run_id: i64,
+    pub state: ProcessRunState,
+    pub is_stale: bool,
+    pub acted_on_output: bool,
+    pub parsed_output: Option<ParsedOutput>,
+    pub consecutive_failures: u32,
+}
+
+impl ProcessSnapshot {
+    /// Construct a `ProcessSnapshot` from the columns `decide` reads
+    /// today. Mirrors `Issue::new` and `PrSnapshot::new` so external
+    /// tests under `tests/` (which cannot use struct literal syntax on
+    /// the `#[non_exhaustive]` type) have one shape to construct in.
+    pub fn new(
+        run_id: i64,
+        state: ProcessRunState,
+        is_stale: bool,
+        acted_on_output: bool,
+        parsed_output: Option<ParsedOutput>,
+        consecutive_failures: u32,
+    ) -> Self {
+        Self {
+            run_id,
+            state,
+            is_stale,
+            acted_on_output,
+            parsed_output,
+            consecutive_failures,
+        }
+    }
+}
+
+/// Per-issue process snapshot envelope.
+///
+/// Holds the latest `ProcessSnapshot` per kind in the current generation,
+/// per `docs/architecture/world-snapshot.md`. T6.5 only wires the design
+/// slot — the only one `decide_design_running` reads — and leaves the
+/// other slots `None` for now. The other kinds are added by their own
+/// slices (T6.6 for `impl_`, T7.x for `design_fix` / `impl_fix`).
+///
+/// Marked `#[non_exhaustive]` so adding those forthcoming slots does not
+/// force a coordinated update of every external constructor / exhaustive
+/// match.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ProcessesSnapshot {
+    pub design: Option<ProcessSnapshot>,
+}
+
+impl ProcessesSnapshot {
+    /// Construct a `ProcessesSnapshot` populated only with the design
+    /// slot; mirrors the per-kind growth pattern documented on the
+    /// struct. Other slots default to `None` and are populated by the
+    /// slices that introduce them.
+    pub fn with_design(design: ProcessSnapshot) -> Self {
+        Self {
+            design: Some(design),
+        }
+    }
 }
 
 /// Per-issue input to `decide`.
 ///
-/// T3.1 carried only the `issue` field; T3.4 adds `design_pr` and
-/// `impl_pr` because the `Idle` smart-route rows branch on each PR's
-/// observed state. Process and retry-budget fields will be added by the
-/// slices that need them so the struct grows in lockstep with `decide`'s
-/// input requirements rather than up-front with optional fields nobody
-/// reads.
+/// T3.1 carried only the `issue` field; T3.4 added `design_pr` and
+/// `impl_pr` for the `Idle` smart-route rows. T6.5 adds `processes` so
+/// `decide_design_running` can read the design `ProcessSnapshot`. Other
+/// fields named in `docs/architecture/world-snapshot.md`
+/// (`ci_fix_exhausted`) will be added by their owning slices so the
+/// struct grows in lockstep with `decide`'s input requirements rather
+/// than up-front with optional fields nobody reads.
 ///
 /// Marked `#[non_exhaustive]` so adding those forthcoming fields does not
 /// force a coordinated update of every external constructor / exhaustive
@@ -83,4 +190,28 @@ pub struct WorldSnapshot {
     pub issue: IssueSnapshot,
     pub design_pr: Option<PrSnapshot>,
     pub impl_pr: Option<PrSnapshot>,
+    pub processes: ProcessesSnapshot,
+}
+
+impl WorldSnapshot {
+    /// Construct a `WorldSnapshot` from the fields `decide` reads today.
+    ///
+    /// `WorldSnapshot` is `#[non_exhaustive]` so external constructors
+    /// (in particular the integration tests under `tests/`) cannot use
+    /// struct literal syntax even for the fields that already exist.
+    /// This `new` keeps test setup honest while the remaining
+    /// `world-snapshot.md` fields wait for their owning slice.
+    pub fn new(
+        issue: IssueSnapshot,
+        design_pr: Option<PrSnapshot>,
+        impl_pr: Option<PrSnapshot>,
+        processes: ProcessesSnapshot,
+    ) -> Self {
+        Self {
+            issue,
+            design_pr,
+            impl_pr,
+            processes,
+        }
+    }
 }

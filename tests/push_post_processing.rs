@@ -18,12 +18,40 @@
 use std::path::Path;
 use std::process::Command;
 
+use anyhow::Result;
+use async_trait::async_trait;
+
 use cupola::adapter::outbound::git_worktree::GitCli;
 use cupola::application::execute::execute_post_processing;
+use cupola::application::port::tracker::Tracker;
 use cupola::domain::decision::PostProcessingAction;
+use cupola::domain::tracker::{CreatePrRequest, LabelActorCtx, OpenIssueRecord, TrustOutcome};
 use tempfile::TempDir;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// `Tracker` stub for tests that exercise only the `Push` arm of
+/// `execute_post_processing`. Every method panics so an unintended call
+/// (e.g. a regression that tries to run `CreatePr` from a list that
+/// should have been Push-only) surfaces loudly rather than as a silently
+/// swallowed Ok.
+struct UnusedTracker;
+
+#[async_trait]
+impl Tracker for UnusedTracker {
+    async fn list_open_issues(&self) -> Result<Vec<OpenIssueRecord>> {
+        panic!("UnusedTracker::list_open_issues must not be called from a Push-only test");
+    }
+    async fn check_label_actor(&self, _ctx: LabelActorCtx) -> Result<TrustOutcome> {
+        panic!("UnusedTracker::check_label_actor must not be called from a Push-only test");
+    }
+    async fn create_or_find_pr(&self, _req: CreatePrRequest) -> Result<u64> {
+        panic!("UnusedTracker::create_or_find_pr must not be called from a Push-only test");
+    }
+    async fn remove_label(&self, _issue_number: u64, _label: &str) -> Result<()> {
+        panic!("UnusedTracker::remove_label must not be called from a Push-only test");
+    }
+}
 
 /// Convert a path argument to `&str` or fail the surrounding test cleanly.
 /// Centralised because the temp-dir paths used here are guaranteed to be
@@ -92,8 +120,8 @@ fn git_stdout(dir: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::E
 /// a worktree branch with one fresh commit must leave that branch present on
 /// the configured `origin` remote, pointing at the same commit the worktree
 /// HEAD does.
-#[test]
-fn push_post_processing_publishes_worktree_branch_to_origin() -> TestResult {
+#[tokio::test]
+async fn push_post_processing_publishes_worktree_branch_to_origin() -> TestResult {
     let tmp = TempDir::new()?;
     let remote = tmp.path().join("remote.git");
     init_bare_remote(&remote)?;
@@ -125,7 +153,8 @@ fn push_post_processing_publishes_worktree_branch_to_origin() -> TestResult {
         branch: branch.to_string(),
     }];
 
-    execute_post_processing(&cli, &wt_path, &actions)?;
+    let tracker = UnusedTracker;
+    execute_post_processing(&cli, &tracker, &wt_path, &actions).await?;
 
     // The bare remote must now resolve the pushed branch to the same SHA
     // the worktree's HEAD points at. Comparing the SHA (rather than just
@@ -148,8 +177,8 @@ fn push_post_processing_publishes_worktree_branch_to_origin() -> TestResult {
 /// `docs/architecture/polling-loop.md`'s "Failure isolation" table:
 /// "Execute fail-fast post-processing fails | Stop that chain;
 /// `acted_on_output` stays false; retry next cycle".
-#[test]
-fn push_post_processing_returns_err_when_push_fails() -> TestResult {
+#[tokio::test]
+async fn push_post_processing_returns_err_when_push_fails() -> TestResult {
     let tmp = TempDir::new()?;
 
     // Point `origin` at a path that does not exist so `git push` cannot
@@ -177,7 +206,8 @@ fn push_post_processing_returns_err_when_push_fails() -> TestResult {
         branch: branch.to_string(),
     }];
 
-    let result = execute_post_processing(&cli, &wt_path, &actions);
+    let tracker = UnusedTracker;
+    let result = execute_post_processing(&cli, &tracker, &wt_path, &actions).await;
 
     assert!(
         result.is_err(),

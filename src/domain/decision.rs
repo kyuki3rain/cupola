@@ -114,10 +114,11 @@ pub enum SpawnAction {
 
 /// Fail-fast post-spawn chain (Push → CreatePr → ReplyAndResolveThread).
 ///
-/// T6.1 introduces the first variant — `Push` — matching
-/// `docs/architecture/decision.md` verbatim. Future slices add `CreatePr`
-/// (T6.2) and `ReplyAndResolveThread` (T7.4) behind the `#[non_exhaustive]`
-/// boundary.
+/// T6.1 introduced `Push`. T6.5 adds `CreatePr` because the
+/// `DesignRunning` row 4 of `docs/architecture/state-machine.md` emits
+/// `Push + CreatePr` as a pair, and the design-side wiring this slice
+/// owns has nowhere to land without it. `ReplyAndResolveThread` (T7.4)
+/// is still deferred behind the `#[non_exhaustive]` boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PostProcessingAction {
@@ -133,6 +134,32 @@ pub enum PostProcessingAction {
     /// `Issue.worktree_path` rather than carrying filesystem state inside
     /// Decide's pure-function output.
     Push { run_id: i64, branch: String },
+    /// Create the design / impl PR for `head` against `base`, or look it up
+    /// if the tracker already has an open PR pointed at `head`. Runs after
+    /// the matching `Push` in the same chain so the tracker can see the
+    /// commits the agent produced. `run_id` is carried through so Execute's
+    /// deferred `mark_pr_created` write targets the correct row.
+    ///
+    /// `strip_close_keywords` is `true` for design PRs (the issue lifecycle
+    /// is owned by Cupola, not by the design PR merge) and `false` for
+    /// implementation PRs. The flag is carried as data — rather than as a
+    /// separate action variant — because the underlying tracker port
+    /// (`Tracker::create_or_find_pr`) already takes the same flag, so a
+    /// single dispatcher arm can hand it through unchanged.
+    ///
+    /// Per `docs/architecture/decision.md`, `title` and `body` come from
+    /// the `ProcessRun`'s `parsed_output = PrDraft { pr_title, pr_body }`.
+    /// Holding them on the action keeps the post-processing chain
+    /// pure-data-driven and lets a future replay re-fire the same chain
+    /// after a crash without re-parsing the agent's output.
+    CreatePr {
+        run_id: i64,
+        head: String,
+        base: String,
+        title: String,
+        body: String,
+        strip_close_keywords: bool,
+    },
 }
 
 /// Best-effort tracker-side mutations.

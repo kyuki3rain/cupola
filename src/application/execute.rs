@@ -46,7 +46,7 @@ use anyhow::{Context, Result};
 use crate::application::port::git_worktree::GitWorktree;
 use crate::application::port::tracker::Tracker;
 use crate::domain::decision::{Decision, PostProcessingAction, TrackerAction};
-use crate::domain::tracker::READY_LABEL;
+use crate::domain::tracker::{CreatePrRequest, READY_LABEL};
 
 /// Run the `post_processing` half of `decision` for one issue.
 ///
@@ -61,15 +61,25 @@ use crate::domain::tracker::READY_LABEL;
 /// fail-fast: the first error short-circuits the loop and propagates as
 /// `Err` so Execute can stop subsequent post-processing for this issue
 /// (`acted_on_output` stays `false`; the next cycle re-emits the same
-/// chain). T6.1 only knows how to run `Push`; subsequent slices add
-/// `CreatePr` (T6.2) and `ReplyAndResolveThread` (T7.4) arms here.
-pub fn execute_post_processing<W>(
+/// chain). T6.1 wired the `Push` arm; T6.5 adds the `CreatePr` arm so the
+/// design-side `Push + CreatePr` chain that `decide_design_running` emits
+/// has somewhere to land. `ReplyAndResolveThread` (T7.4) is still
+/// deferred behind the `#[non_exhaustive]` boundary on
+/// [`PostProcessingAction`].
+///
+/// `CreatePr` returns the tracker-side PR number on success. The deferred
+/// `mark_pr_created` write per `docs/architecture/decision.md` belongs to
+/// the per-issue dispatcher slice that wires this function into the
+/// polling loop; today this function only carries out the chain itself.
+pub async fn execute_post_processing<W, T>(
     worktree: &W,
+    tracker: &T,
     worktree_path: &Path,
     actions: &[PostProcessingAction],
 ) -> Result<()>
 where
     W: GitWorktree + ?Sized,
+    T: Tracker + ?Sized,
 {
     for action in actions {
         // Exhaustive match by design — see the module doc. Adding a new
@@ -81,6 +91,36 @@ where
                     format!(
                         "Push (run_id={run_id}) failed for branch {branch} in worktree {}",
                         worktree_path.display(),
+                    )
+                })?;
+            }
+            PostProcessingAction::CreatePr {
+                run_id,
+                head,
+                base,
+                title,
+                body,
+                strip_close_keywords,
+            } => {
+                // The tracker port already takes a `CreatePrRequest`, so
+                // the dispatcher arm is a near-1:1 forwarding step. The
+                // returned PR number is intentionally dropped here: the
+                // deferred `mark_pr_created` write that consumes it is
+                // owned by the per-issue dispatcher slice that wires this
+                // function into the polling loop. Keeping the dispatcher
+                // arm narrow here means that future slice can plug in
+                // without reshaping the chain.
+                let req = CreatePrRequest {
+                    head: head.clone(),
+                    base: base.clone(),
+                    title: title.clone(),
+                    body: body.clone(),
+                    strip_close_keywords: *strip_close_keywords,
+                };
+                tracker.create_or_find_pr(req).await.with_context(|| {
+                    format!(
+                        "CreatePr (run_id={run_id}) failed for head {head} \
+                         against base {base}",
                     )
                 })?;
             }

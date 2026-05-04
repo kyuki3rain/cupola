@@ -143,7 +143,7 @@ fn idle_issue() -> Issue {
     // Discover writes Idle rows with no worktree path and zero failure
     // counts; the integration test mirrors that initial shape so every
     // case here exercises the same row 3 / row 5 boundary in `decide_idle`.
-    Issue::new(State::Idle, None, 0)
+    Issue::new(State::Idle, None, 0, "issue-7")
 }
 
 /// Primary T3.6 verification: one untrusted-ready `Idle` issue must drive
