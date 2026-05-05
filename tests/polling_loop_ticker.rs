@@ -65,6 +65,28 @@ async fn run_drives_cycles_and_exits_on_shutdown() -> TestResult {
     Ok(())
 }
 
+/// All shutdown senders dropped is treated as an implicit shutdown so a
+/// runaway loop cannot outlive its orchestrator (see the `run` doc
+/// comment). Without explicit coverage the `rx.changed().await.is_err()`
+/// branch in `wait_for_shutdown` could regress silently.
+#[tokio::test]
+async fn run_returns_when_all_shutdown_senders_drop() -> TestResult {
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let run_handle = tokio::spawn(async move {
+        polling_loop::run(TICK, shutdown_rx, move || async { Ok(()) }).await;
+    });
+
+    // Give the loop a moment to settle into its select! so the dropped
+    // sender exercises the `changed().await` path rather than the initial
+    // `borrow_and_update` branch.
+    tokio::time::sleep(TICK).await;
+    drop(shutdown_tx);
+
+    tokio::time::timeout(TICK * 4, run_handle).await??;
+    Ok(())
+}
+
 /// (b) of the issue's green condition: a cycle returning `Err` (e.g. a
 /// `list_open_issues` failure inside the production cycle body) is logged
 /// and the loop proceeds to the next tick instead of exiting.

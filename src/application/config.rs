@@ -118,6 +118,13 @@ impl Config {
         require_non_empty("tracker.owner", &self.tracker.owner)?;
         require_non_empty("tracker.repo", &self.tracker.repo)?;
         require_non_empty("tracker.default_branch", &self.tracker.default_branch)?;
+        // The polling-loop driver builds a `tokio::time::interval` from this
+        // value; a zero interval would panic at runtime, so reject at load.
+        if self.polling_interval_secs == 0 {
+            return Err(ConfigError::Invalid {
+                message: "polling_interval_secs must be greater than 0".into(),
+            });
+        }
         Ok(())
     }
 }

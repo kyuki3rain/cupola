@@ -8,9 +8,11 @@
 //!
 //! ## Contract
 //!
-//! - The driver runs `cycle` once per [`polling_interval_secs`], waiting
-//!   until either the interval elapses or the shutdown channel signals,
-//!   whichever comes first (R-PL.1).
+//! - The driver runs `cycle` once per [`polling_interval_secs`]. The first
+//!   cycle fires immediately on entry (matching `tokio::time::interval`'s
+//!   default behaviour); each subsequent cycle waits until either the
+//!   interval elapses or the shutdown channel signals, whichever comes
+//!   first (R-PL.1).
 //! - Per-cycle failure isolation: a `cycle()` call returning `Err` is
 //!   logged and the loop proceeds to the next tick. The architecture's
 //!   failure-isolation table puts the inner skip-rest-of-cycle behaviour
@@ -21,6 +23,10 @@
 //!   caller. The graceful-shutdown procedure for in-flight spawns and the
 //!   final Resolve pass is owned by T7.9.e — that wiring lives one slice
 //!   above this driver, with the signal handlers.
+//! - On a zero `interval_duration`: `tokio::time::interval` would panic,
+//!   so the driver clamps to a 1 ms floor and logs a warning. Config
+//!   validation enforces `polling_interval_secs > 0` upstream; the floor
+//!   here is belt-and-suspenders for callers that bypass `Config::load`.
 //!
 //! ## Why a closure rather than a `Deps` parameter
 //!
@@ -63,6 +69,19 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = anyhow::Result<()>>,
 {
+    // `tokio::time::interval` panics on a zero duration. Config validation
+    // already rejects `polling_interval_secs == 0`, but the driver clamps
+    // defensively so a misconfigured caller surfaces as a loud warning
+    // rather than a process-killing panic.
+    let interval_duration = if interval_duration.is_zero() {
+        tracing::warn!(
+            "polling loop received zero interval_duration; clamping to 1ms (this indicates a config validation bypass)"
+        );
+        Duration::from_millis(1)
+    } else {
+        interval_duration
+    };
+
     let mut ticker = interval(interval_duration);
     // Default `Burst` would catch up on missed ticks if a cycle ever ran
     // longer than `interval_duration`, stacking work back-to-back. The
@@ -96,9 +115,12 @@ where
 
 /// Resolve once `*shutdown_rx == true`, or all senders drop.
 ///
-/// `borrow_and_update` advances the receiver's seen-version each
-/// iteration so a quick `false → true → false → true` sequence cannot
-/// race past us between cancellations of this future.
+/// Shutdown is monotonic (false → true, never back), so the loop only
+/// needs to observe the *latest* value rather than every transition —
+/// which `watch::Receiver` could not guarantee anyway, since intermediate
+/// values may be overwritten before the receiver polls. `borrow_and_update`
+/// marks the current value seen so the next `changed().await` waits for a
+/// genuinely newer one rather than re-firing on the value we just read.
 async fn wait_for_shutdown(rx: &mut ShutdownRx) {
     loop {
         let current = *rx.borrow_and_update();
