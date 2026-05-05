@@ -27,9 +27,18 @@ use anyhow::Result;
 pub trait ProcessAlivePort: Send + Sync {
     /// Return `true` if the OS reports a process with `pid` still alive.
     ///
-    /// `false` covers both "process is gone" and "we have no permission
-    /// to probe": from the recovery use case's perspective the response
-    /// is identical — do not send `SIGKILL`, just mark the row Failed.
+    /// "Alive" here means the OS process exists, regardless of whether
+    /// the caller has permission to signal it. Concretely, on Unix the
+    /// production adapter follows `kill(pid, 0)` semantics: success and
+    /// `EPERM` both report the process as alive; only `ESRCH` (and any
+    /// other error) reports it as dead. The `EPERM` case is essentially
+    /// unreachable in Cupola's single-user deployment, but reporting it
+    /// as alive keeps `cupola status` honest about what the kernel sees.
+    ///
+    /// Callers that proceed to `kill` on a `true` result must treat the
+    /// kill itself as best-effort — see `kill` below — because an
+    /// `EPERM`-alive process will reject `SIGKILL` for the same reason
+    /// the probe could not fully verify it.
     fn is_alive(&self, pid: u32) -> bool;
 
     /// Send `SIGKILL` to `pid`. Best-effort: a kill that fails (race,

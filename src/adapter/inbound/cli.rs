@@ -10,6 +10,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+use crate::adapter::outbound::process_alive::NixProcessAlive;
 use crate::application::init::{self, InitError, InitOutcome, ItemStatus};
 use crate::application::reset::{self, ResetError, ResetOutcome};
 use crate::application::status::{self, ProcessState, StatusError, StatusReport};
@@ -147,7 +148,8 @@ fn run_status_from_cwd() -> ExitCode {
         Err(code) => return code,
     };
 
-    match status::run(&repo_root) {
+    let alive = NixProcessAlive::new();
+    match status::run(&repo_root, &alive) {
         Ok(report) => {
             print_status(&report);
             ExitCode::SUCCESS
@@ -210,9 +212,16 @@ fn print_status(report: &StatusReport) {
     }
 }
 
-fn process_line(state: &ProcessState) -> &'static str {
+fn process_line(state: &ProcessState) -> String {
     match state {
-        ProcessState::NotRunning => "Process: not running",
+        ProcessState::NotRunning => "Process: not running".to_string(),
+        ProcessState::Running { pid, mode } => format!("Process: running ({mode}, pid={pid})"),
+        ProcessState::StalePidCleaned => {
+            "Process: not running (stale PID file cleaned)".to_string()
+        }
+        ProcessState::StalePidCleanupFailed => {
+            "Process: not running (stale PID file exists, but cleanup failed)".to_string()
+        }
     }
 }
 
