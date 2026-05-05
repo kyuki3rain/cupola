@@ -19,6 +19,8 @@ cupola start [--foreground|-F] [--polling-interval-secs <N>] [--log-level <L>]
 
 The default is **daemon mode**. Foreground is available for development and debugging (live stderr stream, easy Ctrl-C). For most users, `cupola logs -f` against the daemon's log file is the standard way to watch progress.
 
+> **Implementation status (T7.9.e):** only `--foreground` is wired up today. Invoking `cupola start` without `--foreground` exits 1 with `daemon mode is not yet implemented; pass --foreground (T7.9.f)`. Daemon-mode detach (`fork`/`setsid`/stdio redirect) lands in T7.9.f and will make `cupola start` (no flag) the default invocation as documented above.
+
 ## Modes
 
 ### Daemon (default)

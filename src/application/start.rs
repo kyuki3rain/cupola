@@ -210,7 +210,11 @@ where
 /// Atomically create the PID file with `O_CREAT|O_EXCL`. If the file
 /// exists with a live PID, surface [`StartError::AlreadyRunning`] so
 /// the CLI can render the documented exit-3 message; if it exists with
-/// a dead PID, treat it as stale and replace it.
+/// a *parseable + provably dead* PID, treat it as stale and replace it.
+/// An empty / unparseable file is treated as a contender mid-write
+/// rather than stale: deleting it would break the O_CREAT|O_EXCL
+/// single-daemon invariant by clearing another process's just-claimed
+/// slot.
 fn write_pid_file_atomic<A>(path: &Path, alive: &A, mode: ProcessMode) -> Result<(), StartError>
 where
     A: ProcessAlivePort + ?Sized,
@@ -223,8 +227,8 @@ where
     // remove and create cannot win because the second `create_new`
     // would itself surface AlreadyExists and re-evaluate. We only
     // retry once on stale to keep the loop bounded — a second
-    // AlreadyExists with the same recovered live PID immediately
-    // returns the documented exit-3.
+    // AlreadyExists with a still-live PID immediately returns the
+    // documented exit-3.
     let mut already_retried_after_stale = false;
     loop {
         match OpenOptions::new().write(true).create_new(true).open(path) {
@@ -237,36 +241,60 @@ where
                 // Two-line shape per `docs/commands/start.md` "PID file
                 // format". `cupola status` parses the same lines via
                 // `application::status::parse_pid_file`.
-                write!(file, "{pid}\n{mode_str}\n").map_err(|source| StartError::PidFile {
-                    path: path.to_path_buf(),
-                    source,
-                })?;
+                if let Err(source) = write!(file, "{pid}\n{mode_str}\n") {
+                    // The exclusive-create succeeded but the write did
+                    // not — leaving the half-formed file on disk would
+                    // force the next start through the stale-cleanup
+                    // path (or worse, into the unparseable branch
+                    // above). Drop the handle first to release the
+                    // OS-level lock on Windows; on Unix `remove_file`
+                    // does not need this but keeping the order
+                    // platform-agnostic costs nothing. Best-effort
+                    // unlink — surface the *original* write error
+                    // either way.
+                    drop(file);
+                    let _ = fs::remove_file(path);
+                    return Err(StartError::PidFile {
+                        path: path.to_path_buf(),
+                        source,
+                    });
+                }
                 return Ok(());
             }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                let recovered = read_existing_pid(path);
-                if let Some(pid) = recovered
-                    && alive.is_alive(pid)
-                {
+                // Only conclude "stale" when we can *both* parse a PID
+                // and prove that PID is dead. An empty or malformed
+                // file is what a concurrent `cupola start` looks like
+                // between its own create_new and write — unlinking it
+                // would let two daemons run simultaneously.
+                let Some(pid) = read_existing_pid(path) else {
+                    return Err(StartError::AlreadyRunning { pid: 0 });
+                };
+                if alive.is_alive(pid) {
                     return Err(StartError::AlreadyRunning { pid });
                 }
                 if already_retried_after_stale {
-                    // Two AlreadyExists in a row from the same code
-                    // path means another writer is racing us. Treat
-                    // the contender as authoritative and report
-                    // already-running rather than spin-looping.
-                    return Err(StartError::AlreadyRunning {
-                        // We could not parse a PID but a file is
-                        // there — surface 0 so the operator sees
-                        // "something is using this PID file" without
-                        // claiming a specific live pid.
-                        pid: recovered.unwrap_or(0),
-                    });
+                    // Two AlreadyExists in a row means another writer
+                    // is racing us. Treat the contender as
+                    // authoritative and report already-running rather
+                    // than spin-looping.
+                    return Err(StartError::AlreadyRunning { pid });
                 }
-                fs::remove_file(path).map_err(|source| StartError::PidFile {
-                    path: path.to_path_buf(),
-                    source,
-                })?;
+                // Stale PID file. NotFound on remove is benign — a
+                // concurrent `cupola stop` (or another start that
+                // beat us to the cleanup) already unlinked it. Either
+                // way the next create_new attempt is the right next
+                // step.
+                match fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(source) => {
+                        return Err(StartError::PidFile {
+                            path: path.to_path_buf(),
+                            source,
+                        });
+                    }
+                }
                 already_retried_after_stale = true;
             }
             Err(e) => {

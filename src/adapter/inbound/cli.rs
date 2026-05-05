@@ -21,6 +21,7 @@ use crate::application::port::tracker::Tracker;
 use crate::application::reset::{self, ResetError, ResetOutcome};
 use crate::application::start::{self, StartError, StartOptions};
 use crate::application::status::{self, ProcessMode, ProcessState, StatusError, StatusReport};
+use crate::bootstrap::logger;
 
 /// Top-level Cupola CLI entry point.
 #[derive(Parser, Debug)]
@@ -445,7 +446,7 @@ fn run_doctor_from_cwd() -> ExitCode {
 fn run_start_from_cwd(
     foreground: bool,
     polling_interval_secs: Option<u64>,
-    _log_level: Option<String>,
+    log_level: Option<String>,
 ) -> ExitCode {
     let repo_root = match resolve_repo_root() {
         Ok(p) => p,
@@ -460,6 +461,31 @@ fn run_start_from_cwd(
         eprintln!("error: daemon mode is not yet implemented; pass `--foreground` (T7.9.f)");
         return ExitCode::from(1);
     }
+
+    // Bootstrap the daily-rotated daemon logger before the use case
+    // emits any tracing output, so `--log-level` is honored end-to-end
+    // and the log files documented in `docs/commands/logs.md` exist
+    // from the first line of the run. Effective level: CLI override
+    // wins, then `cupola.toml`'s `log.level`, then the built-in
+    // default. We deliberately do *not* surface a config-load failure
+    // here — the use case re-loads the config and produces the
+    // canonical exit-1 wording for that case, so duplicating the
+    // diagnostic at this layer would only confuse the operator.
+    let config_path = repo_root.join(CUPOLA_DIR).join(CONFIG_FILE);
+    let effective_level = match log_level {
+        Some(ref override_level) => override_level.clone(),
+        None => Config::load(&config_path)
+            .map(|cfg| cfg.log.level)
+            .unwrap_or_else(|_| "info".to_string()),
+    };
+    let log_dir = repo_root.join(CUPOLA_DIR).join(LOGS_SUBDIR);
+    let _logger_guard = match logger::bootstrap(&log_dir, &effective_level) {
+        Ok(guard) => guard,
+        Err(err) => {
+            eprintln!("error: failed to initialize daemon logger: {err}");
+            return ExitCode::from(1);
+        }
+    };
 
     let options = StartOptions {
         mode: ProcessMode::Foreground,
