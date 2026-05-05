@@ -46,9 +46,12 @@
 //! - The bounded tail buffer that replaces [`tokio::io::sink`] in the
 //!   `claude_code` adapter is not yet implemented — the production
 //!   integration depends on that buffer being merged.
-//! - Two of the four fixture `result` strings are documented but not yet
-//!   captured live in headless JSON. The matcher contract holds against
-//!   them today; the production slice should re-verify.
+//! - Three of the four 429-class fixture `result` strings (5-hour window,
+//!   server-side burst limit, weekly quota) are documented in public
+//!   Anthropic-owned sources but not yet captured live in headless JSON;
+//!   only the 401 envelope is a real headless capture. The matcher
+//!   contract holds against the documented strings today; the production
+//!   slice should re-verify all three 429 cases against live captures.
 //! - No reset-time parser is locked here — the architecture doc allows a
 //!   conservative 1-hour fallback when an adapter cannot extract a
 //!   precise `until`, so this matcher returns `until: None` for the
@@ -255,6 +258,123 @@ mod tests {
                 assert_eq!(label, "unclassified_429");
             }
             other => panic!("expected RateLimitKind::Other, got {other:?}"),
+        }
+    }
+
+    /// Fixture-driven coverage: feed full `result` envelopes captured /
+    /// synthesised in `tests/fixtures/claude_code/` through the matcher
+    /// so the contract is exercised on the same JSON shape the adapter
+    /// will see at runtime. The unit tests above cover field-level
+    /// decisions; this sub-module covers full-envelope round-trips.
+    ///
+    /// Fixture provenance is documented in
+    /// `tests/fixtures/claude_code/README.md`. The 401 envelope is a
+    /// real headless capture; the 429 envelopes are synthesised from
+    /// verbatim strings published in Anthropic's own issue tracker /
+    /// support docs.
+    mod fixture_round_trip {
+        use super::*;
+
+        const REAL_401_INVALID_API_KEY: &str =
+            include_str!("../../../tests/fixtures/claude_code/result_401_invalid_api_key.json");
+        const SYNTH_429_FIVE_HOUR_LIMIT: &str =
+            include_str!("../../../tests/fixtures/claude_code/result_429_five_hour_limit.json");
+        const SYNTH_429_SERVER_BURST_LIMIT: &str =
+            include_str!("../../../tests/fixtures/claude_code/result_429_server_burst_limit.json");
+        const SYNTH_429_WEEKLY_QUOTA: &str =
+            include_str!("../../../tests/fixtures/claude_code/result_429_weekly_quota.json");
+        const SYNTH_200_SUCCESS: &str =
+            include_str!("../../../tests/fixtures/claude_code/result_200_success.json");
+
+        fn parse(fixture: &str) -> Value {
+            serde_json::from_str(fixture).expect("fixture must be valid JSON")
+        }
+
+        fn classify(fixture: &str) -> RateLimitHit {
+            detect_rate_limit(&parse(fixture))
+                .expect("expected detect_rate_limit to classify fixture as a rate-limit hit")
+        }
+
+        /// Real-capture negative case: a 401 from an invalid
+        /// `ANTHROPIC_API_KEY` must never be classified as a rate-limit
+        /// hit. This is the load-bearing guard against the adapter
+        /// triggering a runner-wide cooldown on what is actually an
+        /// auth-config problem an operator needs to fix immediately.
+        #[test]
+        fn real_401_invalid_api_key_envelope_is_not_a_rate_limit() {
+            let event = parse(REAL_401_INVALID_API_KEY);
+            assert!(
+                detect_rate_limit(&event).is_none(),
+                "401 auth failure must not be classified as a rate-limit",
+            );
+        }
+
+        /// 5-hour window hit (the FiveHourWindow variant of
+        /// `RateLimitKind`). Source string: anthropics/claude-code#6457
+        /// ("5-hour limit reached ∙ resets 12pm"). The informal
+        /// `"resets 12pm"` is deliberately not parsed — the architecture
+        /// doc allows a 1-hour fallback when the adapter cannot extract
+        /// a precise reset time.
+        #[test]
+        fn synthesised_five_hour_window_classifies_correctly() {
+            let hit = classify(SYNTH_429_FIVE_HOUR_LIMIT);
+            assert_eq!(hit.kind, RateLimitKind::FiveHourWindow);
+            assert!(
+                hit.until.is_none(),
+                "informal 'resets 12pm' must not be parsed into a precise until",
+            );
+        }
+
+        /// Server-side burst limit (issue #53922): the message itself
+        /// states "(not your usage limit)". This must classify as a
+        /// rate-limit hit (so the cooldown machinery still engages) but
+        /// with the `Other("server_burst_limit")` label, not as a
+        /// window/quota — the distinction matters for any future
+        /// telemetry that wants to separate transient server-side
+        /// throttling from real usage limits.
+        #[test]
+        fn synthesised_server_burst_limit_classifies_as_other() {
+            let hit = classify(SYNTH_429_SERVER_BURST_LIMIT);
+            match hit.kind {
+                RateLimitKind::Other(label) => {
+                    assert_eq!(label, "server_burst_limit");
+                }
+                other => {
+                    panic!("expected RateLimitKind::Other(\"server_burst_limit\"), got {other:?}",)
+                }
+            }
+        }
+
+        /// Weekly / longer-window usage limit. The documented Anthropic
+        /// wording carries an explicit RFC3339 timestamp after `"after "`;
+        /// the matcher must round-trip that into `until` so the runner
+        /// can avoid the 1-hour fallback when a precise reset is
+        /// available.
+        #[test]
+        fn synthesised_weekly_quota_with_rfc3339_until_round_trips_through_matcher() {
+            let hit = classify(SYNTH_429_WEEKLY_QUOTA);
+            assert_eq!(hit.kind, RateLimitKind::WeeklyQuota);
+            let until = hit
+                .until
+                .expect("RFC3339 timestamp in 'after <ts>' must round-trip into until");
+            assert_eq!(
+                until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                "2026-05-08T16:00:00Z",
+            );
+        }
+
+        /// Negative companion to the 429 cases: a clean success envelope
+        /// must not classify as a rate-limit hit. Without this assertion
+        /// a refactor that defaulted `is_error` to `true` would silently
+        /// mark every successful run as rate-limited and freeze the
+        /// runner pool.
+        #[test]
+        fn synthesised_success_envelope_is_not_a_rate_limit() {
+            let event = parse(SYNTH_200_SUCCESS);
+            assert!(
+                detect_rate_limit(&event).is_none(),
+                "successful exits must not be classified as rate-limited",
+            );
         }
     }
 }

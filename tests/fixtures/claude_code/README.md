@@ -35,12 +35,15 @@ behavior, which keys exclusively off `api_error_status` + `result`.
 
 ## Re-verification path
 
-The 5-hour-window and weekly-quota strings are sourced from public
-Anthropic-owned issue trackers and support docs but have not been captured
-end-to-end through `--print --output-format json` in this spike — the
-authors were running interactive Claude Code, not headless. To close that
-gap, a follow-up spike (or natural occurrence during dogfooding) should
-capture the real headless JSON emitted on a quota hit and replace the
+The 5-hour-window, server-burst-limit, and weekly-quota strings are sourced
+from public Anthropic-owned issue trackers and support docs but have not
+been captured end-to-end through `--print --output-format json` in this
+spike — the original reporters were running interactive Claude Code, not
+headless. All three 429 fixtures (`result_429_five_hour_limit.json`,
+`result_429_server_burst_limit.json`, `result_429_weekly_quota.json`)
+therefore still need a live headless capture. To close that gap, a
+follow-up spike (or natural occurrence during dogfooding) should capture
+the real headless JSON emitted on each error class and replace the
 synthetic samples here with verbatim captures. The current matcher tests
 will continue to pass against verbatim captures so long as the documented
 `result` text remains stable; if Anthropic changes the wording, the matcher
