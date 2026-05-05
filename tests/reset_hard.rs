@@ -419,3 +419,55 @@ async fn reset_hard_aborts_when_close_pr_fails_and_leaves_world_intact() -> Test
 
     Ok(())
 }
+
+/// Defense-in-depth: a `worktree_path` value that escapes
+/// `{repo_root}/.cupola/worktrees/` must NOT be passed to
+/// `remove_dir_all`. The hard-reset path still runs to completion (PR
+/// close, DB clear, state reset) so the row can be reused, but the
+/// stray on-disk directory is left untouched. Without the safety guard,
+/// a corrupted or hand-edited DB row could turn `cupola reset --hard`
+/// into an arbitrary-path recursive delete.
+#[tokio::test]
+async fn reset_hard_skips_filesystem_cleanup_for_path_outside_worktrees_dir() -> TestResult {
+    let tmp = init_repo()?;
+    let db_path = tmp.path().join(".cupola/cupola.db");
+
+    // Stage a sibling directory that is *not* under
+    // `.cupola/worktrees/` and seed it as the issue's `worktree_path`.
+    // The hard-reset path must refuse to remove this directory.
+    let stray_dir = tmp.path().join("stray-not-a-worktree");
+    std::fs::create_dir_all(&stray_dir)?;
+    std::fs::write(stray_dir.join("important.txt"), "do not delete\n")?;
+    seed_issue_with_worktree(&db_path, 77, "Paused", 0, 0, 0, None, Some(&stray_dir))?;
+
+    let tracker = RecordingTracker::new();
+    let outcome = reset::run_hard(tmp.path(), 77, &tracker).await?;
+
+    assert_eq!(outcome.previous_state, State::Paused);
+    assert_eq!(outcome.tracker_issue_number, 77);
+
+    // The DB-clear and state-reset steps still run — the safety guard
+    // only blocks the filesystem step. The row must be reusable on the
+    // next cycle even when its `worktree_path` was bogus.
+    let row = read_issue_columns(&db_path, 77)?;
+    assert_eq!(row.state, "Idle", "state must still land back on Idle");
+    assert!(
+        row.worktree_path.is_none(),
+        "DB-clear must still run when filesystem cleanup is skipped, got {:?}",
+        row.worktree_path,
+    );
+
+    // The stray directory and its contents must survive. If the safety
+    // guard ever regresses, this assertion fires before any test
+    // fixture outside `.cupola/worktrees/` is silently wiped.
+    assert!(
+        stray_dir.exists(),
+        "directory outside .cupola/worktrees/ must survive reset --hard",
+    );
+    assert!(
+        stray_dir.join("important.txt").exists(),
+        "files inside the out-of-prefix directory must survive reset --hard",
+    );
+
+    Ok(())
+}

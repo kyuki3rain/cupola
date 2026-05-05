@@ -24,7 +24,7 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
@@ -32,6 +32,7 @@ use crate::adapter::outbound::sqlite::{self, SqliteBootstrapError, SqliteIssueRe
 use crate::application::init::{CONFIG_FILE, CUPOLA_DIR, DATABASE_FILE, PID_FILE};
 use crate::application::port::issue_repository::IssueRepository;
 use crate::application::port::tracker::Tracker;
+use crate::application::workspace::WORKTREES_SUBDIR;
 use crate::domain::state::State;
 
 /// Failure modes surfaced by [`run`]. Each variant maps to one of the
@@ -303,16 +304,43 @@ pub async fn run_hard(
     // would re-create a fresh worktree on a successful Init. The
     // logging on failure surfaces the regression at the boundary
     // without unwinding the DB writes that have already committed.
-    if let Some(path) = worktree_path
-        && path.exists()
-        && let Err(err) = std::fs::remove_dir_all(&path)
-    {
-        tracing::warn!(
-            tracker_issue_number,
-            path = %path.display(),
-            error = %err,
-            "best-effort worktree directory removal failed during reset --hard",
-        );
+    //
+    // Defense-in-depth: validate the stored path lies strictly inside
+    // `{repo_root}/.cupola/worktrees/` before the recursive delete. A
+    // corrupted or hand-edited DB row pointing elsewhere would otherwise
+    // turn this best-effort cleanup into an arbitrary-path
+    // `remove_dir_all`. The `exists()` pre-check is intentionally gone:
+    // `remove_dir_all` itself surfaces `NotFound` for the benign
+    // already-missing case, which removes a TOCTOU window between the
+    // probe and the delete.
+    if let Some(path) = worktree_path {
+        let worktrees_root = repo_root.join(CUPOLA_DIR).join(WORKTREES_SUBDIR);
+        if is_safe_worktree_path(&path, &worktrees_root) {
+            match std::fs::remove_dir_all(&path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    // Spec: a missing directory is benign. The row
+                    // already forgot the path in step 3, so leaving
+                    // disk untouched here is exactly the documented
+                    // behaviour.
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        tracker_issue_number,
+                        path = %path.display(),
+                        error = %err,
+                        "best-effort worktree directory removal failed during reset --hard",
+                    );
+                }
+            }
+        } else {
+            tracing::warn!(
+                tracker_issue_number,
+                path = %path.display(),
+                worktrees_root = %worktrees_root.display(),
+                "stored worktree_path is outside the expected worktrees directory; skipping filesystem cleanup to avoid recursively deleting unrelated files",
+            );
+        }
     }
 
     // Step 5 — apply the same five-column state-reset transaction the
@@ -344,6 +372,36 @@ pub async fn run_hard(
 /// shares the same gate.
 const fn is_resettable(state: State) -> bool {
     matches!(state, State::Paused | State::Closed)
+}
+
+/// Whether `path` is safe to recursively delete as a hard-reset
+/// worktree-cleanup target. The check is a defense-in-depth gate around
+/// the value the row carries: a corrupted or hand-edited
+/// `issues.worktree_path` pointing outside `worktrees_root` must never
+/// turn the best-effort cleanup into an arbitrary-path
+/// `remove_dir_all`.
+///
+/// Rejects:
+///
+/// - relative paths — their resolution depends on the process cwd;
+/// - paths containing any `.` or `..` component — `Path::starts_with`
+///   is component-wise but lexical, so a value like
+///   `{worktrees_root}/../../etc` would otherwise slip past the prefix
+///   check and let `remove_dir_all` walk outside the intended subtree;
+/// - paths that do not start with `worktrees_root`;
+/// - `worktrees_root` itself — every cleanup must scope down to a
+///   per-feature subdirectory, never the shared parent.
+fn is_safe_worktree_path(path: &Path, worktrees_root: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return false;
+    }
+    path.starts_with(worktrees_root) && path != worktrees_root
 }
 
 fn require_regular_file(
