@@ -6,6 +6,7 @@ pub mod execute;
 pub mod fix_input;
 pub mod init;
 pub mod logs;
+pub mod polling_loop;
 pub mod port;
 pub mod recover_orphans;
 pub mod reset;

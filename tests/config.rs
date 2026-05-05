@@ -109,6 +109,14 @@ fn rejects_empty_tracker_default_branch() {
 }
 
 #[test]
+fn rejects_zero_polling_interval_secs() {
+    assert_invalid(
+        "invalid_zero_polling_interval.toml",
+        "polling_interval_secs",
+    );
+}
+
+#[test]
 fn rejects_missing_required_field_as_parse_error() {
     let path = fixture("invalid_missing_language.toml");
     match Config::load(&path) {
