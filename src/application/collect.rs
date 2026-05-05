@@ -144,6 +144,16 @@ where
         // and review-comment transitions are exercised end-to-end via
         // `tests/decide_design_post_processing.rs`; reaching them from
         // the daemon is the next-slice's job, not this one's.
+        //
+        // T7.6 widens `WorldSnapshot` again with the envelope-level
+        // `ci_fix_exhausted` flag (`Issue.ci_fix_count >=
+        // max_ci_fix_cycles`). The wiring that derives it from the
+        // persisted `Issue.ci_fix_count` plus the `Config` budget lands
+        // alongside the `KnownIssueRef` widen; until then Collect emits
+        // `false`, which `decide_impl_review_waiting` correctly treats as
+        // "budget remains" — the same default the row tests in
+        // `src/domain/decide.rs` exercise for the not-yet-exhausted
+        // halves of rows 5–6.
         out.push((
             issue_number,
             WorldSnapshot {
@@ -151,6 +161,7 @@ where
                 design_pr: None,
                 impl_pr: None,
                 processes: ProcessesSnapshot::default(),
+                ci_fix_exhausted: false,
             },
         ));
     }

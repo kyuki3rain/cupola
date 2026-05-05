@@ -61,7 +61,7 @@ use crate::domain::decision::{
 };
 use crate::domain::issue::Issue;
 use crate::domain::process_run::{ParsedOutput, ProcessRunState};
-use crate::domain::snapshot::{IssueSnapshot, PrState, ProcessSnapshot, WorldSnapshot};
+use crate::domain::snapshot::{CiStatus, IssueSnapshot, PrState, ProcessSnapshot, WorldSnapshot};
 use crate::domain::state::State;
 
 /// Decide for one `Idle` issue.
@@ -590,7 +590,7 @@ fn decide_impl_running_succeeded(
 /// Decide for one `ImplementationReviewWaiting` issue.
 ///
 /// Mirrors `decide_design_review_waiting` for the implementation side
-/// for the rows whose inputs `WorldSnapshot` already carries:
+/// and covers the full `state-machine.md` row table for this state:
 ///
 /// - Row 1: `impl_pr.state == Merged → Completed`, reset `ci_fix_count`.
 ///   Merge outranks every other row, including the issue-closed
@@ -601,22 +601,32 @@ fn decide_impl_running_succeeded(
 ///   `ci_fix_count`.
 /// - Row 4: open + `has_review_comments → ImplementationFixing`, reset
 ///   `ci_fix_count`.
+/// - Row 5 (T7.6): open + `ci_status == Failure` + `!ci_fix_exhausted`
+///   → `ImplementationFixing`, `ci_fix_count = prev + 1`.
+/// - Row 6 (T7.6): open + `has_conflict` + `!ci_fix_exhausted` →
+///   `ImplementationFixing`, `ci_fix_count = prev + 1`.
+/// - Row 7 (T7.6): open + `ci_status == Failure` + `ci_fix_exhausted`
+///   → stay `ImplementationReviewWaiting`, `ci_fix_count` unchanged.
+/// - Row 8 (T7.6): open + `has_conflict` + `ci_fix_exhausted` → stay
+///   `ImplementationReviewWaiting`, `ci_fix_count` unchanged.
 /// - Row 9 (last): `impl_pr == None → ImplementationRunning`,
 ///   `ci_fix_count` unchanged.
-/// - Open + no review comments + nothing-else-observable → quiescent
+/// - Open + nothing observable → quiescent
 ///   `ImplementationReviewWaiting`.
 ///
-/// Rows 5–8 (`ci_status == failure` / `has_conflict` with /without
-/// `ci_fix_exhausted`) are intentionally **not** wired here. Their
-/// inputs (`PrSnapshot::ci_status` / `has_conflict`,
-/// `WorldSnapshot::ci_fix_exhausted`) are still deferred per
-/// `docs/architecture/world-snapshot.md`'s per-slice growth pattern,
-/// and the `ci_fix_count` increment / `ci_fix_exhausted` semantics are
-/// owned by T7.6 (`docs/tasks.md`: "implement increment/reset semantics
-/// for CI/conflict/review-driven fixing"). Until those slices land, the
-/// quiescent fallback below correctly holds in
-/// `ImplementationReviewWaiting` for an open-but-clean PR; the row
-/// table grows behind that fallback when T7.6 widens `PrSnapshot`.
+/// Per `state-machine.md`'s "merge > closed > trusted review > CI >
+/// conflict" priority note, the row checks are ordered exactly as
+/// listed: review comments outrank CI failure, which outranks
+/// conflict-only. Without that ordering a future refactor could start
+/// charging review iterations against the CI budget — the priority
+/// guard test pins this for review > CI.
+///
+/// The `causes ⊇ {ReviewComments / CiFailure / Conflict}` half of the
+/// spec table is owned by the slice that wires
+/// `SpawnAction::Process { ImplFix, .. }` emission, just as
+/// `decide_design_review_waiting` defers the `DesignFix` half. T7.6
+/// pins `next_state` and `metadata_updates.ci_fix_count` for rows 5–8;
+/// the spawn emission lands in a follow-up.
 pub fn decide_impl_review_waiting(prev: &Issue, snap: &WorldSnapshot) -> Decision {
     debug_assert_eq!(
         prev.state,
@@ -670,22 +680,42 @@ pub fn decide_impl_review_waiting(prev: &Issue, snap: &WorldSnapshot) -> Decisio
         PrState::Open => {
             if pr.has_review_comments {
                 // Row 4: trusted review present → `ImplementationFixing`
-                // and reset `ci_fix_count`. The
-                // `causes ⊇ {ReviewComments}` half of the spec table is
-                // owned by the slice that wires the
-                // `SpawnAction::Process { ImplFix, .. }` emission, just
-                // as `decide_design_review_waiting` defers the
-                // `DesignFix` half.
+                // and reset `ci_fix_count`. Review outranks CI/conflict
+                // per the spec's priority note, so this branch is
+                // checked before rows 5–6.
                 Decision {
                     metadata_updates: reset_ci_fix_count,
                     ..Decision::stay(State::ImplementationFixing)
                 }
+            } else if (pr.ci_status == CiStatus::Failure || pr.has_conflict)
+                && !snap.ci_fix_exhausted
+            {
+                // Rows 5 & 6: CI failure or conflict, budget remains →
+                // `ImplementationFixing` and `ci_fix_count = prev + 1`.
+                // Both rows produce the same `next_state` /
+                // metadata-update shape; they differ only in the
+                // `causes` set the spawn slice will attach when it
+                // wires `SpawnAction::Process { ImplFix, .. }` (CI
+                // failure adds `CiFailure`; conflict adds `Conflict`;
+                // both-true adds both).
+                Decision {
+                    metadata_updates: MetadataUpdates {
+                        ci_fix_count: Some(prev.ci_fix_count.saturating_add(1)),
+                    },
+                    ..Decision::stay(State::ImplementationFixing)
+                }
             } else {
-                // Open PR with no review comments → quiescent. The
-                // CI/conflict rows (5–8) that would otherwise fire here
-                // are deferred to T7.6; until then `ci_fix_count` stays
-                // unchanged, which matches the spec for the rows that
-                // *are* wired today.
+                // Rows 7 & 8 (when `ci_status == Failure` /
+                // `has_conflict` is set but the budget is spent) and
+                // the quiescent open-PR fall-through (no
+                // CI/conflict signal at all) collapse to the same
+                // shape: stay in `ImplementationReviewWaiting` with no
+                // metadata write. Per
+                // `docs/architecture/decision.md`: "When the current
+                // state is `ImplementationReviewWaiting` and only
+                // CI/conflict remains but `ci_fix_exhausted=true`,
+                // `next_state` stays `ImplementationReviewWaiting` and
+                // no actions are emitted."
                 Decision::stay(State::ImplementationReviewWaiting)
             }
         }
@@ -708,6 +738,7 @@ mod tests {
             worktree_path: worktree_path.map(str::to_owned),
             init_failure_count,
             feature_name: "issue-1".to_owned(),
+            ci_fix_count: 0,
         }
     }
 
@@ -725,6 +756,7 @@ mod tests {
             design_pr: None,
             impl_pr: None,
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         }
     }
 
@@ -732,6 +764,8 @@ mod tests {
         PrSnapshot {
             state,
             has_review_comments: false,
+            ci_status: CiStatus::Unknown,
+            has_conflict: false,
         }
     }
 
@@ -960,6 +994,7 @@ mod tests {
             worktree_path: None,
             init_failure_count: 0,
             feature_name: "issue-1".to_owned(),
+            ci_fix_count: 0,
         }
     }
 
@@ -969,6 +1004,7 @@ mod tests {
             worktree_path: None,
             init_failure_count: 0,
             feature_name: "issue-1".to_owned(),
+            ci_fix_count: 0,
         }
     }
 
@@ -1058,6 +1094,7 @@ mod tests {
             worktree_path: Some("/tmp/wt".to_owned()),
             init_failure_count: 0,
             feature_name: FEATURE_NAME.to_owned(),
+            ci_fix_count: 0,
         }
     }
 
@@ -1067,6 +1104,7 @@ mod tests {
             worktree_path: Some("/tmp/wt".to_owned()),
             init_failure_count: 0,
             feature_name: FEATURE_NAME.to_owned(),
+            ci_fix_count: 0,
         }
     }
 
@@ -1101,6 +1139,7 @@ mod tests {
                 design: Some(process),
                 impl_: None,
             },
+            ci_fix_exhausted: false,
         }
     }
 
@@ -1108,6 +1147,8 @@ mod tests {
         PrSnapshot {
             state,
             has_review_comments,
+            ci_status: CiStatus::Unknown,
+            has_conflict: false,
         }
     }
 
@@ -1125,6 +1166,7 @@ mod tests {
             design_pr: None,
             impl_pr: None,
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = call_design_running(&prev, &snap);
@@ -1326,6 +1368,7 @@ mod tests {
             design_pr: None,
             impl_pr: None,
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = call_design_running(&prev, &snap);
@@ -1361,6 +1404,7 @@ mod tests {
             design_pr: Some(pr_with_review_comments(PrState::Open, true)),
             impl_pr: None,
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = decide_design_review_waiting(&prev, &snap);
@@ -1383,6 +1427,7 @@ mod tests {
             design_pr: Some(pr_with_review_comments(PrState::Merged, false)),
             impl_pr: None,
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = decide_design_review_waiting(&prev, &snap);
@@ -1405,6 +1450,7 @@ mod tests {
             design_pr: Some(pr_with_review_comments(PrState::Closed, false)),
             impl_pr: None,
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = decide_design_review_waiting(&prev, &snap);
@@ -1427,6 +1473,7 @@ mod tests {
             design_pr: Some(pr_with_review_comments(PrState::Open, true)),
             impl_pr: None,
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = decide_design_review_waiting(&prev, &snap);
@@ -1449,6 +1496,7 @@ mod tests {
             design_pr: None,
             impl_pr: None,
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = decide_design_review_waiting(&prev, &snap);
@@ -1474,6 +1522,7 @@ mod tests {
             design_pr: Some(pr_with_review_comments(PrState::Open, false)),
             impl_pr: None,
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = decide_design_review_waiting(&prev, &snap);
@@ -1500,6 +1549,7 @@ mod tests {
             design_pr: Some(pr_with_review_comments(PrState::Merged, true)),
             impl_pr: None,
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = decide_design_review_waiting(&prev, &snap);
@@ -1523,6 +1573,7 @@ mod tests {
             worktree_path: Some("/tmp/wt".to_owned()),
             init_failure_count: 0,
             feature_name: FEATURE_NAME.to_owned(),
+            ci_fix_count: 0,
         }
     }
 
@@ -1532,6 +1583,7 @@ mod tests {
             worktree_path: Some("/tmp/wt".to_owned()),
             init_failure_count: 0,
             feature_name: FEATURE_NAME.to_owned(),
+            ci_fix_count: 0,
         }
     }
 
@@ -1566,6 +1618,7 @@ mod tests {
                 design: None,
                 impl_: Some(process),
             },
+            ci_fix_exhausted: false,
         }
     }
 
@@ -1617,6 +1670,7 @@ mod tests {
             design_pr: None,
             impl_pr: None,
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = call_impl_running(&prev, &snap);
@@ -1798,6 +1852,7 @@ mod tests {
             design_pr: None,
             impl_pr: None,
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = call_impl_running(&prev, &snap);
@@ -1845,6 +1900,7 @@ mod tests {
             design_pr: None,
             impl_pr: Some(pr_with_review_comments(PrState::Merged, false)),
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = decide_impl_review_waiting(&prev, &snap);
@@ -1864,6 +1920,7 @@ mod tests {
             design_pr: None,
             impl_pr: Some(pr_with_review_comments(PrState::Merged, false)),
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = decide_impl_review_waiting(&prev, &snap);
@@ -1882,6 +1939,7 @@ mod tests {
             design_pr: None,
             impl_pr: Some(pr_with_review_comments(PrState::Open, true)),
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = decide_impl_review_waiting(&prev, &snap);
@@ -1904,6 +1962,7 @@ mod tests {
             design_pr: None,
             impl_pr: Some(pr_with_review_comments(PrState::Closed, false)),
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = decide_impl_review_waiting(&prev, &snap);
@@ -1926,6 +1985,7 @@ mod tests {
             design_pr: None,
             impl_pr: Some(pr_with_review_comments(PrState::Open, true)),
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = decide_impl_review_waiting(&prev, &snap);
@@ -1949,6 +2009,7 @@ mod tests {
             design_pr: None,
             impl_pr: None,
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = decide_impl_review_waiting(&prev, &snap);
@@ -1973,6 +2034,7 @@ mod tests {
             design_pr: None,
             impl_pr: Some(pr_with_review_comments(PrState::Open, false)),
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = decide_impl_review_waiting(&prev, &snap);
@@ -2000,11 +2062,186 @@ mod tests {
             design_pr: None,
             impl_pr: Some(pr_with_review_comments(PrState::Merged, true)),
             processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
         };
 
         let decision = decide_impl_review_waiting(&prev, &snap);
 
         assert_eq!(decision.next_state, State::Completed);
         assert_eq!(decision.metadata_updates.ci_fix_count, Some(0));
+    }
+
+    // -- T7.6 ImplementationReviewWaiting CI/conflict rows ---------------
+    //
+    // Coverage of rows 5–8 of `state-machine.md`'s
+    // `ImplementationReviewWaiting` table. The increment / reset
+    // semantics for `ci_fix_count` are owned by this slice: rows 5–6
+    // bump the persisted count by exactly one and route to
+    // `ImplementationFixing`; rows 7–8 (the same PR-side input but with
+    // the budget exhausted) keep the count and stay in
+    // `ImplementationReviewWaiting`. The `causes ⊇ {CiFailure / Conflict}`
+    // half of the spec table is owned by the slice that wires
+    // `SpawnAction::Process { ImplFix, .. }` emission, just as the
+    // existing review-comment row defers its `causes ⊇ {ReviewComments}`
+    // emission. The row tests here pin `next_state` and
+    // `metadata_updates.ci_fix_count` only.
+
+    fn impl_pr_with_ci_status_conflict(
+        state: PrState,
+        has_review_comments: bool,
+        ci_status: CiStatus,
+        has_conflict: bool,
+    ) -> PrSnapshot {
+        PrSnapshot {
+            state,
+            has_review_comments,
+            ci_status,
+            has_conflict,
+        }
+    }
+
+    fn snap_impl_pr(impl_pr: PrSnapshot, ci_fix_exhausted: bool) -> WorldSnapshot {
+        WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: None,
+            impl_pr: Some(impl_pr),
+            processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted,
+        }
+    }
+
+    /// Row 5: open impl PR + `ci_status == Failure` + `!ci_fix_exhausted`
+    /// → `ImplementationFixing`, `ci_fix_count = prev + 1`. Asserts the
+    /// increment is computed against `prev.ci_fix_count` rather than
+    /// hard-coded to 1, which is the contract `decide`'s callers (Persist)
+    /// rely on.
+    #[test]
+    fn impl_review_waiting_row_5_ci_failure_unbudgeted_increments_and_fixes() {
+        let prev = impl_review_waiting_issue().with_ci_fix_count(1);
+        let snap = snap_impl_pr(
+            impl_pr_with_ci_status_conflict(PrState::Open, false, CiStatus::Failure, false),
+            false,
+        );
+
+        let decision = decide_impl_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationFixing);
+        assert_eq!(decision.metadata_updates.ci_fix_count, Some(2));
+    }
+
+    /// Row 5 boundary: a fresh `prev.ci_fix_count = 0` increments to 1.
+    /// Pinning the boundary value separately so a regression that
+    /// hard-codes the new value to a specific constant cannot accidentally
+    /// pass against a single test.
+    #[test]
+    fn impl_review_waiting_row_5_ci_failure_from_zero_increments_to_one() {
+        let prev = impl_review_waiting_issue();
+        let snap = snap_impl_pr(
+            impl_pr_with_ci_status_conflict(PrState::Open, false, CiStatus::Failure, false),
+            false,
+        );
+
+        let decision = decide_impl_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationFixing);
+        assert_eq!(decision.metadata_updates.ci_fix_count, Some(1));
+    }
+
+    /// Row 6: open impl PR + `has_conflict` + `!ci_fix_exhausted` →
+    /// `ImplementationFixing`, `ci_fix_count = prev + 1`. Mirrors row 5
+    /// for the conflict half of the spec.
+    #[test]
+    fn impl_review_waiting_row_6_conflict_unbudgeted_increments_and_fixes() {
+        let prev = impl_review_waiting_issue().with_ci_fix_count(2);
+        let snap = snap_impl_pr(
+            impl_pr_with_ci_status_conflict(PrState::Open, false, CiStatus::Unknown, true),
+            false,
+        );
+
+        let decision = decide_impl_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationFixing);
+        assert_eq!(decision.metadata_updates.ci_fix_count, Some(3));
+    }
+
+    /// Row 7: open impl PR + `ci_status == Failure` + `ci_fix_exhausted`
+    /// → stay `ImplementationReviewWaiting`, `ci_fix_count` unchanged.
+    /// Asserting `None` (unchanged) rather than `Some(prev)` matches the
+    /// `MetadataUpdates` contract: the spec's "unchanged" is encoded as
+    /// "do not write".
+    #[test]
+    fn impl_review_waiting_row_7_ci_failure_exhausted_stays_waiting_unchanged() {
+        let prev = impl_review_waiting_issue().with_ci_fix_count(3);
+        let snap = snap_impl_pr(
+            impl_pr_with_ci_status_conflict(PrState::Open, false, CiStatus::Failure, false),
+            true,
+        );
+
+        let decision = decide_impl_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationReviewWaiting);
+        assert_eq!(decision.metadata_updates.ci_fix_count, None);
+    }
+
+    /// Row 8: open impl PR + `has_conflict` + `ci_fix_exhausted` → stay
+    /// `ImplementationReviewWaiting`, `ci_fix_count` unchanged. Mirrors
+    /// row 7 for the conflict half.
+    #[test]
+    fn impl_review_waiting_row_8_conflict_exhausted_stays_waiting_unchanged() {
+        let prev = impl_review_waiting_issue().with_ci_fix_count(3);
+        let snap = snap_impl_pr(
+            impl_pr_with_ci_status_conflict(PrState::Open, false, CiStatus::Unknown, true),
+            true,
+        );
+
+        let decision = decide_impl_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationReviewWaiting);
+        assert_eq!(decision.metadata_updates.ci_fix_count, None);
+    }
+
+    /// Priority guard: review comments outrank CI/conflict per the
+    /// spec's "merge > closed > trusted review > CI > conflict" ordering
+    /// (`state-machine.md`). A PR carrying both `has_review_comments` and
+    /// `ci_status == Failure` must take Row 4's review-comment path:
+    /// `ImplementationFixing` with `ci_fix_count` reset to 0, *not*
+    /// incremented. Without this guard a future refactor that reorders
+    /// the CI branch above the review branch would silently start
+    /// charging review-comment iterations against the CI budget.
+    #[test]
+    fn impl_review_waiting_review_comments_outrank_ci_failure() {
+        let prev = impl_review_waiting_issue().with_ci_fix_count(2);
+        let snap = snap_impl_pr(
+            impl_pr_with_ci_status_conflict(PrState::Open, true, CiStatus::Failure, true),
+            false,
+        );
+
+        let decision = decide_impl_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationFixing);
+        assert_eq!(decision.metadata_updates.ci_fix_count, Some(0));
+    }
+
+    /// `CiStatus::Ok` and `has_conflict == false` together describe the
+    /// quiescent open-PR fall-through. Pinning this row guards against a
+    /// regression that treats `Unknown` (the pre-T7.6 default) and `Ok`
+    /// asymmetrically. Both must hold in `ImplementationReviewWaiting`
+    /// with no metadata write.
+    #[test]
+    fn impl_review_waiting_ci_ok_no_conflict_stays_waiting_unchanged() {
+        let prev = impl_review_waiting_issue().with_ci_fix_count(1);
+        let snap = snap_impl_pr(
+            impl_pr_with_ci_status_conflict(PrState::Open, false, CiStatus::Ok, false),
+            false,
+        );
+
+        let decision = decide_impl_review_waiting(&prev, &snap);
+
+        assert_eq!(decision.next_state, State::ImplementationReviewWaiting);
+        assert_eq!(decision.metadata_updates.ci_fix_count, None);
     }
 }
