@@ -13,7 +13,7 @@ use clap::{Parser, Subcommand};
 use crate::adapter::outbound::process_alive::NixProcessAlive;
 use crate::application::init::{self, InitError, InitOutcome, ItemStatus};
 use crate::application::reset::{self, ResetError, ResetOutcome};
-use crate::application::status::{self, ProcessMode, ProcessState, StatusError, StatusReport};
+use crate::application::status::{self, ProcessState, StatusError, StatusReport};
 
 /// Top-level Cupola CLI entry point.
 #[derive(Parser, Debug)]
@@ -215,13 +215,7 @@ fn print_status(report: &StatusReport) {
 fn process_line(state: &ProcessState) -> String {
     match state {
         ProcessState::NotRunning => "Process: not running".to_string(),
-        ProcessState::Running { pid, mode } => {
-            let mode_str = match mode {
-                ProcessMode::Foreground => "foreground",
-                ProcessMode::Daemon => "daemon",
-            };
-            format!("Process: running ({mode_str}, pid={pid})")
-        }
+        ProcessState::Running { pid, mode } => format!("Process: running ({mode}, pid={pid})"),
         ProcessState::StalePidCleaned => {
             "Process: not running (stale PID file cleaned)".to_string()
         }
