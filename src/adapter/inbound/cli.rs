@@ -10,9 +10,14 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+use crate::adapter::outbound::github::GithubTracker;
 use crate::adapter::outbound::process_alive::NixProcessAlive;
-use crate::application::init::{self, CUPOLA_DIR, InitError, InitOutcome, ItemStatus};
+use crate::application::config::Config;
+use crate::application::doctor;
+use crate::application::init::{self, CONFIG_FILE, CUPOLA_DIR, InitError, InitOutcome, ItemStatus};
 use crate::application::logs::{self, DEFAULT_TAIL_LINES, FOLLOW_POLL_INTERVAL, LogsError};
+use crate::application::port::agent_runner::AgentRunner;
+use crate::application::port::tracker::Tracker;
 use crate::application::reset::{self, ResetError, ResetOutcome};
 use crate::application::status::{self, ProcessState, StatusError, StatusReport};
 
@@ -52,6 +57,9 @@ enum Cmd {
         #[arg(short = 'n', default_value_t = DEFAULT_TAIL_LINES)]
         lines: usize,
     },
+    /// Diagnose start-readiness and operational-readiness preconditions
+    /// (R-CMD.5). Any Fail in start-readiness exits 1; warnings exit 0.
+    Doctor,
 }
 
 /// Parse argv from the current process and dispatch to the matching
@@ -65,6 +73,7 @@ pub fn run() -> ExitCode {
             tracker_issue_number,
         } => run_reset_from_cwd(tracker_issue_number),
         Cmd::Logs { follow, lines } => run_logs_from_cwd(follow, lines),
+        Cmd::Doctor => run_doctor_from_cwd(),
     }
 }
 
@@ -325,4 +334,103 @@ fn run_logs_from_cwd(follow: bool, lines: usize) -> ExitCode {
             }
         },
     }
+}
+
+/// Bundled-asset version recorded by `cupola init --upgrade` and
+/// compared against `.cupola/settings/.version`. Per
+/// `docs/commands/doctor.md`, this is a literal-string match — not a
+/// semver compatibility check — so the value lives here as a plain
+/// constant rather than a parsed type. The first stable bundle is
+/// tracked at v0.1.0; later asset bumps update this constant in lockstep.
+const BUNDLED_ASSETS_VERSION: &str = "v0.1.0";
+
+fn run_doctor_from_cwd() -> ExitCode {
+    let repo_root = match resolve_repo_root() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+
+    // Try to load the config so the tracker token / labels rows can call
+    // a real adapter; on failure the use case still runs every other
+    // row, since the user came to `doctor` to find out *which* row is
+    // broken. Mirroring the spec: a failed config row is itself the
+    // start-readiness Fail that drives exit 1, so there is no need to
+    // short-circuit here.
+    let cfg = Config::load(repo_root.join(CUPOLA_DIR).join(CONFIG_FILE)).ok();
+    // Distinguish "config not loaded" from "config loaded but tracker
+    // backend not yet supported by this build" so the tracker rows can
+    // render an accurate detail rather than always blaming missing
+    // config.
+    let (tracker_box, tracker_unavailable_reason) = match cfg.as_ref() {
+        None => (None, Some(doctor::TrackerUnavailable::ConfigNotLoaded)),
+        Some(c) => match build_tracker(c) {
+            Some(t) => (Some(t), None),
+            None => (
+                None,
+                Some(doctor::TrackerUnavailable::UnsupportedKind {
+                    kind: c.tracker.kind.clone(),
+                }),
+            ),
+        },
+    };
+    // Runners are not constructed here yet; per-runner wiring lands in
+    // the slice that grows the spawn-pool entrypoint. Doctor still needs
+    // the count so it can distinguish "no runners configured" (a real
+    // misconfiguration) from "runners configured in cupola.toml but
+    // adapters not yet wired in this build" — both yield an empty
+    // probe list, but the user-facing detail and fix differ.
+    let runners: Vec<Box<dyn AgentRunner>> = Vec::new();
+    let configured_runner_count = cfg.as_ref().map(|c| c.agent.runners.len()).unwrap_or(0);
+
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("error: failed to start tokio runtime for doctor: {err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let report = runtime.block_on(doctor::run(
+        &repo_root,
+        tracker_box.as_deref(),
+        tracker_unavailable_reason.as_ref(),
+        &runners,
+        configured_runner_count,
+        BUNDLED_ASSETS_VERSION,
+    ));
+
+    let mut stdout = std::io::stdout().lock();
+    if let Err(err) = report.render(&mut stdout) {
+        eprintln!("error: failed to write doctor report: {err}");
+        return ExitCode::from(1);
+    }
+
+    if report.has_start_failure() {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Construct the GitHub tracker adapter from a loaded config when the
+/// configured backend is GitHub. Returns `None` for unrecognised
+/// `tracker.kind` values so doctor can surface the row as
+/// "tracker not configured" without crashing on an unsupported backend.
+fn build_tracker(cfg: &Config) -> Option<Box<dyn Tracker>> {
+    if cfg.tracker.kind != "github" {
+        return None;
+    }
+    let mut builder = octocrab::Octocrab::builder();
+    if let Ok(token) = gh_token::get() {
+        builder = builder.personal_token(token);
+    }
+    let client = builder.build().ok()?;
+    Some(Box::new(GithubTracker::new(
+        client,
+        cfg.tracker.owner.clone(),
+        cfg.tracker.repo.clone(),
+    )))
 }
