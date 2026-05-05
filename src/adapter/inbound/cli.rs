@@ -12,6 +12,7 @@ use clap::{Parser, Subcommand};
 
 use crate::adapter::outbound::github::GithubTracker;
 use crate::adapter::outbound::process_alive::NixProcessAlive;
+use crate::adapter::outbound::signal_sender::NixSignalSender;
 use crate::application::config::Config;
 use crate::application::doctor;
 use crate::application::init::{self, CONFIG_FILE, CUPOLA_DIR, InitError, InitOutcome, ItemStatus};
@@ -21,6 +22,7 @@ use crate::application::port::tracker::Tracker;
 use crate::application::reset::{self, ResetError, ResetOutcome};
 use crate::application::start::{self, StartError, StartOptions};
 use crate::application::status::{self, ProcessState, StatusError, StatusReport};
+use crate::application::stop::{self, DEFAULT_SIGTERM_TIMEOUT, StopError, StopOutcome};
 use crate::bootstrap::logger;
 
 /// Top-level Cupola CLI entry point.
@@ -62,6 +64,10 @@ enum Cmd {
     /// Diagnose start-readiness and operational-readiness preconditions
     /// (R-CMD.5). Any Fail in start-readiness exits 1; warnings exit 0.
     Doctor,
+    /// Stop the running Cupola daemon via the PID file (R-CMD.3).
+    /// Sends SIGTERM, waits up to 30 seconds for graceful exit, and
+    /// falls back to SIGKILL on timeout.
+    Stop,
     /// Start the Cupola daemon polling loop (R-CMD.2). Default is
     /// daemon mode (parent re-execs with `--daemon-child` and exits);
     /// `--foreground` keeps the loop in the invoking process for
@@ -108,6 +114,7 @@ pub fn run() -> ExitCode {
             polling_interval_secs,
             log_level,
         } => run_start_from_cwd(foreground, daemon_child, polling_interval_secs, log_level),
+        Cmd::Stop => run_stop_from_cwd(),
     }
 }
 
@@ -591,6 +598,75 @@ fn run_start_in_process(
             | StartError::SpawnChild { .. }
             | StartError::Setsid { .. }
             | StartError::ChildStartupTimeout { .. }),
+        ) => {
+            eprintln!("error: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// Render and dispatch `cupola stop`. Output and exit-code mapping
+/// follows `docs/commands/stop.md`'s "Output" table verbatim:
+///
+/// - `cupola is not running`         → exit 0
+/// - `cleaned up stale PID file`     → exit 0
+/// - `stopped cupola (pid=N)`        → exit 0
+/// - `force killed cupola (pid=N)`   → exit 0
+/// - any [`StopError`]               → exit 1
+fn run_stop_from_cwd() -> ExitCode {
+    let repo_root = match resolve_repo_root() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+
+    let alive = NixProcessAlive::new();
+    let signal = NixSignalSender::new();
+
+    // The stop use case awaits via `tokio::time::sleep` for the 500ms
+    // poll cadence, so we need a runtime even though the call site is
+    // otherwise sync. A current-thread runtime is enough — there is no
+    // concurrent work to schedule.
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("error: failed to start tokio runtime for stop: {err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    match runtime.block_on(stop::run(
+        &repo_root,
+        &alive,
+        &signal,
+        DEFAULT_SIGTERM_TIMEOUT,
+    )) {
+        Ok(StopOutcome::NotRunning) => {
+            println!("cupola is not running");
+            ExitCode::SUCCESS
+        }
+        Ok(StopOutcome::StalePidCleaned) => {
+            println!("cleaned up stale PID file");
+            ExitCode::SUCCESS
+        }
+        Ok(StopOutcome::Stopped { pid }) => {
+            println!("stopped cupola (pid={pid})");
+            ExitCode::SUCCESS
+        }
+        Ok(StopOutcome::ForceKilled { pid }) => {
+            println!("force killed cupola (pid={pid})");
+            ExitCode::SUCCESS
+        }
+        // Every documented stop failure is exit 1 per
+        // `docs/commands/stop.md`. Exhaustive match keeps a future
+        // variant from silently inheriting the wrong mapping.
+        Err(
+            err @ (StopError::InvalidPidFile { .. }
+            | StopError::PidFile { .. }
+            | StopError::Signal { .. }
+            | StopError::StillAliveAfterKill { .. }),
         ) => {
             eprintln!("error: {err}");
             ExitCode::from(1)

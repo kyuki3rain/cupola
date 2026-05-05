@@ -14,4 +14,5 @@ pub mod resolve;
 pub mod spawn_pool;
 pub mod start;
 pub mod status;
+pub mod stop;
 pub mod workspace;
