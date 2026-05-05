@@ -132,8 +132,8 @@ pub fn materialize_review_threads_json(snapshots: &[TrustedReviewSnapshot]) -> R
     // `thread_id` matches the most recent emit, otherwise start a new
     // entry. The SQL ORDER BY guarantees same-thread rows arrive
     // contiguously, so this preserves the input's between-thread
-    // order (= order by oldest comment) and within-thread order
-    // without an intermediate sort.
+    // order (= lexicographic `thread_id`, per the SQL ORDER BY) and
+    // within-thread chronological order without an intermediate sort.
     //
     // The `HashMap` is a defensive fallback for the case where the
     // caller hands in an out-of-order slice (out-of-port input from a

@@ -165,8 +165,11 @@ fn materialize_review_threads_json_groups_and_orders_persisted_snapshots() -> Te
         "first on A",
         30,
     )?)?;
-    // Thread B is older than thread A — pins the between-thread order
-    // by oldest comment.
+    // Thread B's only comment is older than thread A's oldest comment.
+    // The contract is lexicographic `thread_id`, so `PRRT_A` must still
+    // appear before `PRRT_B` in the materialized JSON; this row exists
+    // specifically to catch a regression that ordered threads by
+    // oldest-comment timestamp instead.
     snap_repo.insert_if_absent(&sample_new(
         issue_id,
         PrKind::Impl,
