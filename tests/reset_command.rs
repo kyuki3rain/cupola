@@ -28,6 +28,13 @@ fn seed_issue(
     init_failure_count: i64,
     last_init_error: Option<&str>,
 ) -> TestResult {
+    // Match the production adapter's `i64::try_from` discipline (see
+    // `src/adapter/outbound/sqlite/issue_repository.rs`) instead of `as
+    // i64` so a future test that picks an out-of-range issue number gets
+    // an explicit failure rather than a silently truncated row that
+    // diverges from what the production code path would write.
+    let issue_number_i64 = i64::try_from(issue_number)
+        .map_err(|_| format!("issue_number {issue_number} does not fit in i64"))?;
     let conn = Connection::open(db_path)?;
     conn.execute(
         "INSERT INTO issues (
@@ -39,7 +46,7 @@ fn seed_issue(
          ) VALUES (?1, ?2, ?3, 'medium', NULL, ?4, ?5, ?6, ?7,
                    '', '', '[]', ?8, ?8)",
         params![
-            issue_number as i64,
+            issue_number_i64,
             state,
             format!("issue-{issue_number}"),
             init_failure_count,
@@ -70,11 +77,13 @@ fn read_reset_columns(
     db_path: &Path,
     issue_number: u64,
 ) -> Result<ResetColumns, Box<dyn std::error::Error>> {
+    let issue_number_i64 = i64::try_from(issue_number)
+        .map_err(|_| format!("issue_number {issue_number} does not fit in i64"))?;
     let conn = Connection::open(db_path)?;
     let row = conn.query_row(
         "SELECT state, run_generation, ci_fix_count, init_failure_count, last_init_error
          FROM issues WHERE tracker_issue_number = ?1",
-        params![issue_number as i64],
+        params![issue_number_i64],
         |row| {
             Ok(ResetColumns {
                 state: row.get(0)?,
@@ -209,6 +218,56 @@ fn reset_refuses_with_exit_1_when_issue_is_unknown() -> TestResult {
     assert!(
         stderr.contains("unknown issue #999"),
         "expected unknown-issue error message; got: {stderr}",
+    );
+
+    Ok(())
+}
+
+#[test]
+fn reset_refuses_with_exit_3_when_daemon_pid_file_is_present() -> TestResult {
+    // The daemon-running guard owns its own exit code (3) so callers can
+    // distinguish "stop the daemon first" from generic input errors
+    // without parsing stderr. This test pins both the exit code and the
+    // documented message wording so a future refactor of the CLI ↔
+    // application error rendering cannot silently regress either.
+    let tmp = init_repo()?;
+    let db_path = tmp.path().join(".cupola/cupola.db");
+
+    // Stage a row that *would* be reset on a normal run, so the test
+    // proves the guard short-circuits before the soft-reset transaction.
+    seed_issue(&db_path, 42, "Paused", 0, 0, 0, None)?;
+
+    // Simulate a running daemon by hand-placing the PID file, mirroring
+    // the equivalent guard test for `cupola init` in
+    // `tests/init_command.rs::init_refuses_to_run_when_daemon_pid_file_is_present`.
+    std::fs::write(
+        tmp.path().join(".cupola/cupola.pid"),
+        b"12345\nforeground\n",
+    )?;
+
+    let output = run_cmd(tmp.path(), &["reset", "42"])?;
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "expected exit 3 when the daemon pid file is present; stderr=`{}`",
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cupola is running") && stderr.contains("cupola stop"),
+        "expected daemon-running error pointing the user at `cupola stop`; got: {stderr}",
+    );
+
+    // The guard must short-circuit before the soft-reset transaction, so
+    // the row stays in `Paused` with its retry counters intact.
+    let row = read_reset_columns(&db_path, 42)?;
+    assert_eq!(
+        row.state, "Paused",
+        "row must remain Paused when the daemon-running guard refuses",
+    );
+    assert_eq!(
+        row.run_generation, 0,
+        "run_generation must not advance when the guard refuses",
     );
 
     Ok(())

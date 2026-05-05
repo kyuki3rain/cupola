@@ -231,12 +231,12 @@ fn run_reset_from_cwd(tracker_issue_number: u64) -> ExitCode {
         // "Errors" table: every documented soft-reset failure is exit 1
         // except the daemon-running case, which is exit 3 so callers
         // can distinguish "user input wrong" from "stop the daemon
-        // first" without parsing stderr.
-        Err(ResetError::DaemonRunning { pid_path }) => {
-            eprintln!(
-                "error: cupola is running (pid file present at {}). Run `cupola stop` first.",
-                pid_path.display()
-            );
+        // first" without parsing stderr. Both arms render the error via
+        // `{err}` so the user-visible wording is owned by `ResetError`'s
+        // `Display` impl alone — no risk of CLI text drifting from the
+        // application-layer message.
+        Err(err @ ResetError::DaemonRunning { .. }) => {
+            eprintln!("error: {err}");
             ExitCode::from(3)
         }
         Err(err) => {
