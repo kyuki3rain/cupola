@@ -11,7 +11,8 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use crate::adapter::outbound::process_alive::NixProcessAlive;
-use crate::application::init::{self, InitError, InitOutcome, ItemStatus};
+use crate::application::init::{self, CUPOLA_DIR, InitError, InitOutcome, ItemStatus};
+use crate::application::logs::{self, DEFAULT_TAIL_LINES, FOLLOW_POLL_INTERVAL, LogsError};
 use crate::application::reset::{self, ResetError, ResetOutcome};
 use crate::application::status::{self, ProcessState, StatusError, StatusReport};
 
@@ -39,6 +40,18 @@ enum Cmd {
         /// single-issue path; multi-issue / `--hard` are scoped to T7.8.
         tracker_issue_number: u64,
     },
+    /// Tail the daemon's daily log file under `.cupola/logs/` (R-CMD.6).
+    Logs {
+        /// Follow appended lines and switch to newer dated files after
+        /// rotation. Without this flag the command prints the last
+        /// `lines` lines and exits 0.
+        #[arg(short = 'f', long = "follow", default_value_t = false)]
+        follow: bool,
+        /// Number of trailing lines to print before exiting (or
+        /// beginning follow mode). Default per `docs/commands/logs.md`.
+        #[arg(short = 'n', default_value_t = DEFAULT_TAIL_LINES)]
+        lines: usize,
+    },
 }
 
 /// Parse argv from the current process and dispatch to the matching
@@ -51,6 +64,7 @@ pub fn run() -> ExitCode {
         Cmd::Reset {
             tracker_issue_number,
         } => run_reset_from_cwd(tracker_issue_number),
+        Cmd::Logs { follow, lines } => run_logs_from_cwd(follow, lines),
     }
 }
 
@@ -265,4 +279,50 @@ fn print_reset_outcome(outcome: &ResetOutcome) {
         "reset issue #{}: {} → Idle",
         outcome.tracker_issue_number, outcome.previous_state,
     );
+}
+
+/// Subdirectory under `.cupola/` that holds the daemon's daily-rotated
+/// log files (`cupola.YYYY-MM-DD`). Defined here rather than in
+/// `application::logs` because the path is a runtime convention shared
+/// between writer (T1.4) and reader (T7.9.b) — the use case itself
+/// only needs the resolved directory.
+const LOGS_SUBDIR: &str = "logs";
+
+fn run_logs_from_cwd(follow: bool, lines: usize) -> ExitCode {
+    let repo_root = match resolve_repo_root() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let log_dir = repo_root.join(CUPOLA_DIR).join(LOGS_SUBDIR);
+
+    let mut stdout = std::io::stdout().lock();
+    let result = if follow {
+        // Run forever; Ctrl-C is the natural stop signal. The application
+        // layer takes a stop predicate so unit tests can drive a finite
+        // number of iterations; the binary always passes a never-stop
+        // closure.
+        logs::follow_loop(&log_dir, lines, FOLLOW_POLL_INTERVAL, &mut stdout, || false)
+    } else {
+        logs::print_tail(&log_dir, lines, &mut stdout)
+    };
+
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        // `LogsError`'s `Display` impl owns the user-visible wording
+        // documented in `docs/commands/logs.md`; the CLI only chooses
+        // exit codes. Both documented errors map to exit 1; the
+        // exhaustive match keeps a future variant from silently
+        // inheriting that mapping with the wrong wording.
+        Err(err) => match err {
+            LogsError::LogsDirMissing { .. }
+            | LogsError::NoLogFiles { .. }
+            | LogsError::ReadDir { .. }
+            | LogsError::OpenFile { .. }
+            | LogsError::ReadFile { .. }
+            | LogsError::Write { .. } => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+    }
 }
