@@ -49,6 +49,29 @@ const OBSERVE_PR_QUERY: &str = r#"query($owner: String!, $repo: String!, $pr: In
   }
 }"#;
 
+/// GraphQL mutation posting one reply to a review thread. The thread is
+/// addressed by node id, the same id `observe_pr` accumulates from
+/// `reviewThreads.nodes.id`. Ported from `cupola-old`'s
+/// `reply_to_thread` mutation.
+const REPLY_THREAD_MUTATION: &str = r#"mutation($threadId: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: {
+    pullRequestReviewThreadId: $threadId,
+    body: $body
+  }) {
+    comment { id }
+  }
+}"#;
+
+/// GraphQL mutation marking one review thread resolved. Idempotent on
+/// the GitHub side — a thread that is already resolved returns the same
+/// node without erroring. Ported from `cupola-old`'s `resolve_thread`
+/// mutation.
+const RESOLVE_THREAD_MUTATION: &str = r#"mutation($threadId: ID!) {
+  resolveReviewThread(input: { threadId: $threadId }) {
+    thread { id isResolved }
+  }
+}"#;
+
 pub struct GithubTracker {
     client: Octocrab,
     owner: String,
@@ -62,6 +85,46 @@ impl GithubTracker {
             owner: owner.into(),
             repo: repo.into(),
         }
+    }
+
+    /// Issue one GraphQL mutation and verify the response carries no
+    /// top-level `errors` array, with adapter-flavoured context so
+    /// operators can localise failures to the mutation that produced
+    /// them. Used by `reply_and_resolve_thread` for the reply / resolve
+    /// pair, where every leg shares the same "post + check errors"
+    /// shape.
+    async fn run_graphql_mutation(
+        &self,
+        query: &str,
+        variables: Value,
+        mutation_label: &str,
+        thread_id: &str,
+    ) -> Result<()> {
+        let payload = json!({
+            "query": query,
+            "variables": variables,
+        });
+        let response: Value = self.client.graphql(&payload).await.with_context(|| {
+            format!(
+                "POST /graphql for {mutation_label}(thread_id={thread_id:?}) on {}/{} failed",
+                self.owner, self.repo,
+            )
+        })?;
+        if let Some(errors) = response.get("errors").and_then(Value::as_array)
+            && !errors.is_empty()
+        {
+            let messages: Vec<&str> = errors
+                .iter()
+                .filter_map(|e| e.get("message").and_then(Value::as_str))
+                .collect();
+            return Err(anyhow!(
+                "GraphQL errors on {mutation_label}(thread_id={thread_id:?}) on {}/{}: {}",
+                self.owner,
+                self.repo,
+                messages.join("; "),
+            ));
+        }
+        Ok(())
     }
 
     /// Look up the first open PR whose head ref matches `full_head`
@@ -358,6 +421,51 @@ impl Tracker for GithubTracker {
             issue_number,
             label,
         ))
+    }
+
+    /// Reply to one review thread and optionally resolve it via two
+    /// GraphQL mutations.
+    ///
+    /// Per `docs/architecture/tracker.md`, this is the write half of
+    /// the review-fixing loop. The reply mutation
+    /// (`addPullRequestReviewThreadReply`) always fires; the resolve
+    /// mutation (`resolveReviewThread`) only fires when `resolved` is
+    /// true. If the reply leg fails the resolve leg is not attempted —
+    /// resolving a thread without successfully posting the reply would
+    /// silence further reviewer attention without leaving any record
+    /// of what was supposedly addressed.
+    ///
+    /// `pr_number` is unused on the GitHub side (the thread node id
+    /// alone is enough to address the mutation target) but stays in
+    /// the trait surface for adapter portability — see the trait
+    /// docstring.
+    async fn reply_and_resolve_thread(
+        &self,
+        pr_number: u64,
+        thread_id: &str,
+        body: &str,
+        resolved: bool,
+    ) -> Result<()> {
+        let _ = pr_number;
+        self.run_graphql_mutation(
+            REPLY_THREAD_MUTATION,
+            json!({ "threadId": thread_id, "body": body }),
+            "addPullRequestReviewThreadReply",
+            thread_id,
+        )
+        .await?;
+
+        if resolved {
+            self.run_graphql_mutation(
+                RESOLVE_THREAD_MUTATION,
+                json!({ "threadId": thread_id }),
+                "resolveReviewThread",
+                thread_id,
+            )
+            .await?;
+        }
+
+        Ok(())
     }
 }
 
