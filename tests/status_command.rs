@@ -190,3 +190,119 @@ fn status_works_from_a_subdirectory_of_the_repo() -> TestResult {
 
     Ok(())
 }
+
+// --- T7.9 PID-file-aware Process: lines ----------------------------------
+//
+// `docs/commands/status.md` documents five `Process:` outputs in one
+// table. Only the no-PID-file branch landed in T1.6; the four below
+// drive `cupola status` to read `.cupola/cupola.pid`, probe the PID
+// against the OS, and either render the running line or clean up the
+// stale file. Each test seeds a deterministic `cupola.pid` shape and
+// asserts the rendered line matches the documented contract.
+
+/// Spawn `true`, wait for it to exit, then return its PID. Once `wait`
+/// has reaped the child, the kernel no longer reports the PID as alive
+/// (until reuse), so the integration test can rely on `kill(pid, 0)`
+/// returning `ESRCH` for the documented "stale" branch. Tests run with
+/// `--test-threads=1` per CI, so a different test cannot race in and
+/// burn this PID before the assertion runs.
+#[allow(dead_code)]
+fn dead_pid() -> Result<u32, Box<dyn std::error::Error>> {
+    let mut child = std::process::Command::new("true").spawn()?;
+    let pid = child.id();
+    child.wait()?;
+    Ok(pid)
+}
+
+#[test]
+fn status_reports_running_foreground_when_pid_file_alive() -> TestResult {
+    let tmp = init_repo()?;
+    let pid_file = tmp.path().join(".cupola/cupola.pid");
+    // Use the test process's own PID — it is by definition alive while
+    // the test runs, which exercises the PID-alive branch deterministically.
+    std::fs::write(&pid_file, format!("{}\nforeground\n", std::process::id()))?;
+
+    let output = run_cmd(tmp.path(), &["status"])?;
+    assert!(
+        output.status.success(),
+        "expected `cupola status` to succeed; stdout=`{}` stderr=`{}`",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let expected = format!("Process: running (foreground, pid={})", std::process::id());
+    assert!(
+        stdout.lines().any(|line| line == expected),
+        "expected `{expected}` line; got stdout:\n{stdout}",
+    );
+    assert!(
+        pid_file.exists(),
+        "PID file must NOT be removed when the process is alive",
+    );
+
+    Ok(())
+}
+
+#[test]
+fn status_reports_running_daemon_when_pid_file_alive() -> TestResult {
+    let tmp = init_repo()?;
+    let pid_file = tmp.path().join(".cupola/cupola.pid");
+    std::fs::write(&pid_file, format!("{}\ndaemon\n", std::process::id()))?;
+
+    let output = run_cmd(tmp.path(), &["status"])?;
+    assert!(
+        output.status.success(),
+        "expected `cupola status` to succeed; stdout=`{}` stderr=`{}`",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let expected = format!("Process: running (daemon, pid={})", std::process::id());
+    assert!(
+        stdout.lines().any(|line| line == expected),
+        "expected `{expected}` line; got stdout:\n{stdout}",
+    );
+
+    Ok(())
+}
+
+#[test]
+fn status_cleans_up_stale_pid_when_process_is_dead() -> TestResult {
+    let tmp = init_repo()?;
+    let pid_file = tmp.path().join(".cupola/cupola.pid");
+    let dead = dead_pid()?;
+    std::fs::write(&pid_file, format!("{dead}\nforeground\n"))?;
+
+    let output = run_cmd(tmp.path(), &["status"])?;
+    assert!(
+        output.status.success(),
+        "expected `cupola status` to succeed; stdout=`{}` stderr=`{}`",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "Process: not running (stale PID file cleaned)"),
+        "expected stale-cleaned line; got stdout:\n{stdout}",
+    );
+    assert!(
+        !pid_file.exists(),
+        "PID file must be removed once status detects it is stale",
+    );
+
+    Ok(())
+}
+
+// The cleanup-failed branch is exercised as a unit test in
+// `application::status::tests` rather than here: the only realistic way
+// to fail `unlink` on a normal filesystem is a read-only parent
+// directory, but that also breaks the WAL/SHM access the read-only DB
+// connection needs, so the integration command surface cannot reach the
+// PID-cleanup code path under those conditions. The unit test runs the
+// inspection helper in isolation, which is exactly the path the
+// production command takes.
