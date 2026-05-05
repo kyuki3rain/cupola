@@ -1,20 +1,21 @@
 //! Per-issue observation snapshots that feed `decide`.
 //!
 //! Authoritative for: R-IT.* (input shape) of the parts present in this
-//! slice. T3.1 only needs the open-vs-closed distinction (`IssueSnapshot`)
-//! plus the `WorldSnapshot` envelope `decide` will eventually consume; PR,
-//! process, and `ci_fix_exhausted` fields are deferred to the slices that
-//! introduce their corresponding `decide` rows. T3.4 is the first slice
-//! that needs PR observation — the `Idle` smart-route rows branch on
+//! slice. T3.1 only needed the open-vs-closed distinction (`IssueSnapshot`)
+//! plus the `WorldSnapshot` envelope `decide` would eventually consume; PR,
+//! process, and `ci_fix_exhausted` fields were deferred to the slices that
+//! introduce their corresponding `decide` rows. T3.4 was the first slice
+//! that needed PR observation — the `Idle` smart-route rows branch on
 //! `snap.design_pr.state` and `snap.impl_pr.state` — so `PrState`,
-//! `PrSnapshot`, and the two `Option<PrSnapshot>` envelope fields land
-//! here. T6.5 widens it again for the design-side rows: `decide_design_running`
+//! `PrSnapshot`, and the two `Option<PrSnapshot>` envelope fields landed
+//! there. T6.5 widened it again for the design-side rows: `decide_design_running`
 //! reads the design `ProcessSnapshot`, and `decide_design_review_waiting`
 //! branches on `snap.design_pr.has_review_comments` to decide whether to
-//! enter `DesignFixing`. The other PR-side fields (`ci_status`, `has_conflict`)
-//! and process kinds (`design_fix`, `impl`, `impl_fix`) are still deferred
-//! to the slices that actually read them, mirroring the per-slice growth
-//! pattern used by `IssueSnapshot` and `WorldSnapshot` itself.
+//! enter `DesignFixing`. At that point the remaining PR-side fields
+//! (`ci_status`, `has_conflict`) and process kinds (`design_fix`,
+//! `impl`, `impl_fix`) were still deferred to the slices that actually
+//! read them, mirroring the per-slice growth pattern used by
+//! `IssueSnapshot` and `WorldSnapshot` itself.
 //!
 //! T6.6 widens the snapshot again for the implementation-side rows:
 //! `ProcessesSnapshot.impl_` is added so `decide_impl_running` can read the
