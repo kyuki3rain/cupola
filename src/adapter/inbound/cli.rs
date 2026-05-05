@@ -19,7 +19,9 @@ use crate::application::logs::{self, DEFAULT_TAIL_LINES, FOLLOW_POLL_INTERVAL, L
 use crate::application::port::agent_runner::AgentRunner;
 use crate::application::port::tracker::Tracker;
 use crate::application::reset::{self, ResetError, ResetOutcome};
-use crate::application::status::{self, ProcessState, StatusError, StatusReport};
+use crate::application::start::{self, StartError, StartOptions};
+use crate::application::status::{self, ProcessMode, ProcessState, StatusError, StatusReport};
+use crate::bootstrap::logger;
 
 /// Top-level Cupola CLI entry point.
 #[derive(Parser, Debug)]
@@ -60,6 +62,27 @@ enum Cmd {
     /// Diagnose start-readiness and operational-readiness preconditions
     /// (R-CMD.5). Any Fail in start-readiness exits 1; warnings exit 0.
     Doctor,
+    /// Start the Cupola daemon polling loop (R-CMD.2). T7.9.e ships
+    /// `--foreground` only; daemon-mode detach is T7.9.f and surfaces
+    /// a clear error today instead of running a half-implemented
+    /// background path.
+    Start {
+        /// Run in the invoking process; do not detach. Foreground is
+        /// the only supported mode at this point in the slice
+        /// sequence.
+        #[arg(short = 'F', long = "foreground", default_value_t = false)]
+        foreground: bool,
+        /// Override `cupola.toml`'s `polling_interval_secs`. Whole
+        /// seconds only, matching the config field type. Useful for
+        /// short development cycles without editing the config file.
+        #[arg(long = "polling-interval-secs")]
+        polling_interval_secs: Option<u64>,
+        /// Override `cupola.toml`'s `log.level`. One of
+        /// `trace|debug|info|warn|error`. Wired into the daemon
+        /// logger before the polling loop starts.
+        #[arg(long = "log-level")]
+        log_level: Option<String>,
+    },
 }
 
 /// Parse argv from the current process and dispatch to the matching
@@ -74,6 +97,11 @@ pub fn run() -> ExitCode {
         } => run_reset_from_cwd(tracker_issue_number),
         Cmd::Logs { follow, lines } => run_logs_from_cwd(follow, lines),
         Cmd::Doctor => run_doctor_from_cwd(),
+        Cmd::Start {
+            foreground,
+            polling_interval_secs,
+            log_level,
+        } => run_start_from_cwd(foreground, polling_interval_secs, log_level),
     }
 }
 
@@ -412,6 +440,95 @@ fn run_doctor_from_cwd() -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+fn run_start_from_cwd(
+    foreground: bool,
+    polling_interval_secs: Option<u64>,
+    log_level: Option<String>,
+) -> ExitCode {
+    let repo_root = match resolve_repo_root() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+
+    // Daemon mode is T7.9.f; surfacing the missing flag here gives the
+    // user a clear pointer rather than silently doing nothing or
+    // attempting a partial daemonisation. The use case enforces the
+    // same invariant defensively.
+    if !foreground {
+        eprintln!("error: daemon mode is not yet implemented; pass `--foreground` (T7.9.f)");
+        return ExitCode::from(1);
+    }
+
+    // Bootstrap the daily-rotated daemon logger before the use case
+    // emits any tracing output, so `--log-level` is honored end-to-end
+    // and the log files documented in `docs/commands/logs.md` exist
+    // from the first line of the run. Effective level: CLI override
+    // wins, then `cupola.toml`'s `log.level`, then the built-in
+    // default. We deliberately do *not* surface a config-load failure
+    // here — the use case re-loads the config and produces the
+    // canonical exit-1 wording for that case, so duplicating the
+    // diagnostic at this layer would only confuse the operator.
+    let config_path = repo_root.join(CUPOLA_DIR).join(CONFIG_FILE);
+    let effective_level = match log_level {
+        Some(ref override_level) => override_level.clone(),
+        None => Config::load(&config_path)
+            .map(|cfg| cfg.log.level)
+            .unwrap_or_else(|_| "info".to_string()),
+    };
+    let log_dir = repo_root.join(CUPOLA_DIR).join(LOGS_SUBDIR);
+    let _logger_guard = match logger::bootstrap(&log_dir, &effective_level) {
+        Ok(guard) => guard,
+        Err(err) => {
+            eprintln!("error: failed to initialize daemon logger: {err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let options = StartOptions {
+        mode: ProcessMode::Foreground,
+        polling_interval_override: polling_interval_secs.map(std::time::Duration::from_secs),
+    };
+
+    let alive = NixProcessAlive::new();
+
+    // Multi-thread runtime so the signal-listener task can run in
+    // parallel with the polling-loop driver. The current-thread
+    // runtime would also work — `tokio::spawn` time-slices on a single
+    // worker — but multi-thread keeps the signal arm responsive even
+    // if a future cycle body blocks the worker briefly.
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("error: failed to start tokio runtime for daemon: {err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    match runtime.block_on(start::run_foreground(&repo_root, options, &alive)) {
+        Ok(()) => ExitCode::SUCCESS,
+        // Exit-code mapping mirrors `docs/commands/start.md`'s
+        // "Errors" table. The exhaustive match keeps a future
+        // variant from silently inheriting the wrong mapping.
+        Err(err @ StartError::AlreadyRunning { .. }) => {
+            eprintln!("error: {err}");
+            ExitCode::from(3)
+        }
+        Err(
+            err @ (StartError::ConfigMissing { .. }
+            | StartError::Config { .. }
+            | StartError::DatabaseMissing { .. }
+            | StartError::Database { .. }
+            | StartError::PidFile { .. }
+            | StartError::Signal { .. }
+            | StartError::OrphanRecovery { .. }
+            | StartError::DaemonNotImplemented),
+        ) => {
+            eprintln!("error: {err}");
+            ExitCode::from(1)
+        }
     }
 }
 
