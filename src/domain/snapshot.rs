@@ -19,12 +19,17 @@
 //! T6.6 widens the snapshot again for the implementation-side rows:
 //! `ProcessesSnapshot.impl_` is added so `decide_impl_running` can read the
 //! latest impl `ProcessSnapshot`, and `decide_impl_review_waiting` reuses
-//! the `has_review_comments` field T6.5 already added on `PrSnapshot`. The
-//! remaining PR-side fields (`ci_status`, `has_conflict`) and the
-//! `WorldSnapshot.ci_fix_exhausted` envelope flag stay deferred to T7.6,
-//! which owns the CI/conflict rows and the `ci_fix_count` increment
-//! semantics together. The other process kinds (`design_fix` / `impl_fix`
-//! slots) stay deferred to the T7.x slices that read them.
+//! the `has_review_comments` field T6.5 already added on `PrSnapshot`.
+//!
+//! T7.6 widens it again for the CI/conflict rows of
+//! `decide_impl_review_waiting`: `PrSnapshot::ci_status` and
+//! `PrSnapshot::has_conflict` plus the envelope flag
+//! `WorldSnapshot::ci_fix_exhausted` are added so that table's rows 5–8
+//! (CI failure / conflict, with /without exhaustion) can be evaluated.
+//! Design-phase CI/conflict are intentionally ignored per the spec, so
+//! the design-side rows continue to leave these fields inert. The other
+//! process kinds (`design_fix` / `impl_fix` slots) stay deferred to the
+//! T7.x slices that read them.
 //!
 //! See `docs/architecture/world-snapshot.md`. Field naming intentionally
 //! drops the `Github` prefix used in the legacy code so the type stays
@@ -60,19 +65,34 @@ pub enum PrState {
     Closed,
 }
 
+/// Aggregated PR-side CI status read by
+/// `decide_impl_review_waiting`'s rows 5–8 in
+/// `docs/architecture/state-machine.md`.
+///
+/// `Failure` is the only value that drives a CI-fix transition; `Ok` and
+/// `Unknown` both leave the row inert. `Unknown` exists so the adapter
+/// can distinguish "no checks reported" from "all checks green" without
+/// forcing Decide to guess — only `Failure` triggers fixing per the
+/// spec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CiStatus {
+    Ok,
+    Failure,
+    #[default]
+    Unknown,
+}
+
 /// Tracker-side PR observation.
 ///
-/// T3.4 introduced `state` for the `Idle` smart-route rows. T6.5 widens
+/// T3.4 introduced `state` for the `Idle` smart-route rows. T6.5 widened
 /// the struct with `has_review_comments` because `decide_design_review_waiting`
 /// branches on it to decide whether to enter `DesignFixing`, and T6.6
-/// reuses the same field for the matching `decide_impl_review_waiting`
-/// row 4. The remaining PR-side fields named in
-/// `docs/architecture/world-snapshot.md` (`ci_status`, `has_conflict`)
-/// stay deferred to T7.6, which owns the CI/conflict rows of
-/// `state-machine.md`'s `ImplementationReviewWaiting` table together with
-/// the `ci_fix_count` increment semantics those rows drive. Design-phase
-/// CI/conflict are intentionally ignored per the spec, so this slice does
-/// not need them either.
+/// reused the same field for the matching `decide_impl_review_waiting`
+/// row 4. T7.6 widens it again with `ci_status` and `has_conflict` so
+/// rows 5–8 of `state-machine.md`'s `ImplementationReviewWaiting` table
+/// (CI failure / conflict, with /without `ci_fix_exhausted`) can be
+/// evaluated. Design-phase CI/conflict are intentionally ignored per
+/// the spec, so the design-side rows leave both fields inert.
 ///
 /// Per `docs/architecture/world-snapshot.md`, `has_review_comments` is
 /// trust-filtered: it counts only unresolved review threads with at least
@@ -88,21 +108,42 @@ pub enum PrState {
 pub struct PrSnapshot {
     pub state: PrState,
     pub has_review_comments: bool,
+    pub ci_status: CiStatus,
+    pub has_conflict: bool,
 }
 
 impl PrSnapshot {
-    /// Construct a `PrSnapshot` from the columns `decide` reads today.
+    /// Construct a `PrSnapshot` from the columns `decide` read before T7.6.
     ///
     /// `PrSnapshot` is `#[non_exhaustive]` so external constructors (in
     /// particular the integration tests under `tests/`) cannot use a
     /// struct literal even for the fields that already exist. This `new`
-    /// keeps that surface honest while the remaining `world-snapshot.md`
-    /// fields (`ci_status`, `has_conflict`) wait for T7.6.
+    /// keeps backward compatibility with pre-T7.6 callers by defaulting
+    /// `ci_status` to `Unknown` and `has_conflict` to `false`; callers
+    /// that need to drive the CI/conflict rows should chain
+    /// `with_ci_status` / `with_has_conflict`.
     pub fn new(state: PrState, has_review_comments: bool) -> Self {
         Self {
             state,
             has_review_comments,
+            ci_status: CiStatus::Unknown,
+            has_conflict: false,
         }
+    }
+
+    /// Override `ci_status` on a `PrSnapshot` built via [`Self::new`].
+    /// Builder-shaped because the field is `#[non_exhaustive]`-fronted
+    /// and callers under `tests/` cannot use struct update syntax.
+    pub fn with_ci_status(mut self, ci_status: CiStatus) -> Self {
+        self.ci_status = ci_status;
+        self
+    }
+
+    /// Override `has_conflict` on a `PrSnapshot` built via [`Self::new`].
+    /// Builder-shaped for the same reason as [`Self::with_ci_status`].
+    pub fn with_has_conflict(mut self, has_conflict: bool) -> Self {
+        self.has_conflict = has_conflict;
+        self
     }
 }
 
@@ -203,12 +244,14 @@ impl ProcessesSnapshot {
 /// Per-issue input to `decide`.
 ///
 /// T3.1 carried only the `issue` field; T3.4 added `design_pr` and
-/// `impl_pr` for the `Idle` smart-route rows. T6.5 adds `processes` so
+/// `impl_pr` for the `Idle` smart-route rows. T6.5 added `processes` so
 /// `decide_design_running` can read the design `ProcessSnapshot`; T6.6
-/// only widens `processes` (with `impl_`) — the CI/conflict-driven
-/// `ci_fix_exhausted` flag named in `docs/architecture/world-snapshot.md`
-/// stays deferred to T7.6 along with the matching `ci_status` /
-/// `has_conflict` fields on `PrSnapshot`.
+/// only widened `processes` (with `impl_`). T7.6 adds
+/// `ci_fix_exhausted`, an envelope-level flag derived by Collect from
+/// `Issue.ci_fix_count >= max_ci_fix_cycles`, so
+/// `decide_impl_review_waiting`'s rows 5–8 (CI failure / conflict, with
+/// /without exhaustion) can route the same PR-side input differently
+/// based on whether the budget is spent.
 ///
 /// Marked `#[non_exhaustive]` so adding those forthcoming fields does not
 /// force a coordinated update of every external constructor / exhaustive
@@ -222,16 +265,19 @@ pub struct WorldSnapshot {
     pub design_pr: Option<PrSnapshot>,
     pub impl_pr: Option<PrSnapshot>,
     pub processes: ProcessesSnapshot,
+    pub ci_fix_exhausted: bool,
 }
 
 impl WorldSnapshot {
-    /// Construct a `WorldSnapshot` from the fields `decide` reads today.
+    /// Construct a `WorldSnapshot` from the fields `decide` read before T7.6.
     ///
     /// `WorldSnapshot` is `#[non_exhaustive]` so external constructors
     /// (in particular the integration tests under `tests/`) cannot use
     /// struct literal syntax even for the fields that already exist.
-    /// This `new` keeps test setup honest while the remaining
-    /// `world-snapshot.md` fields wait for their owning slice.
+    /// This `new` keeps backward compatibility with pre-T7.6 callers by
+    /// defaulting `ci_fix_exhausted` to `false`; callers driving the
+    /// `ImplementationReviewWaiting` exhaustion rows should chain
+    /// [`Self::with_ci_fix_exhausted`].
     pub fn new(
         issue: IssueSnapshot,
         design_pr: Option<PrSnapshot>,
@@ -243,6 +289,16 @@ impl WorldSnapshot {
             design_pr,
             impl_pr,
             processes,
+            ci_fix_exhausted: false,
         }
+    }
+
+    /// Override `ci_fix_exhausted` on a `WorldSnapshot` built via
+    /// [`Self::new`]. Builder-shaped because the struct is
+    /// `#[non_exhaustive]`-fronted and callers under `tests/` cannot use
+    /// struct update syntax.
+    pub fn with_ci_fix_exhausted(mut self, ci_fix_exhausted: bool) -> Self {
+        self.ci_fix_exhausted = ci_fix_exhausted;
+        self
     }
 }
