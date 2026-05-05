@@ -134,4 +134,34 @@ pub trait Tracker: Send + Sync {
              (pr_number={pr_number}, thread_id={thread_id:?}, resolved={resolved})"
         ))
     }
+
+    /// Close the PR identified by `pr_number`.
+    ///
+    /// Per `docs/architecture/tracker.md`, `close_pr` is the precondition
+    /// `cupola reset --hard` (T7.8) builds on: a hard reset must restore a
+    /// clean tracker slate before clearing local PR references and
+    /// resetting state. The contract is intentionally idempotent so a
+    /// re-run of `reset --hard` after a partial cleanup is safe:
+    ///
+    /// - PR currently open  → close it.
+    /// - PR already closed  → success (no-op).
+    /// - PR already merged  → success (no-op).
+    ///
+    /// Per the failure-semantics table in `docs/architecture/tracker.md`,
+    /// an `Err` here is the signal that hard-reset cleanup for that issue
+    /// has failed: callers must abort before clearing DB PR references or
+    /// running the state-reset transaction so the next attempt sees the
+    /// same world.
+    ///
+    /// A default implementation is provided so existing test mocks that
+    /// do not exercise this path keep compiling. The default surfaces an
+    /// `Err` so any caller that *does* invoke it on a mock without
+    /// overriding receives the documented hard-reset-failure signal
+    /// instead of a silent default success that would let the use case
+    /// proceed to the DB-clear step under a false premise.
+    async fn close_pr(&self, pr_number: u64) -> Result<()> {
+        Err(anyhow!(
+            "Tracker::close_pr not implemented for this Tracker (pr_number={pr_number})"
+        ))
+    }
 }

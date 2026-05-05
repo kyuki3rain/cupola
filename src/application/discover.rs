@@ -144,6 +144,28 @@ mod tests {
             // Discover's.
             panic!("InMemoryRepo::soft_reset_to_idle must not be called from discover unit tests");
         }
+
+        fn find_worktree_path(
+            &self,
+            _tracker_issue_number: u64,
+        ) -> Result<Option<std::path::PathBuf>> {
+            // Same rationale as the soft-reset stubs: the hard-reset
+            // read path belongs to the `cupola reset --hard` use case,
+            // not Discover.
+            panic!("InMemoryRepo::find_worktree_path must not be called from discover unit tests");
+        }
+
+        fn find_pr_numbers_for_issue(&self, _tracker_issue_number: u64) -> Result<Vec<u64>> {
+            panic!(
+                "InMemoryRepo::find_pr_numbers_for_issue must not be called from discover unit tests"
+            );
+        }
+
+        fn clear_hard_reset_artifacts(&self, _tracker_issue_number: u64) -> Result<()> {
+            panic!(
+                "InMemoryRepo::clear_hard_reset_artifacts must not be called from discover unit tests"
+            );
+        }
     }
 
     fn record(number: u64, has_ready_label: bool) -> OpenIssueRecord {

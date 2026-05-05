@@ -9,7 +9,7 @@
 //! and metadata writes will be layered in by later slices as the
 //! corresponding use cases land.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
@@ -381,6 +381,161 @@ impl IssueRepository for SqliteIssueRepository {
             })?;
 
         Ok(updated > 0)
+    }
+
+    fn find_worktree_path(&self, tracker_issue_number: u64) -> Result<Option<PathBuf>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
+
+        let issue_number = i64::try_from(tracker_issue_number).with_context(|| {
+            format!("tracker issue number {tracker_issue_number} does not fit in i64")
+        })?;
+
+        // Two NULL cases collapse into the same `Ok(None)`: a missing
+        // row, and an existing row whose `worktree_path` is NULL. The
+        // hard-reset use case treats both the same way (nothing to
+        // remove from disk), so the caller does not need to
+        // distinguish them — the wrong-state / unknown-issue
+        // preconditions handled earlier in the use case already gate
+        // those branches.
+        let raw: Option<Option<String>> = conn
+            .query_row(
+                "SELECT worktree_path FROM issues WHERE tracker_issue_number = ?1",
+                params![issue_number],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .with_context(|| {
+                format!("looking up worktree_path for tracker issue #{tracker_issue_number}")
+            })?;
+
+        Ok(raw.flatten().map(PathBuf::from))
+    }
+
+    fn find_pr_numbers_for_issue(&self, tracker_issue_number: u64) -> Result<Vec<u64>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
+
+        let issue_number = i64::try_from(tracker_issue_number).with_context(|| {
+            format!("tracker issue number {tracker_issue_number} does not fit in i64")
+        })?;
+
+        // The join on `tracker_issue_number` keeps the application
+        // surface PR-number-only: callers do not need to know the
+        // internal `issues.id` to enumerate PRs. `DISTINCT` matters
+        // because a Continue retry inserts a second ProcessRun row for
+        // the same PR, and the use case must call `close_pr` once per
+        // unique PR — duplicates would inflate the per-issue tracker
+        // failure surface for no behavioural gain.
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT pr_number FROM process_runs \
+                 WHERE issue_id = (SELECT id FROM issues WHERE tracker_issue_number = ?1) \
+                   AND pr_number IS NOT NULL \
+                 ORDER BY pr_number ASC",
+            )
+            .context("preparing find_pr_numbers_for_issue query")?;
+        let mapped = stmt
+            .query_map(params![issue_number], |row| row.get::<_, i64>(0))
+            .context("executing find_pr_numbers_for_issue query")?;
+
+        let mut out = Vec::new();
+        for row in mapped {
+            let pr_number_i64 = row.context("reading pr_number row")?;
+            let pr_number = u64::try_from(pr_number_i64)
+                .with_context(|| format!("pr_number {pr_number_i64} does not fit in u64"))?;
+            out.push(pr_number);
+        }
+        Ok(out)
+    }
+
+    fn clear_hard_reset_artifacts(&self, tracker_issue_number: u64) -> Result<()> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
+
+        let issue_number = i64::try_from(tracker_issue_number).with_context(|| {
+            format!("tracker issue number {tracker_issue_number} does not fit in i64")
+        })?;
+        let now = Utc::now().to_rfc3339();
+
+        // Both writes share one transaction so a partial success
+        // cannot leave the row with `worktree_path` cleared but
+        // ProcessRun rows still pointing at PRs the next cycle would
+        // treat as authoritative. Resetting one without the other is
+        // exactly the regression Decide would silently act on, so the
+        // atomicity boundary is non-negotiable. The transaction is
+        // committed explicitly so an error in either write rolls the
+        // whole set back rather than leaking a half-applied state.
+        let tx = conn
+            .transaction()
+            .context("opening transaction for clear_hard_reset_artifacts")?;
+
+        let issue_id: i64 = tx
+            .query_row(
+                "SELECT id FROM issues WHERE tracker_issue_number = ?1",
+                params![issue_number],
+                |row| row.get(0),
+            )
+            .with_context(|| {
+                format!(
+                    "looking up issue id for tracker issue #{tracker_issue_number} \
+                     during hard-reset clear"
+                )
+            })?;
+
+        // Cleared regardless of `kind` so any future PR-bearing
+        // ProcessRun variant (`DesignFix`/`ImplFix` already exist;
+        // additional kinds may follow) is covered without growing the
+        // SQL each time. The `pr_number IS NOT NULL` predicate keeps
+        // the row count down to actual writes; rows that already had
+        // NULL are skipped.
+        tx.execute(
+            "UPDATE process_runs SET pr_number = NULL \
+             WHERE issue_id = ?1 AND pr_number IS NOT NULL",
+            params![issue_id],
+        )
+        .with_context(|| {
+            format!(
+                "clearing process_runs.pr_number for tracker issue #{tracker_issue_number} \
+                 during hard reset"
+            )
+        })?;
+
+        let updated = tx
+            .execute(
+                "UPDATE issues SET worktree_path = NULL, updated_at = ?1 \
+                 WHERE tracker_issue_number = ?2",
+                params![now, issue_number],
+            )
+            .with_context(|| {
+                format!(
+                    "clearing issues.worktree_path for tracker issue #{tracker_issue_number} \
+                     during hard reset"
+                )
+            })?;
+
+        if updated == 0 {
+            // Same loud-failure rationale as `record_init_success` /
+            // `update_state`: an empty UPDATE here means the issue row
+            // disappeared between the use case's precondition read
+            // and this write. Surface it rather than silently swallowing
+            // so the regression is observable at the integration
+            // boundary.
+            return Err(anyhow!(
+                "no issues row found for tracker issue #{tracker_issue_number}; \
+                 cannot clear hard-reset artifacts"
+            ));
+        }
+
+        tx.commit()
+            .context("committing clear_hard_reset_artifacts transaction")?;
+        Ok(())
     }
 
     fn list_known_issues(&self) -> Result<Vec<KnownIssueRef>> {
