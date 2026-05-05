@@ -37,12 +37,35 @@ const VALID_CONFIG: &str = include_str!("fixtures/config/valid_minimal.toml");
 /// daemon is reparented to init after the parent exits, so a panicking
 /// `#[test]` body would otherwise leak it; this guard ensures every
 /// test path leaves no `cupola` daemon running against the tempdir.
+///
+/// To avoid signalling an unrelated process if the OS has already
+/// reaped the daemon and reused its PID, we verify the tempdir's PID
+/// file still names the same PID before sending SIGKILL. If the PID
+/// file is gone (graceful shutdown removed it) or names a different
+/// PID (a concurrent start replaced it), we skip the signal.
 struct DaemonGuard {
     pid: u32,
+    pid_path: std::path::PathBuf,
 }
 
 impl Drop for DaemonGuard {
     fn drop(&mut self) {
+        // Re-read the PID file each Drop because the daemon may have
+        // exited cleanly (file unlinked) or been replaced by a racing
+        // start (file rewritten). Either way, the PID we recorded is
+        // no longer authoritative for "this test's daemon".
+        let Ok(content) = fs::read_to_string(&self.pid_path) else {
+            return;
+        };
+        let Some(first_line) = content.lines().next() else {
+            return;
+        };
+        let Ok(current) = first_line.trim().parse::<u32>() else {
+            return;
+        };
+        if current != self.pid {
+            return;
+        }
         if let Ok(nix_pid) = i32::try_from(self.pid).map(Pid::from_raw) {
             let _ = kill(nix_pid, Signal::SIGKILL);
         }
@@ -160,7 +183,10 @@ fn start_daemon_writes_pid_file_and_exits_cleanly_on_sigterm() -> TestResult {
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let child_pid = parse_started_pid(&stdout)
         .ok_or_else(|| format!("parent stdout missing `started cupola (pid=...)`: `{stdout}`"))?;
-    let _guard = DaemonGuard { pid: child_pid };
+    let _guard = DaemonGuard {
+        pid: child_pid,
+        pid_path: pid_path.clone(),
+    };
 
     // Wait for the child to call setsid + overwrite the PID file with
     // its own PID + `daemon`. The window between parent exit and child

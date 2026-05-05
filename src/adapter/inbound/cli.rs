@@ -20,7 +20,7 @@ use crate::application::port::agent_runner::AgentRunner;
 use crate::application::port::tracker::Tracker;
 use crate::application::reset::{self, ResetError, ResetOutcome};
 use crate::application::start::{self, StartError, StartOptions};
-use crate::application::status::{self, ProcessMode, ProcessState, StatusError, StatusReport};
+use crate::application::status::{self, ProcessState, StatusError, StatusReport};
 use crate::bootstrap::logger;
 
 /// Top-level Cupola CLI entry point.
@@ -465,7 +465,9 @@ fn run_start_from_cwd(
     // re-execs the same binary with `--daemon-child`. Bootstrapping
     // the logger here would create a `.cupola/logs/` writer that the
     // parent never uses; the daemon child re-bootstraps its own
-    // logger after `setsid()`.
+    // logger inside `run_start_in_process` *before* it calls
+    // `setsid()` (logger init runs in the CLI adapter, `setsid()`
+    // runs at the top of `start::run_daemon_child`).
     if !foreground && !daemon_child {
         return run_start_daemon_parent(&repo_root, polling_interval_secs, log_level);
     }
@@ -563,7 +565,6 @@ fn run_start_in_process(
         ))
     } else {
         let options = StartOptions {
-            mode: ProcessMode::Foreground,
             polling_interval_override,
         };
         runtime.block_on(start::run_foreground(repo_root, options, &alive))
@@ -588,7 +589,8 @@ fn run_start_in_process(
             | StartError::OrphanRecovery { .. }
             | StartError::CurrentExe { .. }
             | StartError::SpawnChild { .. }
-            | StartError::Setsid { .. }),
+            | StartError::Setsid { .. }
+            | StartError::ChildStartupTimeout { .. }),
         ) => {
             eprintln!("error: {err}");
             ExitCode::from(1)

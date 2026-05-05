@@ -6,11 +6,12 @@
 //! See `docs/commands/start.md`. T7.9.e wired the foreground variant
 //! ([`run_foreground`]); T7.9.f added the daemon-mode pair: a sync
 //! parent ([`run_daemon_parent`]) that does the precondition checks,
-//! atomically claims the PID file, then re-execs the same binary with
-//! `--daemon-child`; and an async child ([`run_daemon_child`]) that
-//! `setsid()`s, overwrites the PID file with its own PID, and runs the
-//! same start sequence as foreground. The daemon child reuses the same
-//! orphan-recovery → signal-handler → polling-loop body that
+//! atomically claims the PID file, spawns a `--daemon-child` re-exec,
+//! and overwrites the PID file with the child's PID before exiting so
+//! `cupola status` never sees a transient dead-PID window; and an
+//! async child ([`run_daemon_child`]) that `setsid()`s and runs the
+//! same start sequence as foreground. The daemon child reuses the
+//! same orphan-recovery → signal-handler → polling-loop body that
 //! [`run_foreground`] does, via the private [`run_post_pid_claim`]
 //! helper, so cycle-body changes downstream apply equally to both
 //! modes.
@@ -103,7 +104,10 @@ pub enum StartError {
         #[source]
         source: io::Error,
     },
-    /// `setsid()` is the first syscall the daemon child makes. A
+    /// `setsid()` is the first action [`run_daemon_child`] takes (the
+    /// CLI adapter has already bootstrapped the logger and the tokio
+    /// runtime by this point — this is the first action of the use
+    /// case, not the literal first syscall of the child process). A
     /// failure here means the child cannot detach from the parent's
     /// controlling terminal — surface it rather than silently running a
     /// daemon that would die when the terminal closes.
@@ -112,13 +116,33 @@ pub enum StartError {
         #[source]
         source: nix::errno::Errno,
     },
+    /// The daemon parent waits for the spawned child to overwrite the
+    /// PID file with its own PID before returning to the CLI; if the
+    /// child fails to do so within the timeout we surface this error
+    /// rather than print `started cupola (pid=N)` against a daemon
+    /// that may be wedged or already dead. The parent rolls back the
+    /// PID file before returning so the operator's next start does
+    /// not have to walk the stale-PID branch.
+    #[error(
+        "daemon child {expected_pid} did not advertise itself within startup timeout (PID file currently shows: {observed_pid:?})"
+    )]
+    ChildStartupTimeout {
+        expected_pid: u32,
+        observed_pid: Option<u32>,
+    },
 }
 
-/// Inputs the CLI builds and the use case consumes. Kept as a value type
-/// so the application layer never sees `clap`-derived shapes.
+/// Inputs the foreground CLI path builds and [`run_foreground`]
+/// consumes. Kept as a value type so the application layer never sees
+/// `clap`-derived shapes. Daemon mode (parent / child) takes its
+/// arguments directly because its option set differs (the parent
+/// passes them through to the child via re-exec rather than holding
+/// runtime state). Foreground always implies `ProcessMode::Foreground`
+/// — we do not carry a `mode` field because the entry point already
+/// fixes it; threading one through would be vestigial and invite
+/// non-CLI callers to misuse it.
 #[derive(Debug, Clone)]
 pub struct StartOptions {
-    pub mode: ProcessMode,
     /// Override `cupola.toml`'s `polling_interval_secs`. `None` means
     /// "use the configured value verbatim".
     pub polling_interval_override: Option<Duration>,
@@ -307,9 +331,11 @@ where
 
     // Atomic O_CREAT|O_EXCL claim with the parent's PID + `daemon`.
     // The child overwrites the first line with its own PID after
-    // `setsid()`; until then the file points at this transient parent
-    // so a racing `cupola start` still sees `AlreadyRunning` rather
-    // than missing the slot entirely.
+    // `setsid()` and signal-handler install; the parent then blocks
+    // on `wait_for_child_pid_file` (below) until that overwrite is
+    // visible. This guarantees the file always names a live PID
+    // from the operator's point of view: parent PID while the parent
+    // is alive, child PID once the parent returns.
     write_pid_file_atomic(&paths.pid_path, alive, ProcessMode::Daemon)?;
 
     let exe = std::env::current_exe().map_err(|source| {
@@ -351,16 +377,72 @@ where
     // child to init so there is no zombie window.
     drop(child);
 
+    // Block until the child has overwritten the PID file with its
+    // own PID. Without this wait, `cupola status` running between
+    // parent exit and the child's first action would observe the
+    // parent's just-dead PID and report the daemon as stale even
+    // though the child is alive. The child overwrites after
+    // `setsid()` + precondition re-validation, immediately before
+    // installing its own [`PidFileGuard`], so observing the file
+    // here is also positive proof the child has progressed past
+    // those steps and is about to enter the polling loop.
+    if let Err(source) = wait_for_child_pid_file(&paths.pid_path, child_pid) {
+        // Child failed to come up. Best-effort kill (it may already
+        // be dead) and roll back the PID file so the next start
+        // does not see a stale slot.
+        if let Ok(nix_pid) = i32::try_from(child_pid).map(nix::unistd::Pid::from_raw) {
+            let _ = nix::sys::signal::kill(nix_pid, nix::sys::signal::Signal::SIGTERM);
+        }
+        let _ = fs::remove_file(&paths.pid_path);
+        return Err(source);
+    }
+
     Ok(child_pid)
+}
+
+/// Poll the PID file for ~2 seconds waiting for it to name `expected_pid`.
+/// Used by the daemon parent after `spawn()` to ensure the child has
+/// taken over the PID file before the parent returns to the CLI —
+/// closing the dead-PID window where `cupola status` would otherwise
+/// see the parent's just-exited PID. Returns [`StartError::ChildStartupTimeout`]
+/// if the child does not advertise itself within the budget.
+fn wait_for_child_pid_file(path: &Path, expected_pid: u32) -> Result<(), StartError> {
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+    // 2s is generous: child startup is `setsid` + a config load + a
+    // SQLite bootstrap + signal-handler install, all sub-100ms in
+    // practice. We poll at 25ms so a fast machine returns in roughly
+    // a single tick.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(observed) = read_existing_pid(path)
+            && observed == expected_pid
+        {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(StartError::ChildStartupTimeout {
+                expected_pid,
+                observed_pid: read_existing_pid(path),
+            });
+        }
+        sleep(Duration::from_millis(25));
+    }
 }
 
 /// Daemon child entry point. Called when the binary is re-execed
 /// with `--daemon-child` from [`run_daemon_parent`]. Detaches from
 /// the parent's session (`setsid()`), overwrites the PID file with
 /// its own PID + `daemon`, then runs the same start sequence
-/// foreground does. Standard streams are already `/dev/null`
-/// (the parent's `Command` set them that way), so the only "stdio
+/// foreground does. Standard streams are already `/dev/null` (the
+/// parent's `Command` set them that way), so the only "stdio
 /// redirect" we need explicitly is a no-op.
+///
+/// The PID-file overwrite here doubles as a readiness signal: the
+/// parent in [`run_daemon_parent`] blocks on observing this PID in
+/// the file before printing `started cupola (pid=N)` and exiting.
+/// That contract closes the user-visible window where `cupola
+/// status` would otherwise see the parent's transient PID.
 ///
 /// Caller contract:
 /// - Must be called from inside a tokio runtime (signal-handler
@@ -376,9 +458,13 @@ pub async fn run_daemon_child<A>(
 where
     A: ProcessAlivePort + ?Sized,
 {
-    // First syscall in the child: detach from the parent's
+    // First action in `run_daemon_child`: detach from the parent's
     // controlling terminal so closing the terminal that ran
-    // `cupola start` does not deliver SIGHUP to the daemon.
+    // `cupola start` does not deliver SIGHUP to the daemon. The CLI
+    // adapter (`run_start_in_process`) bootstraps the logger and
+    // the tokio runtime before reaching this point — this is not
+    // the literal first syscall in the child process, only the
+    // first action of the use case.
     nix::unistd::setsid().map_err(|source| StartError::Setsid { source })?;
 
     let paths = StartPaths::resolve(repo_root);
@@ -389,8 +475,10 @@ where
     let (config, process_repo) = check_preconditions(&paths)?;
 
     // Replace the parent's transient PID with our own. Status / stop
-    // readers always see the long-lived daemon PID after this point.
-    overwrite_pid_file(&paths.pid_path, ProcessMode::Daemon)?;
+    // readers always see the long-lived daemon PID after this point,
+    // and the daemon parent's `wait_for_child_pid_file` poll completes
+    // on observing this write.
+    overwrite_pid_file_with(&paths.pid_path, std::process::id(), ProcessMode::Daemon)?;
     let _pid_guard = PidFileGuard::new(&paths.pid_path);
 
     run_post_pid_claim(
@@ -406,19 +494,18 @@ where
     Ok(())
 }
 
-/// Truncate-and-write the PID file with `<own_pid>\n<mode>\n`. Used by
-/// the daemon child *after* the parent's atomic `O_CREAT|O_EXCL`
-/// claim, so the PID file points at the long-lived daemon PID rather
-/// than the parent's transient one. Truncating in place (instead of
+/// Truncate-and-write the PID file with `<pid>\n<mode>\n`. Used by
+/// the daemon parent *after* `spawn()` succeeds to replace the
+/// parent's transient PID with the long-lived daemon child's PID, so
+/// the file is never visibly stale. Truncating in place (instead of
 /// remove+create) avoids a window where the file is briefly absent
 /// and a concurrent reader would see "no daemon".
-fn overwrite_pid_file(path: &Path, mode: ProcessMode) -> Result<(), StartError> {
+fn overwrite_pid_file_with(path: &Path, pid: u32, mode: ProcessMode) -> Result<(), StartError> {
     use std::io::Write;
     let mode_str = match mode {
         ProcessMode::Foreground => "foreground",
         ProcessMode::Daemon => "daemon",
     };
-    let pid = std::process::id();
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .truncate(true)
