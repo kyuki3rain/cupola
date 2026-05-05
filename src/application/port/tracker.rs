@@ -1,9 +1,26 @@
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
+use thiserror::Error;
 
 use crate::domain::tracker::{
     CreatePrRequest, LabelActorCtx, OpenIssueRecord, PrObservation, TrustOutcome,
 };
+
+/// Marker error attached to [`Tracker`] default implementations of the
+/// doctor-only probe surface (`probe`, `list_labels`). `cupola doctor`
+/// downcasts on this type so it can render a "tracker adapter does not
+/// support this check" detail with a non-`gh auth login` fix hint —
+/// otherwise an unimplemented method on a non-GitHub adapter would
+/// always read like an authentication failure to the operator.
+///
+/// Adapters that *do* implement the method must NOT wrap their real
+/// errors in this type — keeping it sentinel-only is what lets the
+/// doctor split the two cases cleanly.
+#[derive(Debug, Error)]
+#[error("Tracker::{method} not implemented for this Tracker")]
+pub struct TrackerCapabilityNotImplemented {
+    pub method: &'static str,
+}
 
 /// Outcome of [`Tracker::probe`], used by `cupola doctor` to populate the
 /// `tracker token` row of the start-readiness section.
@@ -200,7 +217,7 @@ pub trait Tracker: Send + Sync {
     /// documented start-readiness-failure signal instead of a silent
     /// default success that would hide a missing test seam.
     async fn probe(&self) -> Result<TrackerProbe> {
-        Err(anyhow!("Tracker::probe not implemented for this Tracker"))
+        Err(TrackerCapabilityNotImplemented { method: "probe" }.into())
     }
 
     /// List repository label names. Used by `cupola doctor` to populate
@@ -218,8 +235,9 @@ pub trait Tracker: Send + Sync {
     /// renders as a `⚠️` row with a fix hint — non-fatal for
     /// operational-readiness checks per the spec.
     async fn list_labels(&self) -> Result<Vec<String>> {
-        Err(anyhow!(
-            "Tracker::list_labels not implemented for this Tracker"
-        ))
+        Err(TrackerCapabilityNotImplemented {
+            method: "list_labels",
+        }
+        .into())
     }
 }

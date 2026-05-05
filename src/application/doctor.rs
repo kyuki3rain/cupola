@@ -22,13 +22,13 @@
 
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::process::Command;
 
 use crate::application::init::{CONFIG_FILE, CUPOLA_DIR, DATABASE_FILE};
 use crate::application::port::agent_runner::AgentRunner;
-use crate::application::port::tracker::Tracker;
+use crate::application::port::tracker::{Tracker, TrackerCapabilityNotImplemented};
 use crate::domain::tracker::READY_LABEL;
 
 /// Subdirectory under `.cupola/` that `cupola init --upgrade` is meant
@@ -50,6 +50,49 @@ const SKILLS_SUBDIR: &str = ".claude/commands/cupola";
 /// is intentionally optional per `docs/commands/doctor.md` (equivalent
 /// to "no label"), so it does not appear here.
 const REQUIRED_WEIGHT_LABELS: &[&str] = &["weight:light", "weight:heavy"];
+
+/// Reason `cupola doctor` could not be handed a working tracker
+/// adapter. Threaded from the inbound CLI handler so the tracker rows
+/// can render an accurate detail instead of always blaming missing
+/// config — per `docs/commands/doctor.md`, both states surface as
+/// non-Ok rows but they have different fixes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrackerUnavailable {
+    /// `.cupola/cupola.toml` could not be loaded; the `config` row in
+    /// the start-readiness section already surfaces *why*, so the
+    /// tracker rows just point the operator back at it.
+    ConfigNotLoaded,
+    /// Config loaded fine but `tracker.kind` is not a backend this
+    /// build of cupola knows how to construct an adapter for. Fix is
+    /// "set tracker.kind to a supported backend" rather than
+    /// "cupola init".
+    UnsupportedKind { kind: String },
+}
+
+impl TrackerUnavailable {
+    fn detail(&self) -> String {
+        match self {
+            Self::ConfigNotLoaded => "tracker not configured (config not loaded)".into(),
+            Self::UnsupportedKind { kind } => {
+                format!("unsupported tracker.kind: {kind:?}")
+            }
+        }
+    }
+
+    fn token_fix(&self) -> &'static str {
+        match self {
+            Self::ConfigNotLoaded => "cupola init",
+            Self::UnsupportedKind { .. } => {
+                "set tracker.kind to a supported backend in .cupola/cupola.toml"
+            }
+        }
+    }
+
+    fn label_fix(&self) -> &'static str {
+        // Same hints as token_fix — the operator's next step is identical.
+        self.token_fix()
+    }
+}
 
 /// Status of one diagnostic row.
 ///
@@ -233,16 +276,21 @@ fn check_git() -> DoctorRow {
 
 // ---- check_tracker_token -----------------------------------------------
 
-async fn check_tracker_token<T>(tracker: Option<&T>) -> DoctorRow
+async fn check_tracker_token<T>(
+    tracker: Option<&T>,
+    unavailable: Option<&TrackerUnavailable>,
+) -> DoctorRow
 where
     T: Tracker + ?Sized,
 {
     let Some(tracker) = tracker else {
-        return DoctorRow::fail(
-            "tracker token",
-            "tracker not configured (config not loaded)".into(),
-            Some("cupola init".into()),
-        );
+        let reason = unavailable
+            .map(TrackerUnavailable::detail)
+            .unwrap_or_else(|| "tracker not configured".into());
+        let fix = unavailable
+            .map(TrackerUnavailable::token_fix)
+            .unwrap_or("cupola init");
+        return DoctorRow::fail("tracker token", reason, Some(fix.into()));
     };
     match tracker.probe().await {
         Ok(probe) => {
@@ -252,23 +300,60 @@ where
             };
             DoctorRow::ok("tracker token", Some(detail))
         }
-        Err(err) => DoctorRow::fail(
-            "tracker token",
-            format!("not authenticated: {err}"),
-            Some("gh auth login --scopes repo".into()),
-        ),
+        Err(err) => {
+            // Distinguish "this adapter doesn't implement the probe yet"
+            // from real authentication failures: the former points at
+            // upgrading cupola, the latter at re-authenticating. Without
+            // the split, an unimplemented method on a non-GitHub backend
+            // would always read like a stale token to the operator.
+            if err
+                .downcast_ref::<TrackerCapabilityNotImplemented>()
+                .is_some()
+            {
+                DoctorRow::fail(
+                    "tracker token",
+                    format!("{err}"),
+                    Some("upgrade cupola: this tracker adapter does not yet support probe".into()),
+                )
+            } else {
+                DoctorRow::fail(
+                    "tracker token",
+                    format!("not authenticated: {err}"),
+                    Some("gh auth login --scopes repo".into()),
+                )
+            }
+        }
     }
 }
 
 // ---- check_agent_runners ------------------------------------------------
 
-async fn check_agent_runners(runners: &[Box<dyn AgentRunner>]) -> DoctorRow {
+async fn check_agent_runners(
+    runners: &[Box<dyn AgentRunner>],
+    configured_count: usize,
+) -> DoctorRow {
     if runners.is_empty() {
-        return DoctorRow::fail(
-            "agent runners",
-            "no runners configured".into(),
-            Some("add at least one [[agent.runners]] entry to .cupola/cupola.toml".into()),
-        );
+        // Two distinct failure modes share the empty-probe-list shape:
+        //   1. the user has no `[[agent.runners]]` entries in cupola.toml
+        //   2. the user has entries but this build hasn't wired runner
+        //      adapters yet (T7.9.c shipped doctor before the spawn-pool
+        //      slice that constructs runners from config)
+        // Telling them apart is what keeps the fix actionable instead of
+        // pointing at config that's already correct.
+        let (detail, fix) = if configured_count == 0 {
+            (
+                "no runners configured".to_string(),
+                "add at least one [[agent.runners]] entry to .cupola/cupola.toml".to_string(),
+            )
+        } else {
+            (
+                format!(
+                    "{configured_count} configured but agent-runner adapters are not wired in this build"
+                ),
+                "upgrade cupola: agent-runner adapters land with the spawn-pool slice".into(),
+            )
+        };
+        return DoctorRow::fail("agent runners", detail, Some(fix));
     }
     let mut healthy_ids: Vec<String> = Vec::new();
     let mut failed_lines: Vec<String> = Vec::new();
@@ -350,10 +435,20 @@ fn check_assets_version(repo_root: &Path, bundled: &str) -> DoctorRow {
                 )
             }
         }
-        Err(_) => DoctorRow::warn(
+        // Splitting NotFound from other IO errors keeps the warning
+        // honest: a permission or invalid-UTF-8 problem deserves a
+        // different operator hint than "the file isn't there yet".
+        // Folding them all into "not found" used to send users down the
+        // upgrade path even when the underlying issue was a `chmod 000`.
+        Err(err) if err.kind() == ErrorKind::NotFound => DoctorRow::warn(
             "assets version",
             format!("{} not found", rel(repo_root, &path)),
             Some("cupola init --upgrade".into()),
+        ),
+        Err(err) => DoctorRow::warn(
+            "assets version",
+            format!("failed to read {}: {err}", rel(repo_root, &path)),
+            Some("check filesystem permissions on .cupola/settings/.version".into()),
         ),
     }
 }
@@ -383,34 +478,47 @@ fn check_assets(repo_root: &Path) -> DoctorRow {
 
 // ---- check_labels -------------------------------------------------------
 
-async fn check_labels<T>(tracker: Option<&T>) -> (DoctorRow, DoctorRow)
+async fn check_labels<T>(
+    tracker: Option<&T>,
+    unavailable: Option<&TrackerUnavailable>,
+) -> (DoctorRow, DoctorRow)
 where
     T: Tracker + ?Sized,
 {
     let Some(tracker) = tracker else {
-        let warn = |name: &str, fix: &str| {
-            DoctorRow::warn(
-                name,
-                "tracker not configured (config not loaded)".into(),
-                Some(fix.into()),
-            )
-        };
-        return (
-            warn("agent:ready label", "cupola init"),
-            warn("weight labels", "cupola init"),
-        );
+        let detail = unavailable
+            .map(TrackerUnavailable::detail)
+            .unwrap_or_else(|| "tracker not configured".into());
+        let fix = unavailable
+            .map(TrackerUnavailable::label_fix)
+            .unwrap_or("cupola init");
+        let warn_row = |name: &str| DoctorRow::warn(name, detail.clone(), Some(fix.into()));
+        return (warn_row("agent:ready label"), warn_row("weight labels"));
     };
     let labels = match tracker.list_labels().await {
         Ok(v) => v,
         Err(err) => {
-            let msg = format!("failed to list labels: {err}");
+            // Mirror `check_tracker_token`: split the "this adapter
+            // doesn't implement label listing yet" case from a real
+            // backend / auth failure so the fix hint is actionable.
+            let (msg, fix) = if err
+                .downcast_ref::<TrackerCapabilityNotImplemented>()
+                .is_some()
+            {
+                (
+                    format!("{err}"),
+                    "upgrade cupola: this tracker adapter does not yet support listing labels"
+                        .to_string(),
+                )
+            } else {
+                (
+                    format!("failed to list labels: {err}"),
+                    "gh auth login".to_string(),
+                )
+            };
             return (
-                DoctorRow::warn(
-                    "agent:ready label",
-                    msg.clone(),
-                    Some("gh auth login".into()),
-                ),
-                DoctorRow::warn("weight labels", msg, Some("gh auth login".into())),
+                DoctorRow::warn("agent:ready label", msg.clone(), Some(fix.clone())),
+                DoctorRow::warn("weight labels", msg, Some(fix)),
             );
         }
     };
@@ -452,10 +560,18 @@ where
 /// Build a [`DoctorReport`] for `repo_root`.
 ///
 /// `tracker` is `None` when the inbound CLI handler could not construct
-/// one (e.g. config load failed). The `tracker token` and label rows
-/// then report "tracker not configured" without needing a port — every
-/// other row stays observable so users can still see which earlier
-/// preconditions failed.
+/// one (e.g. config load failed, or `tracker.kind` is unsupported by
+/// this build). `tracker_unavailable` carries the *reason* so the
+/// tracker rows can render an accurate detail and a fix hint that
+/// points at the actual problem instead of always blaming missing
+/// config.
+///
+/// `configured_runner_count` is the number of `[[agent.runners]]`
+/// entries in the loaded config (or `0` when the config did not load).
+/// It is threaded through so the `agent runners` row can split "user
+/// has not configured any runners" from "user has runners configured
+/// but the spawn-pool slice has not yet wired adapters" — both empty
+/// the probe list, but the operator's next step differs.
 ///
 /// `bundled_assets_version` is the literal-string version bundled with
 /// the running `cupola` binary. It is injected rather than read from a
@@ -464,7 +580,9 @@ where
 pub async fn run<T>(
     repo_root: &Path,
     tracker: Option<&T>,
+    tracker_unavailable: Option<&TrackerUnavailable>,
     runners: &[Box<dyn AgentRunner>],
+    configured_runner_count: usize,
     bundled_assets_version: &str,
 ) -> DoctorReport
 where
@@ -472,13 +590,13 @@ where
 {
     let config_row = check_config(repo_root);
     let git_row = check_git();
-    let tracker_row = check_tracker_token(tracker).await;
-    let runners_row = check_agent_runners(runners).await;
+    let tracker_row = check_tracker_token(tracker, tracker_unavailable).await;
+    let runners_row = check_agent_runners(runners, configured_runner_count).await;
     let database_row = check_database(repo_root);
 
     let assets_version_row = check_assets_version(repo_root, bundled_assets_version);
     let assets_row = check_assets(repo_root);
-    let (agent_ready_row, weight_row) = check_labels(tracker).await;
+    let (agent_ready_row, weight_row) = check_labels(tracker, tracker_unavailable).await;
 
     DoctorReport {
         start: vec![config_row, git_row, tracker_row, runners_row, database_row],
@@ -598,5 +716,114 @@ mod tests {
         fs::create_dir_all(tmp.path().join(".claude").join("commands").join("cupola")).unwrap();
         let row = check_assets(tmp.path());
         assert!(matches!(row.status, CheckStatus::Ok));
+    }
+
+    /// `check_agent_runners` must distinguish "no runners configured at
+    /// all" from "runners configured but the spawn-pool slice has not
+    /// wired adapters yet" so the operator's fix hint is actionable.
+    #[tokio::test]
+    async fn check_agent_runners_zero_configured_says_no_runners_configured() {
+        let runners: Vec<Box<dyn AgentRunner>> = Vec::new();
+        let row = check_agent_runners(&runners, 0).await;
+        assert!(matches!(row.status, CheckStatus::Fail));
+        assert!(row.detail.unwrap().contains("no runners configured"));
+        assert!(row.fix.unwrap().contains("[[agent.runners]]"));
+    }
+
+    #[tokio::test]
+    async fn check_agent_runners_configured_but_no_probes_points_at_upgrade() {
+        let runners: Vec<Box<dyn AgentRunner>> = Vec::new();
+        let row = check_agent_runners(&runners, 2).await;
+        assert!(matches!(row.status, CheckStatus::Fail));
+        assert!(row.detail.unwrap().contains("2 configured"));
+        assert!(row.fix.unwrap().contains("upgrade cupola"));
+    }
+
+    /// Permission errors on `.cupola/settings/.version` must surface a
+    /// distinct hint from the "file simply not present yet" branch.
+    #[cfg(unix)]
+    #[test]
+    fn check_assets_version_warns_with_io_detail_on_permission_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let settings = tmp.path().join(".cupola").join("settings");
+        fs::create_dir_all(&settings).unwrap();
+        let path = settings.join(".version");
+        fs::write(&path, "v1.0.0").unwrap();
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o000);
+        fs::set_permissions(&path, perms).unwrap();
+
+        let row = check_assets_version(tmp.path(), "v1.2.0");
+        // Restore so TempDir cleanup can run regardless of test outcome.
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o644));
+
+        assert!(matches!(row.status, CheckStatus::Warn));
+        let detail = row.detail.unwrap();
+        // Anything but the "not found" branch — that wording is reserved
+        // for `ErrorKind::NotFound`.
+        assert!(!detail.contains("not found"), "detail was: {detail}");
+        assert!(
+            row.fix.unwrap().contains("filesystem permissions"),
+            "fix should point at filesystem permissions"
+        );
+    }
+
+    #[tokio::test]
+    async fn check_tracker_token_distinguishes_not_implemented_from_auth_failure() {
+        struct UnimplementedTracker;
+        #[async_trait::async_trait]
+        impl Tracker for UnimplementedTracker {
+            async fn list_open_issues(
+                &self,
+            ) -> anyhow::Result<Vec<crate::domain::tracker::OpenIssueRecord>> {
+                unreachable!()
+            }
+            async fn check_label_actor(
+                &self,
+                _ctx: crate::domain::tracker::LabelActorCtx,
+            ) -> anyhow::Result<crate::domain::tracker::TrustOutcome> {
+                unreachable!()
+            }
+            async fn create_or_find_pr(
+                &self,
+                _req: crate::domain::tracker::CreatePrRequest,
+            ) -> anyhow::Result<u64> {
+                unreachable!()
+            }
+            async fn remove_label(&self, _issue_number: u64, _label: &str) -> anyhow::Result<()> {
+                unreachable!()
+            }
+            // `probe` and `list_labels` keep their default `Err(NotImplemented)`.
+        }
+
+        let row = check_tracker_token(Some(&UnimplementedTracker), None).await;
+        assert!(matches!(row.status, CheckStatus::Fail));
+        assert!(
+            row.fix.unwrap().contains("upgrade cupola"),
+            "fix should not say `gh auth login` when method is unimplemented"
+        );
+    }
+
+    /// `tracker_unavailable=Some(UnsupportedKind { ... })` must surface
+    /// the kind name and a fix that points the operator at editing the
+    /// tracker.kind setting, not at running `cupola init` again.
+    #[tokio::test]
+    async fn check_tracker_token_unsupported_kind_surfaces_explicit_reason() {
+        let unavailable = TrackerUnavailable::UnsupportedKind {
+            kind: "gitlab".to_string(),
+        };
+        // No tracker; reason is what drives the row detail.
+        let row = check_tracker_token::<dyn Tracker>(None, Some(&unavailable)).await;
+        assert!(matches!(row.status, CheckStatus::Fail));
+        let detail = row.detail.unwrap();
+        assert!(
+            detail.contains("gitlab"),
+            "detail should mention the unsupported kind: {detail}",
+        );
+        assert!(
+            row.fix.unwrap().contains("tracker.kind"),
+            "fix should point at editing tracker.kind"
+        );
     }
 }

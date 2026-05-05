@@ -244,7 +244,9 @@ async fn doctor_all_probes_succeeding_exits_zero_with_ok_rows() -> TestResult {
     let report = doctor::run(
         tmp.path(),
         Some(&tracker as &dyn Tracker),
+        None,
         &runners,
+        runners.len(),
         TEST_BUNDLED_VERSION,
     )
     .await;
@@ -281,7 +283,9 @@ async fn doctor_tracker_probe_failure_marks_start_failure() -> TestResult {
     let report = doctor::run(
         tmp.path(),
         Some(&tracker as &dyn Tracker),
+        None,
         &runners,
+        runners.len(),
         TEST_BUNDLED_VERSION,
     )
     .await;
@@ -325,7 +329,9 @@ async fn doctor_partial_runner_failure_is_non_fatal() -> TestResult {
     let report = doctor::run(
         tmp.path(),
         Some(&tracker as &dyn Tracker),
+        None,
         &runners,
+        runners.len(),
         TEST_BUNDLED_VERSION,
     )
     .await;
@@ -365,7 +371,9 @@ async fn doctor_all_runners_failing_marks_start_failure() -> TestResult {
     let report = doctor::run(
         tmp.path(),
         Some(&tracker as &dyn Tracker),
+        None,
         &runners,
+        runners.len(),
         TEST_BUNDLED_VERSION,
     )
     .await;
@@ -399,7 +407,9 @@ async fn doctor_missing_optional_label_is_warn_not_fail() -> TestResult {
     let report = doctor::run(
         tmp.path(),
         Some(&tracker as &dyn Tracker),
+        None,
         &runners,
+        runners.len(),
         TEST_BUNDLED_VERSION,
     )
     .await;
@@ -436,7 +446,9 @@ async fn doctor_render_uses_documented_section_headers_and_symbols() -> TestResu
     let report = doctor::run(
         tmp.path(),
         Some(&tracker as &dyn Tracker),
+        None,
         &runners,
+        runners.len(),
         TEST_BUNDLED_VERSION,
     )
     .await;

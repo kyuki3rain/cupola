@@ -14,7 +14,7 @@ use crate::adapter::outbound::github::GithubTracker;
 use crate::adapter::outbound::process_alive::NixProcessAlive;
 use crate::application::config::Config;
 use crate::application::doctor;
-use crate::application::init::{self, CUPOLA_DIR, InitError, InitOutcome, ItemStatus};
+use crate::application::init::{self, CONFIG_FILE, CUPOLA_DIR, InitError, InitOutcome, ItemStatus};
 use crate::application::logs::{self, DEFAULT_TAIL_LINES, FOLLOW_POLL_INTERVAL, LogsError};
 use crate::application::port::agent_runner::AgentRunner;
 use crate::application::port::tracker::Tracker;
@@ -356,14 +356,31 @@ fn run_doctor_from_cwd() -> ExitCode {
     // broken. Mirroring the spec: a failed config row is itself the
     // start-readiness Fail that drives exit 1, so there is no need to
     // short-circuit here.
-    let cfg = Config::load(repo_root.join(CUPOLA_DIR).join("cupola.toml")).ok();
-    let tracker_box: Option<Box<dyn Tracker>> = cfg.as_ref().and_then(build_tracker);
+    let cfg = Config::load(repo_root.join(CUPOLA_DIR).join(CONFIG_FILE)).ok();
+    // Distinguish "config not loaded" from "config loaded but tracker
+    // backend not yet supported by this build" so the tracker rows can
+    // render an accurate detail rather than always blaming missing
+    // config.
+    let (tracker_box, tracker_unavailable_reason) = match cfg.as_ref() {
+        None => (None, Some(doctor::TrackerUnavailable::ConfigNotLoaded)),
+        Some(c) => match build_tracker(c) {
+            Some(t) => (Some(t), None),
+            None => (
+                None,
+                Some(doctor::TrackerUnavailable::UnsupportedKind {
+                    kind: c.tracker.kind.clone(),
+                }),
+            ),
+        },
+    };
     // Runners are not constructed here yet; per-runner wiring lands in
-    // the slice that grows the spawn-pool entrypoint. Doctor reports
-    // `❌ agent runners — no runners configured` against an empty list
-    // until that slice arrives, which is the accurate signal for the
-    // current state of the daemon.
+    // the slice that grows the spawn-pool entrypoint. Doctor still needs
+    // the count so it can distinguish "no runners configured" (a real
+    // misconfiguration) from "runners configured in cupola.toml but
+    // adapters not yet wired in this build" — both yield an empty
+    // probe list, but the user-facing detail and fix differ.
     let runners: Vec<Box<dyn AgentRunner>> = Vec::new();
+    let configured_runner_count = cfg.as_ref().map(|c| c.agent.runners.len()).unwrap_or(0);
 
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -379,7 +396,9 @@ fn run_doctor_from_cwd() -> ExitCode {
     let report = runtime.block_on(doctor::run(
         &repo_root,
         tracker_box.as_deref(),
+        tracker_unavailable_reason.as_ref(),
         &runners,
+        configured_runner_count,
         BUNDLED_ASSETS_VERSION,
     ));
 

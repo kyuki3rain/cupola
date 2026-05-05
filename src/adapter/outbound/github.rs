@@ -12,7 +12,7 @@ use octocrab::models::issues::Issue;
 use octocrab::params::State;
 use serde_json::{Value, json};
 
-use crate::application::port::tracker::Tracker;
+use crate::application::port::tracker::{Tracker, TrackerProbe};
 use crate::domain::task_weight::TaskWeight;
 use crate::domain::tracker::{
     CreatePrRequest, LabelActorCtx, OpenIssueRecord, PrObservation, READY_LABEL, ReviewThread,
@@ -466,6 +466,45 @@ impl Tracker for GithubTracker {
         }
 
         Ok(())
+    }
+
+    /// Drive the `cupola doctor` `tracker token` row by hitting
+    /// `GET /user`. Surfaces the authenticated login so the row can
+    /// render `authenticated as <login>`. Per
+    /// `docs/commands/doctor.md`, this verifies basic authentication
+    /// only — write-scope coverage is intentionally out of scope.
+    async fn probe(&self) -> Result<TrackerProbe> {
+        let user = self
+            .client
+            .current()
+            .user()
+            .await
+            .with_context(|| format!("GET /user failed for {}/{}", self.owner, self.repo))?;
+        Ok(TrackerProbe {
+            identity: Some(user.login),
+        })
+    }
+
+    /// Drive the `cupola doctor` operational-readiness label rows by
+    /// paginating `GET /repos/:owner/:repo/labels` to completion.
+    /// Returns label names only — the only consumers in this slice are
+    /// `contains` checks against literal names per the trait docstring.
+    async fn list_labels(&self) -> Result<Vec<String>> {
+        let first = self
+            .client
+            .issues(&self.owner, &self.repo)
+            .list_labels_for_repo()
+            .per_page(PER_PAGE)
+            .send()
+            .await
+            .with_context(|| format!("GET /repos/{}/{}/labels failed", self.owner, self.repo,))?;
+        let labels = self.client.all_pages(first).await.with_context(|| {
+            format!(
+                "paginating /repos/{}/{}/labels failed",
+                self.owner, self.repo,
+            )
+        })?;
+        Ok(labels.into_iter().map(|l| l.name).collect())
     }
 }
 
