@@ -225,9 +225,10 @@ pub trait ProcessRunRepository: Send + Sync {
     /// - Appends `thread_id` to the JSON array stored in
     ///   `delivered_thread_ids`, preserving insertion order so the
     ///   on-disk column reflects the order Execute observed successful
-    ///   `Tracker::reply_and_resolve_thread` calls. The append is a
-    ///   single `UPDATE` so SQLite's single-writer rule guarantees no
-    ///   concurrent admission can interleave between read and write.
+    ///   `Tracker::reply_and_resolve_thread` calls. The append must be
+    ///   performed as a single atomic update so that no concurrent
+    ///   writer can interleave between reading the existing array and
+    ///   writing the extended one.
     /// - Leaves every other column (`state`, `is_stale`, `pid`,
     ///   `session_id`, `pr_number`, `parsed_output`, `acted_on_output`,
     ///   `error_message`, `finished_at`) untouched. In particular
