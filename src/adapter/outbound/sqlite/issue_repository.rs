@@ -14,7 +14,7 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::application::port::issue_repository::{ActiveIssueRow, IssueRepository, KnownIssueRef};
 use crate::domain::state::State;
@@ -299,6 +299,88 @@ impl IssueRepository for SqliteIssueRepository {
             ));
         }
         Ok(())
+    }
+
+    fn find_state_by_tracker_issue_number(
+        &self,
+        tracker_issue_number: u64,
+    ) -> Result<Option<State>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
+
+        let issue_number = i64::try_from(tracker_issue_number).with_context(|| {
+            format!("tracker issue number {tracker_issue_number} does not fit in i64")
+        })?;
+
+        // `query_row` returns `QueryReturnedNoRows` for the missing-row
+        // case; we map that to `Ok(None)` so the application layer can
+        // distinguish an absent issue from a database-level failure.
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT state FROM issues WHERE tracker_issue_number = ?1",
+                params![issue_number],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .with_context(|| {
+                format!("looking up state for tracker issue #{tracker_issue_number}")
+            })?;
+
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+
+        // An unknown variant in the database is a schema-level invariant
+        // violation: the only writers are this repository, and they all
+        // round-trip through `State::as_str`. Surface it loudly rather
+        // than silently treating it as `None`, which would mask the
+        // regression behind the same exit code as a missing issue.
+        let state = State::from_persisted(&raw).ok_or_else(|| {
+            anyhow!(
+                "tracker issue #{tracker_issue_number} has unknown persisted state {raw:?}; \
+                 schema invariant violated"
+            )
+        })?;
+        Ok(Some(state))
+    }
+
+    fn soft_reset_to_idle(&self, tracker_issue_number: u64) -> Result<bool> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
+
+        let issue_number = i64::try_from(tracker_issue_number).with_context(|| {
+            format!("tracker issue number {tracker_issue_number} does not fit in i64")
+        })?;
+        let now = Utc::now().to_rfc3339();
+
+        // The five writes share one UPDATE so a partial success cannot
+        // leave the row half-reset (e.g. `state = 'Idle'` but
+        // `init_failure_count` still elevated). The `state IN ('Paused',
+        // 'Closed')` guard means a concurrent transition between the
+        // application's precondition read and this write cannot
+        // silently turn an active-state row into `Idle`.
+        let updated = conn
+            .execute(
+                "UPDATE issues SET \
+                    state = 'Idle', \
+                    run_generation = run_generation + 1, \
+                    ci_fix_count = 0, \
+                    init_failure_count = 0, \
+                    last_init_error = NULL, \
+                    updated_at = ?1 \
+                 WHERE tracker_issue_number = ?2 \
+                   AND state IN ('Paused', 'Closed')",
+                params![now, issue_number],
+            )
+            .with_context(|| {
+                format!("soft-resetting tracker issue #{tracker_issue_number} to Idle")
+            })?;
+
+        Ok(updated > 0)
     }
 
     fn list_known_issues(&self) -> Result<Vec<KnownIssueRef>> {

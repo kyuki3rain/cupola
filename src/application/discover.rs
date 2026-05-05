@@ -124,6 +124,26 @@ mod tests {
             // not silently no-opping.
             panic!("InMemoryRepo::update_state must not be called from discover unit tests");
         }
+
+        fn find_state_by_tracker_issue_number(
+            &self,
+            _tracker_issue_number: u64,
+        ) -> Result<Option<crate::domain::state::State>> {
+            // Same rationale as the other read/write stubs: the soft-reset
+            // read path belongs to the `cupola reset` use case, not
+            // Discover. Surface accidental reuse loudly.
+            panic!(
+                "InMemoryRepo::find_state_by_tracker_issue_number must not be called \
+                 from discover unit tests"
+            );
+        }
+
+        fn soft_reset_to_idle(&self, _tracker_issue_number: u64) -> Result<bool> {
+            // Same rationale as `find_state_by_tracker_issue_number`: the
+            // soft-reset write path is the `cupola reset` use case's, not
+            // Discover's.
+            panic!("InMemoryRepo::soft_reset_to_idle must not be called from discover unit tests");
+        }
     }
 
     fn record(number: u64, has_ready_label: bool) -> OpenIssueRecord {

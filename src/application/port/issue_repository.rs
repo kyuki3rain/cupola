@@ -132,6 +132,47 @@ pub trait IssueRepository: Send + Sync {
     /// Implementations also bump `updated_at` so the row's last-write
     /// timestamp tracks the transition.
     fn update_state(&self, tracker_issue_number: u64, state: State) -> Result<()>;
+
+    /// Look up the persisted [`State`] for one issue, or return `None`
+    /// when no row exists.
+    ///
+    /// Used by the `cupola reset` use case so the wrong-state and
+    /// unknown-issue preconditions in `docs/commands/reset.md` can be
+    /// rendered with the *current* state in the error message
+    /// (`cannot reset issue #N in state <state>`). Returning a typed
+    /// [`State`] keeps the application layer from re-implementing
+    /// SQLite's text→variant translation.
+    fn find_state_by_tracker_issue_number(
+        &self,
+        tracker_issue_number: u64,
+    ) -> Result<Option<State>>;
+
+    /// Apply the `cupola reset` soft-reset write set per
+    /// `docs/commands/reset.md`'s "State reset (always done, even
+    /// without `--hard`)" section, gated to rows currently in
+    /// `Paused` or `Closed`:
+    ///
+    /// - SET `state = 'Idle'`.
+    /// - INCREMENT `run_generation` by `1` (the retry-history fence so
+    ///   `consecutive_failures` only counts ProcessRuns from the new
+    ///   generation).
+    /// - RESET `ci_fix_count = 0`.
+    /// - RESET `init_failure_count = 0`.
+    /// - CLEAR `last_init_error = NULL`.
+    ///
+    /// All five writes happen in a single statement so a partial
+    /// success cannot leave the row half-reset. The `WHERE state IN
+    /// ('Paused','Closed')` guard means a concurrent state change
+    /// between the application's precondition read and this UPDATE
+    /// cannot silently turn a non-eligible row into `Idle`.
+    ///
+    /// Returns `true` when one row matched and was updated, `false`
+    /// when the issue is missing or its current state is no longer
+    /// eligible for soft reset. Callers map `false` back to the
+    /// documented exit-1 wrong-state / unknown-issue errors.
+    /// Implementations also bump `updated_at` so the row's last-write
+    /// timestamp tracks the reset.
+    fn soft_reset_to_idle(&self, tracker_issue_number: u64) -> Result<bool>;
 }
 
 /// Minimal projection of one `issues` row as it appears in the active-issue
