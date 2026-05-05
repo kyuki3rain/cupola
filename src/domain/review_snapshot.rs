@@ -72,3 +72,35 @@ pub struct NewTrustedReviewSnapshot {
     pub body: String,
     pub comment_created_at: DateTime<Utc>,
 }
+
+/// Read-side projection of one persisted `trusted_review_snapshots`
+/// row, exposed by [`TrustedReviewSnapshotRepository::list_by_issue_and_pr_kind`].
+///
+/// T7.3's frozen-input materialization is the first read consumer of
+/// the table, so the projection lands in this slice rather than at
+/// T7.1. It carries every column listed in
+/// `docs/architecture/data-model.md`'s "Trusted review snapshots"
+/// table — including `trusted_at`, which is stamped by the write
+/// surface and round-tripped here so any future read path that needs
+/// to differentiate "old" vs "newly trusted" snapshots can do so
+/// without a second query.
+///
+/// Marked `#[non_exhaustive]` because the persisted side is the
+/// extension boundary the data-model doc tracks: future columns
+/// (`resolved_at`, ordering hints, …) will be added without forcing
+/// every read consumer to update its destructuring patterns.
+///
+/// [`TrustedReviewSnapshotRepository::list_by_issue_and_pr_kind`]: crate::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository::list_by_issue_and_pr_kind
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TrustedReviewSnapshot {
+    pub issue_id: i64,
+    pub pr_kind: PrKind,
+    pub thread_id: String,
+    pub comment_id: String,
+    pub author_login: String,
+    pub author_association: String,
+    pub body: String,
+    pub comment_created_at: DateTime<Utc>,
+    pub trusted_at: DateTime<Utc>,
+}
