@@ -82,20 +82,44 @@ pub enum LogsError {
 /// * Among the candidates the lex-greatest entry wins. `YYYY-MM-DD` is
 ///   ASCII-sortable, so this is equivalent to "newest date".
 pub fn find_latest_log(log_dir: &Path) -> Result<PathBuf, LogsError> {
-    if !log_dir.exists() {
-        return Err(LogsError::LogsDirMissing {
-            path: log_dir.to_path_buf(),
-        });
-    }
-    let entries = fs::read_dir(log_dir).map_err(|source| LogsError::ReadDir {
-        path: log_dir.to_path_buf(),
-        source,
-    })?;
+    // Open the directory directly rather than checking existence first.
+    // A `Path::exists()` pre-check would (a) be racy, and (b) collapse
+    // permission/IO failures into `false`, which would surface as
+    // `LogsDirMissing` and mislead operators. By matching on the
+    // `read_dir` error kind we keep the documented "missing" message
+    // for `NotFound` while letting other I/O failures (e.g. EACCES)
+    // bubble up as `ReadDir` with the underlying cause attached.
+    let entries = match fs::read_dir(log_dir) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            return Err(LogsError::LogsDirMissing {
+                path: log_dir.to_path_buf(),
+            });
+        }
+        Err(source) => {
+            return Err(LogsError::ReadDir {
+                path: log_dir.to_path_buf(),
+                source,
+            });
+        }
+    };
 
     let mut latest: Option<PathBuf> = None;
-    for entry in entries.flatten() {
+    for entry in entries {
+        // Per-entry errors (lost race with deletion, transient I/O,
+        // permission flips) are surfaced rather than swallowed: a
+        // partial scan that returns `NoLogFiles` would mask the real
+        // problem from the operator.
+        let entry = entry.map_err(|source| LogsError::ReadDir {
+            path: log_dir.to_path_buf(),
+            source,
+        })?;
         let path = entry.path();
-        if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
+        let file_type = entry.file_type().map_err(|source| LogsError::ReadDir {
+            path: path.clone(),
+            source,
+        })?;
+        if !file_type.is_file() {
             continue;
         }
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {

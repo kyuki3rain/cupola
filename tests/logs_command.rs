@@ -76,10 +76,12 @@ fn logs_default_lines_is_twenty_and_short_files_pass_through() -> TestResult {
 }
 
 /// Documented error: `.cupola/logs/` missing → exit 1 with the verbatim
-/// message from `docs/commands/logs.md`. We deliberately do not call
-/// `init_repo` here because the bootstrapped tempdir would otherwise have
-/// `.cupola/` but still no `logs/` subdirectory — which is exactly what we
-/// want to assert. We `git init` so the binary still finds a repo root.
+/// message from `docs/commands/logs.md`. `init_repo` gives us the right
+/// precondition for free: per `docs/commands/init.md` the bootstrap step
+/// creates `.cupola/` but does not pre-create the runtime `logs/`
+/// subdirectory — which is exactly what we need to assert. The
+/// existence check below pins that contract so the test fails loudly
+/// if `init` ever starts pre-creating the log directory.
 #[test]
 fn logs_errors_when_logs_dir_missing() -> TestResult {
     let tmp = init_repo()?;
