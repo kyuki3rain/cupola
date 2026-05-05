@@ -14,7 +14,7 @@
 //! observably persisted. Later slices will grow it further as
 //! state/metadata updates land.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
@@ -173,6 +173,53 @@ pub trait IssueRepository: Send + Sync {
     /// Implementations also bump `updated_at` so the row's last-write
     /// timestamp tracks the reset.
     fn soft_reset_to_idle(&self, tracker_issue_number: u64) -> Result<bool>;
+
+    /// Read the persisted `worktree_path` for one issue, or `None` when
+    /// either the row is missing or the column is NULL.
+    ///
+    /// Used by the `cupola reset --hard` use case so the worktree
+    /// directory can be removed from disk per
+    /// `docs/commands/reset.md`'s "Worktree" cleanup step. Reading the
+    /// path through the port keeps the application layer free of
+    /// SQLite-specific projection code and matches the
+    /// `find_state_by_tracker_issue_number` pattern used by the same use
+    /// case for state reads.
+    fn find_worktree_path(&self, tracker_issue_number: u64) -> Result<Option<PathBuf>>;
+
+    /// Return every distinct PR number recorded against this issue's
+    /// `process_runs` rows, in ascending order so the per-call
+    /// `Tracker::close_pr` sequence is stable across cycles and tests.
+    ///
+    /// `cupola reset --hard` calls this before any DB write to enumerate
+    /// the PRs it must close per `docs/commands/reset.md`'s "Open PRs"
+    /// step. `DISTINCT` matters: a Continue retry creates a second
+    /// ProcessRun row for the same PR, and double-closing the same PR
+    /// would trigger redundant tracker calls and inflate the per-issue
+    /// failure surface for no behavioural gain.
+    ///
+    /// Rows whose `pr_number` is NULL are omitted — the caller only
+    /// cares about PRs that actually have a tracker-side handle to close.
+    fn find_pr_numbers_for_issue(&self, tracker_issue_number: u64) -> Result<Vec<u64>>;
+
+    /// Apply the `cupola reset --hard` DB-clear write set per
+    /// `docs/commands/reset.md`'s "DB clear" step:
+    ///
+    /// - SET `process_runs.pr_number = NULL` for every row that
+    ///   references this issue and currently has a non-NULL `pr_number`.
+    /// - SET `issues.worktree_path = NULL` on the issue row.
+    ///
+    /// Both writes happen in one transaction so a partial success
+    /// cannot leave the row with `worktree_path` cleared but PR
+    /// references still pointing at PRs the next cycle would treat as
+    /// authoritative — which is precisely the regression Decide would
+    /// quietly act on. Callers run this only after every required
+    /// `Tracker::close_pr` has succeeded; the strict ordering is owned
+    /// by the use case rather than enforced at the port to keep the
+    /// SQL surface narrow.
+    ///
+    /// Implementations also bump `updated_at` on the issue row so its
+    /// last-write timestamp tracks the hard-reset clear step.
+    fn clear_hard_reset_artifacts(&self, tracker_issue_number: u64) -> Result<()>;
 }
 
 /// Minimal projection of one `issues` row as it appears in the active-issue

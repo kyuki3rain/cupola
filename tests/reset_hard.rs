@@ -1,0 +1,473 @@
+//! Integration tests for `cupola reset --hard` (T7.8).
+//!
+//! Per `docs/commands/reset.md`'s "What `--hard` does (per issue)"
+//! section, the hard path layers a cleanup primitive on top of the
+//! soft state-reset transaction T7.7 ships:
+//!
+//! 1. Close every recorded Design / Impl PR via `Tracker::close_pr`.
+//!    The first failure aborts before any DB clear or state reset, so
+//!    a re-run sees the same world.
+//! 2. Clear `process_runs.pr_number` and `issues.worktree_path` in one
+//!    transaction.
+//! 3. Best-effort remove the worktree directory from disk.
+//! 4. Run the same five-column state-reset transaction the soft path
+//!    uses.
+//!
+//! These tests pin the close_pr-precondition + DB-clear contract by
+//! exercising [`cupola::application::reset::run_hard`] in-process
+//! against a real temp SQLite database and a recording `Tracker`
+//! mock. The CLI binding for the `--hard` flag and the GithubTracker
+//! bootstrap path it would call land in a follow-up slice; the
+//! application-layer behavior is the slice this task pins.
+
+mod common;
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use anyhow::{Result, anyhow};
+use async_trait::async_trait;
+use common::{TestResult, init_repo};
+use cupola::application::port::tracker::Tracker;
+use cupola::application::reset::{self, ResetError};
+use cupola::domain::state::State;
+use cupola::domain::tracker::{CreatePrRequest, LabelActorCtx, OpenIssueRecord, TrustOutcome};
+use rusqlite::{Connection, params};
+
+/// Insert one row directly into `issues` so the test can stage a
+/// terminal/non-Idle row that Discover would never produce on its own.
+/// Mirrors `tests/reset_command.rs::seed_issue` but adds the
+/// `worktree_path` slot the hard-reset path consumes (the soft tests
+/// always leave it NULL because the soft path does not touch it).
+#[allow(clippy::too_many_arguments)]
+fn seed_issue_with_worktree(
+    db_path: &Path,
+    issue_number: u64,
+    state: &str,
+    run_generation: i64,
+    ci_fix_count: i64,
+    init_failure_count: i64,
+    last_init_error: Option<&str>,
+    worktree_path: Option<&Path>,
+) -> TestResult {
+    let issue_number_i64 = i64::try_from(issue_number)
+        .map_err(|_| format!("issue_number {issue_number} does not fit in i64"))?;
+    let conn = Connection::open(db_path)?;
+    let worktree_path_str = worktree_path
+        .map(|p| {
+            p.to_str()
+                .ok_or_else(|| format!("worktree_path {} is not UTF-8", p.display()))
+                .map(str::to_owned)
+        })
+        .transpose()?;
+    conn.execute(
+        "INSERT INTO issues (
+            tracker_issue_number, state, feature_name, weight,
+            worktree_path, init_failure_count, last_init_error,
+            run_generation, ci_fix_count,
+            frozen_issue_title, frozen_issue_body, frozen_issue_labels_json,
+            created_at, updated_at
+         ) VALUES (?1, ?2, ?3, 'medium', ?4, ?5, ?6, ?7, ?8,
+                   '', '', '[]', ?9, ?9)",
+        params![
+            issue_number_i64,
+            state,
+            format!("issue-{issue_number}"),
+            worktree_path_str,
+            init_failure_count,
+            last_init_error,
+            run_generation,
+            ci_fix_count,
+            "2026-05-03T00:00:00Z",
+        ],
+    )?;
+    Ok(())
+}
+
+/// Insert one `process_runs` row tied to the issue with
+/// `tracker_issue_number`. The values pinned to literals here are the
+/// minimum required to satisfy the schema's NOT NULL columns; the
+/// hard-reset path only reads `pr_number` and (indirectly) `kind` /
+/// `issue_id`, so no other columns matter to the contract under test.
+fn seed_process_run(
+    db_path: &Path,
+    tracker_issue_number: u64,
+    kind: &str,
+    idx: i64,
+    run_generation: i64,
+    pr_number: u64,
+) -> TestResult {
+    let conn = Connection::open(db_path)?;
+    let issue_number_i64 = i64::try_from(tracker_issue_number)
+        .map_err(|_| format!("issue_number {tracker_issue_number} does not fit in i64"))?;
+    let issue_id: i64 = conn.query_row(
+        "SELECT id FROM issues WHERE tracker_issue_number = ?1",
+        params![issue_number_i64],
+        |row| row.get(0),
+    )?;
+    let pr_number_i64 = i64::try_from(pr_number)
+        .map_err(|_| format!("pr_number {pr_number} does not fit in i64"))?;
+    conn.execute(
+        "INSERT INTO process_runs (
+            issue_id, kind, idx, run_generation, state,
+            pr_number, started_at
+         ) VALUES (?1, ?2, ?3, ?4, 'Succeeded', ?5, ?6)",
+        params![
+            issue_id,
+            kind,
+            idx,
+            run_generation,
+            pr_number_i64,
+            "2026-05-03T00:00:00Z",
+        ],
+    )?;
+    Ok(())
+}
+
+/// Snapshot of the columns soft reset is contracted to mutate, plus
+/// `worktree_path` for the hard-reset DB-clear step. Keeping the
+/// projection in one struct lets each test read the post-state by
+/// field name instead of by tuple position, which keeps assertions
+/// readable as the column set grows.
+struct IssueColumns {
+    state: String,
+    run_generation: i64,
+    ci_fix_count: i64,
+    init_failure_count: i64,
+    last_init_error: Option<String>,
+    worktree_path: Option<String>,
+}
+
+fn read_issue_columns(
+    db_path: &Path,
+    issue_number: u64,
+) -> Result<IssueColumns, Box<dyn std::error::Error>> {
+    let issue_number_i64 = i64::try_from(issue_number)
+        .map_err(|_| format!("issue_number {issue_number} does not fit in i64"))?;
+    let conn = Connection::open(db_path)?;
+    let row = conn.query_row(
+        "SELECT state, run_generation, ci_fix_count, init_failure_count,
+                last_init_error, worktree_path
+         FROM issues WHERE tracker_issue_number = ?1",
+        params![issue_number_i64],
+        |row| {
+            Ok(IssueColumns {
+                state: row.get(0)?,
+                run_generation: row.get(1)?,
+                ci_fix_count: row.get(2)?,
+                init_failure_count: row.get(3)?,
+                last_init_error: row.get(4)?,
+                worktree_path: row.get(5)?,
+            })
+        },
+    )?;
+    Ok(row)
+}
+
+fn read_process_run_pr_numbers(
+    db_path: &Path,
+    issue_number: u64,
+) -> Result<Vec<Option<i64>>, Box<dyn std::error::Error>> {
+    let issue_number_i64 = i64::try_from(issue_number)
+        .map_err(|_| format!("issue_number {issue_number} does not fit in i64"))?;
+    let conn = Connection::open(db_path)?;
+    let mut stmt = conn.prepare(
+        "SELECT pr_number FROM process_runs \
+         WHERE issue_id = (SELECT id FROM issues WHERE tracker_issue_number = ?1) \
+         ORDER BY id ASC",
+    )?;
+    let mapped = stmt.query_map(params![issue_number_i64], |row| {
+        row.get::<_, Option<i64>>(0)
+    })?;
+    let mut out = Vec::new();
+    for row in mapped {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+/// `Tracker` mock that records every `close_pr` call and optionally
+/// fails for one specific PR number. The other trait methods panic
+/// loudly so a regression that calls (e.g.) `list_open_issues` from
+/// the reset path surfaces as a test failure rather than a silently
+/// swallowed default.
+struct RecordingTracker {
+    closed: Mutex<Vec<u64>>,
+    fail_on_pr: Option<u64>,
+}
+
+impl RecordingTracker {
+    fn new() -> Self {
+        Self {
+            closed: Mutex::new(Vec::new()),
+            fail_on_pr: None,
+        }
+    }
+
+    fn failing_on(pr_number: u64) -> Self {
+        Self {
+            closed: Mutex::new(Vec::new()),
+            fail_on_pr: Some(pr_number),
+        }
+    }
+
+    fn closed_prs(&self) -> Result<Vec<u64>, Box<dyn std::error::Error>> {
+        let guard = self
+            .closed
+            .lock()
+            .map_err(|_| "RecordingTracker mutex poisoned")?;
+        Ok(guard.clone())
+    }
+}
+
+#[async_trait]
+impl Tracker for RecordingTracker {
+    async fn list_open_issues(&self) -> Result<Vec<OpenIssueRecord>> {
+        panic!("RecordingTracker::list_open_issues must not be called from reset --hard");
+    }
+    async fn check_label_actor(&self, _ctx: LabelActorCtx) -> Result<TrustOutcome> {
+        panic!("RecordingTracker::check_label_actor must not be called from reset --hard");
+    }
+    async fn create_or_find_pr(&self, _req: CreatePrRequest) -> Result<u64> {
+        panic!("RecordingTracker::create_or_find_pr must not be called from reset --hard");
+    }
+    async fn remove_label(&self, _issue_number: u64, _label: &str) -> Result<()> {
+        panic!("RecordingTracker::remove_label must not be called from reset --hard");
+    }
+    async fn close_pr(&self, pr_number: u64) -> Result<()> {
+        if Some(pr_number) == self.fail_on_pr {
+            return Err(anyhow!("simulated close_pr failure for PR #{pr_number}"));
+        }
+        let mut guard = self
+            .closed
+            .lock()
+            .map_err(|_| anyhow!("RecordingTracker mutex poisoned"))?;
+        guard.push(pr_number);
+        Ok(())
+    }
+}
+
+/// Primary verification: the happy path through `reset --hard`.
+///
+/// One `Paused` issue with a worktree directory on disk and two
+/// recorded PRs (Design + Impl) is hard-reset. The test pins the
+/// load-bearing contracts:
+///
+/// - `Tracker::close_pr` is called once per distinct PR number, in
+///   ascending order (so the per-call sequence is stable across
+///   cycles and tests).
+/// - The DB-clear step runs only after both `close_pr` calls
+///   succeed: `process_runs.pr_number` becomes NULL for both rows
+///   and `issues.worktree_path` is cleared.
+/// - The on-disk worktree directory is removed (the spec's
+///   best-effort step, exercised on the present-path branch).
+/// - The same five-column state-reset transaction the soft path
+///   applies runs last, taking the row from `Paused` to `Idle` with
+///   `run_generation` incremented and the retry-history footprint
+///   cleared.
+#[tokio::test]
+async fn reset_hard_closes_prs_clears_db_refs_and_resets_state() -> TestResult {
+    let tmp = init_repo()?;
+    let db_path = tmp.path().join(".cupola/cupola.db");
+
+    // Stage a Paused issue carrying the full retry-history footprint
+    // *and* a worktree directory on disk so the hard-reset path's
+    // PR-close + DB-clear + filesystem-clean steps all have something
+    // to act on.
+    let worktree_path = tmp.path().join(".cupola/worktrees/issue-42");
+    std::fs::create_dir_all(&worktree_path)?;
+    seed_issue_with_worktree(
+        &db_path,
+        42,
+        "Paused",
+        0,
+        3,
+        2,
+        Some("boom"),
+        Some(&worktree_path),
+    )?;
+
+    // Two recorded PRs, one each for Design and Impl, with PR
+    // numbers chosen so the ascending close_pr order is observable
+    // (Impl seeded first, Design seeded second — the
+    // `find_pr_numbers_for_issue` query must return them sorted by
+    // pr_number, not by insertion order).
+    seed_process_run(&db_path, 42, "Impl", 1, 0, 11)?;
+    seed_process_run(&db_path, 42, "Design", 1, 0, 10)?;
+
+    let tracker = RecordingTracker::new();
+    let outcome = reset::run_hard(tmp.path(), 42, &tracker).await?;
+
+    assert_eq!(
+        tracker.closed_prs()?,
+        vec![10, 11],
+        "close_pr must be called once per distinct PR number, ascending",
+    );
+
+    assert_eq!(
+        outcome.previous_state,
+        State::Paused,
+        "previous_state must be the row's state before reset",
+    );
+    assert_eq!(outcome.tracker_issue_number, 42);
+
+    let row = read_issue_columns(&db_path, 42)?;
+    assert_eq!(row.state, "Idle", "state must land back on Idle");
+    assert_eq!(row.run_generation, 1, "run_generation must increment by 1");
+    assert_eq!(row.ci_fix_count, 0, "ci_fix_count must reset to 0");
+    assert_eq!(
+        row.init_failure_count, 0,
+        "init_failure_count must reset to 0"
+    );
+    assert!(
+        row.last_init_error.is_none(),
+        "last_init_error must clear, got {:?}",
+        row.last_init_error,
+    );
+    assert!(
+        row.worktree_path.is_none(),
+        "worktree_path must clear, got {:?}",
+        row.worktree_path,
+    );
+
+    let pr_numbers = read_process_run_pr_numbers(&db_path, 42)?;
+    assert_eq!(
+        pr_numbers,
+        vec![None, None],
+        "every process_runs.pr_number for this issue must be NULL after hard reset",
+    );
+
+    assert!(
+        !worktree_path.exists(),
+        "worktree directory {} must be removed from disk",
+        worktree_path.display(),
+    );
+
+    Ok(())
+}
+
+/// `close_pr` failure aborts the whole hard-reset for that issue
+/// before any DB clear or state reset runs. The world the next
+/// `cupola reset --hard` invocation sees is identical to the world
+/// before this call — the spec calls this out explicitly so a partial
+/// cleanup cannot drop PR references whose tracker-side handles are
+/// still open.
+#[tokio::test]
+async fn reset_hard_aborts_when_close_pr_fails_and_leaves_world_intact() -> TestResult {
+    let tmp = init_repo()?;
+    let db_path = tmp.path().join(".cupola/cupola.db");
+
+    let worktree_path = tmp.path().join(".cupola/worktrees/issue-99");
+    std::fs::create_dir_all(&worktree_path)?;
+    seed_issue_with_worktree(
+        &db_path,
+        99,
+        "Paused",
+        2,
+        4,
+        1,
+        Some("flake"),
+        Some(&worktree_path),
+    )?;
+    seed_process_run(&db_path, 99, "Design", 1, 2, 21)?;
+
+    let tracker = RecordingTracker::failing_on(21);
+    let result = reset::run_hard(tmp.path(), 99, &tracker).await;
+
+    match result {
+        Ok(outcome) => panic!("expected close_pr failure to surface as Err, got Ok({outcome:?})",),
+        Err(ResetError::ClosePr {
+            tracker_issue_number,
+            pr_number,
+            ..
+        }) => {
+            assert_eq!(tracker_issue_number, 99);
+            assert_eq!(pr_number, 21);
+        }
+        Err(other) => panic!("expected ResetError::ClosePr, got: {other:?}"),
+    }
+
+    let row = read_issue_columns(&db_path, 99)?;
+    assert_eq!(
+        row.state, "Paused",
+        "state must remain Paused when close_pr aborts the cleanup",
+    );
+    assert_eq!(
+        row.run_generation, 2,
+        "run_generation must not advance on aborted hard reset",
+    );
+    assert_eq!(row.ci_fix_count, 4);
+    assert_eq!(row.init_failure_count, 1);
+    assert_eq!(row.last_init_error.as_deref(), Some("flake"));
+    assert_eq!(
+        row.worktree_path.as_deref(),
+        worktree_path.to_str(),
+        "worktree_path must survive when close_pr aborts the cleanup",
+    );
+
+    let pr_numbers = read_process_run_pr_numbers(&db_path, 99)?;
+    assert_eq!(
+        pr_numbers,
+        vec![Some(21)],
+        "process_runs.pr_number must survive when close_pr aborts the cleanup",
+    );
+
+    assert!(
+        worktree_path.exists(),
+        "worktree directory must survive when close_pr aborts the cleanup",
+    );
+
+    Ok(())
+}
+
+/// Defense-in-depth: a `worktree_path` value that escapes
+/// `{repo_root}/.cupola/worktrees/` must NOT be passed to
+/// `remove_dir_all`. The hard-reset path still runs to completion (PR
+/// close, DB clear, state reset) so the row can be reused, but the
+/// stray on-disk directory is left untouched. Without the safety guard,
+/// a corrupted or hand-edited DB row could turn `cupola reset --hard`
+/// into an arbitrary-path recursive delete.
+#[tokio::test]
+async fn reset_hard_skips_filesystem_cleanup_for_path_outside_worktrees_dir() -> TestResult {
+    let tmp = init_repo()?;
+    let db_path = tmp.path().join(".cupola/cupola.db");
+
+    // Stage a sibling directory that is *not* under
+    // `.cupola/worktrees/` and seed it as the issue's `worktree_path`.
+    // The hard-reset path must refuse to remove this directory.
+    let stray_dir = tmp.path().join("stray-not-a-worktree");
+    std::fs::create_dir_all(&stray_dir)?;
+    std::fs::write(stray_dir.join("important.txt"), "do not delete\n")?;
+    seed_issue_with_worktree(&db_path, 77, "Paused", 0, 0, 0, None, Some(&stray_dir))?;
+
+    let tracker = RecordingTracker::new();
+    let outcome = reset::run_hard(tmp.path(), 77, &tracker).await?;
+
+    assert_eq!(outcome.previous_state, State::Paused);
+    assert_eq!(outcome.tracker_issue_number, 77);
+
+    // The DB-clear and state-reset steps still run — the safety guard
+    // only blocks the filesystem step. The row must be reusable on the
+    // next cycle even when its `worktree_path` was bogus.
+    let row = read_issue_columns(&db_path, 77)?;
+    assert_eq!(row.state, "Idle", "state must still land back on Idle");
+    assert!(
+        row.worktree_path.is_none(),
+        "DB-clear must still run when filesystem cleanup is skipped, got {:?}",
+        row.worktree_path,
+    );
+
+    // The stray directory and its contents must survive. If the safety
+    // guard ever regresses, this assertion fires before any test
+    // fixture outside `.cupola/worktrees/` is silently wiped.
+    assert!(
+        stray_dir.exists(),
+        "directory outside .cupola/worktrees/ must survive reset --hard",
+    );
+    assert!(
+        stray_dir.join("important.txt").exists(),
+        "files inside the out-of-prefix directory must survive reset --hard",
+    );
+
+    Ok(())
+}

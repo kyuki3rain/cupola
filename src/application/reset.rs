@@ -1,9 +1,11 @@
-//! `cupola reset` soft-reset use case (T7.7).
+//! `cupola reset` soft- and hard-reset use cases (T7.7 / T7.8).
 //!
-//! Authoritative for: R-CMD.7 / R-CMD.8 — the soft half. `--hard`
-//! cleanup, multi-issue per-row reporting, and the `Closed`-on-tracker
-//! reopen precondition are scoped to T7.8 / later slices and are
-//! intentionally not modelled here.
+//! Authoritative for: R-CMD.7 / R-CMD.8. T7.7 landed the soft half;
+//! T7.8 layers the `--hard` path that runs the cleanup primitive
+//! described in `docs/commands/reset.md` before reusing the soft
+//! transaction. Multi-issue per-row reporting and the
+//! `Closed`-on-tracker reopen precondition remain scoped to later
+//! slices and are intentionally not modelled here.
 //!
 //! See `docs/commands/reset.md`. The "State reset (always done, even
 //! without `--hard`)" section is the contract this use case implements:
@@ -22,13 +24,15 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
 use crate::adapter::outbound::sqlite::{self, SqliteBootstrapError, SqliteIssueRepository};
 use crate::application::init::{CONFIG_FILE, CUPOLA_DIR, DATABASE_FILE, PID_FILE};
 use crate::application::port::issue_repository::IssueRepository;
+use crate::application::port::tracker::Tracker;
+use crate::application::workspace::WORKTREES_SUBDIR;
 use crate::domain::state::State;
 
 /// Failure modes surfaced by [`run`]. Each variant maps to one of the
@@ -73,6 +77,31 @@ pub enum ResetError {
     },
     #[error("failed to soft-reset issue #{tracker_issue_number}: {source}")]
     Persist {
+        tracker_issue_number: u64,
+        #[source]
+        source: anyhow::Error,
+    },
+    #[error("failed to read PR numbers for issue #{tracker_issue_number}: {source}")]
+    ReadPrNumbers {
+        tracker_issue_number: u64,
+        #[source]
+        source: anyhow::Error,
+    },
+    #[error("failed to read worktree path for issue #{tracker_issue_number}: {source}")]
+    ReadWorktreePath {
+        tracker_issue_number: u64,
+        #[source]
+        source: anyhow::Error,
+    },
+    #[error("failed to close PR #{pr_number} for issue #{tracker_issue_number}: {source}")]
+    ClosePr {
+        tracker_issue_number: u64,
+        pr_number: u64,
+        #[source]
+        source: anyhow::Error,
+    },
+    #[error("failed to clear hard-reset artifacts for issue #{tracker_issue_number}: {source}")]
+    ClearArtifacts {
         tracker_issue_number: u64,
         #[source]
         source: anyhow::Error,
@@ -158,11 +187,221 @@ pub fn run(
     })
 }
 
+/// Hard-reset one issue per `docs/commands/reset.md`'s "What `--hard`
+/// does" section, then run the same state-reset transaction the soft
+/// path applies.
+///
+/// The strict ordering is owned here so each step's failure mode lands
+/// in its own [`ResetError`] variant:
+///
+/// 1. Run the same preconditions as the soft path (config / db /
+///    daemon / row-exists / `is_resettable`).
+/// 2. Enumerate every distinct PR number recorded against the issue's
+///    ProcessRun rows.
+/// 3. Call [`Tracker::close_pr`] for each. The first failure aborts
+///    before any DB clear or state reset, so a re-run sees the same
+///    world.
+/// 4. After every required `close_pr` succeeded, clear DB PR refs and
+///    `worktree_path` in one transaction
+///    ([`IssueRepository::clear_hard_reset_artifacts`]).
+/// 5. Best-effort remove the worktree directory. Per the spec, a
+///    missing path is a warning, not an error — the directory has
+///    already been forgotten by the row.
+/// 6. Apply the same five-column state-reset transaction the soft
+///    path uses.
+///
+/// Local branch deletion (`cupola/{feature}/{main,design}`) is
+/// listed in the spec as a best-effort cleanup step but is
+/// deliberately deferred from this slice — it is not load-bearing for
+/// the close_pr precondition + DB clear contract this task pins, and
+/// adding shell-out git plumbing to this use case would inflate the
+/// surface beyond the focused vertical slice. A follow-up issue layers
+/// it on once the worktree port grows the matching primitive.
+pub async fn run_hard(
+    repo_root: impl AsRef<Path>,
+    tracker_issue_number: u64,
+    tracker: &dyn Tracker,
+) -> Result<ResetOutcome, ResetError> {
+    let repo_root = repo_root.as_ref();
+    let cupola_dir = repo_root.join(CUPOLA_DIR);
+
+    require_regular_file(&cupola_dir.join(CONFIG_FILE), |path| {
+        ResetError::ConfigMissing { path }
+    })?;
+    let db_path = cupola_dir.join(DATABASE_FILE);
+    require_regular_file(&db_path, |path| ResetError::DatabaseMissing { path })?;
+    refuse_if_daemon_running(&cupola_dir)?;
+
+    let conn = sqlite::bootstrap(&db_path).map_err(|source| ResetError::Database { source })?;
+    let repo = SqliteIssueRepository::new(conn);
+
+    let state = repo
+        .find_state_by_tracker_issue_number(tracker_issue_number)
+        .map_err(|source| ResetError::ReadState {
+            tracker_issue_number,
+            source,
+        })?
+        .ok_or(ResetError::UnknownIssue {
+            tracker_issue_number,
+        })?;
+
+    if !is_resettable(state) {
+        return Err(ResetError::WrongState {
+            tracker_issue_number,
+            state,
+        });
+    }
+
+    // Step 1 — close every recorded PR before any DB write. The strict
+    // ordering documented in `docs/commands/reset.md` lives here: a
+    // `close_pr` failure must abort the whole hard-reset for this issue
+    // so the next attempt sees the same world. The PR list is read
+    // before any tracker call, in ascending order, so the per-call
+    // sequence is stable across cycles and tests.
+    let pr_numbers = repo
+        .find_pr_numbers_for_issue(tracker_issue_number)
+        .map_err(|source| ResetError::ReadPrNumbers {
+            tracker_issue_number,
+            source,
+        })?;
+    for pr_number in &pr_numbers {
+        tracker
+            .close_pr(*pr_number)
+            .await
+            .map_err(|source| ResetError::ClosePr {
+                tracker_issue_number,
+                pr_number: *pr_number,
+                source,
+            })?;
+    }
+
+    // Step 2 — read the worktree path *before* clearing it from the DB
+    // so the filesystem cleanup that follows knows where to look. The
+    // read can happen after the close_pr loop because nothing in the
+    // ordering constraint depends on the value: it is consumed only to
+    // remove the directory after the DB clear.
+    let worktree_path = repo
+        .find_worktree_path(tracker_issue_number)
+        .map_err(|source| ResetError::ReadWorktreePath {
+            tracker_issue_number,
+            source,
+        })?;
+
+    // Step 3 — clear DB PR refs + worktree_path in one transaction.
+    // Reaching this point means every required `close_pr` succeeded;
+    // running both writes atomically prevents a partial cleanup where
+    // the row forgets the worktree but the next cycle still sees PRs
+    // it would treat as authoritative.
+    repo.clear_hard_reset_artifacts(tracker_issue_number)
+        .map_err(|source| ResetError::ClearArtifacts {
+            tracker_issue_number,
+            source,
+        })?;
+
+    // Step 4 — best-effort filesystem cleanup. The spec is explicit
+    // that a missing path is a warning, not an error: at this point
+    // the row no longer points at `worktree_path`, and the next cycle
+    // would re-create a fresh worktree on a successful Init. The
+    // logging on failure surfaces the regression at the boundary
+    // without unwinding the DB writes that have already committed.
+    //
+    // Defense-in-depth: validate the stored path lies strictly inside
+    // `{repo_root}/.cupola/worktrees/` before the recursive delete. A
+    // corrupted or hand-edited DB row pointing elsewhere would otherwise
+    // turn this best-effort cleanup into an arbitrary-path
+    // `remove_dir_all`. The `exists()` pre-check is intentionally gone:
+    // `remove_dir_all` itself surfaces `NotFound` for the benign
+    // already-missing case, which removes a TOCTOU window between the
+    // probe and the delete.
+    if let Some(path) = worktree_path {
+        let worktrees_root = repo_root.join(CUPOLA_DIR).join(WORKTREES_SUBDIR);
+        if is_safe_worktree_path(&path, &worktrees_root) {
+            match std::fs::remove_dir_all(&path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    // Spec: a missing directory is benign. The row
+                    // already forgot the path in step 3, so leaving
+                    // disk untouched here is exactly the documented
+                    // behaviour.
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        tracker_issue_number,
+                        path = %path.display(),
+                        error = %err,
+                        "best-effort worktree directory removal failed during reset --hard",
+                    );
+                }
+            }
+        } else {
+            tracing::warn!(
+                tracker_issue_number,
+                path = %path.display(),
+                worktrees_root = %worktrees_root.display(),
+                "stored worktree_path is outside the expected worktrees directory; skipping filesystem cleanup to avoid recursively deleting unrelated files",
+            );
+        }
+    }
+
+    // Step 5 — apply the same five-column state-reset transaction the
+    // soft path uses. Sharing `soft_reset_to_idle` keeps the documented
+    // "State reset (always done, even without `--hard`)" invariant in
+    // one place, so a future change to the column set lands in both
+    // paths automatically.
+    let updated = repo
+        .soft_reset_to_idle(tracker_issue_number)
+        .map_err(|source| ResetError::Persist {
+            tracker_issue_number,
+            source,
+        })?;
+    if !updated {
+        return Err(ResetError::WrongState {
+            tracker_issue_number,
+            state,
+        });
+    }
+
+    Ok(ResetOutcome {
+        tracker_issue_number,
+        previous_state: state,
+    })
+}
+
 /// Whether `state` qualifies for soft reset per
 /// `docs/commands/reset.md`'s preconditions table. Hard reset (T7.8)
-/// will share this gate.
+/// shares the same gate.
 const fn is_resettable(state: State) -> bool {
     matches!(state, State::Paused | State::Closed)
+}
+
+/// Whether `path` is safe to recursively delete as a hard-reset
+/// worktree-cleanup target. The check is a defense-in-depth gate around
+/// the value the row carries: a corrupted or hand-edited
+/// `issues.worktree_path` pointing outside `worktrees_root` must never
+/// turn the best-effort cleanup into an arbitrary-path
+/// `remove_dir_all`.
+///
+/// Rejects:
+///
+/// - relative paths — their resolution depends on the process cwd;
+/// - paths containing any `.` or `..` component — `Path::starts_with`
+///   is component-wise but lexical, so a value like
+///   `{worktrees_root}/../../etc` would otherwise slip past the prefix
+///   check and let `remove_dir_all` walk outside the intended subtree;
+/// - paths that do not start with `worktrees_root`;
+/// - `worktrees_root` itself — every cleanup must scope down to a
+///   per-feature subdirectory, never the shared parent.
+fn is_safe_worktree_path(path: &Path, worktrees_root: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return false;
+    }
+    path.starts_with(worktrees_root) && path != worktrees_root
 }
 
 fn require_regular_file(
