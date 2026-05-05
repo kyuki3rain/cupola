@@ -12,5 +12,6 @@ pub mod recover_orphans;
 pub mod reset;
 pub mod resolve;
 pub mod spawn_pool;
+pub mod start;
 pub mod status;
 pub mod workspace;
