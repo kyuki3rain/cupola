@@ -11,6 +11,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use crate::application::init::{self, InitError, InitOutcome, ItemStatus};
+use crate::application::reset::{self, ResetError, ResetOutcome};
 use crate::application::status::{self, ProcessState, StatusError, StatusReport};
 
 /// Top-level Cupola CLI entry point.
@@ -31,6 +32,12 @@ enum Cmd {
     Init,
     /// Report daemon process state and per-issue workflow status (R-CMD.4).
     Status,
+    /// Soft-reset a `Paused` or `Closed` issue back to `Idle` (R-CMD.7 soft half).
+    Reset {
+        /// Tracker issue number to reset. T7.7 only models the
+        /// single-issue path; multi-issue / `--hard` are scoped to T7.8.
+        tracker_issue_number: u64,
+    },
 }
 
 /// Parse argv from the current process and dispatch to the matching
@@ -40,6 +47,9 @@ pub fn run() -> ExitCode {
     match cli.command {
         Cmd::Init => run_init_from_cwd(),
         Cmd::Status => run_status_from_cwd(),
+        Cmd::Reset {
+            tracker_issue_number,
+        } => run_reset_from_cwd(tracker_issue_number),
     }
 }
 
@@ -204,4 +214,46 @@ fn process_line(state: &ProcessState) -> &'static str {
     match state {
         ProcessState::NotRunning => "Process: not running",
     }
+}
+
+fn run_reset_from_cwd(tracker_issue_number: u64) -> ExitCode {
+    let repo_root = match resolve_repo_root() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+
+    match reset::run(&repo_root, tracker_issue_number) {
+        Ok(outcome) => {
+            print_reset_outcome(&outcome);
+            ExitCode::SUCCESS
+        }
+        // The exit-code mapping mirrors `docs/commands/reset.md`'s
+        // "Errors" table: every documented soft-reset failure is exit 1
+        // except the daemon-running case, which is exit 3 so callers
+        // can distinguish "user input wrong" from "stop the daemon
+        // first" without parsing stderr.
+        Err(ResetError::DaemonRunning { pid_path }) => {
+            eprintln!(
+                "error: cupola is running (pid file present at {}). Run `cupola stop` first.",
+                pid_path.display()
+            );
+            ExitCode::from(3)
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// Render a successful soft-reset outcome per `docs/commands/reset.md`.
+///
+/// Multi-issue and `--hard` output formats are scoped to T7.8; the
+/// single-issue soft form is the line documented as
+/// `reset issue #N: <prev> → Idle`.
+fn print_reset_outcome(outcome: &ResetOutcome) {
+    println!(
+        "reset issue #{}: {} → Idle",
+        outcome.tracker_issue_number, outcome.previous_state,
+    );
 }

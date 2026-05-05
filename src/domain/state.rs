@@ -46,6 +46,32 @@ impl State {
             Self::Closed => "Closed",
         }
     }
+
+    /// Parse the canonical persisted form back into a typed [`State`].
+    ///
+    /// SQLite stores the textual variant tag from [`Self::as_str`]; read
+    /// paths that need the typed enum (e.g. the `cupola reset` use case
+    /// inspecting the current state for its precondition error message)
+    /// route the column through this helper so the round-trip is
+    /// implemented in exactly one place. Returning `None` for unknown
+    /// strings keeps the caller in control of error wording without
+    /// pulling in `FromStr`'s fixed `()` error type.
+    pub fn from_persisted(s: &str) -> Option<Self> {
+        let parsed = match s {
+            "Idle" => Self::Idle,
+            "DesignRunning" => Self::DesignRunning,
+            "DesignReviewWaiting" => Self::DesignReviewWaiting,
+            "DesignFixing" => Self::DesignFixing,
+            "ImplementationRunning" => Self::ImplementationRunning,
+            "ImplementationReviewWaiting" => Self::ImplementationReviewWaiting,
+            "ImplementationFixing" => Self::ImplementationFixing,
+            "Completed" => Self::Completed,
+            "Paused" => Self::Paused,
+            "Closed" => Self::Closed,
+            _ => return None,
+        };
+        Some(parsed)
+    }
 }
 
 impl std::fmt::Display for State {
@@ -90,5 +116,34 @@ mod tests {
             assert_eq!(serialized, expected, "state={state:?}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn state_from_persisted_round_trips_every_variant() {
+        for state in [
+            State::Idle,
+            State::DesignRunning,
+            State::DesignReviewWaiting,
+            State::DesignFixing,
+            State::ImplementationRunning,
+            State::ImplementationReviewWaiting,
+            State::ImplementationFixing,
+            State::Completed,
+            State::Paused,
+            State::Closed,
+        ] {
+            assert_eq!(
+                State::from_persisted(state.as_str()),
+                Some(state),
+                "round-trip failed for {state:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn state_from_persisted_rejects_unknown_strings() {
+        assert_eq!(State::from_persisted(""), None);
+        assert_eq!(State::from_persisted("Cancelled"), None);
+        assert_eq!(State::from_persisted("idle"), None);
     }
 }
