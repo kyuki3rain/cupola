@@ -1,4 +1,5 @@
 pub mod claude_code;
+pub mod claude_code_rate_limit;
 pub mod git_worktree;
 pub mod github;
 #[cfg(unix)]
