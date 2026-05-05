@@ -280,6 +280,52 @@ impl ProcessRunRepository for SqliteProcessRunRepository {
         Ok(())
     }
 
+    fn append_delivered_thread_id(&self, run_id: i64, thread_id: &str) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("process_run repository mutex poisoned"))?;
+
+        // `json_insert(delivered_thread_ids, '$[#]', ?2)` appends one
+        // element to the end of the JSON array under the same UPDATE
+        // that gates the row, so a concurrent admission cannot
+        // interleave between a hand-rolled READ and WRITE. SQLite's
+        // `'$[#]'` path treats the array as one whose length is
+        // unknown to the SQL author and resolves to "the index just
+        // past the last element" — exactly the append semantics the
+        // metadata table requires.
+        //
+        // The gate `state = 'Succeeded' AND acted_on_output = 0` is the
+        // crash-replay boundary per `docs/architecture/polling-loop.md`:
+        // the next cycle re-fires per-thread replies for any run Decide
+        // still sees as un-acted-on, so a row already past this gate
+        // must surface as `Err` rather than silently grow the array.
+        // The `state = 'Succeeded'` predicate also rejects rows that
+        // were reclassified as `Failed` (parse failure, stale guard) or
+        // are still `Running` — Decide would not have re-emitted for
+        // them, but the gate makes the contract explicit instead of
+        // trusting a caller invariant. The `rows_changed == 0` Err
+        // mirrors every other terminal write in this adapter.
+        let rows_changed = conn
+            .execute(
+                "UPDATE process_runs \
+                 SET delivered_thread_ids = json_insert(delivered_thread_ids, '$[#]', ?2) \
+                 WHERE id = ?1 AND state = 'Succeeded' AND acted_on_output = 0",
+                params![run_id, thread_id],
+            )
+            .with_context(|| format!("appending delivered thread id to ProcessRun id={run_id}"))?;
+
+        if rows_changed == 0 {
+            return Err(anyhow!(
+                "append_delivered_thread_id: no Succeeded ProcessRun with \
+                 acted_on_output=false matched id={run_id} (row missing, \
+                 not yet resolved, or already past the deferred persist)"
+            ));
+        }
+
+        Ok(())
+    }
+
     fn mark_stale(
         &self,
         run_id: i64,

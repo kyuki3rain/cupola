@@ -12,12 +12,19 @@
 //! `pr_number` and flips `acted_on_output` to `true` after a successful
 //! `Push + CreatePr` post-processing chain.
 //!
+//! T7.5 adds the immediate per-thread `delivered_thread_ids` append
+//! (`append_delivered_thread_id`). It is owned by Execute and fires once
+//! per successful `Tracker::reply_and_resolve_thread`, *before* the next
+//! thread is attempted, so a crash mid-batch leaves the database with an
+//! accurate prefix of delivered ids and the next cycle can skip them
+//! rather than re-replying.
+//!
 //! Later slices grow the surface as their owners land — the
 //! consecutive-failure scan (Decide), the immediate `pid` / `session_id`
-//! writes (Execute), and the immediate `delivered_thread_ids` append
-//! plus its own `acted_on_output` flip (Execute, T7.4). Adding them
-//! ahead of their owning slice would couple this port to behaviors
-//! whose semantics are not yet pinned by a failing test.
+//! writes (Execute), and the deferred `acted_on_output` flip that
+//! closes a ThreadReplies run once every thread has been delivered.
+//! Adding them ahead of their owning slice would couple this port to
+//! behaviors whose semantics are not yet pinned by a failing test.
 
 use anyhow::Result;
 
@@ -202,4 +209,49 @@ pub trait ProcessRunRepository: Send + Sync {
     ///   `PrDraft`: Decide and the deferred chain both re-read it on
     ///   crash-replay, and clearing it here would break that path.
     fn mark_pr_created(&self, run_id: i64, pr_number: u64) -> Result<()>;
+
+    /// Append one successfully-delivered review-thread id to a
+    /// `Succeeded` run's `delivered_thread_ids`. The Execute-owned
+    /// immediate write per the `delivered_thread_ids APPEND one id |
+    /// Execute (immediate) | one ReplyAndResolveThread succeeded;
+    /// persisted before the next thread is attempted` row in
+    /// `docs/architecture/metadata.md`, and the
+    /// `ProcessRun.delivered_thread_ids after each successful
+    /// review-thread reply` line in that doc's "Per-cycle persistence
+    /// points" / "Immediate Execute-owned writes" section.
+    ///
+    /// Behaviour:
+    ///
+    /// - Appends `thread_id` to the JSON array stored in
+    ///   `delivered_thread_ids`, preserving insertion order so the
+    ///   on-disk column reflects the order Execute observed successful
+    ///   `Tracker::reply_and_resolve_thread` calls. The append must be
+    ///   performed as a single atomic update so that no concurrent
+    ///   writer can interleave between reading the existing array and
+    ///   writing the extended one.
+    /// - Leaves every other column (`state`, `is_stale`, `pid`,
+    ///   `session_id`, `pr_number`, `parsed_output`, `acted_on_output`,
+    ///   `error_message`, `finished_at`) untouched. In particular
+    ///   `acted_on_output` stays at its caller-observed value: this
+    ///   slice owns only the per-thread append, and the deferred
+    ///   end-of-batch flip that closes the ThreadReplies chain belongs
+    ///   to a later slice.
+    /// - Gated by `state = 'Succeeded' AND acted_on_output = 0`. The
+    ///   `state = 'Succeeded'` half rejects rows that never passed
+    ///   Resolve's success path (`Running` rows still under spawn,
+    ///   `Failed` rows the stale guard / parse-failure flipped). The
+    ///   `acted_on_output = 0` half is the crash-replay boundary:
+    ///   appending after the deferred persist flipped the boolean
+    ///   would silently grow the array past the point Decide treats
+    ///   the chain as complete. A no-op match surfaces as `Err` so
+    ///   callers see the contract violation rather than a silent skip,
+    ///   matching every other terminal write surface in this trait.
+    /// - Does not deduplicate against the existing array. Idempotency
+    ///   is the caller's responsibility: Execute reads
+    ///   `delivered_thread_ids` from the row before dispatching and
+    ///   skips ids already present, so a duplicate append would only
+    ///   land on a regression in that read path. Folding a
+    ///   "skip-if-present" guard into the append surface would mask
+    ///   that regression and inflate the gate this slice ships.
+    fn append_delivered_thread_id(&self, run_id: i64, thread_id: &str) -> Result<()>;
 }
