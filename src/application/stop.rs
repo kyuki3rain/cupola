@@ -6,9 +6,14 @@
 //! branches this use case implements:
 //!
 //! 1. PID file absent → [`StopOutcome::NotRunning`].
-//! 2. PID file present but the first line does not parse as a valid PID
-//!    → unlink the file and surface [`StopError::InvalidPidFile`] so the
-//!    caller can render the documented exit-1 path.
+//! 2. PID file does not match the documented `pid\nmode\n` shape (PID
+//!    line missing/unparseable, or mode line missing/not one of
+//!    `foreground`|`daemon`) → unlink the file and surface
+//!    [`StopError::InvalidPidFile`] so the caller can render the
+//!    documented exit-1 path. The same validity bounds as
+//!    `application::status::parse_pid_file` apply, so a corrupted file
+//!    cannot trick `stop` into signalling an unrelated process that
+//!    `status` would already report as `not running`.
 //! 3. PID parseable + dead → [`StopOutcome::StalePidCleaned`].
 //! 4. PID alive → SIGTERM, poll every 500ms up to `sigterm_timeout`
 //!    (the binary fixes this at 30s per spec; tests can pass a shorter
@@ -16,6 +21,13 @@
 //!    return [`StopOutcome::Stopped`].
 //! 5. Still alive after the timeout → SIGKILL, brief re-probe, unlink
 //!    the file, return [`StopOutcome::ForceKilled`].
+//!
+//! Every unlink in branches 3-5 is gated on the file *still* parsing to
+//! the PID we observed: between the daemon exiting and our `remove_file`
+//! call, a fresh `cupola start` could have raced in (the old PID is dead,
+//! so its O_CREAT|O_EXCL contention falls through the stale-cleanup
+//! branch in `start::write_pid_file_atomic`) and we must not delete the
+//! new daemon's freshly-written PID file.
 //!
 //! The use case takes the timeout as a parameter rather than hard-coding
 //! 30 seconds so the SIGKILL-fallback test in
@@ -73,11 +85,14 @@ pub enum StopOutcome {
 /// exit code 1 — only the `StopOutcome` variants above are exit 0.
 #[derive(Debug, Error)]
 pub enum StopError {
-    /// First line of the PID file did not parse as a valid PID. Per
-    /// step 3 of `docs/commands/stop.md`, the use case still unlinks
-    /// the file before returning the error so the operator's next
-    /// `cupola stop` does not have to walk this branch again.
-    #[error("PID file {} is malformed; deleted it", path.display())]
+    /// PID file did not match the documented `pid\nmode\n` shape. Per
+    /// step 3 of `docs/commands/stop.md`, the use case attempts to
+    /// unlink the file before returning the error so the operator's
+    /// next `cupola stop` does not have to walk this branch again. The
+    /// unlink is skipped if a concurrent `cupola start` has since
+    /// written a valid PID file (verified via re-read), so the operator
+    /// never sees the new daemon's PID file deleted underneath them.
+    #[error("PID file {} is malformed", path.display())]
     InvalidPidFile { path: PathBuf },
     /// Reading or unlinking the PID file failed for an I/O reason
     /// other than NotFound. NotFound on read collapses to
@@ -150,24 +165,15 @@ where
         // Step 3 in `docs/commands/stop.md`: an unparseable PID file is
         // not "stale" — it's broken. Unlink it so a follow-up `stop`
         // does not keep tripping on the same garbage, then surface the
-        // error so the operator gets the documented exit-1 path.
-        // NotFound on remove is benign — a concurrent stop or a
-        // status-driven cleanup may have already removed it.
-        match fs::remove_file(&pid_path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(source) => {
-                return Err(StopError::PidFile {
-                    path: pid_path,
-                    source,
-                });
-            }
-        }
+        // error so the operator gets the documented exit-1 path. Pass
+        // `None` so the unlink is skipped if a concurrent
+        // `cupola start` has since written a valid PID file.
+        unlink_pid_file_if_matches(&pid_path, None)?;
         return Err(StopError::InvalidPidFile { path: pid_path });
     };
 
     if !alive.is_alive(pid) {
-        unlink_pid_file(&pid_path)?;
+        unlink_pid_file_if_matches(&pid_path, Some(pid))?;
         return Ok(StopOutcome::StalePidCleaned);
     }
 
@@ -180,21 +186,29 @@ where
         // without a re-probe. Re-probe here so the common race resolves
         // cleanly.
         if !alive.is_alive(pid) {
-            unlink_pid_file(&pid_path)?;
+            unlink_pid_file_if_matches(&pid_path, Some(pid))?;
             return Ok(StopOutcome::Stopped { pid });
         }
         return Err(StopError::Signal { pid, source });
     }
 
+    // Sleep for the smaller of POLL_INTERVAL and time-until-deadline so
+    // a `sigterm_timeout` shorter than POLL_INTERVAL is honoured rather
+    // than overrun by up to a full poll. Production passes 30s and the
+    // clamp is a no-op there; the SIGKILL-fallback test in
+    // `tests/stop_command.rs` passes 750ms and the unit test passes
+    // 50ms — both rely on this clamp to bound their wall-clock cost.
     let deadline = Instant::now() + sigterm_timeout;
     loop {
-        tokio::time::sleep(POLL_INTERVAL).await;
-        if !alive.is_alive(pid) {
-            unlink_pid_file(&pid_path)?;
-            return Ok(StopOutcome::Stopped { pid });
-        }
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        if now >= deadline {
             break;
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        tokio::time::sleep(remaining.min(POLL_INTERVAL)).await;
+        if !alive.is_alive(pid) {
+            unlink_pid_file_if_matches(&pid_path, Some(pid))?;
+            return Ok(StopOutcome::Stopped { pid });
         }
     }
 
@@ -204,7 +218,7 @@ where
             // The process exited just after the SIGTERM grace window
             // and before our SIGKILL — the user-visible outcome is
             // graceful, even if the timing was tight.
-            unlink_pid_file(&pid_path)?;
+            unlink_pid_file_if_matches(&pid_path, Some(pid))?;
             return Ok(StopOutcome::Stopped { pid });
         }
         return Err(StopError::Signal { pid, source });
@@ -218,29 +232,64 @@ where
         return Err(StopError::StillAliveAfterKill { pid });
     }
 
-    unlink_pid_file(&pid_path)?;
+    unlink_pid_file_if_matches(&pid_path, Some(pid))?;
     Ok(StopOutcome::ForceKilled { pid })
 }
 
-/// Parse the first line of the PID file as a `u32`, applying the same
-/// validity bounds `application::status::parse_pid_file` enforces (PID
-/// 0 and overflow past `i32::MAX` are rejected so the kill path cannot
-/// signal an unintended target).
+/// Parse the documented `pid\nmode\n` PID-file shape. Returns `None`
+/// for any file `application::status::parse_pid_file` would also reject
+/// — the two commands must agree on what counts as a valid PID file so
+/// a corrupted-but-PID-shaped first line (e.g. `123\nbogus\n`) cannot
+/// make `stop` signal a process `status` already calls `not running`.
+///
+/// The validity bounds match `status::parse_pid_file`: PID 0 and any
+/// value past `i32::MAX` are rejected so the kill path cannot target an
+/// unintended PID, and the mode line must be exactly one of the two
+/// strings `start::write_pid_file_atomic` writes.
 fn parse_pid(content: &str) -> Option<u32> {
-    let first = content.lines().next()?.trim();
-    let pid = first.parse::<u32>().ok()?;
+    let mut lines = content.lines();
+    let pid: u32 = lines.next()?.trim().parse().ok()?;
     if pid == 0 || pid > i32::MAX as u32 {
         return None;
     }
-    Some(pid)
+    match lines.next()?.trim() {
+        "foreground" | "daemon" => Some(pid),
+        _ => None,
+    }
 }
 
-/// Best-effort unlink that treats NotFound as success — a concurrent
-/// `cupola status` running its own stale-cleanup branch may have beaten
-/// us to the punch, and the post-condition (file is gone) is identical.
-fn unlink_pid_file(path: &Path) -> Result<(), StopError> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
+/// Unlink the PID file only if `parse_pid` of its current contents
+/// matches `expected`. Protects against the race where a fresh
+/// `cupola start` slots in between our observation (liveness probe,
+/// signal send, or unparseable read) and our unlink call: the old PID
+/// is dead, so `start::write_pid_file_atomic` takes the stale-cleanup
+/// branch, removes the file, and re-creates it with the new daemon's
+/// PID. An unconditional `remove_file` here would then delete the new
+/// daemon's freshly-written PID file and orphan it from `cupola status`
+/// and the next `cupola stop`.
+///
+/// `expected = Some(pid)`: post-stop cleanup. Unlink only if the file
+/// still parses to `pid`. If a new daemon's PID is now in the file, we
+/// leave it for that daemon to manage.
+///
+/// `expected = None`: unparseable-file cleanup. Unlink only if the
+/// file is *still* unparseable. If a concurrent `cupola start` raced
+/// in and wrote a valid `pid + mode`, leave it alone.
+///
+/// NotFound on read or remove is benign — a concurrent `cupola status`
+/// or `cupola stop` running its own cleanup may have beaten us to the
+/// punch, and the post-condition (file is gone) is identical.
+fn unlink_pid_file_if_matches(path: &Path, expected: Option<u32>) -> Result<(), StopError> {
+    match fs::read_to_string(path) {
+        Ok(content) if parse_pid(&content) == expected => match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(StopError::PidFile {
+                path: path.to_path_buf(),
+                source,
+            }),
+        },
+        Ok(_) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(StopError::PidFile {
             path: path.to_path_buf(),
@@ -501,5 +550,114 @@ mod tests {
 
         assert!(matches!(outcome, StopOutcome::Stopped { pid: 1010 }));
         assert!(!path.exists());
+    }
+
+    /// PID file with a valid PID line but a missing mode line is
+    /// rejected by `cupola status` (which returns "not running" rather
+    /// than risk acting on a half-written file). `cupola stop` must
+    /// agree — otherwise a partially written PID file would still get
+    /// SIGTERM'd, possibly hitting an unrelated process.
+    #[tokio::test]
+    async fn rejects_pid_file_with_missing_mode_line() {
+        let tmp = TempDir::new().expect("tempdir");
+        let path = write_pid_file(tmp.path(), "1234\n");
+        let alive = FakeAlive::new(|_, _| panic!("must not probe a malformed file"));
+        let signal = CountingSignal::new();
+
+        let result = run(tmp.path(), &alive, &signal, Duration::from_secs(30)).await;
+
+        assert!(matches!(result, Err(StopError::InvalidPidFile { .. })));
+        assert!(!path.exists());
+        assert_eq!(signal.sigterm_count(), 0);
+    }
+
+    /// Same protection as the missing-mode case, but for a mode line
+    /// that exists yet is not one of the documented `foreground`/
+    /// `daemon` strings. The Copilot review on PR #109 flagged exactly
+    /// this scenario: a corrupted `123\nbogus\n` file used to fall
+    /// through to SIGTERM, which could terminate an unrelated process
+    /// that happens to hold PID 123.
+    #[tokio::test]
+    async fn rejects_pid_file_with_unknown_mode() {
+        let tmp = TempDir::new().expect("tempdir");
+        let path = write_pid_file(tmp.path(), "1234\nbogus\n");
+        let alive = FakeAlive::new(|_, _| panic!("must not probe a file with bogus mode"));
+        let signal = CountingSignal::new();
+
+        let result = run(tmp.path(), &alive, &signal, Duration::from_secs(30)).await;
+
+        assert!(matches!(result, Err(StopError::InvalidPidFile { .. })));
+        assert!(!path.exists());
+        assert_eq!(signal.sigterm_count(), 0);
+    }
+
+    /// Stale-branch race: between observing `alive=false` and unlinking
+    /// the PID file, a concurrent `cupola start` replaces the file with
+    /// the new daemon's PID. The unlink must be skipped — deleting the
+    /// new daemon's PID file would orphan it from `cupola status` and
+    /// the next `cupola stop`.
+    #[tokio::test]
+    async fn stale_branch_skips_unlink_when_pid_file_was_replaced() {
+        let tmp = TempDir::new().expect("tempdir");
+        let path = write_pid_file(tmp.path(), "1234\ndaemon\n");
+        let path_for_alive = path.clone();
+        // On the first (and only) liveness probe, simulate the race by
+        // overwriting the PID file with the new daemon's content before
+        // returning `false`. The use case must then read the file again
+        // before unlinking, see PID 9999, and leave the file alone.
+        let alive = FakeAlive::new(move |_, _| {
+            fs::write(&path_for_alive, "9999\ndaemon\n").expect("simulate concurrent start");
+            false
+        });
+        let signal = CountingSignal::new();
+
+        let outcome = run(tmp.path(), &alive, &signal, Duration::from_secs(30))
+            .await
+            .expect("stale path is success");
+
+        assert_eq!(outcome, StopOutcome::StalePidCleaned);
+        assert!(
+            path.exists(),
+            "PID file replaced by a concurrent writer must be left intact",
+        );
+        let after = fs::read_to_string(&path).expect("read pid file");
+        assert_eq!(
+            after, "9999\ndaemon\n",
+            "new daemon's PID file must be preserved"
+        );
+    }
+
+    /// Timeout precision: a `sigterm_timeout` shorter than POLL_INTERVAL
+    /// (500ms) must not overrun by a full poll. With 50ms requested and
+    /// an always-alive process, the loop should reach the SIGKILL
+    /// fallback in roughly 50-150ms, not 500ms.
+    #[tokio::test]
+    async fn honours_sub_poll_interval_timeout() {
+        let tmp = TempDir::new().expect("tempdir");
+        let _path = write_pid_file(tmp.path(), "9999\ndaemon\n");
+        let signal = std::sync::Arc::new(CountingSignal::new());
+        let signal_ref = std::sync::Arc::clone(&signal);
+        let alive = FakeAlive::new(move |_, _| signal_ref.sigkill_count() == 0);
+
+        let start = Instant::now();
+        let outcome = run(
+            tmp.path(),
+            &alive,
+            signal.as_ref(),
+            Duration::from_millis(50),
+        )
+        .await
+        .expect("force-kill path is success");
+        let elapsed = start.elapsed();
+
+        assert!(matches!(outcome, StopOutcome::ForceKilled { pid: 9999 }));
+        // Loose upper bound — 300ms is comfortably below the 500ms
+        // overrun the unclamped sleep would have caused, while leaving
+        // headroom for slow CI hosts. The lower bound (the requested
+        // 50ms) is enforced implicitly by the deadline check.
+        assert!(
+            elapsed < Duration::from_millis(300),
+            "stop must not sleep past the requested timeout; took {elapsed:?}",
+        );
     }
 }
