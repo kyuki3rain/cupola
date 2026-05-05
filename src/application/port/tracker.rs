@@ -5,6 +5,24 @@ use crate::domain::tracker::{
     CreatePrRequest, LabelActorCtx, OpenIssueRecord, PrObservation, TrustOutcome,
 };
 
+/// Outcome of [`Tracker::probe`], used by `cupola doctor` to populate the
+/// `tracker token` row of the start-readiness section.
+///
+/// The probe answers a narrow question: does the configured tracker
+/// adapter authenticate against its backend? Per
+/// `docs/commands/doctor.md`, the row only verifies basic authentication
+/// and intentionally does not enumerate every write scope — a token
+/// missing `issues:write` will pass `doctor` but fail `CloseIssue` at
+/// runtime, where the idempotent retry loop handles it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackerProbe {
+    /// Authenticated principal as the backend reports it (for GitHub, the
+    /// login from `gh api user`). `None` when the backend cannot or does
+    /// not expose an identity for the authenticated session — in that
+    /// case the probe still represents a successful authentication.
+    pub identity: Option<String>,
+}
+
 /// Read-side contract any tracker adapter must satisfy.
 ///
 /// Future tasks will extend this trait with PR observation and additional
@@ -162,6 +180,46 @@ pub trait Tracker: Send + Sync {
     async fn close_pr(&self, pr_number: u64) -> Result<()> {
         Err(anyhow!(
             "Tracker::close_pr not implemented for this Tracker (pr_number={pr_number})"
+        ))
+    }
+
+    /// Authenticate against the backend and report what identity the
+    /// session resolves to. Used by `cupola doctor` to drive the
+    /// `tracker token` row of the start-readiness section
+    /// (`docs/commands/doctor.md`).
+    ///
+    /// Per `docs/architecture/tracker.md`, an `Err` here is the signal
+    /// that authentication is not currently usable — the doctor renders
+    /// it as `❌ tracker token` and exits 1, mirroring the "any Fail in
+    /// Start Readiness" rule.
+    ///
+    /// A default implementation is provided so existing test mocks that
+    /// do not exercise the doctor path keep compiling without per-suite
+    /// stub edits. The default surfaces an `Err` so any caller that
+    /// *does* invoke it on a mock without overriding receives the
+    /// documented start-readiness-failure signal instead of a silent
+    /// default success that would hide a missing test seam.
+    async fn probe(&self) -> Result<TrackerProbe> {
+        Err(anyhow!("Tracker::probe not implemented for this Tracker"))
+    }
+
+    /// List repository label names. Used by `cupola doctor` to populate
+    /// the operational-readiness rows for `agent:ready` and
+    /// `weight:light` / `weight:heavy` per `docs/commands/doctor.md`.
+    ///
+    /// The return value is intentionally a flat `Vec<String>` rather
+    /// than a richer label model: the only consumers in this slice are
+    /// `contains` checks against literal label names. Future callers
+    /// that need colours, descriptions, or counts will widen the
+    /// surface in the slice that reads them.
+    ///
+    /// A default implementation is provided so existing test mocks keep
+    /// compiling. The default surfaces an `Err`, which the doctor
+    /// renders as a `⚠️` row with a fix hint — non-fatal for
+    /// operational-readiness checks per the spec.
+    async fn list_labels(&self) -> Result<Vec<String>> {
+        Err(anyhow!(
+            "Tracker::list_labels not implemented for this Tracker"
         ))
     }
 }

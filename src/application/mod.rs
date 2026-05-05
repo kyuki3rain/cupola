@@ -1,6 +1,7 @@
 pub mod collect;
 pub mod config;
 pub mod discover;
+pub mod doctor;
 pub mod execute;
 pub mod fix_input;
 pub mod init;

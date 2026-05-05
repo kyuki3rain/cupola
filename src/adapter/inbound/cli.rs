@@ -10,9 +10,14 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+use crate::adapter::outbound::github::GithubTracker;
 use crate::adapter::outbound::process_alive::NixProcessAlive;
+use crate::application::config::Config;
+use crate::application::doctor;
 use crate::application::init::{self, CUPOLA_DIR, InitError, InitOutcome, ItemStatus};
 use crate::application::logs::{self, DEFAULT_TAIL_LINES, FOLLOW_POLL_INTERVAL, LogsError};
+use crate::application::port::agent_runner::AgentRunner;
+use crate::application::port::tracker::Tracker;
 use crate::application::reset::{self, ResetError, ResetOutcome};
 use crate::application::status::{self, ProcessState, StatusError, StatusReport};
 
@@ -52,6 +57,9 @@ enum Cmd {
         #[arg(short = 'n', default_value_t = DEFAULT_TAIL_LINES)]
         lines: usize,
     },
+    /// Diagnose start-readiness and operational-readiness preconditions
+    /// (R-CMD.5). Any Fail in start-readiness exits 1; warnings exit 0.
+    Doctor,
 }
 
 /// Parse argv from the current process and dispatch to the matching
@@ -65,6 +73,7 @@ pub fn run() -> ExitCode {
             tracker_issue_number,
         } => run_reset_from_cwd(tracker_issue_number),
         Cmd::Logs { follow, lines } => run_logs_from_cwd(follow, lines),
+        Cmd::Doctor => run_doctor_from_cwd(),
     }
 }
 
@@ -325,4 +334,84 @@ fn run_logs_from_cwd(follow: bool, lines: usize) -> ExitCode {
             }
         },
     }
+}
+
+/// Bundled-asset version recorded by `cupola init --upgrade` and
+/// compared against `.cupola/settings/.version`. Per
+/// `docs/commands/doctor.md`, this is a literal-string match — not a
+/// semver compatibility check — so the value lives here as a plain
+/// constant rather than a parsed type. The first stable bundle is
+/// tracked at v0.1.0; later asset bumps update this constant in lockstep.
+const BUNDLED_ASSETS_VERSION: &str = "v0.1.0";
+
+fn run_doctor_from_cwd() -> ExitCode {
+    let repo_root = match resolve_repo_root() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+
+    // Try to load the config so the tracker token / labels rows can call
+    // a real adapter; on failure the use case still runs every other
+    // row, since the user came to `doctor` to find out *which* row is
+    // broken. Mirroring the spec: a failed config row is itself the
+    // start-readiness Fail that drives exit 1, so there is no need to
+    // short-circuit here.
+    let cfg = Config::load(repo_root.join(CUPOLA_DIR).join("cupola.toml")).ok();
+    let tracker_box: Option<Box<dyn Tracker>> = cfg.as_ref().and_then(build_tracker);
+    // Runners are not constructed here yet; per-runner wiring lands in
+    // the slice that grows the spawn-pool entrypoint. Doctor reports
+    // `❌ agent runners — no runners configured` against an empty list
+    // until that slice arrives, which is the accurate signal for the
+    // current state of the daemon.
+    let runners: Vec<Box<dyn AgentRunner>> = Vec::new();
+
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("error: failed to start tokio runtime for doctor: {err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let report = runtime.block_on(doctor::run(
+        &repo_root,
+        tracker_box.as_deref(),
+        &runners,
+        BUNDLED_ASSETS_VERSION,
+    ));
+
+    let mut stdout = std::io::stdout().lock();
+    if let Err(err) = report.render(&mut stdout) {
+        eprintln!("error: failed to write doctor report: {err}");
+        return ExitCode::from(1);
+    }
+
+    if report.has_start_failure() {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Construct the GitHub tracker adapter from a loaded config when the
+/// configured backend is GitHub. Returns `None` for unrecognised
+/// `tracker.kind` values so doctor can surface the row as
+/// "tracker not configured" without crashing on an unsupported backend.
+fn build_tracker(cfg: &Config) -> Option<Box<dyn Tracker>> {
+    if cfg.tracker.kind != "github" {
+        return None;
+    }
+    let mut builder = octocrab::Octocrab::builder();
+    if let Ok(token) = gh_token::get() {
+        builder = builder.personal_token(token);
+    }
+    let client = builder.build().ok()?;
+    Some(Box::new(GithubTracker::new(
+        client,
+        cfg.tracker.owner.clone(),
+        cfg.tracker.repo.clone(),
+    )))
 }
