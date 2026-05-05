@@ -20,7 +20,7 @@ use crate::application::port::agent_runner::AgentRunner;
 use crate::application::port::tracker::Tracker;
 use crate::application::reset::{self, ResetError, ResetOutcome};
 use crate::application::start::{self, StartError, StartOptions};
-use crate::application::status::{self, ProcessMode, ProcessState, StatusError, StatusReport};
+use crate::application::status::{self, ProcessState, StatusError, StatusReport};
 use crate::bootstrap::logger;
 
 /// Top-level Cupola CLI entry point.
@@ -62,16 +62,21 @@ enum Cmd {
     /// Diagnose start-readiness and operational-readiness preconditions
     /// (R-CMD.5). Any Fail in start-readiness exits 1; warnings exit 0.
     Doctor,
-    /// Start the Cupola daemon polling loop (R-CMD.2). T7.9.e ships
-    /// `--foreground` only; daemon-mode detach is T7.9.f and surfaces
-    /// a clear error today instead of running a half-implemented
-    /// background path.
+    /// Start the Cupola daemon polling loop (R-CMD.2). Default is
+    /// daemon mode (parent re-execs with `--daemon-child` and exits);
+    /// `--foreground` keeps the loop in the invoking process for
+    /// development.
     Start {
-        /// Run in the invoking process; do not detach. Foreground is
-        /// the only supported mode at this point in the slice
-        /// sequence.
+        /// Run in the invoking process; do not detach. Defaults to
+        /// off — the documented operating mode is daemon.
         #[arg(short = 'F', long = "foreground", default_value_t = false)]
         foreground: bool,
+        /// Internal flag used by the daemon parent to re-exec itself
+        /// as the long-lived child. Hidden from `--help` because end
+        /// users should not invoke it directly; `cupola start` (no
+        /// flags) is the normal entry point.
+        #[arg(long = "daemon-child", default_value_t = false, hide = true)]
+        daemon_child: bool,
         /// Override `cupola.toml`'s `polling_interval_secs`. Whole
         /// seconds only, matching the config field type. Useful for
         /// short development cycles without editing the config file.
@@ -99,9 +104,10 @@ pub fn run() -> ExitCode {
         Cmd::Doctor => run_doctor_from_cwd(),
         Cmd::Start {
             foreground,
+            daemon_child,
             polling_interval_secs,
             log_level,
-        } => run_start_from_cwd(foreground, polling_interval_secs, log_level),
+        } => run_start_from_cwd(foreground, daemon_child, polling_interval_secs, log_level),
     }
 }
 
@@ -445,6 +451,7 @@ fn run_doctor_from_cwd() -> ExitCode {
 
 fn run_start_from_cwd(
     foreground: bool,
+    daemon_child: bool,
     polling_interval_secs: Option<u64>,
     log_level: Option<String>,
 ) -> ExitCode {
@@ -453,15 +460,62 @@ fn run_start_from_cwd(
         Err(code) => return code,
     };
 
-    // Daemon mode is T7.9.f; surfacing the missing flag here gives the
-    // user a clear pointer rather than silently doing nothing or
-    // attempting a partial daemonisation. The use case enforces the
-    // same invariant defensively.
-    if !foreground {
-        eprintln!("error: daemon mode is not yet implemented; pass `--foreground` (T7.9.f)");
-        return ExitCode::from(1);
+    // The daemon parent path is sync — it never starts a tokio
+    // runtime — because it just validates, claims the PID file, and
+    // re-execs the same binary with `--daemon-child`. Bootstrapping
+    // the logger here would create a `.cupola/logs/` writer that the
+    // parent never uses; the daemon child re-bootstraps its own
+    // logger inside `run_start_in_process` *before* it calls
+    // `setsid()` (logger init runs in the CLI adapter, `setsid()`
+    // runs at the top of `start::run_daemon_child`).
+    if !foreground && !daemon_child {
+        return run_start_daemon_parent(&repo_root, polling_interval_secs, log_level);
     }
 
+    run_start_in_process(&repo_root, daemon_child, polling_interval_secs, log_level)
+}
+
+/// Sync parent path: validate, atomically claim the PID file with the
+/// parent's PID, and re-exec the same binary as `--daemon-child`. On
+/// success we print `started cupola (pid=N)` to stdout per
+/// `docs/commands/start.md`'s "Output" section.
+fn run_start_daemon_parent(
+    repo_root: &Path,
+    polling_interval_secs: Option<u64>,
+    log_level: Option<String>,
+) -> ExitCode {
+    let alive = NixProcessAlive::new();
+    match start::run_daemon_parent(
+        repo_root,
+        polling_interval_secs,
+        log_level.as_deref(),
+        &alive,
+    ) {
+        Ok(child_pid) => {
+            println!("started cupola (pid={child_pid})");
+            ExitCode::SUCCESS
+        }
+        Err(err @ StartError::AlreadyRunning { .. }) => {
+            eprintln!("error: {err}");
+            ExitCode::from(3)
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// In-process start path used by `--foreground` and `--daemon-child`.
+/// Both modes need the daily-rotated logger up front and the polling
+/// loop on a tokio runtime — only the use-case entry point and a few
+/// log labels differ.
+fn run_start_in_process(
+    repo_root: &Path,
+    daemon_child: bool,
+    polling_interval_secs: Option<u64>,
+    log_level: Option<String>,
+) -> ExitCode {
     // Bootstrap the daily-rotated daemon logger before the use case
     // emits any tracing output, so `--log-level` is honored end-to-end
     // and the log files documented in `docs/commands/logs.md` exist
@@ -487,12 +541,8 @@ fn run_start_from_cwd(
         }
     };
 
-    let options = StartOptions {
-        mode: ProcessMode::Foreground,
-        polling_interval_override: polling_interval_secs.map(std::time::Duration::from_secs),
-    };
-
     let alive = NixProcessAlive::new();
+    let polling_interval_override = polling_interval_secs.map(std::time::Duration::from_secs);
 
     // Multi-thread runtime so the signal-listener task can run in
     // parallel with the polling-loop driver. The current-thread
@@ -507,11 +557,24 @@ fn run_start_from_cwd(
         }
     };
 
-    match runtime.block_on(start::run_foreground(&repo_root, options, &alive)) {
+    let result = if daemon_child {
+        runtime.block_on(start::run_daemon_child(
+            repo_root,
+            polling_interval_override,
+            &alive,
+        ))
+    } else {
+        let options = StartOptions {
+            polling_interval_override,
+        };
+        runtime.block_on(start::run_foreground(repo_root, options, &alive))
+    };
+
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         // Exit-code mapping mirrors `docs/commands/start.md`'s
-        // "Errors" table. The exhaustive match keeps a future
-        // variant from silently inheriting the wrong mapping.
+        // "Errors" table. The exhaustive match keeps a future variant
+        // from silently inheriting the wrong mapping.
         Err(err @ StartError::AlreadyRunning { .. }) => {
             eprintln!("error: {err}");
             ExitCode::from(3)
@@ -524,7 +587,10 @@ fn run_start_from_cwd(
             | StartError::PidFile { .. }
             | StartError::Signal { .. }
             | StartError::OrphanRecovery { .. }
-            | StartError::DaemonNotImplemented),
+            | StartError::CurrentExe { .. }
+            | StartError::SpawnChild { .. }
+            | StartError::Setsid { .. }
+            | StartError::ChildStartupTimeout { .. }),
         ) => {
             eprintln!("error: {err}");
             ExitCode::from(1)

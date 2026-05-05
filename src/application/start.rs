@@ -1,20 +1,20 @@
-//! `cupola start --foreground` — foreground daemon entry point.
+//! `cupola start` — foreground and daemon-mode entry points.
 //!
 //! Authoritative for: R-CMD.2, R-NF.4 (graceful-shutdown wiring),
 //! R-PL.13 (startup recovery → polling-loop hand-off).
 //!
-//! See `docs/commands/start.md`. T7.9.e wires the foreground variant of
-//! the start command: load the validated config, atomically claim the
-//! PID file, run startup recovery (T5.8) against the persisted
-//! `process_runs` table, register signal handlers that feed the
-//! polling-loop driver's shutdown channel (T7.9.d), drive the loop, and
-//! best-effort delete the PID file on the way out.
-//!
-//! Daemon-mode detach (`fork`/`setsid`/stdio redirect) is intentionally
-//! out of scope here; that is T7.9.f. Asking for it from this entry
-//! point surfaces as [`StartError::DaemonNotImplemented`] so users get a
-//! clear "use --foreground" message instead of a confusing failure
-//! mid-startup.
+//! See `docs/commands/start.md`. T7.9.e wired the foreground variant
+//! ([`run_foreground`]); T7.9.f added the daemon-mode pair: a sync
+//! parent ([`run_daemon_parent`]) that does the precondition checks,
+//! atomically claims the PID file, spawns a `--daemon-child` re-exec,
+//! and overwrites the PID file with the child's PID before exiting so
+//! `cupola status` never sees a transient dead-PID window; and an
+//! async child ([`run_daemon_child`]) that `setsid()`s and runs the
+//! same start sequence as foreground. The daemon child reuses the
+//! same orphan-recovery → signal-handler → polling-loop body that
+//! [`run_foreground`] does, via the private [`run_post_pid_claim`]
+//! helper, so cycle-body changes downstream apply equally to both
+//! modes.
 //!
 //! ## Cycle body
 //!
@@ -30,6 +30,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use thiserror::Error;
@@ -86,21 +87,166 @@ pub enum StartError {
         #[source]
         source: anyhow::Error,
     },
-    /// Reserved for the not-yet-foreground branch so users get a clear
-    /// pointer rather than a partial-startup error. Daemon-mode detach
-    /// lands in T7.9.f.
-    #[error("daemon mode is not yet implemented; pass `--foreground` (T7.9.f)")]
-    DaemonNotImplemented,
+    /// Resolved in [`run_daemon_parent`] before re-exec. A failure here
+    /// generally means the binary was deleted while running — a
+    /// sysadmin-level event that warrants an explicit error rather
+    /// than a silent fallback.
+    #[error("failed to determine current executable path: {source}")]
+    CurrentExe {
+        #[source]
+        source: io::Error,
+    },
+    /// `Command::spawn` failure during the parent → daemon-child re-exec.
+    /// The parent rolls back the PID file before surfacing this so the
+    /// next start does not have to clean up after a failed spawn.
+    #[error("failed to spawn daemon child process: {source}")]
+    SpawnChild {
+        #[source]
+        source: io::Error,
+    },
+    /// `setsid()` is the first action [`run_daemon_child`] takes (the
+    /// CLI adapter has already bootstrapped the logger and the tokio
+    /// runtime by this point — this is the first action of the use
+    /// case, not the literal first syscall of the child process). A
+    /// failure here means the child cannot detach from the parent's
+    /// controlling terminal — surface it rather than silently running a
+    /// daemon that would die when the terminal closes.
+    #[error("setsid() failed: {source}")]
+    Setsid {
+        #[source]
+        source: nix::errno::Errno,
+    },
+    /// The daemon parent waits for the spawned child to overwrite the
+    /// PID file with its own PID before returning to the CLI; if the
+    /// child fails to do so within the timeout we surface this error
+    /// rather than print `started cupola (pid=N)` against a daemon
+    /// that may be wedged or already dead. The parent rolls back the
+    /// PID file before returning so the operator's next start does
+    /// not have to walk the stale-PID branch.
+    #[error(
+        "daemon child {expected_pid} did not advertise itself within startup timeout (PID file currently shows: {observed_pid:?})"
+    )]
+    ChildStartupTimeout {
+        expected_pid: u32,
+        observed_pid: Option<u32>,
+    },
 }
 
-/// Inputs the CLI builds and the use case consumes. Kept as a value type
-/// so the application layer never sees `clap`-derived shapes.
+/// Inputs the foreground CLI path builds and [`run_foreground`]
+/// consumes. Kept as a value type so the application layer never sees
+/// `clap`-derived shapes. Daemon mode (parent / child) takes its
+/// arguments directly because its option set differs (the parent
+/// passes them through to the child via re-exec rather than holding
+/// runtime state). Foreground always implies `ProcessMode::Foreground`
+/// — we do not carry a `mode` field because the entry point already
+/// fixes it; threading one through would be vestigial and invite
+/// non-CLI callers to misuse it.
 #[derive(Debug, Clone)]
 pub struct StartOptions {
-    pub mode: ProcessMode,
     /// Override `cupola.toml`'s `polling_interval_secs`. `None` means
     /// "use the configured value verbatim".
     pub polling_interval_override: Option<Duration>,
+}
+
+/// Resolved paths under `.cupola/` that every start path
+/// (foreground / daemon parent / daemon child) needs. Centralised
+/// here so a future config-path override only has to thread through
+/// `StartPaths::resolve`.
+struct StartPaths {
+    config_path: PathBuf,
+    db_path: PathBuf,
+    pid_path: PathBuf,
+}
+
+impl StartPaths {
+    fn resolve(repo_root: &Path) -> Self {
+        let cupola_dir = repo_root.join(CUPOLA_DIR);
+        Self {
+            config_path: cupola_dir.join(CONFIG_FILE),
+            db_path: cupola_dir.join(DATABASE_FILE),
+            pid_path: cupola_dir.join(PID_FILE),
+        }
+    }
+}
+
+/// Run the documented start preconditions: config exists + parses, DB
+/// exists + bootstraps. Shared between [`run_foreground`],
+/// [`run_daemon_parent`], and [`run_daemon_child`] so the user gets
+/// the same exit-1 wording from every entry point. Returns the parsed
+/// [`Config`] and the bootstrapped repository so callers that need
+/// them (foreground, daemon child) do not re-pay the cost.
+fn check_preconditions(
+    paths: &StartPaths,
+) -> Result<(Config, SqliteProcessRunRepository), StartError> {
+    if !paths.config_path.is_file() {
+        return Err(StartError::ConfigMissing {
+            path: paths.config_path.clone(),
+        });
+    }
+    let config = Config::load(&paths.config_path).map_err(|source| match source {
+        ConfigError::NotFound { path } => StartError::ConfigMissing { path },
+        other => StartError::Config { source: other },
+    })?;
+
+    if !paths.db_path.is_file() {
+        return Err(StartError::DatabaseMissing {
+            path: paths.db_path.clone(),
+        });
+    }
+    let conn =
+        sqlite::bootstrap(&paths.db_path).map_err(|source| StartError::Database { source })?;
+    Ok((config, SqliteProcessRunRepository::new(conn)))
+}
+
+/// Body shared by foreground and daemon-child start paths: orphan
+/// recovery → signal handlers → polling-loop ticker. The PID file is
+/// already claimed by the caller, so a failure here lets the caller's
+/// [`PidFileGuard`] handle cleanup on the way out.
+async fn run_post_pid_claim<A>(
+    config: Config,
+    process_repo: SqliteProcessRunRepository,
+    alive: &A,
+    polling_interval_override: Option<Duration>,
+    log_label: &'static str,
+) -> Result<(), StartError>
+where
+    A: ProcessAlivePort + ?Sized,
+{
+    // Startup recovery — orphan `state=Running` rows from the
+    // previous daemon's crash get SIGKILL'd (best-effort) and flipped
+    // Failed/`is_stale=true` so they cannot consume the new daemon's
+    // retry budget. Must run *before* the polling loop so the first
+    // cycle sees a coherent DB state.
+    let recovery = recover_orphans::recover_orphans(&process_repo, alive)
+        .map_err(|source| StartError::OrphanRecovery { source })?;
+    if recovery.recovered_count > 0 {
+        tracing::info!(
+            recovered = recovery.recovered_count,
+            killed_pids = ?recovery.killed_pids,
+            "startup recovery: reconciled orphan Running rows from a prior daemon",
+        );
+    }
+
+    // Signal handlers feed the same `watch::Receiver<bool>` shape
+    // `polling_loop::run` consumes. SIGTERM/SIGINT/SIGHUP all initiate
+    // graceful shutdown; SIGHUP is *not* a config-reload trigger per
+    // `docs/commands/start.md`.
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    spawn_signal_listener(shutdown_tx)?;
+
+    // Drive the polling-loop ticker. The cycle body is a no-op in
+    // this slice (see module docs); subsequent slices wire the
+    // six-phase pipeline through this same `FnMut() -> impl Future`
+    // seam.
+    let interval = polling_interval_override
+        .unwrap_or_else(|| Duration::from_secs(config.polling_interval_secs));
+    tracing::info!(
+        polling_interval_secs = interval.as_secs_f64(),
+        "{log_label}: polling loop entering",
+    );
+    polling_loop::run(interval, shutdown_rx, || async { Ok(()) }).await;
+    tracing::info!("{log_label}: graceful shutdown complete");
+    Ok(())
 }
 
 /// Drive the foreground daemon: claim the PID file, run startup
@@ -123,87 +269,256 @@ pub async fn run_foreground<A>(
 where
     A: ProcessAlivePort + ?Sized,
 {
-    if !matches!(options.mode, ProcessMode::Foreground) {
-        return Err(StartError::DaemonNotImplemented);
-    }
+    let paths = StartPaths::resolve(repo_root);
+    let (config, process_repo) = check_preconditions(&paths)?;
 
-    let cupola_dir = repo_root.join(CUPOLA_DIR);
-    let config_path = cupola_dir.join(CONFIG_FILE);
-    let db_path = cupola_dir.join(DATABASE_FILE);
-    let pid_path = cupola_dir.join(PID_FILE);
-
-    // 1. Load and validate config. `Config::load` runs validation
-    //    internally and rejects empty required fields / zero polling
-    //    interval, so the daemon never enters the loop with a config
-    //    that would panic `tokio::time::interval` downstream.
-    if !config_path.is_file() {
-        return Err(StartError::ConfigMissing { path: config_path });
-    }
-    let config = Config::load(&config_path).map_err(|source| match source {
-        ConfigError::NotFound { path } => StartError::ConfigMissing { path },
-        other => StartError::Config { source: other },
-    })?;
-
-    // 2. Database must exist. Bootstrap re-applies idempotent schema
-    //    migrations so a daemon coming up against a slightly older DB
-    //    file picks up new columns without manual intervention.
-    if !db_path.is_file() {
-        return Err(StartError::DatabaseMissing { path: db_path });
-    }
-    let conn = sqlite::bootstrap(&db_path).map_err(|source| StartError::Database { source })?;
-    let process_repo = SqliteProcessRunRepository::new(conn);
-
-    // 3. Claim the PID file atomically. The two-line format and
-    //    O_CREAT|O_EXCL contract are owned here; `cupola status` reads
-    //    the same shape via `application::status::inspect_pid_file`.
-    write_pid_file_atomic(&pid_path, alive, options.mode)?;
+    // Atomic O_CREAT|O_EXCL claim with the foreground daemon's own PID.
+    // The two-line format is owned here; `cupola status` reads the same
+    // shape via `application::status::inspect_pid_file`.
+    write_pid_file_atomic(&paths.pid_path, alive, ProcessMode::Foreground)?;
     // The guard removes the PID file on every exit path (Ok or panic
     // unwinding through the use case), matching step 9 of
     // `docs/commands/start.md`'s "Graceful shutdown" sequence.
-    let _pid_guard = PidFileGuard::new(&pid_path);
+    let _pid_guard = PidFileGuard::new(&paths.pid_path);
 
-    // 4. Startup recovery — orphan `state=Running` rows from the
-    //    previous daemon's crash get SIGKILL'd (best-effort) and
-    //    flipped Failed/`is_stale=true` so they cannot consume the
-    //    new daemon's retry budget. This must run *before* the
-    //    polling loop so the first cycle sees a coherent DB state.
-    let recovery = recover_orphans::recover_orphans(&process_repo, alive)
-        .map_err(|source| StartError::OrphanRecovery { source })?;
-    if recovery.recovered_count > 0 {
-        tracing::info!(
-            recovered = recovery.recovered_count,
-            killed_pids = ?recovery.killed_pids,
-            "startup recovery: reconciled orphan Running rows from a prior daemon",
-        );
-    }
+    run_post_pid_claim(
+        config,
+        process_repo,
+        alive,
+        options.polling_interval_override,
+        "cupola start --foreground",
+    )
+    .await?;
 
-    // 5. Signal handlers feed the same `watch::Receiver<bool>` shape
-    //    `polling_loop::run` consumes. SIGTERM/SIGINT/SIGHUP all
-    //    initiate graceful shutdown; SIGHUP is *not* a config-reload
-    //    trigger per `docs/commands/start.md`.
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    spawn_signal_listener(shutdown_tx)?;
-
-    // 6. Drive the polling-loop ticker. The cycle body is a no-op in
-    //    this slice (see module docs); subsequent slices wire the
-    //    six-phase pipeline through this same `FnMut() -> impl Future`
-    //    seam.
-    let interval = options
-        .polling_interval_override
-        .unwrap_or_else(|| Duration::from_secs(config.polling_interval_secs));
-    tracing::info!(
-        polling_interval_secs = interval.as_secs_f64(),
-        "cupola start --foreground: polling loop entering",
-    );
-    polling_loop::run(interval, shutdown_rx, || async { Ok(()) }).await;
-
-    tracing::info!("cupola start --foreground: graceful shutdown complete");
     // PidFileGuard's Drop runs after this returns — explicit drop is
     // not required, but keeping the binding alive until here documents
     // the lifetime and prevents a future refactor from accidentally
     // shortening it.
     drop(_pid_guard);
 
+    Ok(())
+}
+
+/// Daemon parent: validate config, atomically claim the PID file with
+/// the parent's own PID, then re-exec the same binary with
+/// `--daemon-child`. Returns the spawned child's PID so the CLI can
+/// render `started cupola (pid=N)`. The parent never touches the
+/// tokio runtime — it stays sync — because launching tokio inside a
+/// process that is about to fork-via-respawn would inherit nothing
+/// useful and cost startup latency.
+///
+/// Failure modes:
+/// - Same precondition errors as [`run_foreground`].
+/// - [`StartError::CurrentExe`] / [`StartError::SpawnChild`] if the
+///   re-exec itself cannot proceed; the parent rolls back the PID file
+///   in those cases so the next `cupola start` does not have to
+///   clean up after a failed launch.
+pub fn run_daemon_parent<A>(
+    repo_root: &Path,
+    polling_interval_secs: Option<u64>,
+    log_level: Option<&str>,
+    alive: &A,
+) -> Result<u32, StartError>
+where
+    A: ProcessAlivePort + ?Sized,
+{
+    let paths = StartPaths::resolve(repo_root);
+    let (_config, _process_repo) = check_preconditions(&paths)?;
+    // The parent does not need the bootstrapped connection — the child
+    // re-opens its own after `setsid()`. Drop here so the SQLite
+    // file is closed before the child opens it.
+    drop(_process_repo);
+
+    // Atomic O_CREAT|O_EXCL claim with the parent's PID + `daemon`.
+    // The child overwrites the first line with its own PID after
+    // `setsid()` and signal-handler install; the parent then blocks
+    // on `wait_for_child_pid_file` (below) until that overwrite is
+    // visible. This guarantees the file always names a live PID
+    // from the operator's point of view: parent PID while the parent
+    // is alive, child PID once the parent returns.
+    write_pid_file_atomic(&paths.pid_path, alive, ProcessMode::Daemon)?;
+
+    let exe = std::env::current_exe().map_err(|source| {
+        // Roll back the PID file so the next start sees a clean slate.
+        let _ = fs::remove_file(&paths.pid_path);
+        StartError::CurrentExe { source }
+    })?;
+
+    let mut cmd = Command::new(&exe);
+    cmd.arg("start").arg("--daemon-child");
+    if let Some(secs) = polling_interval_secs {
+        cmd.arg("--polling-interval-secs").arg(secs.to_string());
+    }
+    if let Some(level) = log_level {
+        cmd.arg("--log-level").arg(level);
+    }
+    // The child inherits cwd from the parent's spawn config rather
+    // than rediscovering it from `/`, so `.cupola/` resolves to the
+    // same directory the parent's preconditions just checked.
+    cmd.current_dir(repo_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    let child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(source) => {
+            // The re-exec failed before the child took over the PID
+            // file. Roll back so an operator's next `cupola start`
+            // does not have to walk the stale-PID branch with a PID
+            // that was never going to be alive.
+            let _ = fs::remove_file(&paths.pid_path);
+            return Err(StartError::SpawnChild { source });
+        }
+    };
+    let child_pid = child.id();
+    // Detach the child handle: dropping `Child` does not kill the
+    // process, and once the parent exits the kernel reparents the
+    // child to init so there is no zombie window.
+    drop(child);
+
+    // Block until the child has overwritten the PID file with its
+    // own PID. Without this wait, `cupola status` running between
+    // parent exit and the child's first action would observe the
+    // parent's just-dead PID and report the daemon as stale even
+    // though the child is alive. The child overwrites after
+    // `setsid()` + precondition re-validation, immediately before
+    // installing its own [`PidFileGuard`], so observing the file
+    // here is also positive proof the child has progressed past
+    // those steps and is about to enter the polling loop.
+    if let Err(source) = wait_for_child_pid_file(&paths.pid_path, child_pid) {
+        // Child failed to come up. Best-effort kill (it may already
+        // be dead) and roll back the PID file so the next start
+        // does not see a stale slot.
+        if let Ok(nix_pid) = i32::try_from(child_pid).map(nix::unistd::Pid::from_raw) {
+            let _ = nix::sys::signal::kill(nix_pid, nix::sys::signal::Signal::SIGTERM);
+        }
+        let _ = fs::remove_file(&paths.pid_path);
+        return Err(source);
+    }
+
+    Ok(child_pid)
+}
+
+/// Poll the PID file for ~2 seconds waiting for it to name `expected_pid`.
+/// Used by the daemon parent after `spawn()` to ensure the child has
+/// taken over the PID file before the parent returns to the CLI —
+/// closing the dead-PID window where `cupola status` would otherwise
+/// see the parent's just-exited PID. Returns [`StartError::ChildStartupTimeout`]
+/// if the child does not advertise itself within the budget.
+fn wait_for_child_pid_file(path: &Path, expected_pid: u32) -> Result<(), StartError> {
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+    // 2s is generous: child startup is `setsid` + a config load + a
+    // SQLite bootstrap + signal-handler install, all sub-100ms in
+    // practice. We poll at 25ms so a fast machine returns in roughly
+    // a single tick.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(observed) = read_existing_pid(path)
+            && observed == expected_pid
+        {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(StartError::ChildStartupTimeout {
+                expected_pid,
+                observed_pid: read_existing_pid(path),
+            });
+        }
+        sleep(Duration::from_millis(25));
+    }
+}
+
+/// Daemon child entry point. Called when the binary is re-execed
+/// with `--daemon-child` from [`run_daemon_parent`]. Detaches from
+/// the parent's session (`setsid()`), overwrites the PID file with
+/// its own PID + `daemon`, then runs the same start sequence
+/// foreground does. Standard streams are already `/dev/null` (the
+/// parent's `Command` set them that way), so the only "stdio
+/// redirect" we need explicitly is a no-op.
+///
+/// The PID-file overwrite here doubles as a readiness signal: the
+/// parent in [`run_daemon_parent`] blocks on observing this PID in
+/// the file before printing `started cupola (pid=N)` and exiting.
+/// That contract closes the user-visible window where `cupola
+/// status` would otherwise see the parent's transient PID.
+///
+/// Caller contract:
+/// - Must be called from inside a tokio runtime (signal-handler
+///   registration uses `tokio::signal::unix::signal`).
+/// - The parent has already created the PID file with O_CREAT|O_EXCL,
+///   so this function rewrites it in place rather than racing on a
+///   second exclusive create.
+pub async fn run_daemon_child<A>(
+    repo_root: &Path,
+    polling_interval_override: Option<Duration>,
+    alive: &A,
+) -> Result<(), StartError>
+where
+    A: ProcessAlivePort + ?Sized,
+{
+    // First action in `run_daemon_child`: detach from the parent's
+    // controlling terminal so closing the terminal that ran
+    // `cupola start` does not deliver SIGHUP to the daemon. The CLI
+    // adapter (`run_start_in_process`) bootstraps the logger and
+    // the tokio runtime before reaching this point — this is not
+    // the literal first syscall in the child process, only the
+    // first action of the use case.
+    nix::unistd::setsid().map_err(|source| StartError::Setsid { source })?;
+
+    let paths = StartPaths::resolve(repo_root);
+    // Re-validate. The parent already passed these checks moments
+    // ago, but a hostile environment can swap files between the
+    // re-exec and now; we would rather surface a precise error than
+    // silently drop into the polling loop with bad inputs.
+    let (config, process_repo) = check_preconditions(&paths)?;
+
+    // Replace the parent's transient PID with our own. Status / stop
+    // readers always see the long-lived daemon PID after this point,
+    // and the daemon parent's `wait_for_child_pid_file` poll completes
+    // on observing this write.
+    overwrite_pid_file_with(&paths.pid_path, std::process::id(), ProcessMode::Daemon)?;
+    let _pid_guard = PidFileGuard::new(&paths.pid_path);
+
+    run_post_pid_claim(
+        config,
+        process_repo,
+        alive,
+        polling_interval_override,
+        "cupola start (daemon)",
+    )
+    .await?;
+
+    drop(_pid_guard);
+    Ok(())
+}
+
+/// Truncate-and-write the PID file with `<pid>\n<mode>\n`. Used by
+/// the daemon parent *after* `spawn()` succeeds to replace the
+/// parent's transient PID with the long-lived daemon child's PID, so
+/// the file is never visibly stale. Truncating in place (instead of
+/// remove+create) avoids a window where the file is briefly absent
+/// and a concurrent reader would see "no daemon".
+fn overwrite_pid_file_with(path: &Path, pid: u32, mode: ProcessMode) -> Result<(), StartError> {
+    use std::io::Write;
+    let mode_str = match mode {
+        ProcessMode::Foreground => "foreground",
+        ProcessMode::Daemon => "daemon",
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|source| StartError::PidFile {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    file.write_all(format!("{pid}\n{mode_str}\n").as_bytes())
+        .map_err(|source| StartError::PidFile {
+            path: path.to_path_buf(),
+            source,
+        })?;
     Ok(())
 }
 
