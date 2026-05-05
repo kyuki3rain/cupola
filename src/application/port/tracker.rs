@@ -91,4 +91,47 @@ pub trait Tracker: Send + Sync {
     /// callers log and continue. Adapters should treat "label not present"
     /// as success (idempotent removal) so a redundant cycle does not error.
     async fn remove_label(&self, issue_number: u64, label: &str) -> Result<()>;
+
+    /// Post `body` as a reply to the review thread `thread_id` on PR
+    /// `pr_number`, and — when `resolved` is true — also mark the
+    /// thread resolved.
+    ///
+    /// Per `docs/architecture/tracker.md`, the reply / resolve pair is
+    /// the write half of the review-fixing loop: a fixing run produces
+    /// a per-thread reply (always) and an optional resolve signal.
+    /// Bundling the two into one call keeps the per-thread failure mode
+    /// atomic from the caller's perspective — if either leg fails, the
+    /// whole call returns `Err` and the caller (Execute, in T7.5)
+    /// leaves that `thread_id` pending for the next cycle.
+    ///
+    /// The `resolved=false` branch must NOT call the resolve mutation:
+    /// silently resolving a thread on a reply-only fix run would
+    /// suppress further reviewer attention without the agent having
+    /// committed to "this is fully addressed", which is precisely the
+    /// regression the per-call boolean exists to prevent.
+    ///
+    /// `pr_number` is taken on the trait surface even though the
+    /// GitHub backend addresses threads by node id alone — other
+    /// backends (e.g. GitLab discussions) may need the discussion's
+    /// owning resource on the URL, so it stays in the contract for
+    /// adapter portability rather than being dropped at the seam.
+    ///
+    /// A default implementation is provided so existing test mocks
+    /// that do not exercise this path keep compiling. The default
+    /// surfaces an `Err` so any caller that *does* invoke it on a
+    /// mock without overriding receives the per-thread-failure signal
+    /// documented above instead of a silent default success.
+    async fn reply_and_resolve_thread(
+        &self,
+        pr_number: u64,
+        thread_id: &str,
+        body: &str,
+        resolved: bool,
+    ) -> Result<()> {
+        let _ = body;
+        Err(anyhow!(
+            "Tracker::reply_and_resolve_thread not implemented for this Tracker \
+             (pr_number={pr_number}, thread_id={thread_id:?}, resolved={resolved})"
+        ))
+    }
 }
