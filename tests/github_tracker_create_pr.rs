@@ -385,7 +385,7 @@ async fn create_or_find_pr_errors_when_duplicate_422_is_followed_by_empty_requer
 
     let tracker = GithubTracker::new(octocrab_for(&server)?, OWNER, REPO);
 
-    let err = tracker
+    let outcome = tracker
         .create_or_find_pr(CreatePrRequest {
             head: head.to_string(),
             base: "main".to_string(),
@@ -393,8 +393,12 @@ async fn create_or_find_pr_errors_when_duplicate_422_is_followed_by_empty_requer
             body: "Body goes here.".to_string(),
             strip_close_keywords: false,
         })
-        .await
-        .expect_err("expected Err on duplicate-422 + empty re-query");
+        .await;
+
+    let err = match outcome {
+        Ok(n) => panic!("expected Err on duplicate-422 + empty re-query, got Ok({n})"),
+        Err(err) => err,
+    };
     let msg = format!("{err:#}");
     assert!(
         msg.contains(head),
