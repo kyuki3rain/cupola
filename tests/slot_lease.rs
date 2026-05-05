@@ -428,9 +428,12 @@ async fn concurrent_acquire_spawn_reap_holds_at_most_cap_invariant() -> TestResu
     let max_observed = Arc::new(AtomicUsize::new(0));
 
     // Watcher: samples active() in a tight loop. The check happens on
-    // the same atomic the CAS-loop in try_acquire_slot mutates, so any
-    // window where the counter exceeded `cap` between increment and
-    // bounds check would surface here.
+    // the same atomic the CAS-loop in try_acquire_slot mutates, so a
+    // sustained over-admission window is intended to surface here.
+    // Sampling is intermittent (yield_now between reads), so a single
+    // sub-yield violation could be missed — the post-run `max_seen <= CAP`
+    // assertion is therefore best-effort against the rarest interleavings;
+    // the deterministic guarantee is the final settled-zero invariant.
     let watcher_runner = Arc::clone(&runner);
     let watcher_shutdown = Arc::clone(&shutdown);
     let watcher_max = Arc::clone(&max_observed);
@@ -465,8 +468,11 @@ async fn concurrent_acquire_spawn_reap_holds_at_most_cap_invariant() -> TestResu
                         // scheduler can interleave another worker's
                         // acquire while capacity is still held.
                         tokio::task::yield_now().await;
+                        // `wait()` takes `self: Box<Self>`, so the boxed
+                        // handle is consumed and dropped as part of `wait`
+                        // returning — the release callback fires before
+                        // control reaches the next line.
                         let _exit = handle.wait().await?;
-                        // Box<dyn AgentHandle> dropped here — release fires.
                         admitted += 1;
                     }
                     Err(RunnerUnavailable::AtConcurrencyLimit) => {
