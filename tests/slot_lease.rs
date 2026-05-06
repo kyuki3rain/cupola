@@ -339,3 +339,183 @@ async fn foreign_slot_refused_by_other_runner_still_releases_origin_capacity() -
     );
     Ok(())
 }
+
+/// S2 spike: forced-kill release path.
+///
+/// Stall recovery (and graceful shutdown that races a still-running
+/// agent) hits a sequence the other tests do not pin directly:
+///
+/// 1. handle is live; the lease lives on the handle
+/// 2. pool fires `request_kill` through the handle (Terminate first,
+///    Kill if the soft signal does not land within the grace window)
+/// 3. the pool drops the handle *without* awaiting `wait()` — the
+///    cancellation / shutdown paths are not guaranteed to reap every
+///    handle individually
+///
+/// The lease must still release on step 3; otherwise a kill-on-stall
+/// run would leak runner capacity for the rest of the daemon's life.
+/// The fake runner's `request_kill` is a no-op (the adapter test in
+/// `tests/claude_code_adapter.rs` covers actual signal delivery), so
+/// what this test pins is specifically the lease-release contract:
+/// `request_kill` must not consume the release callback, and Drop on
+/// the boxed handle must still fire it.
+#[tokio::test]
+async fn forced_kill_then_drop_releases_lease_for_each_kill_signal() -> TestResult {
+    for signal in [KillSignal::Terminate, KillSignal::Kill] {
+        let runner = FakeCappedRunner::new("claude-code", 1, fixed_started_at());
+
+        let slot = runner
+            .try_acquire_slot()
+            .map_err(|u| anyhow::anyhow!("acquire failed for {signal:?}: {u}"))?;
+        let mut handle = runner
+            .spawn(slot, sample_request())
+            .await
+            .map_err(|e| anyhow::anyhow!("spawn failed for {signal:?}: {e}"))?;
+        assert_eq!(runner.active(), 1, "spawn must hold capacity ({signal:?})");
+
+        handle
+            .request_kill(signal)
+            .await
+            .map_err(|e| anyhow::anyhow!("request_kill({signal:?}) failed: {e}"))?;
+        assert_eq!(
+            runner.active(),
+            1,
+            "request_kill must not release the lease on its own — release \
+             stays on the handle until the handle is dropped or wait()'d ({signal:?})",
+        );
+
+        drop(handle);
+        assert_eq!(
+            runner.active(),
+            0,
+            "dropping the handle after a forced-kill request must release \
+             the lease ({signal:?})",
+        );
+    }
+    Ok(())
+}
+
+/// S2 spike: property-style concurrent admission.
+///
+/// The CAS-loop in `try_acquire_slot` claims at-most-cap admission under
+/// concurrent acquires (see the comment at `FakeCappedRunner::try_acquire_slot`).
+/// The other lease tests fix scheduling explicitly and therefore cannot
+/// catch a regression that only manifests under interleaved acquires
+/// and releases. This stress test runs many concurrent worker tasks
+/// that each repeat acquire → spawn → wait → drop on a single shared
+/// runner, while a watcher polls the live counter. The two assertions
+/// at end of run pin the property:
+///
+/// - the watcher never observed `active > cap` at any sample point
+/// - the final settled value is exactly zero (no leaked lease)
+///
+/// `proptest` is intentionally not used: the property under test is
+/// deterministic CAS correctness, and tokio's multi-thread scheduler
+/// already produces the interleavings needed to surface a regression
+/// without a new dev-dependency.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_acquire_spawn_reap_holds_at_most_cap_invariant() -> TestResult {
+    const CAP: usize = 3;
+    const WORKERS: usize = 16;
+    const ITERATIONS_PER_WORKER: usize = 32;
+
+    let runner = Arc::new(FakeCappedRunner::new(
+        "claude-code",
+        CAP,
+        fixed_started_at(),
+    ));
+    let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let max_observed = Arc::new(AtomicUsize::new(0));
+
+    // Watcher: samples active() in a tight loop. The check happens on
+    // the same atomic the CAS-loop in try_acquire_slot mutates, so a
+    // sustained over-admission window is intended to surface here.
+    // Sampling is intermittent (yield_now between reads), so a single
+    // sub-yield violation could be missed — the post-run `max_seen <= CAP`
+    // assertion is therefore best-effort against the rarest interleavings;
+    // the deterministic guarantee is the final settled-zero invariant.
+    let watcher_runner = Arc::clone(&runner);
+    let watcher_shutdown = Arc::clone(&shutdown);
+    let watcher_max = Arc::clone(&max_observed);
+    let watcher = tokio::spawn(async move {
+        while !watcher_shutdown.load(Ordering::SeqCst) {
+            let cur = watcher_runner.active();
+            let mut prev = watcher_max.load(Ordering::SeqCst);
+            while cur > prev {
+                match watcher_max.compare_exchange(prev, cur, Ordering::SeqCst, Ordering::SeqCst) {
+                    Ok(_) => break,
+                    Err(actual) => prev = actual,
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+    });
+
+    let mut workers = Vec::with_capacity(WORKERS);
+    for _worker_idx in 0..WORKERS {
+        let runner = Arc::clone(&runner);
+        workers.push(tokio::spawn(async move {
+            let mut admitted = 0usize;
+            let mut refused = 0usize;
+            for _ in 0..ITERATIONS_PER_WORKER {
+                match runner.try_acquire_slot() {
+                    Ok(slot) => {
+                        let handle = runner
+                            .spawn(slot, sample_request())
+                            .await
+                            .map_err(|e| anyhow::anyhow!("spawn under stress failed: {e}"))?;
+                        // Yield once between spawn and wait so the
+                        // scheduler can interleave another worker's
+                        // acquire while capacity is still held.
+                        tokio::task::yield_now().await;
+                        // `wait()` takes `self: Box<Self>`, so the boxed
+                        // handle is consumed and dropped as part of `wait`
+                        // returning — the release callback fires before
+                        // control reaches the next line.
+                        let _exit = handle.wait().await?;
+                        admitted += 1;
+                    }
+                    Err(RunnerUnavailable::AtConcurrencyLimit) => {
+                        refused += 1;
+                        tokio::task::yield_now().await;
+                    }
+                    Err(other) => {
+                        return Err(anyhow::anyhow!(
+                            "unexpected runner-unavailable variant under stress: {other}",
+                        ));
+                    }
+                }
+            }
+            Ok::<(usize, usize), anyhow::Error>((admitted, refused))
+        }));
+    }
+
+    let mut total_admitted = 0usize;
+    let mut total_refused = 0usize;
+    for w in workers {
+        let (a, r) = w.await??;
+        total_admitted += a;
+        total_refused += r;
+    }
+    shutdown.store(true, Ordering::SeqCst);
+    watcher.await?;
+
+    let max_seen = max_observed.load(Ordering::SeqCst);
+    assert!(
+        max_seen <= CAP,
+        "concurrent acquires over-admitted: peak active = {max_seen}, cap = {CAP}",
+    );
+    assert_eq!(
+        runner.active(),
+        0,
+        "after every worker drained, the runner must settle at zero — \
+         a non-zero residual proves a lease was leaked somewhere",
+    );
+    assert_eq!(
+        total_admitted + total_refused,
+        WORKERS * ITERATIONS_PER_WORKER,
+        "every iteration must terminate as either admitted or refused",
+    );
+
+    Ok(())
+}
