@@ -339,6 +339,90 @@ async fn create_or_find_pr_requeries_when_create_returns_duplicate_422_race() ->
     Ok(())
 }
 
+/// S3 spike: anomalous re-query path. The duplicate-422 branch is
+/// idempotent on the assumption that the racing PR is still open by the
+/// time the adapter re-queries open PRs on `req.head`. If GitHub returns
+/// 422 "already exists" but the follow-up list returns no open PR
+/// (the racing PR was already closed in the milliseconds between, or
+/// GitHub is in an inconsistent state), the adapter must surface `Err`
+/// with a message that names the head branch — silently returning a
+/// stale or forged PR number would corrupt `process_runs.pr_number`.
+///
+/// Without this test the empty-re-query `ok_or_else` arm of
+/// `create_or_find_pr` is unreachable from the existing happy / race /
+/// non-duplicate suite, so a refactor that broke the message or
+/// downgraded the failure into a silent `Ok` would not be caught.
+#[tokio::test]
+async fn create_or_find_pr_errors_when_duplicate_422_is_followed_by_empty_requery() -> TestResult {
+    let server = MockServer::start().await;
+    let head = "cupola/issue-7/design";
+
+    // Both the pre-create lookup and the post-422 re-query return
+    // empty arrays. wiremock matches any GET on this path so a single
+    // mount handles both list calls.
+    let list_calls = Arc::new(AtomicUsize::new(0));
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/{OWNER}/{REPO}/pulls")))
+        .and(query_param("state", "open"))
+        .and(query_param("head", format!("{OWNER}:{head}")))
+        .respond_with(CountingResponse {
+            count: list_calls.clone(),
+            template: ResponseTemplate::new(200).set_body_json(serde_json::json!([])),
+        })
+        .mount(&server)
+        .await;
+
+    let create_calls = Arc::new(AtomicUsize::new(0));
+    let duplicate_body: serde_json::Value = serde_json::from_str(DUPLICATE_PR_422_FIXTURE)?;
+    Mock::given(method("POST"))
+        .and(path(format!("/repos/{OWNER}/{REPO}/pulls")))
+        .respond_with(CountingResponse {
+            count: create_calls.clone(),
+            template: ResponseTemplate::new(422).set_body_json(duplicate_body),
+        })
+        .mount(&server)
+        .await;
+
+    let tracker = GithubTracker::new(octocrab_for(&server)?, OWNER, REPO);
+
+    let outcome = tracker
+        .create_or_find_pr(CreatePrRequest {
+            head: head.to_string(),
+            base: "main".to_string(),
+            title: "feat(S3): create design PR".to_string(),
+            body: "Body goes here.".to_string(),
+            strip_close_keywords: false,
+        })
+        .await;
+
+    let err = match outcome {
+        Ok(n) => panic!("expected Err on duplicate-422 + empty re-query, got Ok({n})"),
+        Err(err) => err,
+    };
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains(head),
+        "error message must name the head branch for operator triage; got: {msg}",
+    );
+    assert!(
+        msg.to_ascii_lowercase().contains("duplicate") || msg.to_ascii_lowercase().contains("422"),
+        "error message must reference the duplicate-422 origin so the failure \
+         mode is unambiguous; got: {msg}",
+    );
+    assert_eq!(
+        list_calls.load(Ordering::SeqCst),
+        2,
+        "exactly two list-by-head calls expected: one pre-create, one post-422 re-query",
+    );
+    assert_eq!(
+        create_calls.load(Ordering::SeqCst),
+        1,
+        "create must be attempted exactly once before the empty re-query surfaces Err",
+    );
+
+    Ok(())
+}
+
 /// Negative companion to the T6.3 race test: a non-duplicate 422 (for
 /// example, an invalid base ref) must surface as `Err`. The duplicate
 /// branch is the only safe place to swallow a 422 response — generic
