@@ -22,11 +22,27 @@
 //!   typed dispatcher (`decide(prev, snap, cfg) -> Decision`) lands with
 //!   issue #118; until then this module branches on the persisted state
 //!   tag and routes to whichever `decide_*` is implemented and reachable
-//!   from the still-narrow `KnownIssueRef` projection. States whose Decide
-//!   row needs columns not yet projected (worktree path, init failure
-//!   counts, feature name, ci_fix_count) are skipped with a debug log so
-//!   #118's later wiring lands as a positive arm rather than peeling away
-//!   a silent fall-through.
+//!   from the still-narrow `KnownIssueRef` projection. The reachable
+//!   rows are exactly those whose Decide verdict is independent of the
+//!   un-projected `Issue` columns (`worktree_path`, `init_failure_count`,
+//!   `feature_name`, `ci_fix_count`):
+//!
+//!   - `Closed` and `Paused` (decide_closed / decide_paused never read
+//!     those fields).
+//!   - `Idle` rows whose verdict is fixed by `snap.issue` alone — i.e.
+//!     tracker-closed → `Closed`, open + no ready label → stay `Idle`,
+//!     and open + ready label + **untrusted** actor → stay `Idle` plus
+//!     `RejectUntrustedReadyIssue`.
+//!
+//!   Every other row — `Idle` trusted-ready (which branches on
+//!   `worktree_path` / `init_failure_count`) and the active states
+//!   (DesignRunning, *ReviewWaiting, *Fixing, ImplementationRunning,
+//!   Completed) — is skipped with a debug log. Forging
+//!   `worktree_path=None, init_failure_count=0` defaults to "make the
+//!   call land" would misroute initialized issues back through
+//!   `InitializeWorkspace` and reset every prior init failure to zero,
+//!   so #118's read-projection widen lands as a positive arm rather
+//!   than peeling away a silent default.
 //! - **Phase 5 (Persist)** is the `IssueRepository::update_state` call
 //!   only. Decision.metadata_updates is owned by #118 because the SQL
 //!   write surface and the failing tests that pin per-row behaviour live
@@ -90,7 +106,7 @@ use crate::application::port::tracker::Tracker;
 use crate::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository;
 use crate::domain::decide::{decide_closed, decide_idle, decide_paused};
 use crate::domain::issue::Issue;
-use crate::domain::snapshot::WorldSnapshot;
+use crate::domain::snapshot::{IssueSnapshot, WorldSnapshot};
 use crate::domain::state::State;
 
 /// Dependency carrier for one polling-loop cycle.
@@ -214,14 +230,40 @@ async fn decide_persist_execute_one(
     // narrow scope. The widened `Issue` projection (`worktree_path`,
     // `init_failure_count`, `feature_name`, `ci_fix_count`) is owned by
     // #118; until those columns are surfaced from `KnownIssueRef`, only
-    // the rows whose Decide row reads `state` alone (Idle / Paused /
-    // Closed) can be reached without falsifying inputs.
+    // the rows whose Decide verdict is independent of those fields can
+    // be reached without forging inputs.
     //
-    // For Idle, the persisted `worktree_path` and `init_failure_count`
-    // are temporarily set to `None` / `0` as the safest defaults that
-    // keep the row table coherent until the projection widens. With #118,
-    // these fields will come from a richer `KnownIssueRef` and the
-    // signature of this function will widen accordingly.
+    // For Idle specifically, `decide_idle` reads `prev.worktree_path`
+    // and `prev.init_failure_count` for the trusted-ready rows
+    // (initialized → smart-route by PR; uninitialized → emit
+    // `InitializeWorkspace` until the retry budget is exhausted).
+    // Constructing `prev` with hard-coded `None` / `0` defaults would
+    // misroute those rows — every initialized issue would look like a
+    // fresh init candidate again, and every prior init failure would
+    // look like the first attempt. Skip the trusted-ready row here
+    // and surface a debug log so #118's read-projection widen lands as
+    // a positive arm rather than peeling away a forged default. The
+    // remaining `Idle` rows (`Closed`, no ready label, untrusted
+    // ready) all return before `decide_idle` reads either field, so
+    // the placeholder `Issue::new(...)` below is safe for them.
+    if let State::Idle = state
+        && matches!(
+            snap.issue,
+            IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                ..
+            }
+        )
+    {
+        debug!(
+            issue_number,
+            "cycle: Idle trusted-ready row needs widened KnownIssueRef projection from #118; \
+             skipping (worktree_path / init_failure_count not surfaced yet)",
+        );
+        return Ok(());
+    }
+
     let prev = Issue::new(state, None, 0, format!("issue-{issue_number}"));
     let decision = match state {
         State::Idle => decide_idle(&prev, snap, deps.config.max_retries),

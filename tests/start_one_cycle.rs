@@ -4,20 +4,25 @@
 //! Drives the production binary as a subprocess (same harness shape as
 //! `tests/start_foreground.rs`) but with a 1-second polling interval so
 //! the daemon pulls a cycle quickly. After SIGTERM, this test reads the
-//! daily-rotated daemon log file under `.cupola/logs/` and asserts that
-//! a cycle attempt is observable — either:
+//! daily-rotated daemon log file under `.cupola/logs/` and asserts the
+//! polling-loop driver logged `polling cycle failed; continuing` —
+//! which only happens when `cycle()` actually returned `Err`, proving
+//! the new wiring is live. The previous empty cycle body
+//! (`|| async { Ok(()) }`) could never produce that log line because it
+//! never failed.
 //!
-//! - the polling-loop driver's `polling cycle failed; continuing` log
-//!   line (the path the configured `alice/demo` GitHub repo takes
-//!   because `list_open_issues` cannot succeed against a non-existent
-//!   repo from a sandboxed test runner), **or**
-//! - the cycle's per-issue `cycle decided` INFO line (the path that
-//!   would fire if a CI environment somehow had write-access to the
-//!   real repo).
+//! ## Why a hand-rolled fixture instead of `valid_minimal.toml`
 //!
-//! Either marker proves the new wiring is live: under the previous
-//! empty-cycle body (`|| async { Ok(()) }`) neither log line could ever
-//! appear.
+//! `tests/fixtures/config/valid_minimal.toml` configures the daemon to
+//! point at `alice/demo`. That repo could exist (or be created later)
+//! and respond with an empty open-issues list, in which case
+//! `list_open_issues` would return `Ok(vec![])` rather than `Err` and
+//! neither `polling cycle failed` nor `cycle decided` would appear in
+//! the log — flaking the assertion. The fixture this test writes uses
+//! a clearly-synthetic owner/repo pair (a hex-suffixed test prefix
+//! GitHub will 404 on) so `list_open_issues` deterministically
+//! returns `Err` and the polling-loop driver logs the marker the
+//! assertion looks for.
 
 #![cfg(unix)]
 
@@ -35,7 +40,28 @@ use tempfile::TempDir;
 
 use common::{TestResult, cupola_bin, git_init};
 
-const VALID_CONFIG: &str = include_str!("fixtures/config/valid_minimal.toml");
+/// Config that points at a synthetic GitHub owner/repo so
+/// `list_open_issues` deterministically returns `Err` (404). The
+/// `cupola-test-no-such-*-d3adb33fcafe` prefix is reserved for cupola
+/// integration tests and is intentionally not a real GitHub identifier
+/// — the hex suffix makes accidental future collisions vanishingly
+/// unlikely without depending on runtime UUID generation. The rest of
+/// the fields mirror `valid_minimal.toml` so the daemon passes
+/// `Config::load`'s `validate` check and reaches the polling loop.
+const SYNTHETIC_FAILING_CONFIG: &str = "language = \"ja\"
+
+[tracker]
+kind = \"github\"
+owner = \"cupola-test-no-such-owner-d3adb33fcafe\"
+repo = \"cupola-test-no-such-repo-d3adb33fcafe\"
+default_branch = \"main\"
+
+[[agent.runners]]
+id = \"primary\"
+kind = \"claude-code\"
+priority = 100
+max_concurrent = 2
+";
 
 fn init_with_valid_config() -> Result<TempDir, Box<dyn std::error::Error>> {
     let tmp = TempDir::new()?;
@@ -52,7 +78,7 @@ fn init_with_valid_config() -> Result<TempDir, Box<dyn std::error::Error>> {
         String::from_utf8_lossy(&init.stderr),
     );
 
-    fs::write(repo.join(".cupola/cupola.toml"), VALID_CONFIG)?;
+    fs::write(repo.join(".cupola/cupola.toml"), SYNTHETIC_FAILING_CONFIG)?;
     Ok(tmp)
 }
 
@@ -139,16 +165,19 @@ fn start_foreground_runs_at_least_one_cycle_through_cycle_body() -> TestResult {
         .stderr(Stdio::null())
         .spawn()?;
 
-    // Wait long enough for at least one cycle to attempt. The 1-second
-    // polling interval combined with a 5-second budget gives plenty of
-    // headroom for slow CI machines without making the test sluggish on
-    // a fast laptop.
+    // Wait long enough for at least one cycle to attempt and fail. The
+    // 1-second polling interval combined with a 5-second budget gives
+    // plenty of headroom for slow CI machines without making the test
+    // sluggish on a fast laptop. With the synthetic-failing tracker
+    // config above, the marker is deterministic: `cycle()` returns
+    // `Err` from `list_open_issues` and the polling-loop driver logs
+    // `polling cycle failed; continuing`.
     let logs_dir = repo.join(".cupola/logs");
     let observed_attempt = poll_until(Duration::from_secs(5), || {
         let Ok(content) = read_daemon_logs(repo) else {
             return false;
         };
-        content.contains("polling cycle failed") || content.contains("cycle decided")
+        content.contains("polling cycle failed")
     });
 
     // Always SIGTERM and reap before asserting so the test never leaks a
@@ -162,8 +191,9 @@ fn start_foreground_runs_at_least_one_cycle_through_cycle_body() -> TestResult {
 
     assert!(
         observed_attempt,
-        "expected at least one cycle attempt visible in {} (looking for either \
-         `polling cycle failed` or `cycle decided`); logs_dir contents: {:?}",
+        "expected at least one `polling cycle failed; continuing` log line in {} \
+         (the deterministic marker the synthetic tracker config produces); \
+         logs_dir contents: {:?}",
         logs_dir.display(),
         fs::read_dir(&logs_dir).ok().map(|d| d
             .flatten()

@@ -277,9 +277,11 @@ where
     // owns its own connection because `SqliteIssueRepository::new` /
     // `SqliteTrustedReviewSnapshotRepository::new` take ownership of the
     // `Connection`; WAL mode keeps concurrent readers and writers safe
-    // across connections. Bootstrapping is idempotent so re-opening
-    // here against the already-validated DB does not re-run schema
-    // migrations.
+    // across connections. `sqlite::bootstrap` re-applies the schema
+    // every call, but the schema migration is idempotent (CREATE TABLE
+    // IF NOT EXISTS), so re-opening against the already-validated DB
+    // is safe — the cost is one extra DDL no-op per connection, not
+    // a destructive re-run.
     let issue_conn =
         sqlite::bootstrap(&paths.db_path).map_err(|source| StartError::Database { source })?;
     let issue_repo: Arc<dyn IssueRepository> = Arc::new(SqliteIssueRepository::new(issue_conn));
