@@ -18,30 +18,44 @@
 //!
 //! ## Cycle body
 //!
-//! The polling cycle body (the six-phase Resolve → Discover → Collect
-//! → Decide → Persist → Execute pipeline from
-//! `docs/architecture/polling-loop.md`) is a no-op in this slice. The
-//! tracker probe, runner probes, and spawn-pool wiring those phases
-//! depend on land in subsequent slices; this slice's job is to prove
-//! the *daemon lifecycle* — config + PID + recovery + signals + ticker
-//! exit — works end-to-end so later slices can drop their cycle code in
-//! through the existing `FnMut() -> impl Future` seam.
+//! Issue #114 wired the cycle body (Discover → Collect → Decide →
+//! Persist → Execute, per `docs/architecture/polling-loop.md`) into the
+//! ticker. This module is now responsible for assembling the
+//! `application::cycle::CycleDeps` that the per-cycle closure consumes:
+//! the GitHub tracker, the SQLite repositories, and the GitCli worktree
+//! adapter. Resolve is intentionally absent from the wiring until the
+//! `RunnerPool` shell lands in #122; the cycle body simply does not
+//! call it. The widened typed Decide dispatcher and the
+//! `KnownIssueRef` projection that surfaces every column Decide reads
+//! land with #118.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use thiserror::Error;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
-use crate::adapter::outbound::sqlite::{self, SqliteBootstrapError, SqliteProcessRunRepository};
+use crate::adapter::outbound::git_worktree::GitCli;
+use crate::adapter::outbound::github::GithubTracker;
+use crate::adapter::outbound::sqlite::{
+    self, SqliteBootstrapError, SqliteIssueRepository, SqliteProcessRunRepository,
+    SqliteTrustedReviewSnapshotRepository,
+};
 use crate::application::config::{Config, ConfigError};
+use crate::application::cycle::{self, CycleDeps};
 use crate::application::init::{CONFIG_FILE, CUPOLA_DIR, DATABASE_FILE, PID_FILE};
 use crate::application::polling_loop;
+use crate::application::port::git_worktree::GitWorktree;
+use crate::application::port::issue_repository::IssueRepository;
 use crate::application::port::process_alive::ProcessAlivePort;
+use crate::application::port::process_run_repository::ProcessRunRepository;
+use crate::application::port::tracker::Tracker;
+use crate::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository;
 use crate::application::recover_orphans;
 use crate::application::status::ProcessMode;
 
@@ -130,6 +144,21 @@ pub enum StartError {
         expected_pid: u32,
         observed_pid: Option<u32>,
     },
+    /// The configured `tracker.kind` does not name a backend the daemon
+    /// can drive. Today only `"github"` is wired; future backends extend
+    /// this match arm rather than silently falling through.
+    #[error("unsupported tracker kind: {kind:?} (only \"github\" is supported)")]
+    UnsupportedTracker { kind: String },
+    /// Building the GitHub HTTP client failed before the daemon could
+    /// enter the polling loop (e.g. an octocrab builder rejection).
+    /// Surfacing this distinct from a generic config error keeps the
+    /// operator's "fix the token / install gh" path visible separately
+    /// from "fix the config file" wording.
+    #[error("failed to build the GitHub tracker client: {source}")]
+    TrackerClient {
+        #[source]
+        source: octocrab::Error,
+    },
 }
 
 /// Inputs the foreground CLI path builds and [`run_foreground`]
@@ -199,10 +228,12 @@ fn check_preconditions(
 }
 
 /// Body shared by foreground and daemon-child start paths: orphan
-/// recovery → signal handlers → polling-loop ticker. The PID file is
-/// already claimed by the caller, so a failure here lets the caller's
-/// [`PidFileGuard`] handle cleanup on the way out.
+/// recovery → signal handlers → cycle-deps assembly → polling-loop
+/// ticker. The PID file is already claimed by the caller, so a failure
+/// here lets the caller's [`PidFileGuard`] handle cleanup on the way
+/// out.
 async fn run_post_pid_claim<A>(
+    repo_root: &Path,
     config: Config,
     process_repo: SqliteProcessRunRepository,
     alive: &A,
@@ -212,12 +243,20 @@ async fn run_post_pid_claim<A>(
 where
     A: ProcessAlivePort + ?Sized,
 {
+    let paths = StartPaths::resolve(repo_root);
+
+    // Wrap the bootstrapped process-run repo into the same `Arc<dyn
+    // ProcessRunRepository>` shape `CycleDeps` carries. Orphan recovery
+    // is handed `as_ref()` so it sees a `&dyn ProcessRunRepository`
+    // matching its existing `R: ProcessRunRepository + ?Sized` bound.
+    let process_run_repo: Arc<dyn ProcessRunRepository> = Arc::new(process_repo);
+
     // Startup recovery — orphan `state=Running` rows from the
     // previous daemon's crash get SIGKILL'd (best-effort) and flipped
     // Failed/`is_stale=true` so they cannot consume the new daemon's
     // retry budget. Must run *before* the polling loop so the first
     // cycle sees a coherent DB state.
-    let recovery = recover_orphans::recover_orphans(&process_repo, alive)
+    let recovery = recover_orphans::recover_orphans(process_run_repo.as_ref(), alive)
         .map_err(|source| StartError::OrphanRecovery { source })?;
     if recovery.recovered_count > 0 {
         tracing::info!(
@@ -234,19 +273,88 @@ where
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     spawn_signal_listener(shutdown_tx)?;
 
-    // Drive the polling-loop ticker. The cycle body is a no-op in
-    // this slice (see module docs); subsequent slices wire the
-    // six-phase pipeline through this same `FnMut() -> impl Future`
-    // seam.
+    // Assemble the rest of the cycle dependencies. Each Sqlite repo
+    // owns its own connection because `SqliteIssueRepository::new` /
+    // `SqliteTrustedReviewSnapshotRepository::new` take ownership of the
+    // `Connection`; WAL mode keeps concurrent readers and writers safe
+    // across connections. `sqlite::bootstrap` re-applies the schema
+    // every call, but the schema migration is idempotent (CREATE TABLE
+    // IF NOT EXISTS), so re-opening against the already-validated DB
+    // is safe — the cost is one extra DDL no-op per connection, not
+    // a destructive re-run.
+    let issue_conn =
+        sqlite::bootstrap(&paths.db_path).map_err(|source| StartError::Database { source })?;
+    let issue_repo: Arc<dyn IssueRepository> = Arc::new(SqliteIssueRepository::new(issue_conn));
+
+    let snapshot_conn =
+        sqlite::bootstrap(&paths.db_path).map_err(|source| StartError::Database { source })?;
+    let snapshot_repo: Arc<dyn TrustedReviewSnapshotRepository> =
+        Arc::new(SqliteTrustedReviewSnapshotRepository::new(snapshot_conn));
+
+    let tracker = build_tracker(&config)?;
+    let worktree: Arc<dyn GitWorktree> = Arc::new(GitCli::new(repo_root));
+
     let interval = polling_interval_override
         .unwrap_or_else(|| Duration::from_secs(config.polling_interval_secs));
     tracing::info!(
         polling_interval_secs = interval.as_secs_f64(),
         "{log_label}: polling loop entering",
     );
-    polling_loop::run(interval, shutdown_rx, || async { Ok(()) }).await;
+
+    let deps = CycleDeps {
+        tracker,
+        issue_repo,
+        process_run_repo,
+        snapshot_repo,
+        worktree,
+        config: Arc::new(config),
+    };
+
+    // Drive the polling-loop ticker. The closure clones `deps` per cycle
+    // (each clone bumps the inner `Arc` refcounts), then `async move`s
+    // the clone into the future so the future is `'static` — the shape
+    // `polling_loop::run`'s `F: FnMut() -> Fut, Fut: Future<...>` bound
+    // requires. Each cycle's future owns its own clone for the duration
+    // of the await; nothing is shared between cycles beyond the shared
+    // `Arc` interior the deps already encapsulate.
+    polling_loop::run(interval, shutdown_rx, move || {
+        let deps = deps.clone();
+        async move { cycle::cycle(&deps).await }
+    })
+    .await;
     tracing::info!("{log_label}: graceful shutdown complete");
     Ok(())
+}
+
+/// Build the [`Tracker`] adapter from the loaded [`Config`]. Today only
+/// `"github"` is supported; other backends surface
+/// [`StartError::UnsupportedTracker`] with the configured kind so the
+/// operator's fix is "edit `cupola.toml`", not "the daemon mis-loaded
+/// your config".
+///
+/// Mirrors the build path in `adapter::inbound::cli::build_tracker`,
+/// which doctor uses. Keeping the construction side-by-side rather than
+/// extracting it avoids pulling `octocrab` / `gh_token` into a new
+/// shared module just for the daemon's start path; both call sites are
+/// short and fail closed for unrecognised kinds.
+fn build_tracker(config: &Config) -> Result<Arc<dyn Tracker>, StartError> {
+    if config.tracker.kind != "github" {
+        return Err(StartError::UnsupportedTracker {
+            kind: config.tracker.kind.clone(),
+        });
+    }
+    let mut builder = octocrab::Octocrab::builder();
+    if let Ok(token) = gh_token::get() {
+        builder = builder.personal_token(token);
+    }
+    let client = builder
+        .build()
+        .map_err(|source| StartError::TrackerClient { source })?;
+    Ok(Arc::new(GithubTracker::new(
+        client,
+        config.tracker.owner.clone(),
+        config.tracker.repo.clone(),
+    )))
 }
 
 /// Drive the foreground daemon: claim the PID file, run startup
@@ -282,6 +390,7 @@ where
     let _pid_guard = PidFileGuard::new(&paths.pid_path);
 
     run_post_pid_claim(
+        repo_root,
         config,
         process_repo,
         alive,
@@ -482,6 +591,7 @@ where
     let _pid_guard = PidFileGuard::new(&paths.pid_path);
 
     run_post_pid_claim(
+        repo_root,
         config,
         process_repo,
         alive,

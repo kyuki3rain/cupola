@@ -1,0 +1,398 @@
+//! Integration test for issue #114: the polling-loop cycle wiring.
+//!
+//! Drives `cycle()` once with a fake tracker, the real
+//! `SqliteIssueRepository` against a temp DB, and panicking stub
+//! adapters for the ports the cycle is not yet supposed to call. The
+//! assertion shape mirrors the issue's acceptance criteria:
+//!
+//! 1. **Discover** — the new ready-labelled open issue is INSERTed as
+//!    `Idle` (verified via SQLite count).
+//! 2. **Decide** — the persisted `Idle` row routes through `decide_idle`
+//!    and emits `Decision::stay(Idle) + RejectUntrustedReadyIssue` for
+//!    the untrusted-actor row of `state-machine.md`.
+//! 3. **Persist** — `update_state` is called with the issue's
+//!    `next_state = Idle` (verified via call count on the repository
+//!    fake's spy).
+//! 4. **Execute** — `execute_decision` walks the `tracker_actions` list
+//!    and reaches `Tracker::remove_label` (verified via the fake
+//!    tracker's call count).
+//!
+//! The "untrusted ready label" path is chosen for the Decide row because
+//! it is the only `Idle` row that emits a tracker-side action through
+//! `execute_decision` today, so a single test can exercise all four
+//! phases through their public surfaces.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use anyhow::{Result, anyhow};
+use async_trait::async_trait;
+use rusqlite::Connection;
+use tempfile::TempDir;
+
+use cupola::adapter::outbound::sqlite::{SqliteIssueRepository, bootstrap};
+use cupola::application::config::{AgentConfig, Config, LogConfig, RunnerConfig, TrackerConfig};
+use cupola::application::cycle::{CycleDeps, cycle};
+use cupola::application::port::git_worktree::GitWorktree;
+use cupola::application::port::issue_repository::{ActiveIssueRow, IssueRepository, KnownIssueRef};
+use cupola::application::port::process_run_repository::ProcessRunRepository;
+use cupola::application::port::tracker::Tracker;
+use cupola::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository;
+use cupola::domain::process_run::{NewProcessRun, ParsedOutput, ProcessRun};
+use cupola::domain::review_snapshot::{NewTrustedReviewSnapshot, PrKind, TrustedReviewSnapshot};
+use cupola::domain::state::State;
+use cupola::domain::task_weight::TaskWeight;
+use cupola::domain::tracker::{
+    CreatePrRequest, LabelActorCtx, OpenIssueRecord, READY_LABEL, TrustOutcome,
+};
+
+type TestResult = Result<()>;
+
+/// Counting `IssueRepository` wrapper that delegates to a real
+/// [`SqliteIssueRepository`] but spies on `update_state` so the test
+/// can assert Persist actually fired.
+struct CountingIssueRepository {
+    inner: SqliteIssueRepository,
+    update_state_calls: Mutex<Vec<(u64, State)>>,
+}
+
+impl CountingIssueRepository {
+    fn new(inner: SqliteIssueRepository) -> Self {
+        Self {
+            inner,
+            update_state_calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn update_state_calls(&self) -> Result<Vec<(u64, State)>> {
+        let guard = self
+            .update_state_calls
+            .lock()
+            .map_err(|_| anyhow!("update_state_calls mutex poisoned"))?;
+        Ok(guard.clone())
+    }
+}
+
+impl IssueRepository for CountingIssueRepository {
+    fn insert_idle_if_absent(&self, record: &OpenIssueRecord) -> Result<bool> {
+        self.inner.insert_idle_if_absent(record)
+    }
+
+    fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>> {
+        self.inner.list_active_issues()
+    }
+
+    fn list_known_issues(&self) -> Result<Vec<KnownIssueRef>> {
+        self.inner.list_known_issues()
+    }
+
+    fn record_init_success(&self, tracker_issue_number: u64, worktree_path: &Path) -> Result<()> {
+        self.inner
+            .record_init_success(tracker_issue_number, worktree_path)
+    }
+
+    fn record_init_failure(&self, tracker_issue_number: u64, error_message: &str) -> Result<()> {
+        self.inner
+            .record_init_failure(tracker_issue_number, error_message)
+    }
+
+    fn update_state(&self, tracker_issue_number: u64, state: State) -> Result<()> {
+        self.update_state_calls
+            .lock()
+            .map_err(|_| anyhow!("update_state_calls mutex poisoned"))?
+            .push((tracker_issue_number, state));
+        self.inner.update_state(tracker_issue_number, state)
+    }
+
+    fn find_state_by_tracker_issue_number(
+        &self,
+        tracker_issue_number: u64,
+    ) -> Result<Option<State>> {
+        self.inner
+            .find_state_by_tracker_issue_number(tracker_issue_number)
+    }
+
+    fn soft_reset_to_idle(&self, tracker_issue_number: u64) -> Result<bool> {
+        self.inner.soft_reset_to_idle(tracker_issue_number)
+    }
+
+    fn find_worktree_path(&self, tracker_issue_number: u64) -> Result<Option<std::path::PathBuf>> {
+        self.inner.find_worktree_path(tracker_issue_number)
+    }
+
+    fn find_pr_numbers_for_issue(&self, tracker_issue_number: u64) -> Result<Vec<u64>> {
+        self.inner.find_pr_numbers_for_issue(tracker_issue_number)
+    }
+
+    fn clear_hard_reset_artifacts(&self, tracker_issue_number: u64) -> Result<()> {
+        self.inner.clear_hard_reset_artifacts(tracker_issue_number)
+    }
+}
+
+/// Fake [`Tracker`] returning a fixed open-issue list and counting the
+/// calls cycle() makes on the trust-check + label-removal surfaces.
+struct FakeTracker {
+    issues: Vec<OpenIssueRecord>,
+    check_label_actor_calls: AtomicUsize,
+    remove_label_calls: Mutex<Vec<(u64, String)>>,
+}
+
+impl FakeTracker {
+    fn new(issues: Vec<OpenIssueRecord>) -> Self {
+        Self {
+            issues,
+            check_label_actor_calls: AtomicUsize::new(0),
+            remove_label_calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn check_label_actor_count(&self) -> usize {
+        self.check_label_actor_calls.load(Ordering::SeqCst)
+    }
+
+    fn remove_label_calls(&self) -> Result<Vec<(u64, String)>> {
+        let guard = self
+            .remove_label_calls
+            .lock()
+            .map_err(|_| anyhow!("remove_label_calls mutex poisoned"))?;
+        Ok(guard.clone())
+    }
+}
+
+#[async_trait]
+impl Tracker for FakeTracker {
+    async fn list_open_issues(&self) -> Result<Vec<OpenIssueRecord>> {
+        Ok(self.issues.clone())
+    }
+
+    async fn check_label_actor(&self, _ctx: LabelActorCtx) -> Result<TrustOutcome> {
+        // Returning `Untrusted` puts the issue on the `Idle` row 3 of
+        // `state-machine.md`: stay `Idle` and emit
+        // `RejectUntrustedReadyIssue`. That's the only `Idle` row whose
+        // Decide output reaches `execute_decision` today, so it's the
+        // smallest-surface row that exercises Phases 4–6 end-to-end.
+        self.check_label_actor_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(TrustOutcome::Untrusted)
+    }
+
+    async fn create_or_find_pr(&self, _req: CreatePrRequest) -> Result<u64> {
+        panic!("FakeTracker::create_or_find_pr must not be called from cycle wiring test");
+    }
+
+    async fn remove_label(&self, issue_number: u64, label: &str) -> Result<()> {
+        self.remove_label_calls
+            .lock()
+            .map_err(|_| anyhow!("remove_label_calls mutex poisoned"))?
+            .push((issue_number, label.to_string()));
+        Ok(())
+    }
+}
+
+/// Stub [`ProcessRunRepository`] — no method should be reached, since
+/// the cycle does not yet touch process_runs (Resolve / spawn are
+/// owned by #122).
+struct PanickingProcessRunRepository;
+
+impl ProcessRunRepository for PanickingProcessRunRepository {
+    fn insert_running(&self, _new: &NewProcessRun) -> Result<i64> {
+        panic!(
+            "PanickingProcessRunRepository::insert_running must not be reached from cycle wiring test"
+        );
+    }
+
+    fn list_running(&self) -> Result<Vec<ProcessRun>> {
+        panic!(
+            "PanickingProcessRunRepository::list_running must not be reached from cycle wiring test"
+        );
+    }
+
+    fn mark_succeeded(
+        &self,
+        _run_id: i64,
+        _parsed_output: &ParsedOutput,
+        _final_session_id: Option<&str>,
+    ) -> Result<()> {
+        panic!("PanickingProcessRunRepository::mark_succeeded must not be reached");
+    }
+
+    fn mark_failed(
+        &self,
+        _run_id: i64,
+        _error_message: &str,
+        _final_session_id: Option<&str>,
+    ) -> Result<()> {
+        panic!("PanickingProcessRunRepository::mark_failed must not be reached");
+    }
+
+    fn mark_stale(
+        &self,
+        _run_id: i64,
+        _error_message: &str,
+        _final_session_id: Option<&str>,
+    ) -> Result<()> {
+        panic!("PanickingProcessRunRepository::mark_stale must not be reached");
+    }
+
+    fn mark_pr_created(&self, _run_id: i64, _pr_number: u64) -> Result<()> {
+        panic!("PanickingProcessRunRepository::mark_pr_created must not be reached");
+    }
+
+    fn append_delivered_thread_id(&self, _run_id: i64, _thread_id: &str) -> Result<()> {
+        panic!("PanickingProcessRunRepository::append_delivered_thread_id must not be reached");
+    }
+}
+
+/// Stub [`TrustedReviewSnapshotRepository`] — same rationale as the
+/// process-run stub; cycle does not touch this port yet.
+struct PanickingSnapshotRepository;
+
+impl TrustedReviewSnapshotRepository for PanickingSnapshotRepository {
+    fn insert_if_absent(&self, _snapshot: &NewTrustedReviewSnapshot) -> Result<bool> {
+        panic!("PanickingSnapshotRepository::insert_if_absent must not be reached");
+    }
+
+    fn list_by_issue_and_pr_kind(
+        &self,
+        _issue_id: i64,
+        _pr_kind: PrKind,
+    ) -> Result<Vec<TrustedReviewSnapshot>> {
+        panic!("PanickingSnapshotRepository::list_by_issue_and_pr_kind must not be reached");
+    }
+}
+
+/// Stub [`GitWorktree`] — cycle does not run local actions today.
+struct PanickingGitWorktree;
+
+impl GitWorktree for PanickingGitWorktree {
+    fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
+        panic!("PanickingGitWorktree::create_worktree must not be reached from cycle wiring test");
+    }
+
+    fn create_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        panic!("PanickingGitWorktree::create_branch must not be reached");
+    }
+
+    fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        panic!("PanickingGitWorktree::push must not be reached");
+    }
+}
+
+fn ready_record(number: u64) -> OpenIssueRecord {
+    OpenIssueRecord {
+        issue_number: number,
+        title: format!("issue {number}"),
+        body: "body".to_string(),
+        labels: vec![READY_LABEL.to_string(), "weight:medium".to_string()],
+        weight: Some(TaskWeight::Medium),
+        has_ready_label: true,
+    }
+}
+
+fn build_test_config() -> Config {
+    // Hand-rolled rather than parsed from TOML so the test does not
+    // depend on `Config::load`'s file plumbing — every field below is
+    // only required to satisfy the type, not to validate, since we
+    // bypass the validate path by constructing directly.
+    Config {
+        language: "ja".into(),
+        polling_interval_secs: 60,
+        max_retries: 3,
+        max_ci_fix_cycles: 3,
+        stall_timeout_secs: 1800,
+        tracker: TrackerConfig {
+            kind: "github".into(),
+            owner: "alice".into(),
+            repo: "demo".into(),
+            default_branch: "main".into(),
+            trusted_associations: vec!["Owner".into(), "Member".into(), "Collaborator".into()],
+            trusted_reviewers: vec!["copilot-pull-request-reviewer".into()],
+            close_issue_on_completed: true,
+            strip_close_keywords_from_design_pr: true,
+        },
+        agent: AgentConfig {
+            runners: vec![RunnerConfig {
+                id: "primary".into(),
+                kind: "claude-code".into(),
+                priority: 100,
+                max_concurrent: 2,
+            }],
+        },
+        log: LogConfig {
+            level: "info".into(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn cycle_drives_discover_decide_persist_execute_for_one_idle_issue() -> TestResult {
+    let tmp = TempDir::new()?;
+    let db_path = tmp.path().join(".cupola").join("cupola.db");
+
+    let conn = bootstrap(&db_path)?;
+    let issue_repo_inner = SqliteIssueRepository::new(conn);
+    let issue_repo = Arc::new(CountingIssueRepository::new(issue_repo_inner));
+
+    let tracker = Arc::new(FakeTracker::new(vec![ready_record(42)]));
+
+    let deps = CycleDeps {
+        tracker: tracker.clone(),
+        issue_repo: issue_repo.clone(),
+        process_run_repo: Arc::new(PanickingProcessRunRepository),
+        snapshot_repo: Arc::new(PanickingSnapshotRepository),
+        worktree: Arc::new(PanickingGitWorktree),
+        config: Arc::new(build_test_config()),
+    };
+
+    cycle(&deps).await?;
+
+    // === Discover === — the ready-labelled open issue is now persisted.
+    let verify = Connection::open(&db_path)?;
+    let total: i64 = verify.query_row("SELECT COUNT(*) FROM issues", [], |row| row.get(0))?;
+    assert_eq!(
+        total, 1,
+        "Discover must INSERT the new ready-labelled issue"
+    );
+    let state: String = verify.query_row(
+        "SELECT state FROM issues WHERE tracker_issue_number = ?1",
+        rusqlite::params![42i64],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        state, "Idle",
+        "Discover must INSERT the new row with state=Idle, not whatever Decide later persists",
+    );
+
+    // === Collect === — Collect calls `check_label_actor` exactly once
+    // for the new `Idle` row (gated on `has_ready_label && state ==
+    // Idle`). Asserting this catches a regression where Collect stops
+    // gating the trust check or stops being invoked at all.
+    assert_eq!(
+        tracker.check_label_actor_count(),
+        1,
+        "Collect must invoke check_label_actor once for the new Idle issue \
+         with `agent:ready`",
+    );
+
+    // === Decide + Persist === — `decide_idle` returned
+    // `Decision::stay(Idle) + RejectUntrustedReadyIssue` for the
+    // untrusted-actor row, and Persist applied `next_state = Idle`.
+    let persist_calls = issue_repo.update_state_calls()?;
+    assert_eq!(
+        persist_calls,
+        vec![(42, State::Idle)],
+        "Persist must apply Decision.next_state for the issue once per cycle",
+    );
+
+    // === Execute === — `execute_decision` reached the
+    // `RejectUntrustedReadyIssue` arm, which removes `agent:ready`.
+    let remove_label_calls = tracker.remove_label_calls()?;
+    assert_eq!(
+        remove_label_calls,
+        vec![(42, READY_LABEL.to_string())],
+        "Execute must reach Tracker::remove_label for the RejectUntrustedReadyIssue action",
+    );
+
+    Ok(())
+}

@@ -597,7 +597,9 @@ fn run_start_in_process(
             | StartError::CurrentExe { .. }
             | StartError::SpawnChild { .. }
             | StartError::Setsid { .. }
-            | StartError::ChildStartupTimeout { .. }),
+            | StartError::ChildStartupTimeout { .. }
+            | StartError::UnsupportedTracker { .. }
+            | StartError::TrackerClient { .. }),
         ) => {
             eprintln!("error: {err}");
             ExitCode::from(1)

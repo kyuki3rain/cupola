@@ -127,6 +127,35 @@ Acceptance:
 - integration test: first cycle discovers issue, second cycle initializes workspace, third cycle can leave pure `Idle`
 - manual check: generated spec scaffold appears under `.cupola/specs/{feature_name}/`
 
+## Slice 5.5: Cycle Wiring
+
+Goal: compose the existing per-phase functions (Discover / Collect / Decide / Persist / Execute) into one `cycle()` body that the `polling_loop::run` ticker drives, so the daemon stops running an empty cycle even before the spawn-pool slice lands.
+
+Delivers:
+
+- `CycleDeps` struct (owned `Arc<dyn Trait>` deps so the per-cycle closure stays `'static`)
+- `application::cycle::cycle(&CycleDeps)` free function that walks Discover → Collect → Decide → Persist → Execute
+- inline state-match Decide dispatcher for the `Idle` / `Paused` / `Closed` rows whose Decide row reads `state` alone (the typed `decide(prev, snap, cfg) -> Decision` dispatcher and the widened `KnownIssueRef` projection are owned by Slice 5.6 below)
+- per-issue failure isolation in the cycle body, matching `polling-loop.md`'s "Failure isolation summary" table
+- `start::run_post_pid_claim` wires the cycle into `polling_loop::run` and assembles the production `CycleDeps` (GitHub tracker, SQLite repos, GitCli worktree)
+- per-issue structured INFO log (`cycle decided`) with `issue_number` / `current_state` / `next_state` so daemon operators can see transitions in the daily log
+
+Touches:
+
+- `architecture/polling-loop.md`
+- `architecture/decision.md`
+- future modules: `application/cycle`, `application/start`
+
+Tables / state:
+
+- `Issue.state` UPDATE via Persist's existing `update_state` write surface
+- `process_runs` is intentionally not touched by the cycle yet; Resolve / spawn admission land in Slice 5.x
+
+Acceptance:
+
+- integration test: one `cycle()` call against fake tracker / real SQLite / panicking process-run + worktree stubs drives Discover → Decide → Persist → Execute end-to-end for one untrusted-ready `Idle` issue (`tests/cycle_wiring.rs`)
+- integration test: `cupola start --foreground` with a 1s interval emits at least one `polling cycle failed` or `cycle decided` log line under `.cupola/logs/`, proving the wired path is the one production drives (`tests/start_one_cycle.rs`)
+
 ## Slice 5: Spawn Pool, Running ProcessRun, Resolve
 
 Goal: run one agent process end to end: admit, insert `ProcessRun`, reap, parse, and retry.
