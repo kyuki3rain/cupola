@@ -71,10 +71,13 @@ pub trait IssueRepository: Send + Sync {
     /// rows touch (`worktree_path`, `init_failure_count`,
     /// `last_init_error`, `run_generation`, `feature_name`,
     /// `ci_fix_count`, `frozen_issue_title`, `frozen_issue_body`).
-    /// Issue #115 introduced this surface so the Decide phase no longer
-    /// has to reach for a placeholder `Issue::new(...)` constructor —
-    /// see the `cycle.rs` skip arm comments that defer trusted-ready
-    /// `Idle` rows pending this widen.
+    ///
+    /// Issue #115 introduces this read surface only. Wiring it into the
+    /// per-cycle dispatcher in `src/application/cycle.rs` (replacing the
+    /// placeholder `Issue::new(...)` and lifting the trusted-ready /
+    /// active-state skip arms) is the job of issue #118; the cycle
+    /// pipeline still constructs the placeholder `Issue` and skips
+    /// those rows until that slice lands.
     ///
     /// The read is one query against `issues` keyed by
     /// `tracker_issue_number`. Implementations route the persisted text
