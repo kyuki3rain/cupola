@@ -1,5 +1,6 @@
 pub mod collect;
 pub mod config;
+pub mod cycle;
 pub mod discover;
 pub mod doctor;
 pub mod execute;
