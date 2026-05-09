@@ -166,6 +166,19 @@ mod tests {
                 "InMemoryRepo::clear_hard_reset_artifacts must not be called from discover unit tests"
             );
         }
+
+        fn read_issue_for_decide(
+            &self,
+            _tracker_issue_number: u64,
+        ) -> Result<Option<crate::domain::issue::Issue>> {
+            // Decide-side reads belong to the cycle pipeline, not Discover.
+            // Surface accidental reuse loudly so the regression is caught
+            // at the integration boundary rather than masked by a stubbed
+            // `None` that would look like a missing row.
+            panic!(
+                "InMemoryRepo::read_issue_for_decide must not be called from discover unit tests"
+            );
+        }
     }
 
     fn record(number: u64, has_ready_label: bool) -> OpenIssueRecord {

@@ -735,10 +735,15 @@ mod tests {
     fn idle_issue(worktree_path: Option<&str>, init_failure_count: u32) -> Issue {
         Issue {
             state: State::Idle,
+            tracker_issue_number: 1,
             worktree_path: worktree_path.map(str::to_owned),
             init_failure_count,
+            last_init_error: None,
+            run_generation: 0,
             feature_name: "issue-1".to_owned(),
             ci_fix_count: 0,
+            frozen_issue_title: String::new(),
+            frozen_issue_body: String::new(),
         }
     }
 
@@ -991,20 +996,30 @@ mod tests {
     fn paused_issue() -> Issue {
         Issue {
             state: State::Paused,
+            tracker_issue_number: 1,
             worktree_path: None,
             init_failure_count: 0,
+            last_init_error: None,
+            run_generation: 0,
             feature_name: "issue-1".to_owned(),
             ci_fix_count: 0,
+            frozen_issue_title: String::new(),
+            frozen_issue_body: String::new(),
         }
     }
 
     fn closed_issue() -> Issue {
         Issue {
             state: State::Closed,
+            tracker_issue_number: 1,
             worktree_path: None,
             init_failure_count: 0,
+            last_init_error: None,
+            run_generation: 0,
             feature_name: "issue-1".to_owned(),
             ci_fix_count: 0,
+            frozen_issue_title: String::new(),
+            frozen_issue_body: String::new(),
         }
     }
 
@@ -1091,20 +1106,30 @@ mod tests {
     fn design_running_issue() -> Issue {
         Issue {
             state: State::DesignRunning,
+            tracker_issue_number: 37,
             worktree_path: Some("/tmp/wt".to_owned()),
             init_failure_count: 0,
+            last_init_error: None,
+            run_generation: 0,
             feature_name: FEATURE_NAME.to_owned(),
             ci_fix_count: 0,
+            frozen_issue_title: String::new(),
+            frozen_issue_body: String::new(),
         }
     }
 
     fn design_review_waiting_issue() -> Issue {
         Issue {
             state: State::DesignReviewWaiting,
+            tracker_issue_number: 37,
             worktree_path: Some("/tmp/wt".to_owned()),
             init_failure_count: 0,
+            last_init_error: None,
+            run_generation: 0,
             feature_name: FEATURE_NAME.to_owned(),
             ci_fix_count: 0,
+            frozen_issue_title: String::new(),
+            frozen_issue_body: String::new(),
         }
     }
 
@@ -1570,20 +1595,30 @@ mod tests {
     fn impl_running_issue() -> Issue {
         Issue {
             state: State::ImplementationRunning,
+            tracker_issue_number: 37,
             worktree_path: Some("/tmp/wt".to_owned()),
             init_failure_count: 0,
+            last_init_error: None,
+            run_generation: 0,
             feature_name: FEATURE_NAME.to_owned(),
             ci_fix_count: 0,
+            frozen_issue_title: String::new(),
+            frozen_issue_body: String::new(),
         }
     }
 
     fn impl_review_waiting_issue() -> Issue {
         Issue {
             state: State::ImplementationReviewWaiting,
+            tracker_issue_number: 37,
             worktree_path: Some("/tmp/wt".to_owned()),
             init_failure_count: 0,
+            last_init_error: None,
+            run_generation: 0,
             feature_name: FEATURE_NAME.to_owned(),
             ci_fix_count: 0,
+            frozen_issue_title: String::new(),
+            frozen_issue_body: String::new(),
         }
     }
 

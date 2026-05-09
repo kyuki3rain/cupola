@@ -129,6 +129,13 @@ impl IssueRepository for CountingIssueRepository {
     fn clear_hard_reset_artifacts(&self, tracker_issue_number: u64) -> Result<()> {
         self.inner.clear_hard_reset_artifacts(tracker_issue_number)
     }
+
+    fn read_issue_for_decide(
+        &self,
+        tracker_issue_number: u64,
+    ) -> Result<Option<cupola::domain::issue::Issue>> {
+        self.inner.read_issue_for_decide(tracker_issue_number)
+    }
 }
 
 /// Fake [`Tracker`] returning a fixed open-issue list and counting the
@@ -241,6 +248,15 @@ impl ProcessRunRepository for PanickingProcessRunRepository {
 
     fn append_delivered_thread_id(&self, _run_id: i64, _thread_id: &str) -> Result<()> {
         panic!("PanickingProcessRunRepository::append_delivered_thread_id must not be reached");
+    }
+
+    fn consecutive_failures(
+        &self,
+        _issue_id: i64,
+        _kind: cupola::domain::process_run::ProcessRunKind,
+        _run_generation: u32,
+    ) -> Result<u32> {
+        panic!("PanickingProcessRunRepository::consecutive_failures must not be reached");
     }
 }
 

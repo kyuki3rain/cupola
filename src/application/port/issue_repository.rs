@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+use crate::domain::issue::Issue;
 use crate::domain::state::State;
 use crate::domain::tracker::OpenIssueRecord;
 
@@ -59,6 +60,29 @@ pub trait IssueRepository: Send + Sync {
     /// `tracker_issue_number` order to keep cycle output stable for tests
     /// and logs.
     fn list_known_issues(&self) -> Result<Vec<KnownIssueRef>>;
+
+    /// Project one persisted issue row into the wider [`Issue`] view that
+    /// `decide` reads. Returns `None` when no row exists for
+    /// `tracker_issue_number`.
+    ///
+    /// `KnownIssueRef` is the narrow Collect/Discover projection
+    /// (`tracker_issue_number`, `state`); this method is the matching
+    /// Decide-side read that surfaces every column the per-state Decide
+    /// rows touch (`worktree_path`, `init_failure_count`,
+    /// `last_init_error`, `run_generation`, `feature_name`,
+    /// `ci_fix_count`, `frozen_issue_title`, `frozen_issue_body`).
+    /// Issue #115 introduced this surface so the Decide phase no longer
+    /// has to reach for a placeholder `Issue::new(...)` constructor —
+    /// see the `cycle.rs` skip arm comments that defer trusted-ready
+    /// `Idle` rows pending this widen.
+    ///
+    /// The read is one query against `issues` keyed by
+    /// `tracker_issue_number`. Implementations route the persisted text
+    /// `state` column through [`State::from_persisted`] so an unknown
+    /// variant surfaces as a schema-invariant `Err` rather than a
+    /// silent `None` that would mask a regression as a missing-row
+    /// branch.
+    fn read_issue_for_decide(&self, tracker_issue_number: u64) -> Result<Option<Issue>>;
 
     /// Apply the immediate Execute writes a successful `InitializeWorkspace`
     /// owns per `docs/architecture/metadata.md`'s "Per-cycle persistence

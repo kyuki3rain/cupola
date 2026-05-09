@@ -1,84 +1,82 @@
 //! Persisted-issue view consumed by `decide`.
 //!
 //! Authoritative for: the subset of `docs/architecture/data-model.md`'s
-//! `Issue` table that `decide` actually reads. T3.4 is the first slice where
-//! a typed `Issue` is needed — the `Idle` rows in
-//! `docs/architecture/state-machine.md` branch on `prev.worktree_path` (to
-//! derive `initialized`) and `prev.init_failure_count` (against
-//! `cfg.max_retries`). Other persisted columns are not yet needed by any
-//! decide row, so they are deferred to the slice that introduces the
-//! transition reading them.
+//! `Issue` table that `decide` reads. Issue #115 widens the projection to
+//! every column the Decide phase touches: `tracker_issue_number` and
+//! `run_generation` so `consecutive_failures` accounting can be keyed
+//! correctly, `last_init_error` so retry / status rendering keeps the
+//! most recent failure detail, and the `frozen_issue_title` /
+//! `frozen_issue_body` snapshots so future Decide rows that hand them to
+//! agents (Design / Impl input templates) can read them directly off the
+//! struct rather than re-querying the row mid-cycle.
 //!
-//! Marked `#[non_exhaustive]` so adding those forthcoming fields does not
-//! force a coordinated update of every external constructor — call sites in
-//! tests and adapters will only need updating for the field they actually
-//! start using.
+//! Marked `#[non_exhaustive]` so adding further fields in later slices
+//! does not force a coordinated update of every external constructor —
+//! call sites in tests and adapters only need updating for the field
+//! they actually start using. New fields land as builder methods (e.g.
+//! [`Self::with_ci_fix_count`]) so existing call sites that do not need
+//! the new column stay untouched.
 //!
-//! ## Read path is not widened yet
+//! ## Read path
 //!
-//! The repository read path (`IssueRepository::list_known_issues` /
-//! `KnownIssueRef`) currently surfaces only `tracker_issue_number` and
-//! `state`. Widening it to project `worktree_path` and
-//! `init_failure_count` is the job of the slice that wires `decide_idle`
-//! into Persist/Execute (T4.x); until then this struct is constructed in
-//! unit tests only, and `decide_idle`'s rows 4–5 are exercised through
-//! those tests rather than through any real persisted row.
-//!
-//! T6.5 extends `Issue` with `feature_name` so `decide_design_running` /
-//! `decide_design_review_waiting` can derive `cupola/{feature_name}/design`,
-//! and that field joins `worktree_path` / `init_failure_count` on the same
-//! deferred-projection list. `KnownIssueRef` is still the two-field Collect
-//! read, so `feature_name` only flows through unit and integration tests
-//! until the slice that wires the design rows into the daemon widens the
-//! SQL projection to include it (alongside `worktree_path` /
-//! `init_failure_count`) on the existing read path.
+//! `IssueRepository::read_issue_for_decide` is the SQLite read path
+//! that builds an `Issue` from one persisted row, projecting all 15
+//! columns from `docs/architecture/data-model.md`'s `Issue` table.
+//! `KnownIssueRef` is retained as the narrow Collect/Discover projection
+//! (`tracker_issue_number`, `state`) so that the per-cycle
+//! list-and-filter pass does not need to read the wider columns.
 
 use crate::domain::state::State;
 
-/// One persisted issue row, projected to the columns `decide` reads today.
+/// One persisted issue row, projected to the columns `decide` reads.
 ///
 /// `state` is the current workflow state (the `From` side of the transition
-/// table). `worktree_path`, `init_failure_count`, `feature_name`, and
-/// `ci_fix_count` are the columns Decide currently touches:
+/// table). The remaining fields mirror the `docs/architecture/data-model.md`
+/// `Issue` columns Decide consumes:
 ///
-/// - `initialized ≡ worktree_path.is_some()` per the state-machine spec.
-/// - `init_failure_count` is compared against `cfg.max_retries` to decide
-///   whether a still-uninitialized trusted-ready `Idle` issue should hold
-///   in `Idle` for another retry or move to `Paused`.
-/// - `feature_name` is the per-issue identifier
-///   (`docs/architecture/data-model.md`) used to derive the design / impl
-///   branch names (`cupola/{feature_name}/design`,
-///   `cupola/{feature_name}/main`). T6.5's `decide_design_running` reads
-///   it to populate `PostProcessingAction::Push.branch` and
-///   `PostProcessingAction::CreatePr.head` for the design row.
-/// - `ci_fix_count` is the persisted CI/conflict fix budget consumed.
-///   T7.6's `decide_impl_review_waiting` rows 5–6 read it so the
-///   `ImplementationFixing` transition can emit
-///   `metadata_updates.ci_fix_count = Some(prev.ci_fix_count + 1)` per
-///   `state-machine.md`'s per-row table. Callers without that
-///   requirement build `Issue` via [`Self::new`] and rely on the default
-///   of `0`.
+/// - `tracker_issue_number` — keys retry accounting and persist writes.
+/// - `worktree_path` — `initialized ≡ worktree_path.is_some()` per the
+///   state-machine spec.
+/// - `init_failure_count` — compared against `cfg.max_retries` for the
+///   `Idle -> Paused` retry-exhaustion transition.
+/// - `last_init_error` — surfaced into `cupola status` and used by
+///   future Decide rows that render the previous failure reason.
+/// - `run_generation` — the explicit reset fence so
+///   `consecutive_failures` only counts ProcessRuns from the current
+///   generation per `data-model.md`'s "consecutive_failures derivation".
+/// - `feature_name` — the per-issue identifier used to derive the
+///   design / impl branch names (`cupola/{feature_name}/design`,
+///   `cupola/{feature_name}/main`).
+/// - `ci_fix_count` — the persisted CI/conflict fix budget consumed.
+/// - `frozen_issue_title` / `frozen_issue_body` — Discovery-time
+///   snapshots used as agent input by Design / Impl spawn rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Issue {
     pub state: State,
+    pub tracker_issue_number: u64,
     pub worktree_path: Option<String>,
     pub init_failure_count: u32,
+    pub last_init_error: Option<String>,
+    pub run_generation: u32,
     pub feature_name: String,
     pub ci_fix_count: u32,
+    pub frozen_issue_title: String,
+    pub frozen_issue_body: String,
 }
 
 impl Issue {
-    /// Construct an [`Issue`] from the columns `decide` read before T7.6.
+    /// Construct an [`Issue`] from the columns Decide read before #115.
     ///
     /// `Issue` is `#[non_exhaustive]` so external crates (in particular
-    /// the integration tests under `tests/`) cannot use a struct literal
-    /// even for the fields that already exist. Until the SQLite read
-    /// path widens to project these columns and become the production
-    /// constructor, this `new` keeps test setup honest. New fields added
-    /// in later slices land as builder methods (e.g.
-    /// [`Self::with_ci_fix_count`]) rather than threading through every
-    /// existing call site.
+    /// the integration tests under `tests/`) cannot use a struct literal.
+    /// Existing tests that built an `Issue` via this constructor get the
+    /// new columns at safe defaults: `tracker_issue_number = 0`,
+    /// `run_generation = 0`, `last_init_error = None`,
+    /// `frozen_issue_title = ""`, `frozen_issue_body = ""`. Tests that
+    /// exercise the new columns reach for builder methods (e.g.
+    /// [`Self::with_tracker_issue_number`], [`Self::with_run_generation`])
+    /// rather than threading every field through this `new`.
     pub fn new(
         state: State,
         worktree_path: Option<String>,
@@ -87,10 +85,15 @@ impl Issue {
     ) -> Self {
         Self {
             state,
+            tracker_issue_number: 0,
             worktree_path,
             init_failure_count,
+            last_init_error: None,
+            run_generation: 0,
             feature_name: feature_name.into(),
             ci_fix_count: 0,
+            frozen_issue_title: String::new(),
+            frozen_issue_body: String::new(),
         }
     }
 
@@ -101,6 +104,52 @@ impl Issue {
     /// previously-persisted value.
     pub fn with_ci_fix_count(mut self, ci_fix_count: u32) -> Self {
         self.ci_fix_count = ci_fix_count;
+        self
+    }
+
+    /// Override `tracker_issue_number` on an `Issue` built via
+    /// [`Self::new`]. Tests that exercise the read path or assert
+    /// behaviour keyed on the tracker-side issue number set it
+    /// explicitly; rows constructed for state-machine row tests where
+    /// the issue number does not matter keep the safe `0` default.
+    pub fn with_tracker_issue_number(mut self, tracker_issue_number: u64) -> Self {
+        self.tracker_issue_number = tracker_issue_number;
+        self
+    }
+
+    /// Override `run_generation` on an `Issue` built via [`Self::new`].
+    /// Decide rows that drive `consecutive_failures` accounting after a
+    /// `cupola reset` set this to the post-reset generation; row tests
+    /// for the pre-reset path keep the `0` default.
+    pub fn with_run_generation(mut self, run_generation: u32) -> Self {
+        self.run_generation = run_generation;
+        self
+    }
+
+    /// Override `last_init_error` on an `Issue` built via [`Self::new`].
+    /// Tests that exercise retry-exhaustion rendering or status output
+    /// surface the most recent failure string here; the default `None`
+    /// matches a row that has never experienced an init failure.
+    pub fn with_last_init_error(mut self, last_init_error: Option<String>) -> Self {
+        self.last_init_error = last_init_error;
+        self
+    }
+
+    /// Override `frozen_issue_title` on an `Issue` built via [`Self::new`].
+    /// Future Design / Impl spawn rows read this snapshot for agent
+    /// input templating; row tests that do not exercise that input
+    /// surface keep the empty default.
+    pub fn with_frozen_issue_title(mut self, frozen_issue_title: impl Into<String>) -> Self {
+        self.frozen_issue_title = frozen_issue_title.into();
+        self
+    }
+
+    /// Override `frozen_issue_body` on an `Issue` built via [`Self::new`].
+    /// Future Design / Impl spawn rows read this snapshot for agent
+    /// input templating; row tests that do not exercise that input
+    /// surface keep the empty default.
+    pub fn with_frozen_issue_body(mut self, frozen_issue_body: impl Into<String>) -> Self {
+        self.frozen_issue_body = frozen_issue_body.into();
         self
     }
 }
