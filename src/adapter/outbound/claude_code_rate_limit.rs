@@ -58,12 +58,9 @@
 //!   informal `"resets 12pm"` form and only sets `until` when the
 //!   payload carries an unambiguous RFC3339 timestamp.
 
-// Spike artefact: the matcher is exercised by the inline test sub-module
-// but is not yet wired into the production adapter (see module docs and
-// the `pub(crate) mod claude_code_rate_limit` comment in
-// `adapter/outbound/mod.rs`). Allow dead_code on the items the production
-// slice will eventually consume.
-#![allow(dead_code)]
+// Issue #121 wires this matcher into `claude_code::ClaudeCodeHandle::wait`.
+// The previous `#![allow(dead_code)]` lives in git history; the function
+// is no longer dead.
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;

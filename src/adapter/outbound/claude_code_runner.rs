@@ -1,0 +1,671 @@
+//! Production [`AgentRunner`] adapter for the Claude Code CLI.
+//!
+//! Issue #121 closes the loop on the agent-runner port: T5.2 locked
+//! the trait surface, T5.9 shipped the per-handle drain, S1 produced
+//! the rate-limit matcher, and this module now wires those together
+//! into a runner that:
+//!
+//! - tracks its own concurrency cap (`max_concurrent`) via an atomic
+//!   counter, returning `RunnerUnavailable::AtConcurrencyLimit` once
+//!   every slot is leased
+//! - tracks rate-limit cooldown locally; pre-spawn slot acquisition
+//!   refuses with `RateLimited { until, kind }` while the cooldown
+//!   has not elapsed
+//! - clears the inherited environment on every spawn and re-adds
+//!   only [`BASE_ALLOWLIST`] (mirrors the cupola-old safeguard the
+//!   architecture doc calls out under "Implementation safety notes")
+//! - launches `claude --print --output-format json` with the request's
+//!   skill / model / session, captures the child PID through the
+//!   shared [`ChildProcessRegistry`], and hands stdout/stderr to
+//!   [`ClaudeCodeHandle::from_spawned_with_logs`] so per-run logs
+//!   land at `{logs_dir}/pid-{pid}-{stdout|stderr}.log`
+//! - implements [`AgentRunner::probe`] as `claude --version`, the
+//!   minimal Doctor probe per `docs/architecture/agent-runner.md`
+//!
+//! The runner does **not** parse `parsed_output` (that belongs to a
+//! per-skill parser slice) and does **not** drive session selection
+//! (per the architecture doc, session selection is application-owned).
+//! It only carries `final_session_id` back through the handle's
+//! tail-buffer scan so a future `Continue(session_id)` request can
+//! reach the same conversation.
+
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use tokio::process::Command;
+use tokio::time::timeout;
+
+use crate::adapter::outbound::child_process_registry::ChildProcessRegistry;
+use crate::adapter::outbound::claude_code::{ClaudeCodeHandle, LogPaths};
+use crate::application::port::agent_runner::{
+    AgentHandle, AgentRequest, AgentRunner, ProbeReport, RateLimitKind, RunnerUnavailable,
+    SessionMode, Slot, SlotRelease, SpawnError,
+};
+
+/// Conservative fallback cooldown when the runner sees a
+/// rate-limit hit but cannot extract a precise reset hint. Matches
+/// the duration `docs/architecture/agent-runner.md` § "Detection
+/// responsibility" prescribes ("a conservative 1-hour fallback
+/// cooldown when the adapter cannot extract a precise reset hint").
+const FALLBACK_COOLDOWN: Duration = Duration::from_secs(60 * 60);
+
+/// Default base environment allowlist re-added after `env_clear`
+/// before spawn. Lifted from `cupola-old/src/domain/claude_code_env_config.rs`
+/// per the architecture doc's reference. Only fields the agent
+/// genuinely needs at runtime — `HOME` / `USER` for filesystem
+/// resolution, `PATH` for the agent's own subprocesses, locale for
+/// UTF-8 output. Backend credentials (`ANTHROPIC_API_KEY`,
+/// `CLAUDE_CODE_*`) are picked up by the per-runner extra allowlist
+/// so default builds inherit nothing they don't explicitly opt into.
+pub const BASE_ALLOWLIST: &[&str] = &["HOME", "PATH", "USER", "LANG", "LC_ALL", "TERM"];
+
+/// Default executable name. The runner falls back to PATH lookup; the
+/// caller can override at construction to point at a vendored binary
+/// or a test stub.
+pub const DEFAULT_CLAUDE_EXECUTABLE: &str = "claude";
+
+/// Construction parameters for [`ClaudeCodeRunner`]. Bundled into a
+/// struct rather than a long argument list because (a) the field set
+/// will grow as later slices land per-runner permission templates and
+/// extra-env knobs, (b) the field set straddles the `[[agent.runners]]`
+/// → adapter mapping the bootstrap layer owns, so a struct is what
+/// the wiring code actually wants to pass anyway.
+#[derive(Debug, Clone)]
+pub struct RunnerConfig {
+    /// Stable id stamped on every `Slot` and reported through
+    /// [`AgentRunner::id`]. Must match the `id` in `cupola.toml`'s
+    /// `[[agent.runners]]` so multi-runner pools can route admission
+    /// errors back to the right config block.
+    pub id: String,
+    /// Maximum number of in-flight spawns. Treated as `usize`
+    /// internally because `AtomicUsize` is the natural counter type;
+    /// the config layer accepts `u32` for TOML simplicity.
+    pub max_concurrent: usize,
+    /// Path or argv0 of the `claude` CLI. Defaults to
+    /// `DEFAULT_CLAUDE_EXECUTABLE`; tests override this to a fake
+    /// shell script so spawn semantics can be verified without
+    /// depending on a real Claude install.
+    pub executable: PathBuf,
+    /// Directory where per-run stdout/stderr are persisted. The
+    /// runner appends `pid-{pid}-stdout.log` / `pid-{pid}-stderr.log`
+    /// per spawn. Caller is responsible for arranging the directory
+    /// to live on persistent storage; the runner creates it lazily
+    /// inside [`ClaudeCodeHandle::from_spawned_with_logs`].
+    pub logs_dir: PathBuf,
+    /// Extra env-var names to allow through after `env_clear`. The
+    /// `BASE_ALLOWLIST` is unconditionally included; this list is
+    /// additive (e.g. `ANTHROPIC_API_KEY`, `CLAUDE_*`).
+    pub extra_env_allowlist: Vec<String>,
+    /// Shared child-PID registry for shutdown sweeps. `None` is
+    /// supported for unit tests that want to exercise the runner
+    /// without instantiating a registry.
+    pub child_registry: Option<Arc<ChildProcessRegistry>>,
+}
+
+impl RunnerConfig {
+    /// Smallest valid config: id, max_concurrent, and a logs dir.
+    /// Defaults the executable to `claude` (PATH lookup) and leaves
+    /// the env allowlist + child registry empty. Callers that need
+    /// production wiring (Anthropic key, shutdown sweep) replace the
+    /// defaults explicitly so a forgotten field does not silently
+    /// degrade the spawn.
+    pub fn new(id: impl Into<String>, max_concurrent: usize, logs_dir: PathBuf) -> Self {
+        Self {
+            id: id.into(),
+            max_concurrent,
+            executable: PathBuf::from(DEFAULT_CLAUDE_EXECUTABLE),
+            logs_dir,
+            extra_env_allowlist: Vec::new(),
+            child_registry: None,
+        }
+    }
+}
+
+/// Internal cooldown record shared between `try_acquire_slot` and the
+/// post-spawn rate-limit recorder.
+#[derive(Debug, Clone)]
+struct Cooldown {
+    until: DateTime<Utc>,
+    kind: RateLimitKind,
+}
+
+/// Production [`AgentRunner`] for the Claude Code CLI.
+///
+/// Cheap-to-clone: the inner state lives behind `Arc`s so the runner
+/// can be moved between tasks without losing concurrency / cooldown
+/// state. The cli wiring constructs one per `[[agent.runners]]`
+/// entry and hands it to `admit_spawn` and `doctor::run` through a
+/// boxed trait object.
+pub struct ClaudeCodeRunner {
+    cfg: RunnerConfig,
+    /// Atomically-incremented count of in-flight slots. Compared
+    /// against `cfg.max_concurrent` inside `try_acquire_slot` via
+    /// CAS so two callers cannot both observe `count = cap - 1` and
+    /// each push to `count = cap` non-atomically.
+    in_flight: Arc<AtomicUsize>,
+    /// Local cooldown state. `None` means the runner is not in
+    /// cooldown; `Some` is the `(until, kind)` pair `try_acquire_slot`
+    /// surfaces as `RunnerUnavailable::RateLimited`. Mutated on the
+    /// post-spawn rate-limit handoff (currently scaffolded — the
+    /// adapter does not yet detect rate-limit *during* spawn, only
+    /// after; that handoff lands when the spawn-pool consumes
+    /// `AgentExit.rate_limit`).
+    cooldown: Arc<Mutex<Option<Cooldown>>>,
+}
+
+impl ClaudeCodeRunner {
+    pub fn new(cfg: RunnerConfig) -> Self {
+        Self {
+            cfg,
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            cooldown: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Record an observed rate-limit hit so subsequent
+    /// `try_acquire_slot` calls refuse with the documented kind /
+    /// until pair. Public so the spawn pool / Resolve wiring can call
+    /// it after seeing `AgentExit.rate_limit = Some(_)`; the runner
+    /// itself does not bridge the post-spawn handoff yet (the bridge
+    /// lands in the slice that owns the `RunnerPool` struct around
+    /// `entries`).
+    pub fn record_rate_limit(&self, kind: RateLimitKind, until: Option<DateTime<Utc>>) {
+        // Conservative 1-hour fallback per
+        // `docs/architecture/agent-runner.md` §"Detection responsibility".
+        // `Duration::from_std` cannot fail for a one-hour `std::time::Duration`,
+        // so the saturating fallback below is purely defensive.
+        let until = until.unwrap_or_else(|| {
+            Utc::now()
+                + chrono::Duration::from_std(FALLBACK_COOLDOWN).unwrap_or_else(|_| {
+                    chrono::Duration::seconds(
+                        i64::try_from(FALLBACK_COOLDOWN.as_secs()).unwrap_or(3600),
+                    )
+                })
+        });
+        let Ok(mut g) = self.cooldown.lock() else {
+            tracing::warn!("ClaudeCodeRunner cooldown mutex poisoned; rate-limit hit dropped",);
+            return;
+        };
+        // Take the later of the two cooldown windows so a transient
+        // lower-precedence hit (e.g. token quota) does not clobber a
+        // longer-precedence outstanding cooldown (e.g. weekly).
+        match g.as_ref() {
+            Some(existing) if existing.until >= until => {}
+            _ => *g = Some(Cooldown { until, kind }),
+        }
+    }
+
+    /// Read the current cooldown without mutating it. Used by the
+    /// integration tests to assert post-spawn handoff; not on the
+    /// production hot path.
+    pub fn cooldown_snapshot(&self) -> Option<(DateTime<Utc>, RateLimitKind)> {
+        self.cooldown
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|c| (c.until, c.kind.clone())))
+    }
+}
+
+#[async_trait]
+impl AgentRunner for ClaudeCodeRunner {
+    fn id(&self) -> &str {
+        &self.cfg.id
+    }
+
+    fn try_acquire_slot(&self) -> std::result::Result<Slot, RunnerUnavailable> {
+        // Cooldown check first: a runner under rate-limit cooldown
+        // cannot legally hand out slots even if its concurrency is
+        // free. Reading then expiring lazily means a stale entry from
+        // a prior cycle clears itself on the first acquire after the
+        // window elapses.
+        if let Ok(mut g) = self.cooldown.lock()
+            && let Some(cd) = g.as_ref()
+        {
+            if Utc::now() < cd.until {
+                return Err(RunnerUnavailable::RateLimited {
+                    until: Some(cd.until),
+                    kind: cd.kind.clone(),
+                });
+            }
+            // Expired — clear so subsequent calls bypass the check
+            // entirely.
+            *g = None;
+        }
+        // Note: a poisoned mutex (lock() == Err) silently falls
+        // through to the concurrency check rather than refusing every
+        // acquire. Refusing here would freeze the runner permanently
+        // for any callers after the panic that poisoned it; failing
+        // open lets the application keep making progress while the
+        // operator sees the original panic in `tracing::error!`.
+
+        // CAS-based slot acquisition. `compare_exchange_weak` is fine
+        // here: spurious failures are rare and the surrounding loop
+        // re-reads. We intentionally do not use `fetch_add` — that
+        // would let a concurrent caller observe `count = cap + 1`
+        // mid-flight before being undone, which other observers might
+        // briefly see.
+        let mut current = self.in_flight.load(Ordering::Acquire);
+        loop {
+            if current >= self.cfg.max_concurrent {
+                return Err(RunnerUnavailable::AtConcurrencyLimit);
+            }
+            match self.in_flight.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => current = actual,
+            }
+        }
+
+        let counter = Arc::clone(&self.in_flight);
+        let release: SlotRelease = Box::new(move || {
+            counter.fetch_sub(1, Ordering::AcqRel);
+        });
+        Ok(Slot::for_runner_with_release(self, release))
+    }
+
+    async fn spawn(
+        &self,
+        mut slot: Slot,
+        req: AgentRequest,
+    ) -> std::result::Result<Box<dyn AgentHandle>, SpawnError> {
+        if slot.runner_id() != self.cfg.id {
+            return Err(SpawnError::Other(anyhow!(
+                "ClaudeCodeRunner {:?} got a slot stamped for {:?}",
+                self.cfg.id,
+                slot.runner_id(),
+            )));
+        }
+
+        let mut command = Command::new(&self.cfg.executable);
+        command
+            .arg("--print")
+            .arg("--output-format")
+            .arg("json")
+            .arg("--skill")
+            .arg(req.skill.as_str())
+            .arg("--lang")
+            .arg(&req.language);
+
+        if let Some(model) = req.model.as_deref() {
+            command.arg("--model").arg(model);
+        }
+        match &req.session {
+            SessionMode::New => {}
+            SessionMode::Continue(session_id) => {
+                command.arg("--resume").arg(session_id);
+            }
+        }
+
+        // Worktree must exist for both the agent's CWD and the inputs
+        // bundle path it materialises. Failure to chdir is a hard
+        // SpawnError::Other — the agent has nothing to do without a
+        // valid worktree.
+        if !req.worktree.is_dir() {
+            return Err(SpawnError::Other(anyhow!(
+                "worktree {:?} does not exist or is not a directory",
+                req.worktree,
+            )));
+        }
+        command.current_dir(&req.worktree);
+
+        // Materialise the input bundle to `{worktree}/.cupola/inputs/`.
+        // Per the architecture doc, the adapter clears stale files
+        // first so a re-spawn cannot leak inputs from a previous run.
+        if let Err(err) = materialise_inputs(&req.worktree, &req.inputs.files).await {
+            return Err(SpawnError::Other(err));
+        }
+
+        // Environment scrubbing per the architecture doc: clear
+        // inherited env, then re-add only the explicit allowlist.
+        // This must happen on the `Command` itself before spawn,
+        // not via `tokio::process::Child::env_clear` (no such API).
+        command.env_clear();
+        for name in BASE_ALLOWLIST {
+            if let Ok(val) = std::env::var(name) {
+                command.env(name, val);
+            }
+        }
+        for name in &self.cfg.extra_env_allowlist {
+            if let Ok(val) = std::env::var(name) {
+                command.env(name, val);
+            }
+        }
+
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        // Tokio's Command::kill_on_drop is intentionally NOT set: the
+        // `ClaudeCodeHandle::Drop` impl owns kill semantics so the
+        // shutdown / cancellation behaviour stays single-sourced.
+        let started_at = Utc::now();
+        let child = command.spawn().map_err(|err| {
+            SpawnError::Other(anyhow::Error::new(err).context(format!(
+                "spawning claude executable {:?}",
+                self.cfg.executable,
+            )))
+        })?;
+
+        let pid = child
+            .id()
+            .ok_or_else(|| SpawnError::Other(anyhow!("spawned child has no pid")))?;
+
+        let log_paths = LogPaths {
+            stdout: self.cfg.logs_dir.join(format!("pid-{pid}-stdout.log")),
+            stderr: self.cfg.logs_dir.join(format!("pid-{pid}-stderr.log")),
+        };
+
+        let registry = self.cfg.child_registry.clone();
+        // Transfer the slot's capacity-return callback to the handle.
+        // Per `docs/architecture/agent-runner.md`, capacity returns at
+        // reap (not at spawn-success), so the callback must outlive
+        // this function: the spawned `ClaudeCodeHandle` fires it from
+        // its `Drop`, which runs after `wait()` consumes the Box (or
+        // after a cancellation drop if the handle never reaches
+        // `wait()`). Leaving the callback inside the slot would let
+        // the slot's Drop fire it as `slot` falls out of scope here,
+        // double-counting against the in-flight counter once the
+        // handle eventually drops.
+        let slot_release = slot.take_release();
+
+        let handle = ClaudeCodeHandle::from_spawned_with_logs(
+            child,
+            started_at,
+            log_paths,
+            registry,
+            slot_release,
+        )
+        .await
+        .map_err(SpawnError::Other)?;
+
+        Ok(Box::new(handle))
+    }
+
+    async fn probe(&self) -> Result<ProbeReport> {
+        // The minimal Claude Code probe per
+        // `docs/architecture/agent-runner.md` is `claude --version`.
+        // Wrap in a 5-second timeout so a hanging executable cannot
+        // wedge `cupola doctor` indefinitely (a real Claude install
+        // returns the version line in tens of milliseconds).
+        let mut command = Command::new(&self.cfg.executable);
+        command
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env_clear();
+        for name in BASE_ALLOWLIST {
+            if let Ok(val) = std::env::var(name) {
+                command.env(name, val);
+            }
+        }
+
+        let probe_future = command.output();
+        let probe_output = match timeout(Duration::from_secs(5), probe_future).await {
+            Ok(Ok(o)) => o,
+            Ok(Err(err)) => {
+                return Ok(ProbeReport {
+                    runner_id: self.cfg.id.clone(),
+                    ok: false,
+                    message: Some(format!("failed to spawn {:?}: {err}", self.cfg.executable)),
+                });
+            }
+            Err(_) => {
+                return Ok(ProbeReport {
+                    runner_id: self.cfg.id.clone(),
+                    ok: false,
+                    message: Some(format!(
+                        "timed out waiting for `{} --version`",
+                        self.cfg.executable.display()
+                    )),
+                });
+            }
+        };
+
+        if probe_output.status.success() {
+            let version = String::from_utf8_lossy(&probe_output.stdout)
+                .trim()
+                .to_string();
+            Ok(ProbeReport {
+                runner_id: self.cfg.id.clone(),
+                ok: true,
+                message: if version.is_empty() {
+                    None
+                } else {
+                    Some(version)
+                },
+            })
+        } else {
+            let stderr = String::from_utf8_lossy(&probe_output.stderr)
+                .trim()
+                .to_string();
+            let detail = if stderr.is_empty() {
+                format!(
+                    "{} --version exited non-zero",
+                    self.cfg.executable.display()
+                )
+            } else {
+                stderr
+            };
+            Ok(ProbeReport {
+                runner_id: self.cfg.id.clone(),
+                ok: false,
+                message: Some(detail),
+            })
+        }
+    }
+}
+
+/// Materialise the request's [`InputBundle`] under
+/// `{worktree}/.cupola/inputs/`.
+///
+/// Per `docs/architecture/agent-runner.md`: "Before spawn, Cupola
+/// materializes the bundle to `{worktree}/.cupola/inputs/` and clears
+/// stale files from previous runs." Failure to clear / write surfaces
+/// as `SpawnError::Other` so a regression that left stale fix-input
+/// files in place could not silently re-feed them to the next agent.
+async fn materialise_inputs(
+    worktree: &std::path::Path,
+    files: &std::collections::BTreeMap<PathBuf, Vec<u8>>,
+) -> Result<()> {
+    let inputs_dir = worktree.join(".cupola").join("inputs");
+    // Clear the directory if it exists. We deliberately do not
+    // recreate `inputs_dir` itself with `remove_dir_all` then
+    // `create_dir_all` because removing a directory that's open
+    // elsewhere on Windows would race; we instead remove each entry
+    // and leave the directory in place.
+    if inputs_dir.is_dir() {
+        let mut read_dir = tokio::fs::read_dir(&inputs_dir)
+            .await
+            .with_context(|| format!("reading inputs dir at {}", inputs_dir.display()))?;
+        while let Some(entry) = read_dir.next_entry().await? {
+            let path = entry.path();
+            if entry.file_type().await?.is_dir() {
+                tokio::fs::remove_dir_all(&path)
+                    .await
+                    .with_context(|| format!("removing stale inputs subdir {}", path.display()))?;
+            } else {
+                tokio::fs::remove_file(&path)
+                    .await
+                    .with_context(|| format!("removing stale inputs file {}", path.display()))?;
+            }
+        }
+    } else {
+        tokio::fs::create_dir_all(&inputs_dir)
+            .await
+            .with_context(|| format!("creating inputs dir at {}", inputs_dir.display()))?;
+    }
+
+    for (relative, bytes) in files {
+        if relative.is_absolute() {
+            return Err(anyhow!(
+                "input bundle path {:?} is absolute; only relative paths are accepted under .cupola/inputs/",
+                relative,
+            ));
+        }
+        let target = inputs_dir.join(relative);
+        if let Some(parent) = target.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .with_context(|| format!("creating inputs subdir at {}", parent.display()))?;
+        }
+        tokio::fs::write(&target, bytes)
+            .await
+            .with_context(|| format!("writing input file {}", target.display()))?;
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn fake_logs_dir() -> PathBuf {
+        // The runner only needs the dir to exist if a spawn fires;
+        // these unit tests don't spawn, so a placeholder is fine.
+        PathBuf::from("/tmp/cupola-tests-logs-dir-does-not-need-to-exist")
+    }
+
+    #[test]
+    fn try_acquire_slot_caps_at_max_concurrent() {
+        let runner = ClaudeCodeRunner::new(RunnerConfig::new("primary", 2, fake_logs_dir()));
+        let _s1 = runner.try_acquire_slot().expect("first acquire");
+        let _s2 = runner.try_acquire_slot().expect("second acquire");
+        match runner.try_acquire_slot() {
+            Err(RunnerUnavailable::AtConcurrencyLimit) => {}
+            other => panic!("expected AtConcurrencyLimit, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn slot_drop_returns_capacity() {
+        let runner = ClaudeCodeRunner::new(RunnerConfig::new("primary", 1, fake_logs_dir()));
+        {
+            let _s = runner.try_acquire_slot().expect("first acquire");
+            // At cap.
+            assert!(matches!(
+                runner.try_acquire_slot(),
+                Err(RunnerUnavailable::AtConcurrencyLimit),
+            ));
+        }
+        // After drop the capacity-return callback fired; a fresh
+        // acquire must succeed.
+        let _again = runner.try_acquire_slot().expect("post-drop reacquire");
+    }
+
+    #[test]
+    fn record_rate_limit_blocks_subsequent_acquire() {
+        let runner = ClaudeCodeRunner::new(RunnerConfig::new("primary", 1, fake_logs_dir()));
+        let until = Utc::now() + chrono::Duration::seconds(60);
+        runner.record_rate_limit(RateLimitKind::FiveHourWindow, Some(until));
+        match runner.try_acquire_slot() {
+            Err(RunnerUnavailable::RateLimited {
+                until: u,
+                kind: RateLimitKind::FiveHourWindow,
+            }) => assert_eq!(u, Some(until)),
+            other => panic!("expected RateLimited, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn record_rate_limit_uses_fallback_when_until_missing() {
+        let runner = ClaudeCodeRunner::new(RunnerConfig::new("primary", 1, fake_logs_dir()));
+        runner.record_rate_limit(RateLimitKind::WeeklyQuota, None);
+        let snap = runner
+            .cooldown_snapshot()
+            .expect("cooldown must be recorded");
+        // Fallback ~1h from now; allow generous +/- 5 min for slow
+        // CI clocks.
+        let now = Utc::now();
+        let target = now + chrono::Duration::seconds(3600);
+        let delta = (snap.0 - target).num_seconds().abs();
+        assert!(delta < 300, "fallback cooldown drift {delta}s exceeds 300s");
+        assert_eq!(snap.1, RateLimitKind::WeeklyQuota);
+    }
+
+    #[test]
+    fn record_rate_limit_keeps_the_later_window() {
+        let runner = ClaudeCodeRunner::new(RunnerConfig::new("primary", 1, fake_logs_dir()));
+        let earlier = Utc::now() + chrono::Duration::seconds(60);
+        let later = Utc::now() + chrono::Duration::seconds(3600);
+        runner.record_rate_limit(RateLimitKind::TokenQuota, Some(earlier));
+        runner.record_rate_limit(RateLimitKind::FiveHourWindow, Some(later));
+        let (until, kind) = runner.cooldown_snapshot().expect("snapshot");
+        assert_eq!(until, later);
+        assert_eq!(kind, RateLimitKind::FiveHourWindow);
+
+        // Reverse order — earlier hit must not overwrite a later one.
+        let runner = ClaudeCodeRunner::new(RunnerConfig::new("primary", 1, fake_logs_dir()));
+        runner.record_rate_limit(RateLimitKind::FiveHourWindow, Some(later));
+        runner.record_rate_limit(RateLimitKind::TokenQuota, Some(earlier));
+        let (until, kind) = runner.cooldown_snapshot().expect("snapshot");
+        assert_eq!(until, later);
+        assert_eq!(kind, RateLimitKind::FiveHourWindow);
+    }
+
+    #[tokio::test]
+    async fn materialise_inputs_writes_relative_files_under_dot_cupola_inputs() -> Result<()> {
+        let tmp = tempfile::TempDir::new()?;
+        let mut files = BTreeMap::new();
+        files.insert(PathBuf::from("issue.md"), b"# issue body".to_vec());
+        files.insert(
+            PathBuf::from("review_threads.json"),
+            br#"{"threads":[]}"#.to_vec(),
+        );
+        materialise_inputs(tmp.path(), &files).await?;
+
+        let issue = tokio::fs::read(tmp.path().join(".cupola/inputs/issue.md")).await?;
+        let review = tokio::fs::read(tmp.path().join(".cupola/inputs/review_threads.json")).await?;
+        assert_eq!(issue, b"# issue body");
+        assert_eq!(review, br#"{"threads":[]}"#);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn materialise_inputs_clears_stale_files_first() -> Result<()> {
+        let tmp = tempfile::TempDir::new()?;
+        let inputs_dir = tmp.path().join(".cupola").join("inputs");
+        tokio::fs::create_dir_all(&inputs_dir).await?;
+        tokio::fs::write(inputs_dir.join("stale.txt"), b"prior run").await?;
+
+        let mut files = BTreeMap::new();
+        files.insert(PathBuf::from("issue.md"), b"new run".to_vec());
+        materialise_inputs(tmp.path(), &files).await?;
+
+        // The stale file must be gone — leaving it would leak inputs
+        // from a prior fix attempt into the next spawn.
+        assert!(!inputs_dir.join("stale.txt").exists());
+        let new_body = tokio::fs::read(inputs_dir.join("issue.md")).await?;
+        assert_eq!(new_body, b"new run");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn materialise_inputs_rejects_absolute_paths() -> Result<()> {
+        let tmp = tempfile::TempDir::new()?;
+        let mut files = BTreeMap::new();
+        files.insert(PathBuf::from("/etc/passwd"), b"oops".to_vec());
+        let err = materialise_inputs(tmp.path(), &files)
+            .await
+            .expect_err("absolute path must be rejected");
+        assert!(
+            err.to_string().contains("absolute"),
+            "error must mention absolute path policy: {err}",
+        );
+        Ok(())
+    }
+}

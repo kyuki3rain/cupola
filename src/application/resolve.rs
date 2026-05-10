@@ -35,23 +35,22 @@
 //! success / parse-failure write surfaces and leaks workflow-affecting
 //! output.
 //!
+//! Issue #121 closes the two remaining branches that previously
+//! returned `Err(...)` as a deliberate guard against silent
+//! fall-through:
+//!
+//! - **Post-spawn rate-limit handling.** `AgentExit.rate_limit =
+//!   Some(_)` flips the row `Failed + is_stale = true` via
+//!   `mark_stale` so retry counters do not move and the run is
+//!   excluded from `consecutive_failures` accounting. Rate-limit is a
+//!   per-runner cooldown signal, not a workflow failure.
+//! - **Non-zero exit handling.** Exit codes outside `Code(0)` flow
+//!   into the same `mark_failed` write T5.6 wires up, with an
+//!   error-message that names the observed status (`code=N` or
+//!   `signal=N` on Unix) so log scans can route on the substring.
+//!
 //! ## Out of scope here
 //!
-//! Each remaining branch has a dedicated future slice; folding them
-//! in now would couple this slice to a write surface (the post-spawn
-//! rate-limit's `is_stale = true` flag, the non-zero-exit error wording)
-//! the failing test does not exercise:
-//!
-//! - **Non-zero exit handling.** Exit codes outside `Code(0)` flow
-//!   into the same `mark_failed` write that T5.6 wires up, but the
-//!   error-message shape and the test surface that pin it down
-//!   belong to a later slice. Until that slice lands, the resolver
-//!   continues to refuse the branch with an `Err` so a regression
-//!   cannot silently re-route through the success path.
-//! - **Post-spawn rate-limit handling.** `AgentExit.rate_limit =
-//!   Some(_)` requires the `Failed + is_stale=true` combined write
-//!   that lives with the rate-limit slice. The resolver continues to
-//!   refuse this branch for the same reason.
 //! - **Reading `current_state` from the live DB.** Per
 //!   `polling-loop.md`'s pseudocode the polling daemon does
 //!   `DB.read_issue_state(entry.issue_id)` immediately before calling
@@ -72,9 +71,9 @@
 //! test can drive end-to-end; the struct grows in alongside the slice
 //! that needs it.
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 
-use crate::application::port::agent_runner::AgentHandle;
+use crate::application::port::agent_runner::{AgentExitStatus, AgentHandle, RateLimitKind};
 use crate::application::port::process_run_repository::ProcessRunRepository;
 use crate::domain::state::State;
 
@@ -142,30 +141,43 @@ pub async fn resolve_exited_run(
         return Ok(());
     }
 
-    // Post-spawn rate-limit detection (`AgentExit.rate_limit = Some`)
-    // is its own slice: per `polling-loop.md` the run is marked
-    // `Failed + is_stale=true` and retry counters do not move. Until
-    // that slice lands, refuse to silently re-route through the
-    // success path.
-    if exit.rate_limit.is_some() {
-        return Err(anyhow!(
-            "post-spawn rate-limit handling is owned by a later slice; \
-             AgentExit carried rate_limit for ProcessRun id={run_id}"
-        ));
+    // Post-spawn rate-limit detection. The runner adapter has already
+    // recorded its cooldown by the time `AgentExit.rate_limit` is
+    // surfaced; Resolve's job is only to flip the row terminal so the
+    // Running set drains. Per `docs/architecture/polling-loop.md` the
+    // write is `Failed + is_stale = true` so the row is excluded from
+    // `consecutive_failures` accounting and retry counters do not move.
+    //
+    // The error-message phrasing is intentionally substring-stable
+    // (`rate limited:`) so log scans and downstream surfaces can route
+    // on it without depending on the exact wording, mirroring the
+    // `parse failure` and `stale guard` substrings the neighbouring
+    // branches established.
+    if let Some(hit) = exit.rate_limit {
+        let error_message = format!("rate limited: {}", rate_limit_label(&hit.kind));
+        repo.mark_stale(run_id, &error_message, exit.final_session_id.as_deref())
+            .with_context(|| {
+                format!("persisting rate-limited Failed for ProcessRun id={run_id}")
+            })?;
+        return Ok(());
     }
 
-    // Non-zero exit handling reuses T5.6's `mark_failed` write but the
-    // error-message shape and the failing test that pins it belong to a
-    // later slice. Surfacing the observed exit status keeps the test
-    // expectations honest while that slice is still pending — a
-    // regression that re-routed a non-zero exit through `mark_succeeded`
-    // would still fail loudly here.
+    // Non-zero exit reuses T5.6's `mark_failed` write surface; per
+    // `docs/architecture/metadata.md` it lands as `Failed + is_stale =
+    // false` (retry budget is consumed). The error-message shape names
+    // the observed status — `code=N` for normal exits, `signal=N` for
+    // Unix signal terminations — so a future operator scanning logs can
+    // distinguish a child that exited with a recognisable code from one
+    // killed by a signal (e.g. SIGTERM during shutdown). The
+    // `non-zero exit:` substring stays stable so log routing does not
+    // depend on the formatted suffix.
     if !exit.exit_status.success() {
-        return Err(anyhow!(
-            "non-zero exit handling is owned by a later slice (Failed path); \
-             ProcessRun id={run_id} reported {:?}",
-            exit.exit_status,
-        ));
+        let error_message = format!("non-zero exit: {}", exit_status_label(exit.exit_status));
+        repo.mark_failed(run_id, &error_message, exit.final_session_id.as_deref())
+            .with_context(|| {
+                format!("persisting non-zero exit Failed for ProcessRun id={run_id}")
+            })?;
+        return Ok(());
     }
 
     // `parsed_output = None` on a clean exit means the adapter could
@@ -193,4 +205,31 @@ pub async fn resolve_exited_run(
         .with_context(|| format!("persisting Succeeded for ProcessRun id={run_id}"))?;
 
     Ok(())
+}
+
+/// Stable wire form of [`RateLimitKind`] for the rate-limit branch's
+/// `error_message`. Kept here rather than on the enum itself because
+/// the persisted form is a Resolve-owned concern; the runner port
+/// only needs structural equality on the variants. `Other` carries
+/// the adapter-supplied label verbatim so transient backend-specific
+/// names (e.g. `"server_burst_limit"`) survive into the log line
+/// operators read.
+fn rate_limit_label(kind: &RateLimitKind) -> String {
+    match kind {
+        RateLimitKind::FiveHourWindow => "five_hour_window".to_string(),
+        RateLimitKind::WeeklyQuota => "weekly_quota".to_string(),
+        RateLimitKind::TokenQuota => "token_quota".to_string(),
+        RateLimitKind::Other(label) => label.clone(),
+    }
+}
+
+/// Stable wire form of [`AgentExitStatus`] for the non-zero exit
+/// branch's `error_message`. Distinguishing `code=N` from `signal=N`
+/// keeps shutdown / stall-kill paths visible in logs without the
+/// caller having to reach for `process::ExitStatusExt` after the fact.
+fn exit_status_label(status: AgentExitStatus) -> String {
+    match status {
+        AgentExitStatus::Code(code) => format!("code={code}"),
+        AgentExitStatus::Signal(sig) => format!("signal={sig}"),
+    }
 }

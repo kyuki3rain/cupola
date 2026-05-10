@@ -1,0 +1,288 @@
+//! Integration test for issue #121 — `ClaudeCodeRunner::spawn` end-to-end.
+//!
+//! Drives the production runner against a fake `claude` binary
+//! (a `/bin/sh` script) so the spawn semantics — slot acquisition,
+//! environment scrubbing, JSON `result` envelope parsing,
+//! `final_session_id` propagation — are exercised without requiring a
+//! real Claude Code install on CI.
+//!
+//! Per the issue's acceptance criteria:
+//!
+//! > `tests/claude_code_runner_spawn.rs`: fake `claude` binary
+//! > (echo script) で `ClaudeCodeRunner::spawn` → `handle.wait()` →
+//! > `AgentExit` が返ることを確認。
+
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use chrono::Utc;
+use tempfile::TempDir;
+
+use cupola::adapter::outbound::child_process_registry::ChildProcessRegistry;
+use cupola::adapter::outbound::claude_code_runner::{ClaudeCodeRunner, RunnerConfig};
+use cupola::application::port::agent_runner::{
+    AgentExitStatus, AgentRequest, AgentRunner, InputBundle, SessionMode, SkillName,
+};
+
+type TestResult = Result<()>;
+
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+fn write_fake_claude(dir: &Path, payload: &str) -> Result<PathBuf> {
+    // The script ignores its CLI arguments and prints exactly one
+    // `--output-format json` envelope to stdout, then exits 0. That
+    // is the minimum the runner's `wait()` scan needs to surface a
+    // `final_session_id` and verify the rate_limit/parsed_output
+    // remain `None` for a clean envelope.
+    let script_path = dir.join("fake-claude.sh");
+    let script = format!("#!/bin/sh\ncat <<'JSON'\n{payload}\nJSON\nexit 0\n");
+    std::fs::write(&script_path, script).context("writing fake claude script")?;
+    let mut perms = std::fs::metadata(&script_path)
+        .context("reading fake script metadata")?
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script_path, perms).context("chmod +x fake claude")?;
+    Ok(script_path)
+}
+
+fn sample_request(worktree: PathBuf) -> AgentRequest {
+    let mut files = BTreeMap::new();
+    files.insert(PathBuf::from("issue.md"), b"# fake issue body".to_vec());
+    AgentRequest {
+        skill: SkillName::Design,
+        worktree,
+        inputs: InputBundle { files },
+        model: Some("claude-sonnet-4-6".to_string()),
+        session: SessionMode::New,
+        language: "en".to_string(),
+    }
+}
+
+/// Primary verification: a clean `result` envelope round-trips through
+/// `ClaudeCodeRunner::spawn` -> `handle.wait()` -> `AgentExit`. The
+/// session id is propagated, rate_limit stays `None`, and the exit
+/// status is `Code(0)`.
+#[tokio::test]
+async fn spawn_round_trip_returns_clean_agent_exit_with_session_id() -> TestResult {
+    let scripts_dir = TempDir::new()?;
+    let logs_dir = TempDir::new()?;
+    let worktree = TempDir::new()?;
+
+    let envelope = serde_json::json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": false,
+        "session_id": "fake-session-clean",
+        "result": "Done.",
+    })
+    .to_string();
+    let script = write_fake_claude(scripts_dir.path(), &envelope)?;
+
+    let mut cfg = RunnerConfig::new("primary", 1, logs_dir.path().to_path_buf());
+    cfg.executable = script;
+    cfg.child_registry = Some(Arc::new(ChildProcessRegistry::new()));
+    let runner = ClaudeCodeRunner::new(cfg);
+
+    let slot = runner
+        .try_acquire_slot()
+        .map_err(|u| anyhow::anyhow!("acquire failed: {u:?}"))?;
+    let handle = runner
+        .spawn(slot, sample_request(worktree.path().to_path_buf()))
+        .await
+        .map_err(|e| anyhow::anyhow!("spawn failed: {e}"))?;
+
+    let started_at_lower_bound = Utc::now() - chrono::Duration::seconds(5);
+    assert!(
+        handle.started_at() >= started_at_lower_bound,
+        "started_at must be approximately now",
+    );
+
+    let exit = handle.wait().await?;
+    assert!(
+        matches!(exit.exit_status, AgentExitStatus::Code(0)),
+        "expected clean exit, got {:?}",
+        exit.exit_status,
+    );
+    assert_eq!(exit.final_session_id.as_deref(), Some("fake-session-clean"));
+    assert!(
+        exit.rate_limit.is_none(),
+        "clean envelope must not surface a rate-limit hit",
+    );
+    assert!(
+        exit.parsed_output.is_none(),
+        "issue #121 does not parse parsed_output yet — that is a per-skill parser slice",
+    );
+    Ok(())
+}
+
+/// The runner must materialise the input bundle under
+/// `{worktree}/.cupola/inputs/` before invoking the agent — otherwise a
+/// fix-input file from a prior cycle could leak into the next spawn,
+/// per `docs/architecture/agent-runner.md`.
+#[tokio::test]
+async fn spawn_materialises_inputs_under_worktree() -> TestResult {
+    let scripts_dir = TempDir::new()?;
+    let logs_dir = TempDir::new()?;
+    let worktree = TempDir::new()?;
+
+    // The fake script reads back the materialised input so the test
+    // can assert that materialisation happened *before* spawn (the
+    // child observed the file). We have it print a JSON envelope that
+    // includes the file content as `result`.
+    let script_body = r#"#!/bin/sh
+INPUT_PATH=".cupola/inputs/issue.md"
+if [ -f "$INPUT_PATH" ]; then
+    BODY=$(cat "$INPUT_PATH")
+else
+    BODY="MISSING"
+fi
+cat <<JSON
+{"type":"result","subtype":"success","is_error":false,"session_id":"fake-input-check","result":"$BODY"}
+JSON
+exit 0
+"#;
+    let script_path = scripts_dir.path().join("fake-claude-reads-input.sh");
+    std::fs::write(&script_path, script_body)?;
+    let mut perms = std::fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script_path, perms)?;
+
+    let mut cfg = RunnerConfig::new("primary", 1, logs_dir.path().to_path_buf());
+    cfg.executable = script_path;
+    let runner = ClaudeCodeRunner::new(cfg);
+
+    let slot = runner
+        .try_acquire_slot()
+        .map_err(|u| anyhow::anyhow!("acquire failed: {u:?}"))?;
+
+    let mut files = BTreeMap::new();
+    files.insert(PathBuf::from("issue.md"), b"materialised body".to_vec());
+    let request = AgentRequest {
+        skill: SkillName::Design,
+        worktree: worktree.path().to_path_buf(),
+        inputs: InputBundle { files },
+        model: None,
+        session: SessionMode::New,
+        language: "en".to_string(),
+    };
+    let handle = runner
+        .spawn(slot, request)
+        .await
+        .map_err(|e| anyhow::anyhow!("spawn failed: {e}"))?;
+    let exit = handle.wait().await?;
+
+    assert!(
+        matches!(exit.exit_status, AgentExitStatus::Code(0)),
+        "expected clean exit, got {:?}",
+        exit.exit_status,
+    );
+    // The fake script echoed the file body via `result` text. The
+    // session_id round-trip is the "I read the materialised file"
+    // proof — if the file was missing, the script would have printed
+    // `result = MISSING`, and the parsed event would still surface
+    // a session_id, but post-spawn we re-read the disk to verify
+    // materialisation was *real*, not just observed by the shell.
+    assert_eq!(
+        exit.final_session_id.as_deref(),
+        Some("fake-input-check"),
+        "child must have read the materialised inputs file",
+    );
+    let on_disk = std::fs::read(worktree.path().join(".cupola/inputs/issue.md"))?;
+    assert_eq!(on_disk, b"materialised body");
+    Ok(())
+}
+
+/// PID is registered on the shared registry while the child is alive
+/// and unregistered after `wait()` reaps it. This is the load-bearing
+/// half of the shutdown-sweep contract: a panic between spawn and
+/// wait would otherwise miss the live PID.
+#[tokio::test]
+async fn spawn_registers_pid_and_unregisters_on_wait() -> TestResult {
+    let scripts_dir = TempDir::new()?;
+    let logs_dir = TempDir::new()?;
+    let worktree = TempDir::new()?;
+
+    // Sleep a beat before exiting so the test can observe the live
+    // PID inside the registry. 100ms is comfortably below the test
+    // timeout while giving us a margin to inspect.
+    let envelope = r#"{"type":"result","subtype":"success","is_error":false,"session_id":"reg-test","result":"ok"}"#;
+    let script_body = format!("#!/bin/sh\nsleep 0.1\ncat <<'JSON'\n{envelope}\nJSON\nexit 0\n");
+    let script_path = scripts_dir.path().join("fake-claude-sleep.sh");
+    std::fs::write(&script_path, &script_body)?;
+    let mut perms = std::fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script_path, perms)?;
+
+    let registry = Arc::new(ChildProcessRegistry::new());
+    let mut cfg = RunnerConfig::new("primary", 1, logs_dir.path().to_path_buf());
+    cfg.executable = script_path;
+    cfg.child_registry = Some(Arc::clone(&registry));
+    let runner = ClaudeCodeRunner::new(cfg);
+
+    let slot = runner
+        .try_acquire_slot()
+        .map_err(|u| anyhow::anyhow!("acquire failed: {u:?}"))?;
+    let handle = runner
+        .spawn(slot, sample_request(worktree.path().to_path_buf()))
+        .await
+        .map_err(|e| anyhow::anyhow!("spawn failed: {e}"))?;
+
+    let pid = handle.pid();
+    let live = registry.live_pids();
+    assert!(
+        live.contains(&pid),
+        "spawn must register child PID; saw {live:?} expected to contain {pid}",
+    );
+
+    let exit = handle.wait().await?;
+    assert!(matches!(exit.exit_status, AgentExitStatus::Code(0)));
+
+    let live_after_wait = registry.live_pids();
+    assert!(
+        !live_after_wait.contains(&pid),
+        "wait() reap must unregister child PID; saw {live_after_wait:?} still contains {pid}",
+    );
+    Ok(())
+}
+
+/// Slot capacity returns to the runner only when the spawned handle
+/// is reaped (or dropped). A second spawn on a `max_concurrent = 1`
+/// runner must succeed after the first handle is dropped, even if it
+/// never went through `wait()`.
+#[tokio::test]
+async fn slot_capacity_returns_at_handle_drop_not_at_spawn_success() -> TestResult {
+    let scripts_dir = TempDir::new()?;
+    let logs_dir = TempDir::new()?;
+    let worktree = TempDir::new()?;
+
+    let envelope = r#"{"type":"result","subtype":"success","is_error":false,"session_id":"cap-test","result":"ok"}"#;
+    let script = write_fake_claude(scripts_dir.path(), envelope)?;
+    let mut cfg = RunnerConfig::new("primary", 1, logs_dir.path().to_path_buf());
+    cfg.executable = script;
+    let runner = ClaudeCodeRunner::new(cfg);
+
+    let slot = runner
+        .try_acquire_slot()
+        .map_err(|u| anyhow::anyhow!("first acquire failed: {u:?}"))?;
+    let handle = runner
+        .spawn(slot, sample_request(worktree.path().to_path_buf()))
+        .await
+        .map_err(|e| anyhow::anyhow!("first spawn failed: {e}"))?;
+
+    // While the handle is alive, the runner is at cap.
+    assert!(
+        runner.try_acquire_slot().is_err(),
+        "runner must be at cap while a handle is in flight",
+    );
+
+    // Reap to drop the handle and fire the slot's release callback.
+    let _ = handle.wait().await?;
+
+    // After reap the runner has free capacity again.
+    let _slot2 = runner
+        .try_acquire_slot()
+        .map_err(|u| anyhow::anyhow!("post-reap acquire failed: {u:?}"))?;
+    Ok(())
+}

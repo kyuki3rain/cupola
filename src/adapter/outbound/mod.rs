@@ -1,9 +1,12 @@
+pub mod child_process_registry;
 pub mod claude_code;
-// Spike artefact (issue #48): not yet wired into the production adapter.
-// Kept crate-private so future refinements are not semver-breaking on the
-// public API surface. The fixture-driven harness lives inline as the
-// module's `fixture_round_trip` test sub-module.
+// Issue #121 wires `detect_rate_limit` into the production adapter
+// (`claude_code::ClaudeCodeHandle::wait`); the matcher itself stays
+// crate-private because the only legitimate caller is the runner-side
+// adapter and a public re-export would let an unrelated module reach
+// past the handle's structured surface.
 pub(crate) mod claude_code_rate_limit;
+pub mod claude_code_runner;
 pub mod git_worktree;
 pub mod github;
 #[cfg(unix)]
