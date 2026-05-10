@@ -407,6 +407,39 @@ impl Tracker for GithubTracker {
         ))
     }
 
+    /// Idempotent close of an issue via
+    /// `PATCH /repos/{owner}/{repo}/issues/{issue_number}` with
+    /// `state=closed`.
+    ///
+    /// Per `docs/architecture/tracker.md` (Backend implementations →
+    /// GitHub adapter → "REST for `list_open_issues`, label/close
+    /// operations"), the close path uses REST rather than GraphQL: it is
+    /// a single-shot state mutation that does not benefit from GraphQL's
+    /// batching, and GitHub's REST `update issue` endpoint already
+    /// satisfies the idempotency contract — patching state to `closed`
+    /// on an already-closed issue returns the issue unchanged with a 200,
+    /// not an error.
+    ///
+    /// `octocrab`'s `issues.update(n).state(Closed)` wraps that endpoint;
+    /// errors here are wrapped with adapter-flavoured context so an
+    /// operator reading `cupola logs` can localise a `Completed`-state
+    /// retry that is not landing.
+    async fn close_issue(&self, issue_number: u64) -> Result<()> {
+        self.client
+            .issues(&self.owner, &self.repo)
+            .update(issue_number)
+            .state(octocrab::models::IssueState::Closed)
+            .send()
+            .await
+            .with_context(|| {
+                format!(
+                    "PATCH /repos/{}/{}/issues/{} state=closed failed",
+                    self.owner, self.repo, issue_number,
+                )
+            })?;
+        Ok(())
+    }
+
     /// Not implemented in T3.6: this slice only wires the
     /// `RejectUntrustedReadyIssue` emit + execute path through a mock
     /// tracker integration test. The real GitHub `DELETE

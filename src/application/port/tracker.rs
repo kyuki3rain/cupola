@@ -170,6 +170,39 @@ pub trait Tracker: Send + Sync {
         ))
     }
 
+    /// Close the issue identified by `issue_number`.
+    ///
+    /// Per `docs/architecture/tracker.md`, `close_issue` is the persistent
+    /// `TrackerAction::CloseIssue` Decide emits from `Completed` when
+    /// `tracker.close_issue_on_completed = true` and the tracker still
+    /// reports the issue as open (R-DE.12, R-IT.8). The contract is
+    /// idempotent so the persistent re-fire pattern in
+    /// `docs/architecture/decision.md` is safe — a `Completed` issue that
+    /// re-enters Decide before the close has been observed must be able
+    /// to re-emit `CloseIssue` without producing a duplicate-close error:
+    ///
+    /// - issue currently open    → close it.
+    /// - issue already closed    → success (no-op).
+    ///
+    /// Per the failure-semantics table in `docs/architecture/tracker.md`,
+    /// an `Err` here is a log-and-continue signal: the persistent action
+    /// re-fires on the next cycle until the close lands. This is distinct
+    /// from `close_pr`, where an `Err` aborts hard-reset cleanup —
+    /// `close_issue` is a Completed-state hygiene step, not a precondition
+    /// for clearing local state.
+    ///
+    /// A default implementation is provided so existing test mocks that
+    /// do not exercise the Completed path keep compiling without per-suite
+    /// stub edits. The default surfaces an `Err` so any caller that *does*
+    /// invoke it on a mock without overriding receives the documented
+    /// log-and-retry signal instead of a silent default success that would
+    /// let Decide stop re-emitting the action under a false premise.
+    async fn close_issue(&self, issue_number: u64) -> Result<()> {
+        Err(anyhow!(
+            "Tracker::close_issue not implemented for this Tracker (issue_number={issue_number})"
+        ))
+    }
+
     /// Close the PR identified by `pr_number`.
     ///
     /// Per `docs/architecture/tracker.md`, `close_pr` is the precondition
