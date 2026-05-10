@@ -1,8 +1,8 @@
 //! Polling-loop cycle body — wires the six per-phase functions
 //! ([`crate::application::resolve`], [`crate::application::discover`],
 //! [`crate::application::collect`], [`crate::domain::decide`],
-//! [`crate::application::port::issue_repository::IssueRepository::update_state`],
-//! and [`crate::application::execute::execute_decision`]) into one
+//! [`crate::application::persist`], and
+//! [`crate::application::execute::execute_decision`]) into one
 //! `FnMut() -> impl Future` that the [`polling_loop`] driver consumes.
 //!
 //! Authoritative for: the **wiring** between
@@ -28,10 +28,20 @@
 //!   without a per-issue point lookup against `issues`.
 //!   `DecideConfig::from(&deps.config)` projects the application-side
 //!   `Config` into the domain view the dispatcher consumes.
-//! - **Phase 5 (Persist)** is the `IssueRepository::update_state` call
-//!   only. Decision.metadata_updates is owned by #118 because the SQL
-//!   write surface and the failing tests that pin per-row behaviour live
-//!   with it.
+//! - **Phase 5 (Persist)** is the two-class write surface
+//!   `docs/architecture/polling-loop.md` Phase 5 prescribes:
+//!   - `persist::persist_trusted_snapshots` writes every newly trusted
+//!     review-comment Collect gathered. This runs once per cycle right
+//!     after Collect and before any Decide / Execute work, because the
+//!     spec calls snapshot persistence "the security-critical
+//!     fail-closed boundary". A failure here aborts the cycle so no
+//!     downstream phase consumes unfrozen text.
+//!   - `persist::persist_decision` applies `Decision.next_state` plus
+//!     `Decision.metadata_updates` for one issue inside the per-issue
+//!     loop. The two writes ride one atomic
+//!     [`crate::application::port::issue_repository::IssueRepository::apply_persist_writes`]
+//!     statement so a partial success can never be observed by the
+//!     next cycle's Decide.
 //! - **Phase 6 (Execute)** is `execute_decision` only — it dispatches the
 //!   `tracker_actions` half. `local_actions` / `spawn` /
 //!   `post_processing` / `git_actions` land with their respective slices
@@ -78,6 +88,7 @@ use crate::application::collect;
 use crate::application::config::Config;
 use crate::application::discover;
 use crate::application::execute;
+use crate::application::persist;
 use crate::application::port::git_worktree::GitWorktree;
 use crate::application::port::issue_repository::IssueRepository;
 use crate::application::port::process_run_repository::ProcessRunRepository;
@@ -150,11 +161,33 @@ pub async fn cycle(deps: &CycleDeps) -> Result<()> {
         trusted_associations: &deps.config.tracker.trusted_associations,
         trusted_reviewers: &deps.config.tracker.trusted_reviewers,
     };
-    let snapshots = collect::build_world_snapshots(
+    let collect_output = collect::build_world_snapshots(
         deps.issue_repo.as_ref(),
         deps.tracker.as_ref(),
         &open_set,
         trust,
+    )
+    .await?;
+
+    // === Phase 5a: Persist trusted review snapshots ===
+    // Per `docs/architecture/polling-loop.md` Phase 5, immutable
+    // snapshot persistence is the security-critical fail-closed
+    // boundary. Run once per cycle right after Collect so a downstream
+    // Decide or Execute crash cannot leave a freshly-trusted comment
+    // text un-frozen in the snapshot table. The call is idempotent:
+    // `insert_if_absent`'s unique key
+    // `(issue_id, pr_kind, comment_id)` short-circuits any candidate
+    // we already wrote in a previous cycle.
+    //
+    // A failure here propagates as a phase-level `Err`: the cycle
+    // aborts, the polling-loop driver above logs the failure, and the
+    // next tick will retry from a clean slate. This is stronger than
+    // the per-issue "skip Execute" rule for `update_state` —
+    // `polling-loop.md` calls snapshot persistence "security-critical
+    // fail-closed" by name.
+    persist::persist_trusted_snapshots(
+        deps.snapshot_repo.as_ref(),
+        &collect_output.trusted_review_snapshot_candidates,
     )
     .await?;
 
@@ -164,7 +197,7 @@ pub async fn cycle(deps: &CycleDeps) -> Result<()> {
     let decide_cfg = DecideConfig::from(deps.config.as_ref());
 
     // === Phases 4 + 5 + 6: per-issue Decide → Persist → Execute ===
-    for (prev, snap) in snapshots {
+    for (prev, snap) in collect_output.snapshots {
         let issue_number = prev.tracker_issue_number;
         if let Err(error) = decide_persist_execute_one(deps, &prev, &snap, &decide_cfg).await {
             // Per-issue isolation: a failure here must not stop the rest
@@ -200,15 +233,20 @@ async fn decide_persist_execute_one(
     let current_state = prev.state;
     let decision = decide(prev, snap, decide_cfg);
 
-    // Phase 5: Persist. Only `update_state` is wired today —
-    // `Decision.metadata_updates` (e.g. `ci_fix_count`) and the trusted
-    // review snapshot persist that `docs/architecture/polling-loop.md`
-    // groups under Phase 5 land with their owning slices. Per the spec,
-    // Persist failure for one issue skips Execute for that issue this
-    // cycle; the `?` here returns to the per-issue isolation boundary
-    // in `cycle()`.
-    deps.issue_repo
-        .update_state(issue_number, decision.next_state)?;
+    // Phase 5b: Persist the per-issue Decide output through
+    // `persist_decision`, which routes
+    // `Decision.next_state` and `Decision.metadata_updates` through
+    // `IssueRepository::apply_persist_writes` so both writes land
+    // inside one atomic SQL UPDATE. Trusted review snapshots have
+    // already been persisted once per cycle in `cycle()` above; that
+    // ordering keeps the security-critical fail-closed boundary at
+    // the cycle level (see Phase 5a) and leaves the per-issue
+    // `?`-skip for the issue/state half of the write.
+    //
+    // Per the spec, Persist failure for one issue skips Execute for
+    // that issue this cycle; the `?` here returns to the per-issue
+    // isolation boundary in `cycle()`.
+    persist::persist_decision(deps.issue_repo.as_ref(), issue_number, &decision).await?;
 
     // Per-cycle structured INFO log per the issue's spec. Emitted after
     // the persist so the line reflects the durable transition, not the

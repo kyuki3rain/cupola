@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+use crate::domain::decision::MetadataUpdates;
 use crate::domain::issue::Issue;
 use crate::domain::state::State;
 use crate::domain::tracker::OpenIssueRecord;
@@ -160,6 +161,39 @@ pub trait IssueRepository: Send + Sync {
     /// Implementations also bump `updated_at` so the row's last-write
     /// timestamp tracks the transition.
     fn update_state(&self, tracker_issue_number: u64, state: State) -> Result<()>;
+
+    /// Apply `Decision.next_state` and `Decision.metadata_updates` for
+    /// one issue in a single atomic write per
+    /// `docs/architecture/polling-loop.md`'s Phase 5 / Persist contract.
+    ///
+    /// This is the Persist-from-Decide write surface. `update_state`
+    /// stays as a separate, narrower entry point for setup paths that
+    /// flip state without a `Decision` (test seeding, the future
+    /// `cupola reset` use case): the cycle's Persist phase calls
+    /// `apply_persist_writes` so `Decision.metadata_updates` rides
+    /// along inside the same statement, never as a follow-on UPDATE
+    /// the next cycle could observe half-applied.
+    ///
+    /// Implementations:
+    ///
+    /// - Persist `state` via [`State::as_str`], same vocabulary as
+    ///   [`Self::update_state`] / Discover's INSERT.
+    /// - Apply each `Some(_)` field of `metadata_updates` to its
+    ///   matching column (e.g. `ci_fix_count`); `None` columns are
+    ///   left untouched.
+    /// - Bump `updated_at` so the row's last-write timestamp tracks
+    ///   the transition.
+    /// - Both the `state` write and the metadata writes happen in the
+    ///   same UPDATE statement so a partial success cannot be
+    ///   observed by the next cycle's Decide.
+    /// - Return `Err` when no row matches `tracker_issue_number` —
+    ///   same loud-failure rationale as [`Self::update_state`].
+    fn apply_persist_writes(
+        &self,
+        tracker_issue_number: u64,
+        state: State,
+        metadata_updates: &MetadataUpdates,
+    ) -> Result<()>;
 
     /// Look up the persisted [`State`] for one issue, or return `None`
     /// when no row exists.

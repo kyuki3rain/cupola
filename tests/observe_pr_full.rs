@@ -101,9 +101,11 @@ fn one_page_response(fx: PageFixture<'_>) -> Value {
                                 "comments": {
                                     "nodes": [
                                         {
+                                            "id": "PRRC_T1_1",
                                             "body": fx.comment_body,
                                             "author": { "login": fx.comment_author },
                                             "authorAssociation": fx.comment_association,
+                                            "createdAt": "2026-01-15T12:30:00Z",
                                         }
                                     ]
                                 }
@@ -425,25 +427,47 @@ async fn observe_pr_skips_review_comments_with_missing_required_fields() -> Test
                                     "nodes": [
                                         // deleted-user comment: null author
                                         {
+                                            "id": "PRRC_GHOST",
                                             "body": "ghosted",
                                             "author": null,
                                             "authorAssociation": "NONE",
+                                            "createdAt": "2026-01-15T12:30:00Z",
                                         },
                                         // malformed: missing authorAssociation
                                         {
+                                            "id": "PRRC_NOASSOC",
                                             "body": "no association",
                                             "author": { "login": "carol" },
+                                            "createdAt": "2026-01-15T12:30:00Z",
                                         },
                                         // malformed: missing body
                                         {
+                                            "id": "PRRC_NOBODY",
                                             "author": { "login": "dave" },
+                                            "authorAssociation": "MEMBER",
+                                            "createdAt": "2026-01-15T12:30:00Z",
+                                        },
+                                        // malformed: missing id (required by snapshot key)
+                                        {
+                                            "body": "no id",
+                                            "author": { "login": "erin" },
+                                            "authorAssociation": "MEMBER",
+                                            "createdAt": "2026-01-15T12:30:00Z",
+                                        },
+                                        // malformed: missing createdAt
+                                        {
+                                            "id": "PRRC_NOTIME",
+                                            "body": "no time",
+                                            "author": { "login": "frank" },
                                             "authorAssociation": "MEMBER",
                                         },
                                         // well-formed sibling: must survive
                                         {
+                                            "id": "PRRC_OK",
                                             "body": "please address",
                                             "author": { "login": "alice" },
                                             "authorAssociation": "MEMBER",
+                                            "createdAt": "2026-01-15T12:30:00Z",
                                         },
                                     ]
                                 }

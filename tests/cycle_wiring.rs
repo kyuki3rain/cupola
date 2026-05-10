@@ -40,7 +40,9 @@ use async_trait::async_trait;
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-use cupola::adapter::outbound::sqlite::{SqliteIssueRepository, bootstrap};
+use cupola::adapter::outbound::sqlite::{
+    SqliteIssueRepository, SqliteTrustedReviewSnapshotRepository, bootstrap,
+};
 use cupola::application::config::{AgentConfig, Config, LogConfig, RunnerConfig, TrackerConfig};
 use cupola::application::cycle::{CycleDeps, cycle};
 use cupola::application::port::git_worktree::GitWorktree;
@@ -48,6 +50,7 @@ use cupola::application::port::issue_repository::{ActiveIssueRow, IssueRepositor
 use cupola::application::port::process_run_repository::ProcessRunRepository;
 use cupola::application::port::tracker::Tracker;
 use cupola::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository;
+use cupola::domain::decision::MetadataUpdates;
 use cupola::domain::issue::Issue;
 use cupola::domain::process_run::{NewProcessRun, ParsedOutput, ProcessRun};
 use cupola::domain::review_snapshot::{NewTrustedReviewSnapshot, PrKind, TrustedReviewSnapshot};
@@ -65,8 +68,8 @@ type TestResult = Result<()>;
 /// [`SqliteIssueRepository`] but spies on the read/write surface the
 /// tests assert against:
 ///
-/// - `update_state_calls` proves Persist fired with the right
-///   transition.
+/// - `apply_persist_writes_calls` proves Persist fired with the right
+///   transition (and metadata) for each issue per cycle.
 /// - `list_issues_for_decide_calls` and `read_issue_for_decide_calls`
 ///   pin the cycle's per-issues-table SQL budget at exactly one bulk
 ///   read per cycle (issue #118 / PR #138). A regression that
@@ -74,7 +77,7 @@ type TestResult = Result<()>;
 ///   is observable here, not via a downstream perf bug.
 struct CountingIssueRepository {
     inner: SqliteIssueRepository,
-    update_state_calls: Mutex<Vec<(u64, State)>>,
+    apply_persist_writes_calls: Mutex<Vec<(u64, State, MetadataUpdates)>>,
     list_issues_for_decide_calls: AtomicUsize,
     read_issue_for_decide_calls: AtomicUsize,
 }
@@ -83,17 +86,17 @@ impl CountingIssueRepository {
     fn new(inner: SqliteIssueRepository) -> Self {
         Self {
             inner,
-            update_state_calls: Mutex::new(Vec::new()),
+            apply_persist_writes_calls: Mutex::new(Vec::new()),
             list_issues_for_decide_calls: AtomicUsize::new(0),
             read_issue_for_decide_calls: AtomicUsize::new(0),
         }
     }
 
-    fn update_state_calls(&self) -> Result<Vec<(u64, State)>> {
+    fn apply_persist_writes_calls(&self) -> Result<Vec<(u64, State, MetadataUpdates)>> {
         let guard = self
-            .update_state_calls
+            .apply_persist_writes_calls
             .lock()
-            .map_err(|_| anyhow!("update_state_calls mutex poisoned"))?;
+            .map_err(|_| anyhow!("apply_persist_writes_calls mutex poisoned"))?;
         Ok(guard.clone())
     }
 
@@ -132,11 +135,26 @@ impl IssueRepository for CountingIssueRepository {
     }
 
     fn update_state(&self, tracker_issue_number: u64, state: State) -> Result<()> {
-        self.update_state_calls
-            .lock()
-            .map_err(|_| anyhow!("update_state_calls mutex poisoned"))?
-            .push((tracker_issue_number, state));
+        // The cycle drives Persist via `apply_persist_writes` (see the
+        // dedicated spy below). `update_state` stays as the narrow
+        // setup-only entry point and is not counted here so a regression
+        // that re-routed cycle Persist back through this method would
+        // surface as an empty `apply_persist_writes_calls()` assertion.
         self.inner.update_state(tracker_issue_number, state)
+    }
+
+    fn apply_persist_writes(
+        &self,
+        tracker_issue_number: u64,
+        state: State,
+        metadata_updates: &MetadataUpdates,
+    ) -> Result<()> {
+        self.apply_persist_writes_calls
+            .lock()
+            .map_err(|_| anyhow!("apply_persist_writes_calls mutex poisoned"))?
+            .push((tracker_issue_number, state, metadata_updates.clone()));
+        self.inner
+            .apply_persist_writes(tracker_issue_number, state, metadata_updates)
     }
 
     fn find_state_by_tracker_issue_number(
@@ -299,8 +317,14 @@ impl ProcessRunRepository for PanickingProcessRunRepository {
     }
 }
 
-/// Stub [`TrustedReviewSnapshotRepository`] — same rationale as the
-/// process-run stub; cycle does not touch this port yet.
+/// Stub [`TrustedReviewSnapshotRepository`] for cycle scenarios that
+/// produce zero trusted-snapshot candidates (no PR, or no trusted
+/// comment). The cycle's Phase 5a always invokes
+/// `persist_trusted_snapshots`, but on an empty candidate slice the
+/// loop body is never entered, so any actual call to
+/// [`TrustedReviewSnapshotRepository::insert_if_absent`] is the
+/// regression worth surfacing here. Tests whose snapshot pipeline does
+/// fire wire the real `SqliteTrustedReviewSnapshotRepository`.
 struct PanickingSnapshotRepository;
 
 impl TrustedReviewSnapshotRepository for PanickingSnapshotRepository {
@@ -314,6 +338,51 @@ impl TrustedReviewSnapshotRepository for PanickingSnapshotRepository {
         _pr_kind: PrKind,
     ) -> Result<Vec<TrustedReviewSnapshot>> {
         panic!("PanickingSnapshotRepository::list_by_issue_and_pr_kind must not be reached");
+    }
+}
+
+/// Counting wrapper around a real [`SqliteTrustedReviewSnapshotRepository`]
+/// used by cycle tests that DO drive the trusted-snapshot persist
+/// phase. Records every `insert_if_absent` call so the test can pin
+/// "Persist wrote candidate X for (issue_id, pr_kind, comment_id)"
+/// without re-querying the table through raw SQL.
+struct CountingSnapshotRepository {
+    inner: SqliteTrustedReviewSnapshotRepository,
+    insert_calls: Mutex<Vec<NewTrustedReviewSnapshot>>,
+}
+
+impl CountingSnapshotRepository {
+    fn new(inner: SqliteTrustedReviewSnapshotRepository) -> Self {
+        Self {
+            inner,
+            insert_calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn insert_calls(&self) -> Result<Vec<NewTrustedReviewSnapshot>> {
+        let guard = self
+            .insert_calls
+            .lock()
+            .map_err(|_| anyhow!("insert_calls mutex poisoned"))?;
+        Ok(guard.clone())
+    }
+}
+
+impl TrustedReviewSnapshotRepository for CountingSnapshotRepository {
+    fn insert_if_absent(&self, snapshot: &NewTrustedReviewSnapshot) -> Result<bool> {
+        self.insert_calls
+            .lock()
+            .map_err(|_| anyhow!("insert_calls mutex poisoned"))?
+            .push(snapshot.clone());
+        self.inner.insert_if_absent(snapshot)
+    }
+
+    fn list_by_issue_and_pr_kind(
+        &self,
+        issue_id: i64,
+        pr_kind: PrKind,
+    ) -> Result<Vec<TrustedReviewSnapshot>> {
+        self.inner.list_by_issue_and_pr_kind(issue_id, pr_kind)
     }
 }
 
@@ -432,12 +501,14 @@ async fn cycle_drives_discover_decide_persist_execute_for_one_idle_issue() -> Te
 
     // === Decide + Persist === — `decide_idle` returned
     // `Decision::stay(Idle) + RejectUntrustedReadyIssue` for the
-    // untrusted-actor row, and Persist applied `next_state = Idle`.
-    let persist_calls = issue_repo.update_state_calls()?;
+    // untrusted-actor row, and Persist applied `next_state = Idle`
+    // alongside the all-None `MetadataUpdates::default()`.
+    let persist_calls = issue_repo.apply_persist_writes_calls()?;
     assert_eq!(
         persist_calls,
-        vec![(42, State::Idle)],
-        "Persist must apply Decision.next_state for the issue once per cycle",
+        vec![(42, State::Idle, MetadataUpdates::default())],
+        "Persist must apply Decision.next_state + metadata_updates for the issue \
+         once per cycle in a single atomic write",
     );
 
     // === Execute === — `execute_decision` reached the
@@ -560,17 +631,17 @@ async fn cycle_dispatcher_routes_paused_issue_to_decide_paused() -> TestResult {
 
     // === Decide + Persist === — the dispatcher routed `Paused` to
     // `decide_paused`, which emits `Decision::stay(Paused)` regardless
-    // of snapshot, and Persist applied that as `update_state(77,
-    // Paused)`. Note: the seeded `update_state(77, Paused)` call from
-    // the test setup is on `issue_repo_inner`, before
-    // `CountingIssueRepository` wrapped it, so it does not appear in
-    // `update_state_calls()` — only the cycle's call does.
-    let persist_calls = issue_repo.update_state_calls()?;
+    // of snapshot, and Persist applied that via `apply_persist_writes`.
+    // Note: the seeded `update_state(77, Paused)` call from the test
+    // setup is on `issue_repo_inner`, before `CountingIssueRepository`
+    // wrapped it, so it never lands in the persist spy — only the
+    // cycle's `apply_persist_writes` call does.
+    let persist_calls = issue_repo.apply_persist_writes_calls()?;
     assert_eq!(
         persist_calls,
-        vec![(77, State::Paused)],
+        vec![(77, State::Paused, MetadataUpdates::default())],
         "dispatcher must route a Paused row through decide_paused so Persist applies \
-         next_state = Paused",
+         next_state = Paused with the default (all-None) metadata updates",
     );
 
     // === Execute === — `decide_paused` emits no `tracker_actions`, so
@@ -725,9 +796,12 @@ async fn cycle_threads_pr_snapshot_from_observe_pr_into_decide() -> TestResult {
     // trust filter must mark `has_review_comments = true`, which is
     // what drives the DesignReviewWaiting → DesignFixing row.
     let trusted_comment = ReviewComment {
+        id: "PRRC_T1".into(),
         author: "alice".into(),
         association: "MEMBER".into(),
         body: "please address".into(),
+        created_at: chrono::DateTime::<chrono::Utc>::from_timestamp(1768523400, 0)
+            .ok_or_else(|| anyhow!("fixed fixture timestamp must be valid"))?,
     };
     let observation = PrObservation::new(
         PrState::Open,
@@ -741,11 +815,21 @@ async fn cycle_threads_pr_snapshot_from_observe_pr_into_decide() -> TestResult {
 
     let tracker = Arc::new(ObservingTracker::new(vec![ready_record(99)], observations));
 
+    // Real snapshot repository (wrapped in a counting spy) — the trust
+    // filter accepts the seeded `MEMBER` comment, so cycle's Phase 5a
+    // must persist exactly one trusted-review snapshot. Routing
+    // through the SQLite adapter also exercises the FK to `issues.id`
+    // that PR #138's projection now threads through `Issue.id`.
+    let snapshot_conn = bootstrap(&db_path)?;
+    let snapshot_repo = Arc::new(CountingSnapshotRepository::new(
+        SqliteTrustedReviewSnapshotRepository::new(snapshot_conn),
+    ));
+
     let deps = CycleDeps {
         tracker: tracker.clone(),
         issue_repo: issue_repo.clone(),
         process_run_repo: Arc::new(PanickingProcessRunRepository),
-        snapshot_repo: Arc::new(PanickingSnapshotRepository),
+        snapshot_repo: snapshot_repo.clone(),
         worktree: Arc::new(PanickingGitWorktree),
         config: Arc::new(build_test_config()),
     };
@@ -763,14 +847,236 @@ async fn cycle_threads_pr_snapshot_from_observe_pr_into_decide() -> TestResult {
         "Collect must call observe_pr exactly once for the recorded design PR",
     );
 
+    // === Persist 5a (snapshot) === — the trusted comment under the
+    // unresolved thread must produce exactly one snapshot candidate
+    // and Phase 5a must call `insert_if_absent` for it before any
+    // Decide / Execute work runs. Asserting on `(issue_id, pr_kind,
+    // comment_id)` keys is the regression-stable contract — the
+    // body/author/association round-trip is already covered by
+    // `tests/trusted_review_snapshot_repository.rs`.
+    let snapshot_calls = snapshot_repo.insert_calls()?;
+    assert_eq!(
+        snapshot_calls.len(),
+        1,
+        "cycle Phase 5a must insert the one trusted comment Collect gathered",
+    );
+    assert_eq!(snapshot_calls[0].issue_id, issue_id);
+    assert_eq!(snapshot_calls[0].pr_kind, PrKind::Design);
+    assert_eq!(snapshot_calls[0].comment_id, "PRRC_T1");
+    assert_eq!(snapshot_calls[0].thread_id, "PRRT_1");
+    assert_eq!(snapshot_calls[0].author_login, "alice");
+    assert_eq!(snapshot_calls[0].author_association, "MEMBER");
+
     // === Decide → Persist === — `decide_design_review_waiting` row 1
     // transitions to `DesignFixing` because the trust-filter pipe
-    // through marked `has_review_comments = true`. Persist applies it.
-    let persist_calls = issue_repo.update_state_calls()?;
+    // through marked `has_review_comments = true`. Per
+    // `docs/architecture/metadata.md`'s `ci_fix_count` rules, the
+    // review-comment-driven `*Fixing` row also resets `ci_fix_count`
+    // to `0`, so Persist must carry that through `apply_persist_writes`
+    // alongside `next_state`. Asserting on the bundle is the
+    // regression-stable contract for "state and metadata land in one
+    // atomic write".
+    let persist_calls = issue_repo.apply_persist_writes_calls()?;
     assert_eq!(
         persist_calls,
-        vec![(99, State::DesignFixing)],
-        "trust-filtered design PR snapshot must drive DesignReviewWaiting → DesignFixing",
+        vec![(
+            99,
+            State::DesignFixing,
+            MetadataUpdates {
+                ci_fix_count: Some(0),
+            },
+        )],
+        "trust-filtered design PR snapshot must drive DesignReviewWaiting → DesignFixing \
+         and reset ci_fix_count atomically",
+    );
+
+    Ok(())
+}
+
+/// Repository wrapper that injects a Persist failure for one specific
+/// `tracker_issue_number` while delegating every other method to a
+/// real [`SqliteIssueRepository`]. Used by the per-issue isolation
+/// test below to prove the cycle's `?`-skip semantic per
+/// `docs/architecture/polling-loop.md` Phase 5: "If either write
+/// fails for an issue, Execute is skipped for that issue this cycle."
+struct PersistFailingIssueRepository {
+    inner: SqliteIssueRepository,
+    fail_for: u64,
+    apply_persist_writes_calls: Mutex<Vec<(u64, State)>>,
+}
+
+impl PersistFailingIssueRepository {
+    fn new(inner: SqliteIssueRepository, fail_for: u64) -> Self {
+        Self {
+            inner,
+            fail_for,
+            apply_persist_writes_calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn apply_persist_writes_calls(&self) -> Result<Vec<(u64, State)>> {
+        let guard = self
+            .apply_persist_writes_calls
+            .lock()
+            .map_err(|_| anyhow!("apply_persist_writes_calls mutex poisoned"))?;
+        Ok(guard.clone())
+    }
+}
+
+impl IssueRepository for PersistFailingIssueRepository {
+    fn insert_idle_if_absent(&self, record: &OpenIssueRecord) -> Result<bool> {
+        self.inner.insert_idle_if_absent(record)
+    }
+
+    fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>> {
+        self.inner.list_active_issues()
+    }
+
+    fn list_issues_for_decide(&self) -> Result<Vec<Issue>> {
+        self.inner.list_issues_for_decide()
+    }
+
+    fn read_issue_for_decide(&self, tracker_issue_number: u64) -> Result<Option<Issue>> {
+        self.inner.read_issue_for_decide(tracker_issue_number)
+    }
+
+    fn record_init_success(&self, tracker_issue_number: u64, worktree_path: &Path) -> Result<()> {
+        self.inner
+            .record_init_success(tracker_issue_number, worktree_path)
+    }
+
+    fn record_init_failure(&self, tracker_issue_number: u64, error_message: &str) -> Result<()> {
+        self.inner
+            .record_init_failure(tracker_issue_number, error_message)
+    }
+
+    fn update_state(&self, tracker_issue_number: u64, state: State) -> Result<()> {
+        self.inner.update_state(tracker_issue_number, state)
+    }
+
+    fn apply_persist_writes(
+        &self,
+        tracker_issue_number: u64,
+        state: State,
+        metadata_updates: &MetadataUpdates,
+    ) -> Result<()> {
+        self.apply_persist_writes_calls
+            .lock()
+            .map_err(|_| anyhow!("apply_persist_writes_calls mutex poisoned"))?
+            .push((tracker_issue_number, state));
+        if tracker_issue_number == self.fail_for {
+            // Inject a Persist failure for this one issue. Sibling
+            // issues continue through the real adapter so the test
+            // pins per-issue isolation: the failure must not abort
+            // the cycle for unrelated rows.
+            return Err(anyhow!(
+                "injected Persist failure for tracker issue #{tracker_issue_number}",
+            ));
+        }
+        self.inner
+            .apply_persist_writes(tracker_issue_number, state, metadata_updates)
+    }
+
+    fn find_state_by_tracker_issue_number(
+        &self,
+        tracker_issue_number: u64,
+    ) -> Result<Option<State>> {
+        self.inner
+            .find_state_by_tracker_issue_number(tracker_issue_number)
+    }
+
+    fn soft_reset_to_idle(&self, tracker_issue_number: u64) -> Result<bool> {
+        self.inner.soft_reset_to_idle(tracker_issue_number)
+    }
+
+    fn find_worktree_path(&self, tracker_issue_number: u64) -> Result<Option<std::path::PathBuf>> {
+        self.inner.find_worktree_path(tracker_issue_number)
+    }
+
+    fn find_pr_numbers_for_issue(&self, tracker_issue_number: u64) -> Result<Vec<u64>> {
+        self.inner.find_pr_numbers_for_issue(tracker_issue_number)
+    }
+
+    fn find_latest_pr_numbers(
+        &self,
+        tracker_issue_number: u64,
+    ) -> Result<cupola::application::port::issue_repository::LatestPrNumbers> {
+        self.inner.find_latest_pr_numbers(tracker_issue_number)
+    }
+
+    fn clear_hard_reset_artifacts(&self, tracker_issue_number: u64) -> Result<()> {
+        self.inner.clear_hard_reset_artifacts(tracker_issue_number)
+    }
+}
+
+/// Pin the per-issue Persist-failure → Execute-skipped contract from
+/// `docs/architecture/polling-loop.md` Phase 5. Issue #120's
+/// acceptance criterion: "cycle integration test で Persist phase が
+/// Decide → Execute の間に呼ばれ、失敗時に Execute がスキップされる
+/// ことを確認".
+///
+/// Two `Idle` rows that both decide to
+/// `Decision::stay(Idle) + RejectUntrustedReadyIssue` (untrusted
+/// trust-check). The repository fake fails `apply_persist_writes`
+/// for the first issue and succeeds for the second. After the
+/// cycle:
+///
+/// 1. Both issues went through Persist (so the per-issue boundary
+///    actually ran for both, ruling out a silent skip).
+/// 2. Only the second issue's Execute action (`remove_label`)
+///    fired — the first issue's Execute was skipped per the spec.
+/// 3. The cycle returned `Ok(())` (per-issue failures are logged,
+///    not propagated).
+#[tokio::test]
+async fn cycle_skips_execute_when_apply_persist_writes_fails_for_one_issue() -> TestResult {
+    let tmp = TempDir::new()?;
+    let db_path = tmp.path().join(".cupola/cupola.db");
+
+    let conn = bootstrap(&db_path)?;
+    let inner = SqliteIssueRepository::new(conn);
+
+    // Two issues that the FakeTracker will report as open + ready and
+    // mark untrusted. Both reach `decide_idle` row 3
+    // (`RejectUntrustedReadyIssue` + stay Idle). Persist will fail
+    // for #100 and succeed for #200.
+    let issue_repo = Arc::new(PersistFailingIssueRepository::new(inner, 100));
+
+    let tracker = Arc::new(FakeTracker::new(vec![ready_record(100), ready_record(200)]));
+
+    let deps = CycleDeps {
+        tracker: tracker.clone(),
+        issue_repo: issue_repo.clone(),
+        process_run_repo: Arc::new(PanickingProcessRunRepository),
+        snapshot_repo: Arc::new(PanickingSnapshotRepository),
+        worktree: Arc::new(PanickingGitWorktree),
+        config: Arc::new(build_test_config()),
+    };
+
+    // Phase-level Errs propagate; per-issue Errs are logged and the
+    // cycle continues. A regression that bubbled the per-issue
+    // Persist Err out of `cycle()` would fail this `?`.
+    cycle(&deps).await?;
+
+    // === Persist phase ran for both issues === — proves the
+    // per-issue isolation boundary actually iterated both rows; a
+    // bug that aborted the loop on the first failure would only
+    // record one entry here.
+    let persist_calls = issue_repo.apply_persist_writes_calls()?;
+    assert_eq!(
+        persist_calls,
+        vec![(100, State::Idle), (200, State::Idle)],
+        "Persist must be called for every issue in the cycle, even when one fails",
+    );
+
+    // === Execute fired only for the issue whose Persist succeeded ===
+    // — `remove_label` is the only `tracker_actions` side effect the
+    // untrusted-Idle row produces. Issue #100's Execute was skipped
+    // because Persist failed; issue #200's went through.
+    let remove_label_calls = tracker.remove_label_calls()?;
+    assert_eq!(
+        remove_label_calls,
+        vec![(200, READY_LABEL.to_string())],
+        "Execute must run for the Persist-success issue and be skipped for the Persist-failure issue",
     );
 
     Ok(())

@@ -227,7 +227,8 @@ async fn collect_builds_open_or_closed_issue_snapshot_per_persisted_row() -> Tes
             trusted_reviewers: &[],
         },
     )
-    .await?;
+    .await?
+    .snapshots;
 
     let by_num: HashMap<u64, WorldSnapshot> = snapshots
         .into_iter()
@@ -330,7 +331,8 @@ async fn collect_includes_terminal_state_rows() -> TestResult {
             trusted_reviewers: &[],
         },
     )
-    .await?;
+    .await?
+    .snapshots;
 
     let by_num: HashMap<u64, WorldSnapshot> = snapshots
         .into_iter()
@@ -420,7 +422,8 @@ async fn collect_propagates_ready_label_trust_outcome_for_idle_rows() -> TestRes
             trusted_reviewers: &[],
         },
     )
-    .await?;
+    .await?
+    .snapshots;
 
     let by_num: HashMap<u64, WorldSnapshot> = snapshots
         .into_iter()
@@ -525,7 +528,8 @@ async fn collect_skips_issue_when_trust_check_errors() -> TestResult {
             trusted_reviewers: &[],
         },
     )
-    .await?;
+    .await?
+    .snapshots;
 
     let numbers: Vec<u64> = snapshots
         .iter()

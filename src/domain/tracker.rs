@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::snapshot::{CiStatus, PrState};
@@ -65,14 +66,23 @@ pub struct CreatePrRequest {
 /// (`trusted_associations` membership) can be applied case-insensitively
 /// without forcing every backend to ship the same enum vocabulary.
 ///
-/// `body` is the comment text, carried through verbatim so future
-/// frozen-input materialisation (`tracker.md` "frozen reviews" surface)
-/// can persist it without re-fetching.
+/// `body` is the comment text, carried through verbatim so the trusted
+/// review snapshot persisted by `Persist` can freeze it without
+/// re-fetching after trust has been established.
+///
+/// `id` and `created_at` are the tracker-side comment identifier and
+/// creation timestamp, required by the `trusted_review_snapshots` row
+/// (`docs/architecture/data-model.md`). The snapshot's unique key
+/// `(issue_id, pr_kind, comment_id)` rules out double-snapshotting the
+/// same comment on re-observation, and `created_at` is the authoritative
+/// ordering hint for fix-input materialisation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewComment {
+    pub id: String,
     pub author: String,
     pub association: String,
     pub body: String,
+    pub created_at: DateTime<Utc>,
 }
 
 /// One review thread observed on a PR by `Tracker::observe_pr`.

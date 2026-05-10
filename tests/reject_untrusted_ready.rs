@@ -173,7 +173,8 @@ async fn untrusted_ready_idle_issue_emits_and_executes_label_removal() -> TestRe
             trusted_reviewers: &[],
         },
     )
-    .await?;
+    .await?
+    .snapshots;
     assert_eq!(snapshots.len(), 1, "exactly one snapshot must be produced");
     let (prev, world) = snapshots
         .first()
@@ -252,7 +253,8 @@ async fn trusted_ready_idle_issue_does_not_remove_label() -> TestResult {
             trusted_reviewers: &[],
         },
     )
-    .await?;
+    .await?
+    .snapshots;
     let (prev, world) = snapshots
         .first()
         .ok_or("snapshot vector unexpectedly empty")?;
@@ -303,7 +305,8 @@ async fn open_idle_without_ready_label_does_not_remove_label() -> TestResult {
             trusted_reviewers: &[],
         },
     )
-    .await?;
+    .await?
+    .snapshots;
     let (prev, world) = snapshots
         .first()
         .ok_or("snapshot vector unexpectedly empty")?;

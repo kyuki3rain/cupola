@@ -58,9 +58,11 @@ const OBSERVE_PR_QUERY: &str = r#"query($owner: String!, $repo: String!, $pr: In
           isResolved
           comments(first: 100) {
             nodes {
+              id
               body
               author { login }
               authorAssociation
+              createdAt
             }
           }
         }
@@ -871,13 +873,19 @@ fn parse_review_thread(node: &Value) -> Option<ReviewThread> {
             nodes
                 .iter()
                 .filter_map(|c| {
+                    let id = c["id"].as_str()?.to_string();
                     let author = c["author"]["login"].as_str()?.to_string();
                     let association = c["authorAssociation"].as_str()?.to_string();
                     let body = c["body"].as_str()?.to_string();
+                    let created_at = chrono::DateTime::parse_from_rfc3339(c["createdAt"].as_str()?)
+                        .ok()?
+                        .with_timezone(&chrono::Utc);
                     Some(ReviewComment {
+                        id,
                         author,
                         association,
                         body,
+                        created_at,
                     })
                 })
                 .collect()
