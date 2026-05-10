@@ -43,26 +43,36 @@
 //!   shutdown, startup recovery) is implemented; admitting a single
 //!   spawn is an isolated function until then.
 //!
-//! ## Why a free function and not a `RunnerPool` struct
+//! ## `RunnerPool` (issue #122)
 //!
-//! `docs/architecture/polling-loop.md` describes a `RunnerPool` struct
-//! that owns both `runners` and `entries`. T5.4 needs only the
-//! admission half; the entries half is meaningful only once a stall
-//! detector / Resolve pass actually scans live handles. A struct shell
-//! with one method is more code than the slice's primary test
-//! exercises, so admission is a free function for now and the struct
-//! arrives with the slice that needs `entries`.
+//! [`RunnerPool`] is the struct shell that owns the live `entries`
+//! [`AgentHandle`] map alongside the `runners` slice. It wraps the
+//! [`admit_spawn`] free function above on the admit path and adds the
+//! three lifetime-management surfaces the polling loop needs:
+//!
+//! - [`RunnerPool::collect_exited`] — drained per cycle by Phase 1
+//!   Resolve so terminal `ProcessRun` rows can be persisted.
+//! - [`RunnerPool::scan_stalls`] — per cycle, sends `Terminate` to any
+//!   entry whose runtime exceeds the configured stall timeout per
+//!   `docs/architecture/agent-runner.md` "Stall detection ownership".
+//! - [`RunnerPool::shutdown`] — graceful `SIGTERM → wait → SIGKILL` on
+//!   every still-live entry, then drained for a final Resolve pass per
+//!   `docs/architecture/polling-loop.md` "Graceful shutdown".
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
 use crate::application::port::agent_runner::{
-    AgentHandle, AgentRequest, AgentRunner, InputBundle, RunnerUnavailable, SkillName, SpawnError,
+    AgentHandle, AgentRequest, AgentRunner, InputBundle, KillSignal, RunnerUnavailable, SkillName,
+    SpawnError,
 };
 use crate::application::port::process_run_repository::ProcessRunRepository;
 use crate::domain::decision::SpawnAction;
 use crate::domain::process_run::{NewProcessRun, ProcessRunKind};
+use crate::domain::state::State;
 
 /// Per-issue execution context Decide does not carry on `SpawnAction`.
 ///
@@ -262,6 +272,359 @@ pub async fn admit_spawn(
     }
 
     Ok(AdmissionOutcome::Deferred(DeferReason::NoRunnerAvailable))
+}
+
+/// One live spawn the [`RunnerPool`] is tracking. Stored in
+/// [`RunnerPool::entries`] keyed on the `process_runs.id` returned by
+/// [`admit_spawn`] so Resolve can correlate the reaped handle back to
+/// its DB row.
+///
+/// The fields mirror the inputs Resolve needs to run
+/// `resolve_exited_run` end-to-end:
+///
+/// - `handle` is consumed by `wait()` inside Resolve.
+/// - `registered_state` is the `Issue.state` at admission time, which
+///   is the stale-guard's "before" half — Resolve compares it to the
+///   live `current_state` read from the DB at reap.
+/// - `issue_id` is the FK into `issues.id` so the cycle can find the
+///   live `current_state` (via [`crate::application::port::issue_repository::IssueRepository::find_state_by_issue_id`])
+///   without re-walking the `process_runs` row.
+pub struct SpawnEntry {
+    pub handle: Box<dyn AgentHandle>,
+    pub registered_state: State,
+    pub issue_id: i64,
+}
+
+impl std::fmt::Debug for SpawnEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpawnEntry")
+            .field("handle.pid", &self.handle.pid())
+            .field("handle.started_at", &self.handle.started_at())
+            .field("registered_state", &self.registered_state)
+            .field("issue_id", &self.issue_id)
+            .finish()
+    }
+}
+
+/// Composition root for the application's coding-agent runners.
+///
+/// Owns the live [`AgentHandle`] map alongside the configured
+/// `runners`, so the polling loop has a single object that can be
+/// asked to:
+///
+/// - [`Self::admit`]: convert a `SpawnAction::Process` into a live
+///   `Running` `ProcessRun` row + tracked entry, wrapping
+///   [`admit_spawn`] above.
+/// - [`Self::collect_exited`]: drain entries whose underlying process
+///   has exited, ready for Resolve to call `resolve_exited_run` on.
+/// - [`Self::scan_stalls`]: send `KillSignal::Terminate` to entries
+///   that have been running longer than the configured stall timeout
+///   per `docs/architecture/agent-runner.md` "Stall detection
+///   ownership". Stall detection is pool-owned, *not* runner-owned;
+///   the runner trait deliberately does not expose a stall API.
+/// - [`Self::shutdown`]: graceful `SIGTERM → wait → SIGKILL` on every
+///   still-live entry, then return them so a final Resolve pass can
+///   persist their terminal rows.
+///
+/// The entries map is keyed on `run_id` (the `process_runs` primary
+/// key) so a `(run_id, SpawnEntry)` round-trip survives reaping
+/// without per-entry SQL lookups. All methods take `&mut self`
+/// because the entries map is mutated on every drain.
+pub struct RunnerPool {
+    runners: Vec<Box<dyn AgentRunner>>,
+    entries: HashMap<i64, SpawnEntry>,
+}
+
+impl RunnerPool {
+    /// Construct a pool over the given runners. The pool starts empty
+    /// — entries arrive through [`Self::admit`].
+    ///
+    /// Runners are expected in priority order; [`admit_spawn`] iterates
+    /// them slice-first so the caller's order is the policy.
+    pub fn new(runners: Vec<Box<dyn AgentRunner>>) -> Self {
+        Self {
+            runners,
+            entries: HashMap::new(),
+        }
+    }
+
+    /// Number of in-flight entries currently tracked. Useful for tests
+    /// and `cupola status`-shaped surfaces; the production loop relies
+    /// on `collect_exited` / `shutdown` to drain instead.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Wraps [`admit_spawn`] with entry tracking. On
+    /// [`AdmissionOutcome::Admitted`], the [`AdmittedSpawn::handle`]
+    /// is moved into a [`SpawnEntry`] keyed on `run_id`. On
+    /// [`AdmissionOutcome::Deferred`], no entry is recorded.
+    ///
+    /// `registered_state` is captured into the entry so the future
+    /// Resolve pass can run the stale-guard comparison without
+    /// re-reading the issue row at admission time.
+    pub async fn admit(
+        &mut self,
+        repo: &dyn ProcessRunRepository,
+        ctx: AdmissionContext,
+        action: SpawnAction,
+        registered_state: State,
+    ) -> Result<PoolAdmissionOutcome> {
+        let issue_id = ctx.issue_id;
+        match admit_spawn(repo, &self.runners, ctx, action).await? {
+            AdmissionOutcome::Admitted(AdmittedSpawn { run_id, handle }) => {
+                let entry = SpawnEntry {
+                    handle,
+                    registered_state,
+                    issue_id,
+                };
+                let prior = self.entries.insert(run_id, entry);
+                debug_assert!(
+                    prior.is_none(),
+                    "RunnerPool::admit observed a duplicate run_id={run_id}; \
+                     ProcessRunRepository::insert_running must mint unique keys"
+                );
+                Ok(PoolAdmissionOutcome::Admitted(run_id))
+            }
+            AdmissionOutcome::Deferred(reason) => Ok(PoolAdmissionOutcome::Deferred(reason)),
+        }
+    }
+
+    /// Drain every entry whose underlying process has exited, leaving
+    /// still-running entries in `self.entries`. Returned in ascending
+    /// `run_id` order so logs and assertions are deterministic.
+    ///
+    /// Per `docs/architecture/polling-loop.md`'s Phase 1 pseudocode the
+    /// caller (the cycle's Resolve phase) iterates the returned vector
+    /// and calls
+    /// [`crate::application::resolve::resolve_exited_run`] on each
+    /// entry's handle. The pool itself does not call Resolve so the
+    /// ordering / failure-isolation policy stays with cycle.rs.
+    ///
+    /// A handle whose [`AgentHandle::try_wait`] returns `Err` is also
+    /// drained: the entry is moved out so a permanently-broken handle
+    /// cannot block subsequent shutdowns. The error is logged at warn
+    /// level so a regression in the underlying probe surfaces in daemon
+    /// logs rather than silently leaking entries.
+    pub fn collect_exited(&mut self) -> Vec<(i64, SpawnEntry)> {
+        let mut exited_ids: Vec<i64> = Vec::new();
+        for (run_id, entry) in self.entries.iter_mut() {
+            match entry.handle.try_wait() {
+                Ok(true) => exited_ids.push(*run_id),
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        run_id,
+                        issue_id = entry.issue_id,
+                        pid = entry.handle.pid(),
+                        error = %err,
+                        "RunnerPool::collect_exited try_wait failed; draining entry to avoid leak",
+                    );
+                    exited_ids.push(*run_id);
+                }
+            }
+        }
+        // Sorted output keeps caller-side log lines and test assertions
+        // stable regardless of HashMap iteration order.
+        exited_ids.sort_unstable();
+        let mut out = Vec::with_capacity(exited_ids.len());
+        for run_id in exited_ids {
+            if let Some(entry) = self.entries.remove(&run_id) {
+                out.push((run_id, entry));
+            }
+        }
+        out
+    }
+
+    /// Send [`KillSignal::Terminate`] to every entry whose
+    /// `started_at` is older than `stall_timeout` per
+    /// `docs/architecture/agent-runner.md` "Stall detection
+    /// ownership". Returns the `run_id`s that received a terminate, in
+    /// ascending order.
+    ///
+    /// The entry stays in `self.entries`: capacity does not return
+    /// until the underlying process exits and Resolve reaps the row.
+    /// A subsequent [`Self::collect_exited`] cycle will drain the
+    /// entry once `request_kill(Terminate)` translates into a real
+    /// process exit. If the process ignores SIGTERM, the
+    /// shutdown-time SIGKILL escalation (or the runner's own Drop
+    /// fallback) eventually reaps it.
+    pub async fn scan_stalls(&mut self, stall_timeout: Duration) -> Vec<i64> {
+        // Capture "now" once so a `started_at` exactly at the boundary
+        // is not classified differently across iterations.
+        let now = chrono::Utc::now();
+        let mut stalled: Vec<i64> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| {
+                let elapsed = now.signed_duration_since(entry.handle.started_at());
+                // `to_std` returns `Err` for negative durations (clock
+                // skew on the spawn side), which is treated as "not
+                // stalled" rather than infinite.
+                elapsed.to_std().map(|d| d > stall_timeout).unwrap_or(false)
+            })
+            .map(|(run_id, _)| *run_id)
+            .collect();
+        stalled.sort_unstable();
+
+        for run_id in &stalled {
+            if let Some(entry) = self.entries.get_mut(run_id) {
+                let pid = entry.handle.pid();
+                if let Err(err) = entry.handle.request_kill(KillSignal::Terminate).await {
+                    tracing::warn!(
+                        run_id,
+                        issue_id = entry.issue_id,
+                        pid,
+                        error = %err,
+                        "RunnerPool::scan_stalls request_kill(Terminate) failed; entry stays",
+                    );
+                } else {
+                    tracing::info!(
+                        run_id,
+                        issue_id = entry.issue_id,
+                        pid,
+                        stall_timeout_secs = stall_timeout.as_secs(),
+                        "stall timeout exceeded; sent SIGTERM",
+                    );
+                }
+            }
+        }
+        stalled
+    }
+
+    /// Graceful shutdown: send `SIGTERM` to every still-live entry,
+    /// poll for exits up to `timeout`, then `SIGKILL` whatever is
+    /// still alive, drain the wait, and return every entry the pool
+    /// was tracking. The caller is expected to run a final Resolve
+    /// pass over the returned vector so the terminal `ProcessRun` rows
+    /// are persisted.
+    ///
+    /// Per `docs/architecture/polling-loop.md` "Graceful shutdown":
+    /// SIGTERM first; if the agent honours it within the timeout the
+    /// resulting `AgentExit` carries the agent's natural status. If
+    /// the timeout elapses, SIGKILL is sent unconditionally so the
+    /// daemon does not leak orphan agent processes. The returned
+    /// entries are sorted by `run_id` ascending so the final Resolve
+    /// pass and any logs read deterministically.
+    ///
+    /// The pool is left empty on return: any future `cupola start`
+    /// receives a fresh pool from its own bootstrap step.
+    pub async fn shutdown(&mut self, timeout: Duration) -> Vec<(i64, SpawnEntry)> {
+        // Snapshot keys up front so we can mutate `self.entries` in the
+        // loop bodies without holding an iterator borrow across an
+        // await.
+        let mut run_ids: Vec<i64> = self.entries.keys().copied().collect();
+        run_ids.sort_unstable();
+
+        // SIGTERM pass — best-effort, log failures.
+        for run_id in &run_ids {
+            if let Some(entry) = self.entries.get_mut(run_id) {
+                let pid = entry.handle.pid();
+                if let Err(err) = entry.handle.request_kill(KillSignal::Terminate).await {
+                    tracing::warn!(
+                        run_id,
+                        issue_id = entry.issue_id,
+                        pid,
+                        error = %err,
+                        "RunnerPool::shutdown SIGTERM failed; will escalate to SIGKILL",
+                    );
+                }
+            }
+        }
+
+        // Wait up to `timeout` polling try_wait. The `Instant`-based
+        // deadline keeps the wait bounded even if timeouts are short
+        // and the polling cadence overshoots. 100 ms matches the
+        // session-manager poll cadence in cupola-old; tight enough to
+        // exit promptly when the agent honours SIGTERM, slack enough
+        // to avoid spinning on processes mid-flush.
+        let poll_interval = Duration::from_millis(100);
+        let deadline = Instant::now() + timeout;
+        loop {
+            let still_running = run_ids.iter().any(|run_id| {
+                self.entries
+                    .get_mut(run_id)
+                    .map(|entry| match entry.handle.try_wait() {
+                        Ok(exited) => !exited,
+                        Err(err) => {
+                            tracing::warn!(
+                                run_id,
+                                issue_id = entry.issue_id,
+                                pid = entry.handle.pid(),
+                                error = %err,
+                                "RunnerPool::shutdown try_wait error during SIGTERM wait",
+                            );
+                            // A broken probe is treated as exited so a
+                            // permanently-failing try_wait does not
+                            // hold the daemon hostage past `timeout`.
+                            false
+                        }
+                    })
+                    .unwrap_or(false)
+            });
+            if !still_running {
+                break;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(poll_interval).await;
+        }
+
+        // SIGKILL escalation for whatever is still running.
+        for run_id in &run_ids {
+            if let Some(entry) = self.entries.get_mut(run_id) {
+                let still_alive = entry
+                    .handle
+                    .try_wait()
+                    .map(|exited| !exited)
+                    .unwrap_or(false);
+                if still_alive {
+                    let pid = entry.handle.pid();
+                    if let Err(err) = entry.handle.request_kill(KillSignal::Kill).await {
+                        tracing::warn!(
+                            run_id,
+                            issue_id = entry.issue_id,
+                            pid,
+                            error = %err,
+                            "RunnerPool::shutdown SIGKILL failed; entry will still be drained",
+                        );
+                    } else {
+                        tracing::info!(
+                            run_id,
+                            issue_id = entry.issue_id,
+                            pid,
+                            "shutdown: sent SIGKILL after SIGTERM grace expired",
+                        );
+                    }
+                }
+            }
+        }
+
+        // Drain everything. Even entries whose try_wait still says
+        // running are removed: the caller's final Resolve pass will
+        // call `wait()` which awaits the now-killed child.
+        let mut out = Vec::with_capacity(run_ids.len());
+        for run_id in run_ids {
+            if let Some(entry) = self.entries.remove(&run_id) {
+                out.push((run_id, entry));
+            }
+        }
+        out
+    }
+}
+
+/// Outcome of [`RunnerPool::admit`]. Mirrors [`AdmissionOutcome`] but
+/// returns only `run_id` on the admitted branch — the live handle is
+/// retained inside the pool's `entries`, not handed back to the caller.
+#[derive(Debug)]
+pub enum PoolAdmissionOutcome {
+    Admitted(i64),
+    Deferred(DeferReason),
 }
 
 /// `kind`→`skill` mapping per `docs/architecture/agent-runner.md` and

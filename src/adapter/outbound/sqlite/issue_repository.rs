@@ -407,6 +407,39 @@ impl IssueRepository for SqliteIssueRepository {
         Ok(Some(state))
     }
 
+    fn find_state_by_issue_id(&self, issue_id: i64) -> Result<Option<State>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
+
+        // Same shape as `find_state_by_tracker_issue_number` but keyed on
+        // the primary key. `query_row` returns `QueryReturnedNoRows` for
+        // the missing-row case; map to `Ok(None)` so the polling-loop
+        // Resolve phase can treat a deleted-issue race as a stale-guard
+        // hit rather than a phase-level error.
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT state FROM issues WHERE id = ?1",
+                params![issue_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .with_context(|| format!("looking up state for issue id={issue_id}"))?;
+
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+
+        let state = State::from_persisted(&raw).ok_or_else(|| {
+            anyhow!(
+                "issue id={issue_id} has unknown persisted state {raw:?}; \
+                 schema invariant violated"
+            )
+        })?;
+        Ok(Some(state))
+    }
+
     fn soft_reset_to_idle(&self, tracker_issue_number: u64) -> Result<bool> {
         let conn = self
             .conn

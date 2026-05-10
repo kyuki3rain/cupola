@@ -38,8 +38,10 @@ use std::time::Duration;
 
 use thiserror::Error;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
 
+use crate::adapter::inbound::cli;
+use crate::adapter::outbound::child_process_registry::ChildProcessRegistry;
 use crate::adapter::outbound::git_worktree::GitCli;
 use crate::adapter::outbound::github::GithubTracker;
 use crate::adapter::outbound::sqlite::{
@@ -57,7 +59,10 @@ use crate::application::port::process_run_repository::ProcessRunRepository;
 use crate::application::port::tracker::Tracker;
 use crate::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository;
 use crate::application::recover_orphans;
+use crate::application::resolve;
+use crate::application::spawn_pool::RunnerPool;
 use crate::application::status::ProcessMode;
+use crate::domain::state::State;
 
 /// Failure modes surfaced by [`run_foreground`]. Each variant maps to a
 /// row in `docs/commands/start.md`'s "Errors" table; the CLI adapter
@@ -301,6 +306,31 @@ where
         "{log_label}: polling loop entering",
     );
 
+    // Build the [`RunnerPool`] from the configured runners. The shared
+    // [`ChildProcessRegistry`] is handed both to the runners (so each
+    // spawn registers its PID for the panic-hook safety net) and to the
+    // pool's lifetime — `pool.shutdown()` later iterates entries and
+    // sends SIGTERM/SIGKILL through the live handles, but the registry
+    // remains the last-line defence for a runner Drop that cannot
+    // negotiate cleanly.
+    let logs_dir = paths
+        .db_path
+        .parent()
+        .unwrap_or(repo_root)
+        .join("logs")
+        .join("process-runs");
+    let child_registry = Arc::new(ChildProcessRegistry::new());
+    let runners = cli::build_runners(
+        &config.agent.runners,
+        logs_dir,
+        Some(Arc::clone(&child_registry)),
+    );
+    let pool = Arc::new(Mutex::new(RunnerPool::new(runners)));
+
+    let process_run_repo_for_shutdown = Arc::clone(&process_run_repo);
+    let issue_repo_for_shutdown = Arc::clone(&issue_repo);
+    let pool_for_shutdown = Arc::clone(&pool);
+
     let deps = CycleDeps {
         tracker,
         issue_repo,
@@ -308,6 +338,7 @@ where
         snapshot_repo,
         worktree,
         config: Arc::new(config),
+        pool,
     };
 
     // Drive the polling-loop ticker. The closure clones `deps` per cycle
@@ -322,9 +353,75 @@ where
         async move { cycle::cycle(&deps).await }
     })
     .await;
+
+    // Graceful shutdown: SIGTERM live spawns, wait for the configured
+    // grace, SIGKILL stragglers, then run a final Resolve pass over
+    // every drained entry. Per `docs/architecture/polling-loop.md`'s
+    // "Graceful shutdown" section, the daemon must not exit while
+    // `state=Running` rows remain — every entry the pool returns gets
+    // a terminal write here so the next start does not see them as
+    // orphans.
+    let shutdown_grace = Duration::from_secs(SHUTDOWN_GRACE_SECS);
+    let drained = {
+        let mut pool = pool_for_shutdown.lock().await;
+        pool.shutdown(shutdown_grace).await
+    };
+    if !drained.is_empty() {
+        tracing::info!(
+            entries = drained.len(),
+            "{log_label}: shutdown drained live spawns; running final Resolve pass",
+        );
+    }
+    for (run_id, entry) in drained {
+        let issue_id = entry.issue_id;
+        let registered_state = entry.registered_state;
+        let current_state = match issue_repo_for_shutdown.find_state_by_issue_id(issue_id) {
+            Ok(Some(state)) => state,
+            Ok(None) => State::Closed,
+            Err(error) => {
+                tracing::warn!(
+                    run_id,
+                    issue_id,
+                    error = %error,
+                    "{log_label}: shutdown final-resolve state lookup failed; skipping",
+                );
+                continue;
+            }
+        };
+        if let Err(error) = resolve::resolve_exited_run(
+            process_run_repo_for_shutdown.as_ref(),
+            run_id,
+            registered_state,
+            current_state,
+            entry.handle,
+        )
+        .await
+        {
+            tracing::warn!(
+                run_id,
+                issue_id,
+                error = %error,
+                "{log_label}: shutdown final-resolve failed for entry; continuing",
+            );
+        }
+    }
+
+    // The runner-side panic-hook safety net: anything still alive after
+    // the pool's drain (e.g. a child the pool never observed because it
+    // was admitted between `polling_loop::run` exiting and `shutdown()`
+    // running) gets a final best-effort SIGKILL.
+    child_registry.shutdown_kill_all();
+
     tracing::info!("{log_label}: graceful shutdown complete");
     Ok(())
 }
+
+/// Grace window the daemon allows between shutdown signal and SIGKILL
+/// escalation in [`RunnerPool::shutdown`]. Lifted to a constant so a
+/// future config-overridable timeout has one place to thread through.
+/// 10 s mirrors the SIGTERM grace `cupola stop` already uses on the
+/// daemon level (see `docs/commands/stop.md`).
+const SHUTDOWN_GRACE_SECS: u64 = 10;
 
 /// Build the [`Tracker`] adapter from the loaded [`Config`]. Today only
 /// `"github"` is supported; other backends surface

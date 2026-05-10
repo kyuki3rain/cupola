@@ -477,6 +477,21 @@ impl AgentHandle for ClaudeCodeHandle {
         self.started_at
     }
 
+    fn try_wait(&mut self) -> Result<bool> {
+        // `child = None` means `wait()` already reaped the child. The
+        // pool's `collect_exited` should still see this as "exited" so a
+        // handle held past its `wait()` is drained idempotently rather
+        // than leaking in `entries`.
+        let Some(child) = self.child.as_mut() else {
+            return Ok(true);
+        };
+        match child.try_wait() {
+            Ok(Some(_)) => Ok(true),
+            Ok(None) => Ok(false),
+            Err(err) => Err(err).context("polling Claude Code child for exit"),
+        }
+    }
+
     async fn request_kill(&mut self, signal: KillSignal) -> Result<()> {
         let Some(child) = self.child.as_mut() else {
             // Child already reaped via `wait()`; nothing to signal.

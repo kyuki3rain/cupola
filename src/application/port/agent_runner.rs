@@ -358,6 +358,15 @@ pub trait AgentHandle: Send {
     fn pid(&self) -> u32;
     fn started_at(&self) -> DateTime<Utc>;
 
+    /// Non-consuming exit poll. Returns `Ok(true)` when the underlying
+    /// process has exited (a subsequent `wait()` will resolve without
+    /// blocking on the child) and `Ok(false)` when the process is still
+    /// running. Used by the [`crate::application::spawn_pool::RunnerPool`]
+    /// to drain finished entries from `entries` without consuming the
+    /// handle prematurely — `wait()` then runs in the Resolve phase to
+    /// produce the [`AgentExit`].
+    fn try_wait(&mut self) -> Result<bool>;
+
     /// Ask the underlying process to exit. The pool calls this on
     /// stall timeout and shutdown; the corresponding capacity does
     /// **not** return until [`AgentHandle::wait`] resolves and Resolve

@@ -50,6 +50,7 @@ use cupola::application::port::issue_repository::{ActiveIssueRow, IssueRepositor
 use cupola::application::port::process_run_repository::ProcessRunRepository;
 use cupola::application::port::tracker::Tracker;
 use cupola::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository;
+use cupola::application::spawn_pool::RunnerPool;
 use cupola::domain::decision::MetadataUpdates;
 use cupola::domain::issue::Issue;
 use cupola::domain::process_run::{NewProcessRun, ParsedOutput, ProcessRun};
@@ -163,6 +164,10 @@ impl IssueRepository for CountingIssueRepository {
     ) -> Result<Option<State>> {
         self.inner
             .find_state_by_tracker_issue_number(tracker_issue_number)
+    }
+
+    fn find_state_by_issue_id(&self, issue_id: i64) -> Result<Option<State>> {
+        self.inner.find_state_by_issue_id(issue_id)
     }
 
     fn soft_reset_to_idle(&self, tracker_issue_number: u64) -> Result<bool> {
@@ -467,6 +472,7 @@ async fn cycle_drives_discover_decide_persist_execute_for_one_idle_issue() -> Te
         snapshot_repo: Arc::new(PanickingSnapshotRepository),
         worktree: Arc::new(PanickingGitWorktree),
         config: Arc::new(build_test_config()),
+        pool: Arc::new(tokio::sync::Mutex::new(RunnerPool::new(Vec::new()))),
     };
 
     cycle(&deps).await?;
@@ -625,6 +631,7 @@ async fn cycle_dispatcher_routes_paused_issue_to_decide_paused() -> TestResult {
         snapshot_repo: Arc::new(PanickingSnapshotRepository),
         worktree: Arc::new(PanickingGitWorktree),
         config: Arc::new(build_test_config()),
+        pool: Arc::new(tokio::sync::Mutex::new(RunnerPool::new(Vec::new()))),
     };
 
     cycle(&deps).await?;
@@ -832,6 +839,7 @@ async fn cycle_threads_pr_snapshot_from_observe_pr_into_decide() -> TestResult {
         snapshot_repo: snapshot_repo.clone(),
         worktree: Arc::new(PanickingGitWorktree),
         config: Arc::new(build_test_config()),
+        pool: Arc::new(tokio::sync::Mutex::new(RunnerPool::new(Vec::new()))),
     };
 
     cycle(&deps).await?;
@@ -985,6 +993,10 @@ impl IssueRepository for PersistFailingIssueRepository {
             .find_state_by_tracker_issue_number(tracker_issue_number)
     }
 
+    fn find_state_by_issue_id(&self, issue_id: i64) -> Result<Option<State>> {
+        self.inner.find_state_by_issue_id(issue_id)
+    }
+
     fn soft_reset_to_idle(&self, tracker_issue_number: u64) -> Result<bool> {
         self.inner.soft_reset_to_idle(tracker_issue_number)
     }
@@ -1050,6 +1062,7 @@ async fn cycle_skips_execute_when_apply_persist_writes_fails_for_one_issue() -> 
         snapshot_repo: Arc::new(PanickingSnapshotRepository),
         worktree: Arc::new(PanickingGitWorktree),
         config: Arc::new(build_test_config()),
+        pool: Arc::new(tokio::sync::Mutex::new(RunnerPool::new(Vec::new()))),
     };
 
     // Phase-level Errs propagate; per-issue Errs are logged and the

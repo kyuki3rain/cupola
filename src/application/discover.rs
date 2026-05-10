@@ -150,6 +150,18 @@ mod tests {
             );
         }
 
+        fn find_state_by_issue_id(
+            &self,
+            _issue_id: i64,
+        ) -> Result<Option<crate::domain::state::State>> {
+            // Same rationale as `find_state_by_tracker_issue_number`: the
+            // by-id state read belongs to the polling-loop's Resolve
+            // phase, not Discover.
+            panic!(
+                "InMemoryRepo::find_state_by_issue_id must not be called from discover unit tests"
+            );
+        }
+
         fn soft_reset_to_idle(&self, _tracker_issue_number: u64) -> Result<bool> {
             // Same rationale as `find_state_by_tracker_issue_number`: the
             // soft-reset write path is the `cupola reset` use case's, not

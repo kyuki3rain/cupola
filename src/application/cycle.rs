@@ -80,8 +80,10 @@
 //! without any further wrapping.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
+use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 use crate::application::collect;
@@ -94,9 +96,12 @@ use crate::application::port::issue_repository::IssueRepository;
 use crate::application::port::process_run_repository::ProcessRunRepository;
 use crate::application::port::tracker::Tracker;
 use crate::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository;
+use crate::application::resolve;
+use crate::application::spawn_pool::RunnerPool;
 use crate::domain::decide::{DecideConfig, decide};
 use crate::domain::issue::Issue;
 use crate::domain::snapshot::WorldSnapshot;
+use crate::domain::state::State;
 
 /// Dependency carrier for one polling-loop cycle.
 ///
@@ -106,11 +111,15 @@ use crate::domain::snapshot::WorldSnapshot;
 /// "Why `CycleDeps` holds owned `Arc<dyn ...>`" for the polling-loop
 /// trait shape that drives this choice.
 ///
-/// The `pool` field promised by the issue's design sketch is intentionally
-/// absent: `RunnerPool` is owned by issue #122 and there is nothing for
-/// `cycle()` to do with one until that slice introduces it. Adding a stub
-/// type now would require choosing an API surface this slice does not
-/// exercise; the field arrives with its consumer instead.
+/// `pool` is the [`RunnerPool`] introduced by issue #122 — the
+/// composition object that owns every live `AgentHandle` between
+/// admission and reap. The pool is shared through `Arc<Mutex<...>>`
+/// because the same instance must be reachable from both the per-cycle
+/// closure (Phase 1 Resolve) and the daemon's shutdown handler (final
+/// Resolve pass after `polling_loop::run` returns). `tokio::sync::Mutex`
+/// rather than `std::sync::Mutex` because the pool's `admit` and
+/// `shutdown` methods are async — holding a `std::sync::Mutex` across
+/// `.await` would block the runtime worker.
 #[derive(Clone)]
 pub struct CycleDeps {
     pub tracker: Arc<dyn Tracker>,
@@ -119,6 +128,7 @@ pub struct CycleDeps {
     pub snapshot_repo: Arc<dyn TrustedReviewSnapshotRepository>,
     pub worktree: Arc<dyn GitWorktree>,
     pub config: Arc<Config>,
+    pub pool: Arc<Mutex<RunnerPool>>,
 }
 
 /// Drive one polling-loop cycle: Discover → Collect → Decide → Persist →
@@ -134,7 +144,67 @@ pub struct CycleDeps {
 /// this slice does **not** own" section.
 pub async fn cycle(deps: &CycleDeps) -> Result<()> {
     // === Phase 1: Resolve ===
-    // Owned by issue #122. No call here on purpose — see module docs.
+    // Drain exited entries from the pool and persist their terminal
+    // ProcessRun rows. Stall detection runs alongside Resolve so a
+    // stuck process gets SIGTERM'd this cycle and is reaped (after the
+    // OS delivers exit) on a subsequent cycle's `collect_exited`.
+    //
+    // Per-entry failures during `resolve_exited_run` are logged at
+    // WARN and the loop moves on — the same per-issue isolation the
+    // Decide/Persist/Execute loop below uses. A failed Resolve pass
+    // for one entry must not stop other entries from being persisted
+    // this cycle.
+    let stall_timeout = Duration::from_secs(deps.config.stall_timeout_secs);
+    let exited = {
+        let mut pool = deps.pool.lock().await;
+        let _ = pool.scan_stalls(stall_timeout).await;
+        pool.collect_exited()
+    };
+    for (run_id, entry) in exited {
+        let issue_id = entry.issue_id;
+        let registered_state = entry.registered_state;
+        // Read the live state from the DB so the stale guard's
+        // `registered_state != current_state` check has the post-Persist
+        // value. A missing row (issue deleted between admission and
+        // reap) is treated as a stale-guard hit by passing a synthetic
+        // Closed state — the comparison fails and the row is marked
+        // Failed/`is_stale=true` per `polling-loop.md`'s stale guard.
+        let current_state = match deps.issue_repo.find_state_by_issue_id(issue_id) {
+            Ok(Some(state)) => state,
+            Ok(None) => {
+                warn!(
+                    run_id,
+                    issue_id, "resolve: issue row missing at reap; using Closed for stale guard",
+                );
+                State::Closed
+            }
+            Err(error) => {
+                warn!(
+                    run_id,
+                    issue_id,
+                    error = %error,
+                    "resolve: failed to read current_state; skipping resolve for this entry",
+                );
+                continue;
+            }
+        };
+        if let Err(error) = resolve::resolve_exited_run(
+            deps.process_run_repo.as_ref(),
+            run_id,
+            registered_state,
+            current_state,
+            entry.handle,
+        )
+        .await
+        {
+            warn!(
+                run_id,
+                issue_id,
+                error = %error,
+                "resolve: per-entry resolve_exited_run failed; continuing",
+            );
+        }
+    }
 
     // === Phase 2: Discover ===
     // `list_open_issues` is the bulk tracker call whose failure aborts
