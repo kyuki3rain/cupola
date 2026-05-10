@@ -332,6 +332,7 @@ async fn cycle_drives_resolve_phase_for_pre_admitted_pool_entry() -> TestResult 
         worktree: Arc::new(PanickingGitWorktree),
         config: Arc::new(build_test_config()),
         pool: Arc::clone(&pool),
+        repo_root: Arc::new(tmp.path().to_path_buf()),
     };
     cycle(&deps).await?;
 

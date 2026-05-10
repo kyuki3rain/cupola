@@ -42,12 +42,13 @@
 //!     [`crate::application::port::issue_repository::IssueRepository::apply_persist_writes`]
 //!     statement so a partial success can never be observed by the
 //!     next cycle's Decide.
-//! - **Phase 6 (Execute)** is `execute_decision` only — it dispatches the
-//!   `tracker_actions` half. `local_actions` / `spawn` /
-//!   `post_processing` / `git_actions` land with their respective slices
-//!   (#122 etc.), and dropping any one from the wired chain today must
-//!   not silently re-route the tracker_actions path; the explicit
-//!   `execute_decision` call surfaces the contract.
+//! - **Phase 6 (Execute)** is `execute_decision`, which dispatches the
+//!   `local_actions` half (fail-fast, issue #123) and the
+//!   `tracker_actions` half (best-effort) for one issue. `spawn` /
+//!   `post_processing` / `git_actions` land with their respective
+//!   slices, and dropping any one from the wired chain today must not
+//!   silently re-route the wired paths; the explicit `execute_decision`
+//!   call surfaces the contract.
 //!
 //! ## What this slice does **not** own
 //!
@@ -79,6 +80,7 @@
 //! and the per-cycle closure clone the whole thing into the future
 //! without any further wrapping.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -129,6 +131,18 @@ pub struct CycleDeps {
     pub worktree: Arc<dyn GitWorktree>,
     pub config: Arc<Config>,
     pub pool: Arc<Mutex<RunnerPool>>,
+    /// Absolute path of the repository root the worktree adapter was
+    /// constructed against. Issue #123 wires `LocalAction::InitializeWorkspace`
+    /// into Execute, and `application::workspace::initialize_workspace`
+    /// needs this path to derive
+    /// `{repo_root}/.cupola/worktrees/{feature_name}` per
+    /// `docs/architecture/polling-loop.md`'s "Local actions" section. The
+    /// `GitWorktree` port is intentionally not asked to surface its
+    /// configured root — keeping the application layer's filesystem
+    /// context here means the port stays focused on plumbing primitives
+    /// (`create_worktree`, `create_branch`, `push`) rather than growing a
+    /// "report your config" surface.
+    pub repo_root: Arc<PathBuf>,
 }
 
 /// Drive one polling-loop cycle: Discover → Collect → Decide → Persist →
@@ -328,12 +342,22 @@ async fn decide_persist_execute_one(
         "cycle decided",
     );
 
-    // Phase 6: Execute. `execute_decision` walks `tracker_actions`
-    // best-effort per `decision.md`'s "Fail-fast vs best-effort" table;
-    // local_actions / spawn / post_processing / git_actions are owned
-    // by their respective slices and must not be silently re-routed
-    // through this seam.
-    execute::execute_decision(deps.tracker.as_ref(), issue_number, &decision).await?;
+    // Phase 6: Execute. `execute_decision` walks `local_actions`
+    // (fail-fast — issue #123) and `tracker_actions` (best-effort) for
+    // this issue per `decision.md`'s field-order execution contract.
+    // `spawn` / `post_processing` / `git_actions` remain owned by their
+    // respective slices and must not be silently re-routed through this
+    // seam.
+    execute::execute_decision(
+        deps.worktree.as_ref(),
+        deps.issue_repo.as_ref(),
+        deps.tracker.as_ref(),
+        deps.repo_root.as_ref(),
+        &deps.config.tracker.default_branch,
+        prev,
+        &decision,
+    )
+    .await?;
 
     Ok(())
 }

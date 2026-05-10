@@ -30,6 +30,7 @@ use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use common::TestResult;
 use cupola::adapter::outbound::sqlite::{SqliteIssueRepository, bootstrap};
+use cupola::application::port::git_worktree::GitWorktree;
 use cupola::application::port::tracker::Tracker;
 use cupola::application::{collect, discover, execute};
 use cupola::domain::decide::decide_idle;
@@ -40,7 +41,39 @@ use cupola::domain::state::State;
 use cupola::domain::tracker::{
     CreatePrRequest, LabelActorCtx, OpenIssueRecord, READY_LABEL, TrustOutcome,
 };
+use std::path::Path;
 use tempfile::TempDir;
+
+/// Stub `GitWorktree` for tests below. Row 5 of `decide_idle` is the
+/// trusted-ready *uninitialized* row that emits
+/// `LocalAction::InitializeWorkspace`; this test suite stays clear of
+/// it by exercising rows that cannot reach Execute's worktree path:
+/// the untrusted-ready test hits row 3 (security short-circuit,
+/// `local_actions` is empty), the row-2 test hits row 2 (no
+/// `agent:ready`, no actions), and the trusted-ready test seeds an
+/// *already-initialized* issue (`worktree_path = Some(_)`) so Decide
+/// skips row 5 and falls through to the smart-route rows, none of
+/// which emit a local action either.
+///
+/// Any worktree call from these tests therefore signals a Decide
+/// regression that started leaking init actions onto these rows.
+/// Panicking surfaces the regression at the failing test site rather
+/// than as a downstream side effect.
+struct StubWorktree;
+
+impl GitWorktree for StubWorktree {
+    fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
+        panic!("StubWorktree::create_worktree must not be reached from this test");
+    }
+
+    fn create_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        panic!("StubWorktree::create_branch must not be reached from this test");
+    }
+
+    fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        panic!("StubWorktree::push must not be reached from this test");
+    }
+}
 
 const MAX_RETRIES: u32 = 3;
 
@@ -146,6 +179,22 @@ fn idle_issue() -> Issue {
     Issue::new(State::Idle, None, 0, "issue-7")
 }
 
+/// Same row shape as [`idle_issue`] but already initialised
+/// (`worktree_path = Some(_)`). Used by the trusted-ready boundary
+/// test to skip `decide_idle` row 5's
+/// `LocalAction::InitializeWorkspace` emission so the test stays
+/// focused on the `tracker_actions` contract — without this, the
+/// stubbed `GitWorktree` adapter would be reached during Execute and
+/// panic.
+fn initialized_idle_issue() -> Issue {
+    Issue::new(
+        State::Idle,
+        Some("/tmp/cupola/test-worktree".into()),
+        0,
+        "issue-7",
+    )
+}
+
 /// Primary T3.6 verification: one untrusted-ready `Idle` issue must drive
 /// Collect → Decide → Execute through to a real `remove_label` call against
 /// the tracker port.
@@ -216,7 +265,16 @@ async fn untrusted_ready_idle_issue_emits_and_executes_label_removal() -> TestRe
     //    tracker_actions, so the call returns Ok even when individual
     //    actions log a warning. The mock returns Ok, so we additionally
     //    assert *what* was removed.
-    execute::execute_decision(&tracker, prev.tracker_issue_number, &decision).await?;
+    execute::execute_decision(
+        &StubWorktree,
+        &repo,
+        &tracker,
+        Path::new("/repo"),
+        "main",
+        prev,
+        &decision,
+    )
+    .await?;
 
     let removals = tracker.label_removals();
     assert_eq!(
@@ -232,6 +290,16 @@ async fn untrusted_ready_idle_issue_emits_and_executes_label_removal() -> TestRe
 /// `RejectUntrustedReadyIssue`, so Execute must not call `remove_label`.
 /// Without this guard a future regression that emitted the action
 /// unconditionally would silently strip valid labels from real issues.
+///
+/// The seeded issue is *already initialized* (`worktree_path = Some`)
+/// so `decide_idle` skips row 5's `LocalAction::InitializeWorkspace`
+/// emission and falls through to the smart-route rows; with no PRs in
+/// the snapshot the row routes to `Decision::stay(DesignRunning)`,
+/// which carries neither tracker nor local actions. Keeping the seed
+/// initialized here is what lets the `StubWorktree` stay panicking —
+/// the assertion under test is "no `remove_label` for trusted rows",
+/// not "execute the init flow", so the worktree adapter must remain
+/// out of bounds.
 #[tokio::test]
 async fn trusted_ready_idle_issue_does_not_remove_label() -> TestResult {
     let tmp = TempDir::new()?;
@@ -259,13 +327,27 @@ async fn trusted_ready_idle_issue_does_not_remove_label() -> TestResult {
         .first()
         .ok_or("snapshot vector unexpectedly empty")?;
 
-    let decision = decide_idle(&idle_issue(), world, MAX_RETRIES);
+    let decision = decide_idle(&initialized_idle_issue(), world, MAX_RETRIES);
     assert!(
         decision.tracker_actions.is_empty(),
-        "trusted-ready row 5 must not emit RejectUntrustedReadyIssue",
+        "trusted-ready row must not emit RejectUntrustedReadyIssue",
+    );
+    assert!(
+        decision.local_actions.is_empty(),
+        "initialized trusted-ready row must skip `InitializeWorkspace` so this \
+         test stays focused on the tracker-action contract",
     );
 
-    execute::execute_decision(&tracker, prev.tracker_issue_number, &decision).await?;
+    execute::execute_decision(
+        &StubWorktree,
+        &repo,
+        &tracker,
+        Path::new("/repo"),
+        "main",
+        prev,
+        &decision,
+    )
+    .await?;
 
     assert!(
         tracker.label_removals().is_empty(),
@@ -317,7 +399,16 @@ async fn open_idle_without_ready_label_does_not_remove_label() -> TestResult {
         "row 2 (no ready label) must not emit RejectUntrustedReadyIssue",
     );
 
-    execute::execute_decision(&tracker, prev.tracker_issue_number, &decision).await?;
+    execute::execute_decision(
+        &StubWorktree,
+        &repo,
+        &tracker,
+        Path::new("/repo"),
+        "main",
+        prev,
+        &decision,
+    )
+    .await?;
 
     assert!(
         tracker.label_removals().is_empty(),

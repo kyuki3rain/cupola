@@ -473,6 +473,7 @@ async fn cycle_drives_discover_decide_persist_execute_for_one_idle_issue() -> Te
         worktree: Arc::new(PanickingGitWorktree),
         config: Arc::new(build_test_config()),
         pool: Arc::new(tokio::sync::Mutex::new(RunnerPool::new(Vec::new()))),
+        repo_root: Arc::new(tmp.path().to_path_buf()),
     };
 
     cycle(&deps).await?;
@@ -632,6 +633,7 @@ async fn cycle_dispatcher_routes_paused_issue_to_decide_paused() -> TestResult {
         worktree: Arc::new(PanickingGitWorktree),
         config: Arc::new(build_test_config()),
         pool: Arc::new(tokio::sync::Mutex::new(RunnerPool::new(Vec::new()))),
+        repo_root: Arc::new(tmp.path().to_path_buf()),
     };
 
     cycle(&deps).await?;
@@ -840,6 +842,7 @@ async fn cycle_threads_pr_snapshot_from_observe_pr_into_decide() -> TestResult {
         worktree: Arc::new(PanickingGitWorktree),
         config: Arc::new(build_test_config()),
         pool: Arc::new(tokio::sync::Mutex::new(RunnerPool::new(Vec::new()))),
+        repo_root: Arc::new(tmp.path().to_path_buf()),
     };
 
     cycle(&deps).await?;
@@ -1063,6 +1066,7 @@ async fn cycle_skips_execute_when_apply_persist_writes_fails_for_one_issue() -> 
         worktree: Arc::new(PanickingGitWorktree),
         config: Arc::new(build_test_config()),
         pool: Arc::new(tokio::sync::Mutex::new(RunnerPool::new(Vec::new()))),
+        repo_root: Arc::new(tmp.path().to_path_buf()),
     };
 
     // Phase-level Errs propagate; per-issue Errs are logged and the
