@@ -32,18 +32,15 @@ use anyhow::Result;
 
 use crate::application::port::issue_repository::IssueRepository;
 use crate::application::port::tracker::Tracker;
+use crate::domain::issue::Issue;
 use crate::domain::snapshot::{IssueSnapshot, ProcessesSnapshot, WorldSnapshot};
+use crate::domain::state::State;
 use crate::domain::tracker::{LabelActorCtx, OpenIssueRecord, READY_LABEL, TrustOutcome};
 
-/// Persisted-state value that gates the ready-label trust check. Compared
-/// against [`crate::application::port::issue_repository::KnownIssueRef::state`]
-/// directly so this slice can move forward without first introducing a typed
-/// `State` enum (deferred to the slice that needs to branch on the other
-/// variants).
-const IDLE_STATE: &str = "Idle";
-
 /// Build the per-issue [`WorldSnapshot`] envelope for every persisted issue
-/// returned by `repo.list_known_issues()`.
+/// returned by `repo.list_issues_for_decide()`, threading the projected
+/// [`Issue`] through alongside each snapshot so the cycle's Decide phase
+/// can consume both without re-reading the row.
 ///
 /// `open_set` is the `list_open_issues` payload Discover already used this
 /// cycle. Membership in that slice — keyed by `issue_number` — is the
@@ -63,33 +60,39 @@ const IDLE_STATE: &str = "Idle";
 /// Collect quadratic in the long run.
 ///
 /// The returned vector follows the ascending order
-/// `list_known_issues` emits, so log lines and test assertions stay stable
-/// across cycles.
+/// `list_issues_for_decide` emits, so log lines and test assertions stay
+/// stable across cycles.
+///
+/// Returning `(Issue, WorldSnapshot)` is the threaded-projection seam
+/// PR #138 introduced: the cycle's per-issue Decide step consumes the
+/// `Issue` directly rather than calling `read_issue_for_decide` again,
+/// collapsing what was previously `1 + N` SQL reads against the `issues`
+/// table into one bulk read per cycle.
 pub async fn build_world_snapshots<R, T>(
     repo: &R,
     tracker: &T,
     open_set: &[OpenIssueRecord],
-) -> Result<Vec<(u64, WorldSnapshot)>>
+) -> Result<Vec<(Issue, WorldSnapshot)>>
 where
     R: IssueRepository + ?Sized,
     T: Tracker + ?Sized,
 {
-    let known = repo.list_known_issues()?;
+    let known = repo.list_issues_for_decide()?;
     let open_by_number: HashMap<u64, &OpenIssueRecord> = open_set
         .iter()
         .map(|record| (record.issue_number, record))
         .collect();
 
     let mut out = Vec::with_capacity(known.len());
-    for known_ref in known {
-        let issue_number = known_ref.tracker_issue_number;
+    for prev in known {
+        let issue_number = prev.tracker_issue_number;
         let issue = match open_by_number.get(&issue_number) {
             Some(record) => {
                 // Gate the trust check on all three conditions so we never
                 // call `check_label_actor` for a row whose verdict `decide`
                 // would discard. The order matches `world-snapshot.md`:
                 // open + Idle + ready label.
-                let needs_trust_check = record.has_ready_label && known_ref.state == IDLE_STATE;
+                let needs_trust_check = record.has_ready_label && prev.state == State::Idle;
                 let ready_label_trusted = if needs_trust_check {
                     let ctx = LabelActorCtx {
                         issue_number,
@@ -147,11 +150,14 @@ where
         //
         // T7.6 widens `WorldSnapshot` again with the envelope-level
         // `ci_fix_exhausted` flag (`Issue.ci_fix_count >=
-        // max_ci_fix_cycles`). The wiring that derives it from the
-        // persisted `Issue.ci_fix_count` plus the `Config` budget lands
-        // alongside the `KnownIssueRef` widen; until then Collect emits
-        // `false`, which `decide_impl_review_waiting` correctly treats as
-        // "budget remains" — the same default the row tests in
+        // max_ci_fix_cycles`). PR #138 widened the read path
+        // (`list_issues_for_decide`) to project `ci_fix_count`, so the
+        // value is now in `prev` here; the wiring that derives the
+        // envelope-level flag from `prev.ci_fix_count` plus the
+        // `Config` budget still lands with the slice that consumes it.
+        // Until then Collect emits `false`, which
+        // `decide_impl_review_waiting` correctly treats as "budget
+        // remains" — the same default the row tests in
         // `src/domain/decide.rs` exercise for the not-yet-exhausted
         // halves of rows 5–6.
         //
@@ -171,7 +177,7 @@ where
         // Collect intentionally keeps `design_fix` / `impl_fix` as
         // `None` here even though the slots now exist on the envelope.
         out.push((
-            issue_number,
+            prev,
             WorldSnapshot {
                 issue,
                 design_pr: None,

@@ -19,18 +19,17 @@
 //!
 //! ## Read path
 //!
-//! `IssueRepository::read_issue_for_decide` is the SQLite read path
-//! that builds an `Issue` from one persisted row, projecting every
-//! column Decide consumes (`state`, `tracker_issue_number`,
-//! `worktree_path`, `init_failure_count`, `last_init_error`,
-//! `run_generation`, `feature_name`, `ci_fix_count`,
-//! `frozen_issue_title`, `frozen_issue_body`). Schema columns the
-//! Decide phase does not yet read (e.g. `weight`,
-//! `frozen_issue_labels_json`, `created_at`, `updated_at`) stay out of
-//! the projection until a slice that needs them widens it.
-//! `KnownIssueRef` is retained as the narrow Collect/Discover projection
-//! (`tracker_issue_number`, `state`) so that the per-cycle
-//! list-and-filter pass does not need to read the wider columns.
+//! `IssueRepository::list_issues_for_decide` is the bulk SQLite read
+//! path Collect drives once per cycle, projecting every column Decide
+//! consumes (`state`, `tracker_issue_number`, `worktree_path`,
+//! `init_failure_count`, `last_init_error`, `run_generation`,
+//! `feature_name`, `ci_fix_count`, `frozen_issue_title`,
+//! `frozen_issue_body`); the matching single-row
+//! `IssueRepository::read_issue_for_decide` reuses the same projection
+//! for callers that only need one issue. Schema columns the Decide
+//! phase does not yet read (e.g. `weight`, `frozen_issue_labels_json`,
+//! `created_at`, `updated_at`) stay out of the projection until a
+//! slice that needs them widens it.
 
 use crate::domain::state::State;
 

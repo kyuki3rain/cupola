@@ -50,12 +50,9 @@
 //! 3. Read the post-write columns out of the DB (`state`, `worktree_path`,
 //!    `init_failure_count`) and rebuild the `Issue` value `decide_idle`
 //!    consumes today. The read is deliberately a raw `rusqlite` query
-//!    rather than a port call — the production read path
-//!    (`KnownIssueRef`) is not yet widened to project these columns, and
-//!    widening it is the explicit job of a later slice that wires
-//!    `decide_idle` into Persist/Execute end-to-end. T4.6 only needs the
-//!    test to construct the `Issue` once those columns are visible in the
-//!    row.
+//!    rather than a port call — the production read path is exercised
+//!    end-to-end by `tests/cycle_wiring.rs`; this test only needs the
+//!    minimal Issue projection to drive `decide_idle` directly.
 //! 4. Feed `(prev, snap, max_retries)` into `decide_idle` and assert the
 //!    transition matches the spec's `>=` boundary: under cap → `Idle`,
 //!    at-or-above cap → `Paused`.
@@ -272,11 +269,11 @@ async fn idle_transitions_to_paused_after_max_retries_init_failures() -> TestRes
             1,
             "cycle {cycle}: Collect must produce exactly one snapshot for the seeded row",
         );
-        let (snap_issue_number, snap) = snapshots
+        let (snap_prev, snap) = snapshots
             .into_iter()
             .next()
             .ok_or_else(|| anyhow!("snapshot vector unexpectedly empty"))?;
-        assert_eq!(snap_issue_number, ISSUE_NUMBER);
+        assert_eq!(snap_prev.tracker_issue_number, ISSUE_NUMBER);
 
         // (3) Read the columns decide consumes. State should still be
         //     "Idle" at this point in *every* iteration (Persist has not

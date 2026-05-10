@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::domain::decide::DecideConfig;
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("config file not found: {}", path.display())]
@@ -126,6 +128,24 @@ impl Config {
             });
         }
         Ok(())
+    }
+}
+
+/// Project the loaded application [`Config`] into the domain-side
+/// [`DecideConfig`] view consumed by `decide()`. Lives in the
+/// application layer because `Config` does — domain cannot depend on
+/// it, but application is allowed to depend on domain. Issue #118
+/// introduces this conversion alongside the top-level Decide
+/// dispatcher.
+impl From<&Config> for DecideConfig {
+    fn from(cfg: &Config) -> Self {
+        Self {
+            max_retries: cfg.max_retries,
+            max_ci_fix_cycles: cfg.max_ci_fix_cycles,
+            close_issue_on_completed: cfg.tracker.close_issue_on_completed,
+            base_branch: cfg.tracker.default_branch.clone(),
+            strip_close_keywords_from_design_pr: cfg.tracker.strip_close_keywords_from_design_pr,
+        }
     }
 }
 

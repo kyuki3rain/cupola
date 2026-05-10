@@ -1,15 +1,22 @@
-//! Integration test for issue #114: the polling-loop cycle wiring.
+//! Integration test for issue #114 plus issue #118's dispatcher wiring.
 //!
 //! Drives `cycle()` once with a fake tracker, the real
 //! `SqliteIssueRepository` against a temp DB, and panicking stub
-//! adapters for the ports the cycle is not yet supposed to call. The
-//! assertion shape mirrors the issue's acceptance criteria:
+//! adapters for the ports the cycle is not yet supposed to call.
+//!
+//! The first test exercises the full Discover → Decide → Persist →
+//! Execute chain for one `Idle` issue, mirroring issue #114's
+//! acceptance criteria:
 //!
 //! 1. **Discover** — the new ready-labelled open issue is INSERTed as
 //!    `Idle` (verified via SQLite count).
-//! 2. **Decide** — the persisted `Idle` row routes through `decide_idle`
-//!    and emits `Decision::stay(Idle) + RejectUntrustedReadyIssue` for
-//!    the untrusted-actor row of `state-machine.md`.
+//! 2. **Decide** — the persisted `Idle` row routes through the
+//!    `decide()` dispatcher to `decide_idle` and emits
+//!    `Decision::stay(Idle) + RejectUntrustedReadyIssue` for the
+//!    untrusted-actor row of `state-machine.md`. Reaching this
+//!    specific row from the cycle proves the issue #118 dispatcher is
+//!    wired into Phase 4 (only `decide_idle` produces this output for
+//!    this snapshot shape).
 //! 3. **Persist** — `update_state` is called with the issue's
 //!    `next_state = Idle` (verified via call count on the repository
 //!    fake's spy).
@@ -17,10 +24,11 @@
 //!    and reaches `Tracker::remove_label` (verified via the fake
 //!    tracker's call count).
 //!
-//! The "untrusted ready label" path is chosen for the Decide row because
-//! it is the only `Idle` row that emits a tracker-side action through
-//! `execute_decision` today, so a single test can exercise all four
-//! phases through their public surfaces.
+//! The second test pins the dispatcher-from-cycle contract for a
+//! non-`Idle` state: a pre-seeded `Paused` row must stay `Paused` after
+//! one cycle. A regression that misrouted Paused (e.g. into
+//! `decide_idle` with this snapshot shape) would persist a different
+//! `next_state` and fail the assertion.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -36,10 +44,11 @@ use cupola::adapter::outbound::sqlite::{SqliteIssueRepository, bootstrap};
 use cupola::application::config::{AgentConfig, Config, LogConfig, RunnerConfig, TrackerConfig};
 use cupola::application::cycle::{CycleDeps, cycle};
 use cupola::application::port::git_worktree::GitWorktree;
-use cupola::application::port::issue_repository::{ActiveIssueRow, IssueRepository, KnownIssueRef};
+use cupola::application::port::issue_repository::{ActiveIssueRow, IssueRepository};
 use cupola::application::port::process_run_repository::ProcessRunRepository;
 use cupola::application::port::tracker::Tracker;
 use cupola::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository;
+use cupola::domain::issue::Issue;
 use cupola::domain::process_run::{NewProcessRun, ParsedOutput, ProcessRun};
 use cupola::domain::review_snapshot::{NewTrustedReviewSnapshot, PrKind, TrustedReviewSnapshot};
 use cupola::domain::state::State;
@@ -51,11 +60,21 @@ use cupola::domain::tracker::{
 type TestResult = Result<()>;
 
 /// Counting `IssueRepository` wrapper that delegates to a real
-/// [`SqliteIssueRepository`] but spies on `update_state` so the test
-/// can assert Persist actually fired.
+/// [`SqliteIssueRepository`] but spies on the read/write surface the
+/// tests assert against:
+///
+/// - `update_state_calls` proves Persist fired with the right
+///   transition.
+/// - `list_issues_for_decide_calls` and `read_issue_for_decide_calls`
+///   pin the cycle's per-issues-table SQL budget at exactly one bulk
+///   read per cycle (issue #118 / PR #138). A regression that
+///   re-introduces a per-issue point lookup or a parallel narrow read
+///   is observable here, not via a downstream perf bug.
 struct CountingIssueRepository {
     inner: SqliteIssueRepository,
     update_state_calls: Mutex<Vec<(u64, State)>>,
+    list_issues_for_decide_calls: AtomicUsize,
+    read_issue_for_decide_calls: AtomicUsize,
 }
 
 impl CountingIssueRepository {
@@ -63,6 +82,8 @@ impl CountingIssueRepository {
         Self {
             inner,
             update_state_calls: Mutex::new(Vec::new()),
+            list_issues_for_decide_calls: AtomicUsize::new(0),
+            read_issue_for_decide_calls: AtomicUsize::new(0),
         }
     }
 
@@ -72,6 +93,14 @@ impl CountingIssueRepository {
             .lock()
             .map_err(|_| anyhow!("update_state_calls mutex poisoned"))?;
         Ok(guard.clone())
+    }
+
+    fn list_issues_for_decide_count(&self) -> usize {
+        self.list_issues_for_decide_calls.load(Ordering::SeqCst)
+    }
+
+    fn read_issue_for_decide_count(&self) -> usize {
+        self.read_issue_for_decide_calls.load(Ordering::SeqCst)
     }
 }
 
@@ -84,8 +113,10 @@ impl IssueRepository for CountingIssueRepository {
         self.inner.list_active_issues()
     }
 
-    fn list_known_issues(&self) -> Result<Vec<KnownIssueRef>> {
-        self.inner.list_known_issues()
+    fn list_issues_for_decide(&self) -> Result<Vec<Issue>> {
+        self.list_issues_for_decide_calls
+            .fetch_add(1, Ordering::SeqCst);
+        self.inner.list_issues_for_decide()
     }
 
     fn record_init_success(&self, tracker_issue_number: u64, worktree_path: &Path) -> Result<()> {
@@ -130,10 +161,9 @@ impl IssueRepository for CountingIssueRepository {
         self.inner.clear_hard_reset_artifacts(tracker_issue_number)
     }
 
-    fn read_issue_for_decide(
-        &self,
-        tracker_issue_number: u64,
-    ) -> Result<Option<cupola::domain::issue::Issue>> {
+    fn read_issue_for_decide(&self, tracker_issue_number: u64) -> Result<Option<Issue>> {
+        self.read_issue_for_decide_calls
+            .fetch_add(1, Ordering::SeqCst);
         self.inner.read_issue_for_decide(tracker_issue_number)
     }
 }
@@ -408,6 +438,140 @@ async fn cycle_drives_discover_decide_persist_execute_for_one_idle_issue() -> Te
         remove_label_calls,
         vec![(42, READY_LABEL.to_string())],
         "Execute must reach Tracker::remove_label for the RejectUntrustedReadyIssue action",
+    );
+
+    // === Issues-table SQL budget === — PR #138 collapsed the prior
+    // `list_known_issues` + per-issue `read_issue_for_decide` chain
+    // into one bulk read. A regression that re-introduces the
+    // per-issue lookup (the original N+1 pattern) trips here, before
+    // it shows up as a perf bug under real workload.
+    assert_eq!(
+        issue_repo.list_issues_for_decide_count(),
+        1,
+        "cycle must drive `list_issues_for_decide` exactly once per cycle",
+    );
+    assert_eq!(
+        issue_repo.read_issue_for_decide_count(),
+        0,
+        "cycle must NOT call per-issue `read_issue_for_decide`; the projection \
+         rides through Collect's threaded `Issue`",
+    );
+
+    Ok(())
+}
+
+/// Tracker that returns the same open issue (so Discover sees nothing
+/// new on the second invocation) and `Trusted` from the trust check.
+/// `Trusted` makes the snapshot shape the same one a real `Idle` row
+/// would route through `decide_idle`'s smart-route arm — except the
+/// row under test is `Paused`, so the dispatcher must reach
+/// `decide_paused` instead.
+struct TrustedTracker {
+    issues: Vec<OpenIssueRecord>,
+    remove_label_calls: Mutex<Vec<(u64, String)>>,
+}
+
+impl TrustedTracker {
+    fn new(issues: Vec<OpenIssueRecord>) -> Self {
+        Self {
+            issues,
+            remove_label_calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn remove_label_calls(&self) -> Result<Vec<(u64, String)>> {
+        let guard = self
+            .remove_label_calls
+            .lock()
+            .map_err(|_| anyhow!("remove_label_calls mutex poisoned"))?;
+        Ok(guard.clone())
+    }
+}
+
+#[async_trait]
+impl Tracker for TrustedTracker {
+    async fn list_open_issues(&self) -> Result<Vec<OpenIssueRecord>> {
+        Ok(self.issues.clone())
+    }
+
+    async fn check_label_actor(&self, _ctx: LabelActorCtx) -> Result<TrustOutcome> {
+        Ok(TrustOutcome::Trusted)
+    }
+
+    async fn create_or_find_pr(&self, _req: CreatePrRequest) -> Result<u64> {
+        panic!("TrustedTracker::create_or_find_pr must not be called from Paused-routing test");
+    }
+
+    async fn remove_label(&self, issue_number: u64, label: &str) -> Result<()> {
+        self.remove_label_calls
+            .lock()
+            .map_err(|_| anyhow!("remove_label_calls mutex poisoned"))?
+            .push((issue_number, label.to_string()));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn cycle_dispatcher_routes_paused_issue_to_decide_paused() -> TestResult {
+    let tmp = TempDir::new()?;
+    let db_path = tmp.path().join(".cupola").join("cupola.db");
+
+    let conn = bootstrap(&db_path)?;
+    let issue_repo_inner = SqliteIssueRepository::new(conn);
+
+    // Seed via Discover then flip the row to `Paused` directly through
+    // the repository port. This matches a real run where the row was
+    // discovered earlier and a previous cycle's `decide_idle` retry
+    // exhaustion already moved it to `Paused`.
+    issue_repo_inner.insert_idle_if_absent(&ready_record(77))?;
+    issue_repo_inner.update_state(77, State::Paused)?;
+
+    let issue_repo = Arc::new(CountingIssueRepository::new(issue_repo_inner));
+
+    // Tracker still reports issue #77 as open with `agent:ready`. A
+    // misrouted dispatcher that sent `Paused` through `decide_idle`
+    // would, on this snapshot, evaluate the trusted-ready rows
+    // (`worktree_path = NULL, init_failure_count = 0`) and emit
+    // `LocalAction::InitializeWorkspace`, transition to
+    // `DesignRunning` once the smart-route lookahead finds no PR, etc.
+    // None of those outputs match `Decision::stay(Paused)`, so any
+    // misroute fails the assertions below.
+    let tracker = Arc::new(TrustedTracker::new(vec![ready_record(77)]));
+
+    let deps = CycleDeps {
+        tracker: tracker.clone(),
+        issue_repo: issue_repo.clone(),
+        process_run_repo: Arc::new(PanickingProcessRunRepository),
+        snapshot_repo: Arc::new(PanickingSnapshotRepository),
+        worktree: Arc::new(PanickingGitWorktree),
+        config: Arc::new(build_test_config()),
+    };
+
+    cycle(&deps).await?;
+
+    // === Decide + Persist === — the dispatcher routed `Paused` to
+    // `decide_paused`, which emits `Decision::stay(Paused)` regardless
+    // of snapshot, and Persist applied that as `update_state(77,
+    // Paused)`. Note: the seeded `update_state(77, Paused)` call from
+    // the test setup is on `issue_repo_inner`, before
+    // `CountingIssueRepository` wrapped it, so it does not appear in
+    // `update_state_calls()` — only the cycle's call does.
+    let persist_calls = issue_repo.update_state_calls()?;
+    assert_eq!(
+        persist_calls,
+        vec![(77, State::Paused)],
+        "dispatcher must route a Paused row through decide_paused so Persist applies \
+         next_state = Paused",
+    );
+
+    // === Execute === — `decide_paused` emits no `tracker_actions`, so
+    // Execute reaches no tracker side-effects. A misroute through
+    // `decide_idle` (untrusted-ready row) would have called
+    // `remove_label`; absence here proves the routing.
+    let remove_label_calls = tracker.remove_label_calls()?;
+    assert!(
+        remove_label_calls.is_empty(),
+        "decide_paused must not emit tracker actions; observed {remove_label_calls:?}",
     );
 
     Ok(())

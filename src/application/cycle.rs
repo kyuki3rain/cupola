@@ -18,31 +18,16 @@
 //!   `tracker.list_open_issues()` plus `discover::insert_new_ready_issues`.
 //! - **Phase 3 (Collect)** reuses the open-set from Phase 2 and calls
 //!   `collect::build_world_snapshots`.
-//! - **Phase 4 (Decide)** is dispatched **inline** by `prev.state`. The
-//!   typed dispatcher (`decide(prev, snap, cfg) -> Decision`) lands with
-//!   issue #118; until then this module branches on the persisted state
-//!   tag and routes to whichever `decide_*` is implemented and reachable
-//!   from the still-narrow `KnownIssueRef` projection. The reachable
-//!   rows are exactly those whose Decide verdict is independent of the
-//!   un-projected `Issue` columns (`worktree_path`, `init_failure_count`,
-//!   `feature_name`, `ci_fix_count`):
-//!
-//!   - `Closed` and `Paused` (decide_closed / decide_paused never read
-//!     those fields).
-//!   - `Idle` rows whose verdict is fixed by `snap.issue` alone — i.e.
-//!     tracker-closed → `Closed`, open + no ready label → stay `Idle`,
-//!     and open + ready label + **untrusted** actor → stay `Idle` plus
-//!     `RejectUntrustedReadyIssue`.
-//!
-//!   Every other row — `Idle` trusted-ready (which branches on
-//!   `worktree_path` / `init_failure_count`) and the active states
-//!   (DesignRunning, *ReviewWaiting, *Fixing, ImplementationRunning,
-//!   Completed) — is skipped with a debug log. Forging
-//!   `worktree_path=None, init_failure_count=0` defaults to "make the
-//!   call land" would misroute initialized issues back through
-//!   `InitializeWorkspace` and reset every prior init failure to zero,
-//!   so #118's read-projection widen lands as a positive arm rather
-//!   than peeling away a silent default.
+//! - **Phase 4 (Decide)** is dispatched through
+//!   [`crate::domain::decide::decide`] — the typed top-level dispatcher
+//!   added by issue #118. The `prev` argument is the widened [`Issue`]
+//!   projection [`crate::application::collect::build_world_snapshots`]
+//!   threads through alongside each [`WorldSnapshot`], so every
+//!   per-state row (including the `Idle` trusted-ready smart-route and
+//!   the active-state rows) is reachable without a forged default and
+//!   without a per-issue point lookup against `issues`.
+//!   `DecideConfig::from(&deps.config)` projects the application-side
+//!   `Config` into the domain view the dispatcher consumes.
 //! - **Phase 5 (Persist)** is the `IssueRepository::update_state` call
 //!   only. Decision.metadata_updates is owned by #118 because the SQL
 //!   write surface and the failing tests that pin per-row behaviour live
@@ -62,11 +47,6 @@
 //!   The cycle body is still useful: Discover → Collect → Decide →
 //!   Persist → Execute exercises the tracker path independently of any
 //!   spawn-pool state.
-//! - The full `decide(prev, snap, cfg)` dispatcher and the widened
-//!   `KnownIssueRef` read path that surfaces every column Decide reads.
-//!   #118 owns both; this module's inline state-match is a **compile-time
-//!   bridge** that keeps the wired path observably alive without hiding
-//!   the missing arms behind a wildcard.
 //!
 //! ## Why a free function and not an `Orchestrator` struct
 //!
@@ -89,11 +69,10 @@
 //! and the per-cycle closure clone the whole thing into the future
 //! without any further wrapping.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Result;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use crate::application::collect;
 use crate::application::config::Config;
@@ -104,10 +83,9 @@ use crate::application::port::issue_repository::IssueRepository;
 use crate::application::port::process_run_repository::ProcessRunRepository;
 use crate::application::port::tracker::Tracker;
 use crate::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository;
-use crate::domain::decide::{decide_closed, decide_idle, decide_paused};
+use crate::domain::decide::{DecideConfig, decide};
 use crate::domain::issue::Issue;
-use crate::domain::snapshot::{IssueSnapshot, WorldSnapshot};
-use crate::domain::state::State;
+use crate::domain::snapshot::WorldSnapshot;
 
 /// Dependency carrier for one polling-loop cycle.
 ///
@@ -168,22 +146,15 @@ pub async fn cycle(deps: &CycleDeps) -> Result<()> {
         collect::build_world_snapshots(deps.issue_repo.as_ref(), deps.tracker.as_ref(), &open_set)
             .await?;
 
-    // Map issue_number → persisted state. Decide row dispatch needs the
-    // typed `State` enum and the persisted `Issue` projection;
-    // `KnownIssueRef` is the read path Collect already consumes, so the
-    // duplicate read is the smallest surface area until #118 widens
-    // `build_world_snapshots` to return state alongside the snapshot.
-    let known = deps.issue_repo.list_known_issues()?;
-    let known_state_by_number: HashMap<u64, String> = known
-        .into_iter()
-        .map(|k| (k.tracker_issue_number, k.state))
-        .collect();
+    // The domain-side projection of the loaded `Config`. Built once per
+    // cycle so per-issue dispatch in the loop below does not reclone
+    // `base_branch` for every issue.
+    let decide_cfg = DecideConfig::from(deps.config.as_ref());
 
     // === Phases 4 + 5 + 6: per-issue Decide → Persist → Execute ===
-    for (issue_number, snap) in snapshots {
-        if let Err(error) =
-            decide_persist_execute_one(deps, issue_number, &snap, &known_state_by_number).await
-        {
+    for (prev, snap) in snapshots {
+        let issue_number = prev.tracker_issue_number;
+        if let Err(error) = decide_persist_execute_one(deps, &prev, &snap, &decide_cfg).await {
             // Per-issue isolation: a failure here must not stop the rest
             // of the cycle, mirroring the `decision.md` "Fail-fast vs
             // best-effort" surface. Phase-level Errs were already
@@ -205,83 +176,17 @@ pub async fn cycle(deps: &CycleDeps) -> Result<()> {
 /// than a sequence of `if let Err(...)` arms inside the loop.
 async fn decide_persist_execute_one(
     deps: &CycleDeps,
-    issue_number: u64,
+    prev: &Issue,
     snap: &WorldSnapshot,
-    known_state_by_number: &HashMap<u64, String>,
+    decide_cfg: &DecideConfig,
 ) -> Result<()> {
-    let Some(state_str) = known_state_by_number.get(&issue_number) else {
-        // Snapshot exists but no row in `list_known_issues` — only
-        // possible if the issue was just deleted between Collect's
-        // internal read and the cycle-level read above. Skip silently
-        // rather than synthesise a state.
-        return Ok(());
-    };
-    let Some(state) = State::from_persisted(state_str) else {
-        warn!(
-            issue_number,
-            state = %state_str,
-            "cycle: skipping issue with unrecognised persisted state",
-        );
-        return Ok(());
-    };
-
-    // Phase 4: Decide. Inline state-match dispatcher — see the
-    // module-level "What this slice owns" section for the deliberate
-    // narrow scope. The widened `Issue` projection (`worktree_path`,
-    // `init_failure_count`, `feature_name`, `ci_fix_count`) is owned by
-    // #118; until those columns are surfaced from `KnownIssueRef`, only
-    // the rows whose Decide verdict is independent of those fields can
-    // be reached without forging inputs.
-    //
-    // For Idle specifically, `decide_idle` reads `prev.worktree_path`
-    // and `prev.init_failure_count` for the trusted-ready rows
-    // (initialized → smart-route by PR; uninitialized → emit
-    // `InitializeWorkspace` until the retry budget is exhausted).
-    // Constructing `prev` with hard-coded `None` / `0` defaults would
-    // misroute those rows — every initialized issue would look like a
-    // fresh init candidate again, and every prior init failure would
-    // look like the first attempt. Skip the trusted-ready row here
-    // and surface a debug log so #118's read-projection widen lands as
-    // a positive arm rather than peeling away a forged default. The
-    // remaining `Idle` rows (`Closed`, no ready label, untrusted
-    // ready) all return before `decide_idle` reads either field, so
-    // the placeholder `Issue::new(...)` below is safe for them.
-    if let State::Idle = state
-        && matches!(
-            snap.issue,
-            IssueSnapshot::Open {
-                has_ready_label: true,
-                ready_label_trusted: true,
-                ..
-            }
-        )
-    {
-        debug!(
-            issue_number,
-            "cycle: Idle trusted-ready row needs widened KnownIssueRef projection from #118; \
-             skipping (worktree_path / init_failure_count not surfaced yet)",
-        );
-        return Ok(());
-    }
-
-    let prev = Issue::new(state, None, 0, format!("issue-{issue_number}"));
-    let decision = match state {
-        State::Idle => decide_idle(&prev, snap, deps.config.max_retries),
-        State::Paused => decide_paused(&prev),
-        State::Closed => decide_closed(&prev),
-        // Active states (DesignRunning, *ReviewWaiting, *Fixing,
-        // ImplementationRunning, Completed) read columns the current
-        // `KnownIssueRef` projection does not surface. Skip with debug
-        // so #118's wiring lands as a positive `match` arm.
-        other => {
-            debug!(
-                issue_number,
-                state = %other,
-                "cycle: decide dispatcher for this state lands with #118; skipping",
-            );
-            return Ok(());
-        }
-    };
+    // Phase 4: Decide. The widened persisted projection rides through
+    // from Collect via `list_issues_for_decide` so the cycle pays one
+    // SQL read against `issues` per cycle — not `1 + N` once for the
+    // bulk list and once per issue.
+    let issue_number = prev.tracker_issue_number;
+    let current_state = prev.state;
+    let decision = decide(prev, snap, decide_cfg);
 
     // Phase 5: Persist. Only `update_state` is wired today —
     // `Decision.metadata_updates` (e.g. `ci_fix_count`) and the trusted
@@ -298,7 +203,7 @@ async fn decide_persist_execute_one(
     // pure-function output that may have been rejected by Persist.
     info!(
         issue_number,
-        current_state = %state,
+        current_state = %current_state,
         next_state = %decision.next_state,
         "cycle decided",
     );

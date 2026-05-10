@@ -1,23 +1,31 @@
 //! Pure decision functions per `From`-state.
 //!
-//! Authoritative for: R-DE.1 (purity) and R-T.1 (per-row test coverage), of
-//! the rows that have landed so far. T3.4 covers the `Idle` rows of
+//! Authoritative for: R-DE.1 (purity) and R-T.1 (per-row test coverage),
+//! of the rows that have landed so far. T3.4 covers the `Idle` rows of
 //! `docs/architecture/state-machine.md`; T3.5 covers the two
-//! command-only / terminal `From`-states (`Paused` and `Closed`) which the
-//! spec defines as having no snapshot-driven transitions. Later slices add
-//! the remaining states. The dispatcher (`decide(prev, snap, cfg) ->
-//! Decision`) is still deliberately not exposed — only three of ten
-//! `From`-states have tested rows today, so a half-built top-level `match`
-//! would risk routing the seven uncovered states through a default arm.
+//! command-only / terminal `From`-states (`Paused` and `Closed`) which
+//! the spec defines as having no snapshot-driven transitions. Later
+//! slices add the remaining states.
+//!
+//! Issue #118 added the top-level dispatcher (`decide(prev, snap, cfg)
+//! -> Decision`) on top of the per-row functions. The `match` is
+//! exhaustive over [`State`]; the three rows whose bodies have not yet
+//! landed (`DesignFixing`, `ImplementationFixing`, `Completed`) route
+//! to [`Decision::stay(prev.state)`] until their owning slices implement
+//! the real Decide rows. That stub keeps the cycle pipeline able to
+//! call `decide(...)` for any persisted state without a half-built
+//! default arm silently swallowing the missing rows.
 //!
 //! ## Config view
 //!
 //! `Config` lives in the `application` layer per the project's clean
-//! architecture rules; `domain` cannot depend on it. Until a domain-side
-//! configuration view is needed by more than one decide row, each
-//! `decide_*` function takes only the scalar config fields it actually
-//! reads. T3.4's `Idle` rows read exactly one such field
-//! (`max_retries`), so the signature stays narrow on purpose.
+//! architecture rules; `domain` cannot depend on it. Issue #118 introduces
+//! [`DecideConfig`] in this module as the domain-side projection of the
+//! scalar fields the per-row `decide_*` functions read; the matching
+//! `From<&Config>` conversion lives in `src/application/config.rs` so
+//! the application layer owns the field-by-field mapping. Each
+//! `decide_*` function still takes only the scalar config arguments it
+//! actually reads — `DecideConfig` is for the dispatcher, not the rows.
 //!
 //! ## Action emission scope
 //!
@@ -46,15 +54,13 @@
 //! ## Production wiring is deferred on purpose
 //!
 //! `decide_idle` has **no production caller** in this slice. The polling
-//! loop's Persist/Execute phases are not yet built, Collect emits `None`
-//! for `design_pr` / `impl_pr` until PR observation lands (T6.x), and the
-//! repository read path (`IssueRepository::list_known_issues` /
-//! `KnownIssueRef`) still projects only `state` — `worktree_path` and
-//! `init_failure_count` are not surfaced yet. Today `decide_idle` is
-//! exercised end-to-end only by the unit tests below; widening the
-//! production read paths so the smart-route rows are reachable in real
-//! cycles is the explicit job of the later slices that introduce those
-//! rows' production effects.
+//! loop's Persist/Execute phases are not yet built and Collect emits
+//! `None` for `design_pr` / `impl_pr` until PR observation lands
+//! (T6.x). Today `decide_idle` is exercised end-to-end only by the
+//! unit tests below; the production read path
+//! (`IssueRepository::list_issues_for_decide`) already projects every
+//! column the smart-route rows need, so the remaining work is wiring
+//! the missing PR observations rather than widening the read.
 
 use crate::domain::decision::{
     Decision, LocalAction, MetadataUpdates, PostProcessingAction, TrackerAction,
@@ -63,6 +69,82 @@ use crate::domain::issue::Issue;
 use crate::domain::process_run::{ParsedOutput, ProcessRunState};
 use crate::domain::snapshot::{CiStatus, IssueSnapshot, PrState, ProcessSnapshot, WorldSnapshot};
 use crate::domain::state::State;
+
+/// Config view consumed by the [`decide`] dispatcher.
+///
+/// Lives in the `domain` layer alongside the per-row functions so the
+/// dispatcher does not have to depend on the `application::Config`. The
+/// matching `From<&Config>` conversion is implemented in
+/// `src/application/config.rs` — that direction is allowed because
+/// application may depend on domain.
+///
+/// Field set is the union of the scalars every per-row `decide_*`
+/// reaches for today: `max_retries` (Idle / DesignRunning /
+/// ImplementationRunning retry-cap rows), `base_branch` and
+/// `strip_close_keywords_from_design_pr` (the design / impl
+/// `Push + CreatePr` chains), plus `max_ci_fix_cycles` and
+/// `close_issue_on_completed` for the rows landing in follow-up
+/// slices (`decide_design_fixing`, `decide_impl_fixing`,
+/// `decide_completed`). The two un-read fields are carried through
+/// from the start so the conversion surface and dispatcher signature
+/// stay stable as those rows land — the alternative would be widening
+/// `DecideConfig` and re-touching every call site each time a new row
+/// row reaches for one.
+#[derive(Debug, Clone)]
+pub struct DecideConfig {
+    pub max_retries: u32,
+    pub max_ci_fix_cycles: u32,
+    pub close_issue_on_completed: bool,
+    pub base_branch: String,
+    pub strip_close_keywords_from_design_pr: bool,
+}
+
+/// Top-level Decide dispatcher.
+///
+/// Routes one persisted [`Issue`] to the matching per-state `decide_*`
+/// function based on `prev.state`, threading the relevant
+/// [`DecideConfig`] fields through. The `match` is exhaustive over
+/// [`State`] so adding a future variant fails the build until the
+/// dispatcher is updated.
+///
+/// `DesignFixing`, `ImplementationFixing`, and `Completed` route to
+/// [`Decision::stay(prev.state)`] today — their per-row Decide bodies
+/// land in follow-up issues. The dispatcher still returns a typed
+/// `Decision` for those states so the cycle pipeline can call
+/// `decide(...)` for any persisted state without special-casing the
+/// not-yet-implemented rows; the stub is observably equivalent to "no
+/// snapshot-driven transition this cycle", which is the conservative
+/// behaviour we want until the real rows land.
+pub fn decide(prev: &Issue, snap: &WorldSnapshot, cfg: &DecideConfig) -> Decision {
+    match prev.state {
+        State::Idle => decide_idle(prev, snap, cfg.max_retries),
+        State::Paused => decide_paused(prev),
+        State::Closed => decide_closed(prev),
+        State::DesignRunning => decide_design_running(
+            prev,
+            snap,
+            cfg.max_retries,
+            &cfg.base_branch,
+            cfg.strip_close_keywords_from_design_pr,
+        ),
+        State::DesignReviewWaiting => decide_design_review_waiting(prev, snap),
+        // `decide_design_fixing` lands in a follow-up issue; until
+        // then the dispatcher holds the row in its current state so
+        // Persist sees no transition for `DesignFixing` rows.
+        State::DesignFixing => Decision::stay(prev.state),
+        State::ImplementationRunning => {
+            decide_impl_running(prev, snap, cfg.max_retries, &cfg.base_branch)
+        }
+        State::ImplementationReviewWaiting => decide_impl_review_waiting(prev, snap),
+        // Same stub rationale as `DesignFixing` above —
+        // `decide_impl_fixing` lands in a follow-up issue.
+        State::ImplementationFixing => Decision::stay(prev.state),
+        // Same stub rationale — `decide_completed` (which owns the
+        // `close_issue_on_completed` branch) lands in a follow-up
+        // issue.
+        State::Completed => Decision::stay(prev.state),
+    }
+}
 
 /// Decide for one `Idle` issue.
 ///
