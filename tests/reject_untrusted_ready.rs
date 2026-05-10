@@ -44,12 +44,21 @@ use cupola::domain::tracker::{
 use std::path::Path;
 use tempfile::TempDir;
 
-/// Stub `GitWorktree` for tests below — none of the
-/// `RejectUntrustedReadyIssue` / row-2 / row-5 paths emit
-/// `LocalAction::InitializeWorkspace`, so a worktree call here would
-/// signal a Decide regression that started leaking init actions onto
-/// these rows. Panicking surfaces the regression at the failing test
-/// site rather than as a downstream side effect.
+/// Stub `GitWorktree` for tests below. Row 5 of `decide_idle` is the
+/// trusted-ready *uninitialized* row that emits
+/// `LocalAction::InitializeWorkspace`; this test suite stays clear of
+/// it by exercising rows that cannot reach Execute's worktree path:
+/// the untrusted-ready test hits row 3 (security short-circuit,
+/// `local_actions` is empty), the row-2 test hits row 2 (no
+/// `agent:ready`, no actions), and the trusted-ready test seeds an
+/// *already-initialized* issue (`worktree_path = Some(_)`) so Decide
+/// skips row 5 and falls through to the smart-route rows, none of
+/// which emit a local action either.
+///
+/// Any worktree call from these tests therefore signals a Decide
+/// regression that started leaking init actions onto these rows.
+/// Panicking surfaces the regression at the failing test site rather
+/// than as a downstream side effect.
 struct StubWorktree;
 
 impl GitWorktree for StubWorktree {
