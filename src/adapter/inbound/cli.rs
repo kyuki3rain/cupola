@@ -5,15 +5,20 @@
 //! is invoked.
 
 use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 
+use crate::adapter::outbound::child_process_registry::ChildProcessRegistry;
+use crate::adapter::outbound::claude_code_runner::{
+    ClaudeCodeRunner, DEFAULT_CLAUDE_EXECUTABLE, RunnerConfig as ClaudeCodeRunnerConfig,
+};
 use crate::adapter::outbound::github::GithubTracker;
 use crate::adapter::outbound::process_alive::NixProcessAlive;
 use crate::adapter::outbound::signal_sender::NixSignalSender;
-use crate::application::config::Config;
+use crate::application::config::{Config, RunnerConfig};
 use crate::application::doctor;
 use crate::application::init::{self, CONFIG_FILE, CUPOLA_DIR, InitError, InitOutcome, ItemStatus};
 use crate::application::logs::{self, DEFAULT_TAIL_LINES, FOLLOW_POLL_INTERVAL, LogsError};
@@ -385,6 +390,63 @@ fn run_logs_from_cwd(follow: bool, lines: usize) -> ExitCode {
 /// tracked at v0.1.0; later asset bumps update this constant in lockstep.
 const BUNDLED_ASSETS_VERSION: &str = "v0.1.0";
 
+/// Map `[[agent.runners]]` entries from `cupola.toml` onto live
+/// runner adapters. Only `kind = "claude-code"` is wired; other kinds
+/// are silently dropped so `check_agent_runners` falls through to the
+/// "configured but no adapters wired" branch that points the operator
+/// at upgrading cupola.
+///
+/// The runner inherits the user's `id` and `max_concurrent` straight
+/// through; the executable defaults to `claude` (PATH lookup) and the
+/// log directory is the daemon-wide
+/// `{repo_root}/.cupola/logs/process-runs/`.
+///
+/// Public so the start-command wiring slice can reuse the same
+/// mapping when the spawn-pool entrypoint lands; until that slice
+/// arrives, the doctor command is the sole caller.
+pub(crate) fn build_runners(
+    runners: &[RunnerConfig],
+    logs_dir: PathBuf,
+    child_registry: Option<Arc<ChildProcessRegistry>>,
+) -> Vec<Box<dyn AgentRunner>> {
+    runners
+        .iter()
+        .filter_map(|r| match r.kind.as_str() {
+            "claude-code" => {
+                // `max_concurrent` is parsed as `u32` in the TOML
+                // schema; convert to the runner-internal `usize`. A
+                // value > 4G slots is preposterous on any platform we
+                // support, so a `try_from` failure surfaces as a
+                // skipped runner with a warning.
+                let max_concurrent = match usize::try_from(r.max_concurrent) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        tracing::warn!(
+                            runner_id = %r.id,
+                            max_concurrent = r.max_concurrent,
+                            "max_concurrent does not fit in usize on this platform; skipping runner",
+                        );
+                        return None;
+                    }
+                };
+                let mut cfg =
+                    ClaudeCodeRunnerConfig::new(r.id.clone(), max_concurrent, logs_dir.clone());
+                cfg.executable = PathBuf::from(DEFAULT_CLAUDE_EXECUTABLE);
+                cfg.child_registry = child_registry.clone();
+                Some(Box::new(ClaudeCodeRunner::new(cfg)) as Box<dyn AgentRunner>)
+            }
+            other => {
+                tracing::warn!(
+                    runner_id = %r.id,
+                    kind = %other,
+                    "skipping runner with unsupported kind; only 'claude-code' is wired in this build",
+                );
+                None
+            }
+        })
+        .collect()
+}
+
 fn run_doctor_from_cwd() -> ExitCode {
     let repo_root = match resolve_repo_root() {
         Ok(p) => p,
@@ -414,14 +476,27 @@ fn run_doctor_from_cwd() -> ExitCode {
             ),
         },
     };
-    // Runners are not constructed here yet; per-runner wiring lands in
-    // the slice that grows the spawn-pool entrypoint. Doctor still needs
-    // the count so it can distinguish "no runners configured" (a real
-    // misconfiguration) from "runners configured in cupola.toml but
-    // adapters not yet wired in this build" — both yield an empty
-    // probe list, but the user-facing detail and fix differ.
-    let runners: Vec<Box<dyn AgentRunner>> = Vec::new();
+    // Issue #121 wires `[[agent.runners]]` entries with `kind =
+    // "claude-code"` to a real `ClaudeCodeRunner`. Other kinds remain
+    // unwired and contribute to `configured_runner_count` so Doctor's
+    // empty-probe-list branch still tells the operator their config has
+    // entries we don't know how to instantiate. The shared
+    // `ChildProcessRegistry` is created here so a future shutdown hook
+    // wired through `start` / `stop` can SIGKILL still-live agent
+    // children without each subcommand owning its own registry.
+    let logs_dir = repo_root.join(CUPOLA_DIR).join("logs").join("process-runs");
+    let child_registry = Arc::new(ChildProcessRegistry::new());
     let configured_runner_count = cfg.as_ref().map(|c| c.agent.runners.len()).unwrap_or(0);
+    let runners: Vec<Box<dyn AgentRunner>> = cfg
+        .as_ref()
+        .map(|c| {
+            build_runners(
+                &c.agent.runners,
+                logs_dir.clone(),
+                Some(Arc::clone(&child_registry)),
+            )
+        })
+        .unwrap_or_default();
 
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
