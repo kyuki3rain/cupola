@@ -778,19 +778,29 @@ struct PrHeader {
 /// Parse the per-PR fields off the GraphQL `pullRequest` node — every
 /// field that does not vary across review-thread pagination pages.
 ///
-/// `state` and `mergeable` map onto the tracker-neutral `PrState` /
-/// `bool` shape: `MERGED`/`CLOSED` collapse straight onto the matching
-/// `PrState`, and any GitHub-side `mergeable` value other than
-/// `CONFLICTING` is reported as `mergeable = true` so a transient
-/// `UNKNOWN` does not trigger a conflict-fix run. `headRefOid` is
-/// required: a missing oid would force the conflict / CI fix prompts
-/// to act on a stale ref, so the adapter surfaces an `Err` rather
-/// than silently emitting an empty SHA.
+/// `state` is required and validated strictly: only the documented
+/// GitHub `PullRequestState` variants (`OPEN` / `MERGED` / `CLOSED`)
+/// are accepted, and a missing or unrecognised value surfaces as
+/// `Err` so a malformed response cannot be silently treated as
+/// `Open` and drive Decide into the wrong post-processing branch.
+/// `headRefOid` follows the same strict rule: a missing oid would
+/// force the conflict / CI fix prompts to act on a stale ref.
+/// `mergeable` is the only field that defaults optimistically:
+/// anything other than the explicit `CONFLICTING` signal is reported
+/// as `mergeable = true` so a transient `UNKNOWN` does not trigger
+/// a conflict-fix run.
 fn parse_pr_header(pr_node: &Value, pr_number: u64, owner: &str, repo: &str) -> Result<PrHeader> {
     let state = match pr_node["state"].as_str() {
+        Some("OPEN") => PrState::Open,
         Some("MERGED") => PrState::Merged,
         Some("CLOSED") => PrState::Closed,
-        _ => PrState::Open,
+        other => {
+            return Err(anyhow!(
+                "observe_pr(pr={pr_number}) on {owner}/{repo}: GraphQL response is missing or has \
+                 unrecognised pullRequest.state {other:?} (expected OPEN | MERGED | CLOSED); \
+                 refusing to default to Open and risk routing Decide into the wrong branch",
+            ));
+        }
     };
     // GitHub reports `MERGEABLE` / `CONFLICTING` / `UNKNOWN`; treat
     // anything other than the explicit conflict signal as "no conflict
@@ -840,6 +850,18 @@ fn parse_ci_status(pr_node: &Value) -> CiStatus {
 /// required `id` — a thread without an id cannot be addressed by a
 /// later `reply_and_resolve_thread` call, so dropping it is safer
 /// than emitting a stub the adapter cannot act on.
+///
+/// Per-comment fields (`author.login`, `authorAssociation`, `body`)
+/// are required for the `ReviewComment` "carried through verbatim"
+/// contract. The previous implementation defaulted any of these to
+/// `""`, which silently let a deleted-user comment match a
+/// misconfigured `trusted_reviewers = [""]` allow-list and
+/// fabricated empty associations against the trust filter. Comments
+/// with any missing required field are now dropped via `filter_map`
+/// — the same pattern `cupola-old`'s `parse_review_thread` uses for
+/// its `author?` short-circuit. A skipped comment cannot drive
+/// `has_review_comments` and would have no usable body to freeze
+/// even if it did.
 fn parse_review_thread(node: &Value) -> Option<ReviewThread> {
     let id = node.get("id").and_then(Value::as_str)?.to_string();
     let is_resolved = node["isResolved"].as_bool().unwrap_or(false);
@@ -848,10 +870,15 @@ fn parse_review_thread(node: &Value) -> Option<ReviewThread> {
         .map(|nodes| {
             nodes
                 .iter()
-                .map(|c| ReviewComment {
-                    author: c["author"]["login"].as_str().unwrap_or("").to_string(),
-                    association: c["authorAssociation"].as_str().unwrap_or("").to_string(),
-                    body: c["body"].as_str().unwrap_or("").to_string(),
+                .filter_map(|c| {
+                    let author = c["author"]["login"].as_str()?.to_string();
+                    let association = c["authorAssociation"].as_str()?.to_string();
+                    let body = c["body"].as_str()?.to_string();
+                    Some(ReviewComment {
+                        author,
+                        association,
+                        body,
+                    })
                 })
                 .collect()
         })

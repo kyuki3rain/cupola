@@ -508,6 +508,67 @@ async fn collect_emits_none_when_pr_observation_returns_not_found() -> TestResul
 }
 
 #[tokio::test]
+async fn collect_marks_has_review_comments_regardless_of_pr_state() -> TestResult {
+    // Per `docs/architecture/world-snapshot.md`, `has_review_comments`
+    // is defined purely by unresolved + trusted comments — the PR's
+    // `state` is not a guard. A `Merged` PR with an unresolved
+    // trusted thread must still surface the trust-filter verdict so
+    // future Decide rows or diagnostics can read it; folding
+    // `state == Open` into the rule here would silently zero the
+    // field for every Merged / Closed PR with outstanding review
+    // signal.
+    let tmp = TempDir::new()?;
+    let db_path = tmp.path().join(".cupola/cupola.db");
+    let conn = bootstrap(&db_path)?;
+    let repo = SqliteIssueRepository::new(conn);
+
+    discover::insert_new_ready_issues(&repo, &[ready_record(ISSUE_NUMBER)])?;
+    let conn = Connection::open(&db_path)?;
+    let issue_id: i64 = conn.query_row(
+        "SELECT id FROM issues WHERE tracker_issue_number = ?1",
+        params![i64::try_from(ISSUE_NUMBER)?],
+        |r| r.get(0),
+    )?;
+    drop(conn);
+    insert_process_run_with_pr(&db_path, issue_id, "Design", DESIGN_PR_NUMBER)?;
+
+    // Merged PR carrying one unresolved comment from a trusted role.
+    let merged_with_trusted =
+        observation_with_one_comment(PrState::Merged, "alice", "MEMBER", false);
+    let tracker = MockTracker::new().with_observation(DESIGN_PR_NUMBER, merged_with_trusted);
+
+    let trusted_associations = vec!["MEMBER".into()];
+    let trusted_reviewers: Vec<String> = vec![];
+    let trust = collect::TrustFilter {
+        trusted_associations: &trusted_associations,
+        trusted_reviewers: &trusted_reviewers,
+    };
+    let snapshots = collect::build_world_snapshots(
+        &repo,
+        &tracker,
+        &[unready_open_record(ISSUE_NUMBER)],
+        trust,
+    )
+    .await?;
+    let (_, world) = &snapshots[0];
+    let design = world
+        .design_pr
+        .as_ref()
+        .ok_or("design PR snapshot must be populated")?;
+    assert_eq!(
+        design.state,
+        PrState::Merged,
+        "PR state must round-trip from observation to snapshot",
+    );
+    assert!(
+        design.has_review_comments,
+        "Merged PR with unresolved trusted comment must report has_review_comments=true; \
+         the trust-filter rule is not state-gated per world-snapshot.md",
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn collect_passes_through_ci_status_and_conflict_from_observation() -> TestResult {
     // PrSnapshot's `ci_status` and `has_conflict` flow through from
     // the observation: collect must invert `mergeable -> has_conflict`

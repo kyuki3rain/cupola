@@ -33,9 +33,7 @@ use anyhow::Result;
 use crate::application::port::issue_repository::IssueRepository;
 use crate::application::port::tracker::Tracker;
 use crate::domain::issue::Issue;
-use crate::domain::snapshot::{
-    IssueSnapshot, PrSnapshot, PrState, ProcessesSnapshot, WorldSnapshot,
-};
+use crate::domain::snapshot::{IssueSnapshot, PrSnapshot, ProcessesSnapshot, WorldSnapshot};
 use crate::domain::state::State;
 use crate::domain::tracker::{
     LabelActorCtx, OpenIssueRecord, PrObservation, READY_LABEL, ReviewThread, TrustOutcome,
@@ -276,9 +274,18 @@ where
 /// `PrSnapshot`. `mergeable` is inverted into `has_conflict`; the
 /// trust filter computes `has_review_comments`; everything else
 /// flows through verbatim.
+///
+/// `has_review_comments` is computed purely from the unresolved /
+/// trusted-comment rule per `docs/architecture/world-snapshot.md` —
+/// the PR's `state` is intentionally NOT a guard here. A merged or
+/// closed PR with an unresolved trusted thread still reports the
+/// thread; whether `decide` should act on that is the routing
+/// layer's concern, not Collect's. Folding the state check in here
+/// would silently zero the field for `Merged` / `Closed` rows and
+/// hide diagnostic signal that future Decide rows (e.g. post-merge
+/// follow-up review surfacing) may still want to consume.
 fn into_pr_snapshot(observation: PrObservation, trust: TrustFilter<'_>) -> PrSnapshot {
-    let has_review_comments = observation.state == PrState::Open
-        && trust.has_trusted_review_comments(&observation.review_threads);
+    let has_review_comments = trust.has_trusted_review_comments(&observation.review_threads);
     PrSnapshot::new(observation.state, has_review_comments)
         .with_ci_status(observation.ci_status)
         .with_has_conflict(!observation.mergeable)

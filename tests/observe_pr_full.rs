@@ -325,3 +325,154 @@ async fn observe_pr_returns_none_when_pull_request_is_null() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn observe_pr_errors_when_state_is_missing_or_unknown() -> TestResult {
+    // PR `state` drives Decide routing (Open vs Merged vs Closed
+    // chooses different post-processing rows), so the adapter must
+    // refuse to default a malformed response to `Open`. Both a
+    // missing field and an unrecognised string surface as `Err` —
+    // the same severity as `headRefOid`'s strict handling. Bundling
+    // the two cases keeps the regression net tight without
+    // duplicating fixture wiring.
+    for response in [
+        json!({
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        // no "state"
+                        "mergeable": "MERGEABLE",
+                        "headRefOid": "abc123",
+                        "reviewThreads": {
+                            "pageInfo": { "hasNextPage": false, "endCursor": null },
+                            "nodes": [],
+                        },
+                        "commits": {
+                            "nodes": [
+                                { "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }
+                            ]
+                        }
+                    }
+                }
+            }
+        }),
+        json!({
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "state": "DRAFT",
+                        "mergeable": "MERGEABLE",
+                        "headRefOid": "abc123",
+                        "reviewThreads": {
+                            "pageInfo": { "hasNextPage": false, "endCursor": null },
+                            "nodes": [],
+                        },
+                        "commits": {
+                            "nodes": [
+                                { "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }
+                            ]
+                        }
+                    }
+                }
+            }
+        }),
+    ] {
+        let (_server, tracker) = server_with_response(response).await?;
+        let result = tracker.observe_pr(PR_NUMBER).await;
+        let err = match result {
+            Ok(_) => {
+                panic!(
+                    "missing or unrecognised pullRequest.state must be Err so the adapter does \
+                     not silently default to Open and route Decide into the wrong branch",
+                )
+            }
+            Err(e) => e,
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("state"),
+            "error must name the offending field; got: {msg}",
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn observe_pr_skips_review_comments_with_missing_required_fields() -> TestResult {
+    // Per `ReviewComment`'s "carried through verbatim" contract, a
+    // comment whose `author.login`, `authorAssociation`, or `body` is
+    // missing in the GraphQL response must NOT surface as a stub
+    // with empty strings. Empty strings would let
+    // `trusted_reviewers = [""]` (a misconfigured allow-list)
+    // accidentally match a deleted-user comment, fabricating a
+    // `has_review_comments=true` verdict from a corrupted response.
+    // The adapter drops such comments entirely; well-formed
+    // siblings on the same thread survive.
+    let body = json!({
+        "data": {
+            "repository": {
+                "pullRequest": {
+                    "state": "OPEN",
+                    "mergeable": "MERGEABLE",
+                    "headRefOid": "abc123",
+                    "reviewThreads": {
+                        "pageInfo": { "hasNextPage": false, "endCursor": null },
+                        "nodes": [
+                            {
+                                "id": "T1",
+                                "isResolved": false,
+                                "comments": {
+                                    "nodes": [
+                                        // deleted-user comment: null author
+                                        {
+                                            "body": "ghosted",
+                                            "author": null,
+                                            "authorAssociation": "NONE",
+                                        },
+                                        // malformed: missing authorAssociation
+                                        {
+                                            "body": "no association",
+                                            "author": { "login": "carol" },
+                                        },
+                                        // malformed: missing body
+                                        {
+                                            "author": { "login": "dave" },
+                                            "authorAssociation": "MEMBER",
+                                        },
+                                        // well-formed sibling: must survive
+                                        {
+                                            "body": "please address",
+                                            "author": { "login": "alice" },
+                                            "authorAssociation": "MEMBER",
+                                        },
+                                    ]
+                                }
+                            }
+                        ],
+                    },
+                    "commits": {
+                        "nodes": [
+                            { "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }
+                        ]
+                    }
+                }
+            }
+        }
+    });
+    let (_server, tracker) = server_with_response(body).await?;
+    let observation = tracker
+        .observe_pr(PR_NUMBER)
+        .await?
+        .ok_or("observe_pr returned None for an existing PR")?;
+    assert_eq!(observation.review_threads.len(), 1);
+    let thread = &observation.review_threads[0];
+    assert_eq!(
+        thread.comments.len(),
+        1,
+        "exactly the well-formed comment must survive; the three malformed entries must be dropped",
+    );
+    assert_eq!(thread.comments[0].author, "alice");
+    assert_eq!(thread.comments[0].association, "MEMBER");
+    assert_eq!(thread.comments[0].body, "please address");
+    Ok(())
+}
