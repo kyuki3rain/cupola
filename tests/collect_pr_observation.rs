@@ -207,19 +207,25 @@ fn observation_with_one_comment(
     author: &str,
     association: &str,
     is_resolved: bool,
-) -> PrObservation {
+) -> Result<PrObservation> {
     let comment = ReviewComment {
         id: "PRRC_1".into(),
         author: author.into(),
         association: association.into(),
         body: "please address".into(),
         created_at: chrono::DateTime::<chrono::Utc>::from_timestamp(1768523400, 0)
-            .unwrap_or_else(chrono::Utc::now),
+            .ok_or_else(|| anyhow!("fixed fixture timestamp must be valid"))?,
     };
     let thread = ReviewThread::new("PRRT_1")
         .with_resolved(is_resolved)
         .with_comments(vec![comment]);
-    PrObservation::new(state, true, "abc123", vec![thread], CiStatus::Ok)
+    Ok(PrObservation::new(
+        state,
+        true,
+        "abc123",
+        vec![thread],
+        CiStatus::Ok,
+    ))
 }
 
 #[tokio::test]
@@ -249,8 +255,8 @@ async fn collect_marks_has_review_comments_when_trusted_comment_exists() -> Test
     // this test focuses on the PR observation half.
     let open_set = vec![unready_open_record(ISSUE_NUMBER)];
 
-    let trusted_assoc = observation_with_one_comment(PrState::Open, "alice", "MEMBER", false);
-    let untrusted_assoc = observation_with_one_comment(PrState::Open, "bob", "NONE", false);
+    let trusted_assoc = observation_with_one_comment(PrState::Open, "alice", "MEMBER", false)?;
+    let untrusted_assoc = observation_with_one_comment(PrState::Open, "bob", "NONE", false)?;
 
     let tracker = MockTracker::new()
         .with_observation(DESIGN_PR_NUMBER, trusted_assoc)
@@ -328,7 +334,7 @@ async fn collect_drops_resolved_threads_from_has_review_comments() -> TestResult
     drop(conn);
     insert_process_run_with_pr(&db_path, issue_id, "Design", DESIGN_PR_NUMBER)?;
 
-    let resolved_trusted = observation_with_one_comment(PrState::Open, "alice", "MEMBER", true);
+    let resolved_trusted = observation_with_one_comment(PrState::Open, "alice", "MEMBER", true)?;
     let tracker = MockTracker::new().with_observation(DESIGN_PR_NUMBER, resolved_trusted);
 
     let trusted_associations = vec!["MEMBER".into()];
@@ -383,7 +389,8 @@ async fn collect_marks_has_review_comments_via_trusted_reviewer_login() -> TestR
     // The author has `NONE` association — so the role half cannot
     // mark this comment trusted. Only the explicit reviewer-login
     // allow-list can.
-    let bot_observation = observation_with_one_comment(PrState::Open, "copilot-bot", "NONE", false);
+    let bot_observation =
+        observation_with_one_comment(PrState::Open, "copilot-bot", "NONE", false)?;
     let tracker = MockTracker::new().with_observation(DESIGN_PR_NUMBER, bot_observation);
 
     let trusted_associations: Vec<String> = vec![]; // intentionally empty
@@ -440,7 +447,7 @@ async fn collect_skips_issue_when_observe_pr_errors() -> TestResult {
     insert_process_run_with_pr(&db_path, issue_id_one, "Design", DESIGN_PR_NUMBER)?;
     insert_process_run_with_pr(&db_path, issue_id_two, "Design", 999)?;
 
-    let healthy = observation_with_one_comment(PrState::Open, "alice", "MEMBER", false);
+    let healthy = observation_with_one_comment(PrState::Open, "alice", "MEMBER", false)?;
     let tracker = MockTracker::new()
         .with_error(DESIGN_PR_NUMBER, "simulated 5xx during observe_pr")
         .with_observation(999, healthy);
@@ -543,7 +550,7 @@ async fn collect_marks_has_review_comments_regardless_of_pr_state() -> TestResul
 
     // Merged PR carrying one unresolved comment from a trusted role.
     let merged_with_trusted =
-        observation_with_one_comment(PrState::Merged, "alice", "MEMBER", false);
+        observation_with_one_comment(PrState::Merged, "alice", "MEMBER", false)?;
     let tracker = MockTracker::new().with_observation(DESIGN_PR_NUMBER, merged_with_trusted);
 
     let trusted_associations = vec!["MEMBER".into()];

@@ -801,7 +801,7 @@ async fn cycle_threads_pr_snapshot_from_observe_pr_into_decide() -> TestResult {
         association: "MEMBER".into(),
         body: "please address".into(),
         created_at: chrono::DateTime::<chrono::Utc>::from_timestamp(1768523400, 0)
-            .unwrap_or_else(chrono::Utc::now),
+            .ok_or_else(|| anyhow!("fixed fixture timestamp must be valid"))?,
     };
     let observation = PrObservation::new(
         PrState::Open,
