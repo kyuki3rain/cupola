@@ -42,17 +42,13 @@ fn octocrab_for(server: &MockServer) -> Result<Octocrab, octocrab::Error> {
     Octocrab::builder().base_uri(server.uri())?.build()
 }
 
-/// Counts how many times an inner `ResponseTemplate` is invoked. Used by
-/// the success-path tests to assert that the PATCH happened exactly once
-/// — a regression that double-fired on success or that fell through to a
-/// second PATCH on idempotent re-close would surface as a non-1 count.
-///
-/// Not used by the 5xx test: `octocrab` runs its own retry-on-5xx
-/// middleware, so the observed PATCH count there is bound by library
-/// internals (currently 4 attempts) rather than by adapter behaviour, and
-/// pinning a specific count would couple this suite to an implementation
-/// detail of `octocrab`. The 5xx test instead verifies the surfaced error
-/// shape.
+/// Counts how many times an inner `ResponseTemplate` is invoked. Lets
+/// each test assert how many PATCHes fired — success-path tests pin the
+/// count at exactly 1 (a regression that retried on success or fell
+/// through to a second PATCH on idempotent re-close would surface as a
+/// non-1 count), and the 5xx test pins `count >= 2` to verify that the
+/// failure path actually retries (without coupling to octocrab's
+/// specific retry count, which is a library-internal detail).
 struct CountingResponse {
     count: Arc<AtomicUsize>,
     template: ResponseTemplate,
@@ -159,13 +155,17 @@ async fn close_issue_propagates_5xx_from_github_with_context() -> TestResult {
     let server = MockServer::start().await;
     let issue_number: u64 = 99;
 
+    let patch_calls = Arc::new(AtomicUsize::new(0));
     Mock::given(method("PATCH"))
         .and(path(format!("/repos/{OWNER}/{REPO}/issues/{issue_number}")))
-        .respond_with(ResponseTemplate::new(503).set_body_json(serde_json::json!({
-            "message": "Server is overloaded",
-            "documentation_url": "https://docs.github.com/rest/issues/issues#update-an-issue",
-            "status": "503"
-        })))
+        .respond_with(CountingResponse {
+            count: patch_calls.clone(),
+            template: ResponseTemplate::new(503).set_body_json(serde_json::json!({
+                "message": "Server is overloaded",
+                "documentation_url": "https://docs.github.com/rest/issues/issues#update-an-issue",
+                "status": "503"
+            })),
+        })
         .mount(&server)
         .await;
 
@@ -181,6 +181,15 @@ async fn close_issue_propagates_5xx_from_github_with_context() -> TestResult {
     assert!(
         msg.contains(&issue_number.to_string()),
         "error message must reference the failing issue number for triage; got: {msg}",
+    );
+    let calls = patch_calls.load(Ordering::SeqCst);
+    assert!(
+        calls >= 2,
+        "on a 5xx, the request stack must retry at least once before surfacing \
+         the error — saw {calls} PATCH(es). The exact retry count is owned by \
+         `octocrab`'s middleware and intentionally not pinned here, but a \
+         regression that disabled retry-on-5xx (e.g. swapping octocrab for a \
+         bare reqwest call) would drop the count to 1",
     );
 
     Ok(())
