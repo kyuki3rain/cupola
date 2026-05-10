@@ -339,6 +339,13 @@ where
         worktree,
         config: Arc::new(config),
         pool,
+        // Issue #123 wires `LocalAction::InitializeWorkspace` into
+        // Execute, which needs the repo root to derive
+        // `{repo_root}/.cupola/worktrees/{feature_name}` per
+        // `docs/architecture/polling-loop.md`'s "Local actions"
+        // section. The CLI adapter has already resolved this to the
+        // directory that owns `.git/`.
+        repo_root: Arc::new(repo_root.to_path_buf()),
     };
 
     // Drive the polling-loop ticker. The closure clones `deps` per cycle

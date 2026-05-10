@@ -1,51 +1,52 @@
 //! Execute phase of the polling loop.
 //!
 //! Authoritative for: R-PL.6 (Execute) of the action kinds that have landed
-//! so far. T3.6 wires the first slice of Execute by carrying out
+//! so far. T3.6 wired the first slice of Execute by carrying out
 //! [`TrackerAction::RejectUntrustedReadyIssue`] through `Tracker::remove_label`.
-//! The remaining [`Decision`] fields (`local_actions`, `spawn`,
-//! `post_processing`, `git_actions`) are out of scope for this slice and are
-//! introduced by their own slices in `docs/tasks.md`.
+//! Issue #123 (M29 / M30 / P7) wires `LocalAction::InitializeWorkspace` so
+//! the `Idle` trusted-ready, uninitialized row's Decide output reaches the
+//! `application::workspace::initialize_workspace` use case and the
+//! immediate `record_init_success` / `record_init_failure` writes that
+//! Persist in the same Execute step.
+//!
+//! `spawn` / `post_processing` / `git_actions` remain out of scope for this
+//! slice and land with the slices that introduce them.
 //!
 //! See `docs/architecture/decision.md` for the action contract and
 //! `docs/architecture/polling-loop.md` (Phase 6) for execution ordering.
 //!
-//! ## Best-effort, per spec
+//! ## Fail-fast vs best-effort, per spec
 //!
-//! `tracker_actions` are best-effort per `decision.md`'s Fail-fast vs
-//! best-effort table: a failure removing the untrusted label must not stop
+//! `tracker_actions` are best-effort per `decision.md`'s "Fail-fast vs
+//! best-effort" table: a failure removing the untrusted label must not stop
 //! other actions for the same issue, and must never propagate as an Execute
-//! error. The function therefore logs and continues on every per-action
-//! error rather than short-circuiting. The [`Result`] return type is kept
-//! for the future fail-fast action kinds (`spawn`, `post_processing`) so
-//! call sites do not change shape when those land.
-//!
-//! ## Production wiring is deferred on purpose
-//!
-//! Like `decide_idle`, this function has no production caller in this
-//! slice: the polling loop's Persist/Execute orchestration is not yet
-//! built, and Decide is still only invoked by tests. Today the only
-//! end-to-end exercise is the `tests/reject_untrusted_ready.rs`
-//! integration test; widening Execute into the daemon cycle is the job of
-//! the slices that introduce the remaining action kinds.
+//! error. `local_actions` are fail-fast: a failed
+//! `InitializeWorkspace` records the failure (incrementing
+//! `init_failure_count`, storing `last_init_error`) and propagates as
+//! `Err` so Execute can stop the rest of this issue's Execute path —
+//! per `polling-loop.md`'s "Local actions / On failure" list and
+//! `decision.md`'s fail-fast table.
 //!
 //! ## Compile-time push for new variants
 //!
-//! [`TrackerAction`] is `#[non_exhaustive]` for *external* crates only.
-//! The dispatcher below lives in the same crate as the enum, so an
-//! exhaustive `match` without a wildcard arm compiles today and turns
-//! into a hard build error the moment a new variant lands. That is the
-//! compile-time push later slices need: an `if let` / `match _ => {}`
-//! shape would silently no-op on the new variant and let it ship as a
-//! dropped action.
+//! [`LocalAction`], [`TrackerAction`], [`PostProcessingAction`] are
+//! `#[non_exhaustive]` for *external* crates only. The dispatchers below
+//! live in the same crate as the enums, so exhaustive `match`es without a
+//! wildcard arm compile today and turn into hard build errors the moment a
+//! new variant lands. That is the compile-time push later slices need: an
+//! `if let` / `match _ => {}` shape would silently no-op on a new variant
+//! and let it ship as a dropped action.
 
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
 use crate::application::port::git_worktree::GitWorktree;
+use crate::application::port::issue_repository::IssueRepository;
 use crate::application::port::tracker::Tracker;
-use crate::domain::decision::{Decision, PostProcessingAction, TrackerAction};
+use crate::application::workspace;
+use crate::domain::decision::{Decision, LocalAction, PostProcessingAction, TrackerAction};
+use crate::domain::issue::Issue;
 use crate::domain::tracker::{CreatePrRequest, READY_LABEL};
 
 /// Run the `post_processing` half of `decision` for one issue.
@@ -173,17 +174,158 @@ where
     Ok(())
 }
 
+/// Run the `local_actions` half of `decision` for one issue.
+///
+/// Per `docs/architecture/decision.md`'s "Fail-fast vs best-effort"
+/// table, the chain is **fail-fast**: any failed action's bookkeeping is
+/// persisted (for `InitializeWorkspace`, that is the
+/// `init_failure_count += 1` / `last_init_error = ...` pair through
+/// [`IssueRepository::record_init_failure`]) and the function returns
+/// `Err` so the per-issue dispatcher in [`execute_decision`] stops the
+/// remaining action chains for this issue. This matches
+/// `docs/architecture/polling-loop.md`'s "Local actions / On failure"
+/// list verbatim.
+///
+/// `repo_root` is the absolute repository root the worktree adapter
+/// operates against; `start_point` is the git ref new
+/// `cupola/{feature_name}/main` branches are created off (typically
+/// `Config.tracker.default_branch`). Both flow in from the cycle wiring
+/// rather than being read off the [`Issue`] because `Issue` is the
+/// pure-domain projection — the filesystem context belongs to the
+/// composition root, not the row.
+pub async fn execute_local_actions<W, R>(
+    worktree: &W,
+    issue_repo: &R,
+    repo_root: &Path,
+    start_point: &str,
+    issue: &Issue,
+    actions: &[LocalAction],
+) -> Result<()>
+where
+    W: GitWorktree + ?Sized,
+    R: IssueRepository + ?Sized,
+{
+    for action in actions {
+        // Exhaustive match by design — see the module doc. Adding a new
+        // `LocalAction` variant must require an explicit arm here, not a
+        // silent no-op via `_ => {}` or `if let`.
+        match action {
+            LocalAction::InitializeWorkspace => {
+                match workspace::initialize_workspace(
+                    worktree,
+                    repo_root,
+                    &issue.feature_name,
+                    start_point,
+                ) {
+                    Ok(outcome) => {
+                        // Record the success-side write set per
+                        // `metadata.md`'s "Per-cycle persistence points"
+                        // table: SET worktree_path, RESET
+                        // init_failure_count, CLEAR last_init_error. A
+                        // failure here is fail-fast — the worktree is on
+                        // disk but the row was not updated, so the next
+                        // cycle would re-run `decide_idle`'s
+                        // uninitialized-row branch and see `worktree_path
+                        // = NULL`. That re-run path is owned by
+                        // `cupola reset --hard` and the future orphan
+                        // cleanup; surfacing the persistence error here
+                        // keeps Execute from claiming success it cannot
+                        // prove durable.
+                        issue_repo
+                            .record_init_success(issue.tracker_issue_number, &outcome.worktree_path)
+                            .with_context(|| {
+                                format!(
+                                    "recording InitializeWorkspace success for tracker \
+                                     issue #{}",
+                                    issue.tracker_issue_number,
+                                )
+                            })?;
+                    }
+                    Err(error) => {
+                        // `{:#}` flattens the error chain into a single
+                        // line — same shape `tests/init_failure_persistence.rs`
+                        // uses so the persisted `last_init_error` stays
+                        // human-readable when surfaced via
+                        // `cupola status`.
+                        let error_message = format!("{error:#}");
+                        if let Err(persist_error) = issue_repo
+                            .record_init_failure(issue.tracker_issue_number, &error_message)
+                        {
+                            // The init failed AND the failure write
+                            // failed. Surface both so an operator can
+                            // tell which one to act on. Returning the
+                            // init failure (with the persist failure
+                            // chained as context) keeps the original
+                            // root cause in the top-level message.
+                            return Err(error.context(format!(
+                                "InitializeWorkspace failed for tracker issue #{}; \
+                                 additionally, record_init_failure failed: {persist_error:#}",
+                                issue.tracker_issue_number,
+                            )));
+                        }
+                        // Fail-fast: stop the remaining `local_actions`
+                        // (and the rest of this issue's Execute chains)
+                        // by propagating Err. The cycle's per-issue
+                        // isolation boundary catches this and moves on
+                        // to the next issue.
+                        return Err(error.context(format!(
+                            "InitializeWorkspace failed for tracker issue #{}",
+                            issue.tracker_issue_number,
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Run every action half of `decision` Execute owns today, in field order.
 ///
-/// T3.6 wires only `tracker_actions`; the other action lists are forwarded
-/// unchanged for now. Keeping the dispatch entry point in place from the
-/// start lets the future slices that introduce `local_actions` / `spawn` /
-/// `post_processing` / `git_actions` slot in without rewriting call sites.
-pub async fn execute_decision<T>(tracker: &T, issue_number: u64, decision: &Decision) -> Result<()>
+/// Per `docs/architecture/decision.md`, the `Decision` field order is the
+/// execution order: `local_actions` → `spawn` → `post_processing` →
+/// `tracker_actions` → `git_actions`. Issue #123 wires `local_actions`
+/// alongside the existing `tracker_actions` dispatch; `spawn` /
+/// `post_processing` / `git_actions` are still owned by their respective
+/// slices and are intentionally not invoked here.
+///
+/// `local_actions` is fail-fast: a failure short-circuits the remaining
+/// chains for this issue. `tracker_actions` is best-effort and runs even
+/// when no local action was produced; per the spec they only follow the
+/// fail-fast chains when the upstream chain succeeded.
+pub async fn execute_decision<W, R, T>(
+    worktree: &W,
+    issue_repo: &R,
+    tracker: &T,
+    repo_root: &Path,
+    start_point: &str,
+    issue: &Issue,
+    decision: &Decision,
+) -> Result<()>
 where
+    W: GitWorktree + ?Sized,
+    R: IssueRepository + ?Sized,
     T: Tracker + ?Sized,
 {
-    execute_tracker_actions(tracker, issue_number, &decision.tracker_actions).await
+    execute_local_actions(
+        worktree,
+        issue_repo,
+        repo_root,
+        start_point,
+        issue,
+        &decision.local_actions,
+    )
+    .await?;
+    // `spawn` and `post_processing` land with their respective slices.
+    // The exhaustive comment is intentional: removing it without
+    // wiring those chains would silently drop actions a future Decide
+    // row emits.
+    execute_tracker_actions(
+        tracker,
+        issue.tracker_issue_number,
+        &decision.tracker_actions,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -199,12 +341,17 @@ mod tests {
     //! always errors, so this is also the regression guard that catches
     //! a future change accidentally propagating that Err once the real
     //! adapter lands.
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use anyhow::anyhow;
     use async_trait::async_trait;
 
     use super::*;
+    use crate::application::port::issue_repository::{ActiveIssueRow, LatestPrNumbers};
+    use crate::domain::decision::MetadataUpdates;
+    use crate::domain::state::State;
     use crate::domain::tracker::{CreatePrRequest, LabelActorCtx, OpenIssueRecord, TrustOutcome};
 
     /// Tracker fake whose `remove_label` always fails. Counts invocations
@@ -292,20 +439,334 @@ mod tests {
         );
     }
 
+    /// Stub `GitWorktree` whose every method panics. The
+    /// `tracker_actions`-only `execute_decision` paths below must not
+    /// reach a worktree call; this stub is the regression guard.
+    struct PanickingWorktree;
+
+    impl GitWorktree for PanickingWorktree {
+        fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
+            panic!("PanickingWorktree::create_worktree must not be reached");
+        }
+
+        fn create_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+            panic!("PanickingWorktree::create_branch must not be reached");
+        }
+
+        fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+            panic!("PanickingWorktree::push must not be reached");
+        }
+    }
+
+    /// Stub `IssueRepository` whose every method panics. Used by the
+    /// `tracker_actions`-only `execute_decision` test below — a future
+    /// regression that re-routed the call into `record_init_*` would
+    /// surface as a panic here, not a silent miscall on a real repo.
+    struct PanickingIssueRepo;
+
+    impl IssueRepository for PanickingIssueRepo {
+        fn insert_idle_if_absent(&self, _record: &OpenIssueRecord) -> Result<bool> {
+            panic!("PanickingIssueRepo::insert_idle_if_absent must not be reached");
+        }
+
+        fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>> {
+            panic!("PanickingIssueRepo::list_active_issues must not be reached");
+        }
+
+        fn list_issues_for_decide(&self) -> Result<Vec<Issue>> {
+            panic!("PanickingIssueRepo::list_issues_for_decide must not be reached");
+        }
+
+        fn read_issue_for_decide(&self, _tracker_issue_number: u64) -> Result<Option<Issue>> {
+            panic!("PanickingIssueRepo::read_issue_for_decide must not be reached");
+        }
+
+        fn record_init_success(
+            &self,
+            _tracker_issue_number: u64,
+            _worktree_path: &Path,
+        ) -> Result<()> {
+            panic!("PanickingIssueRepo::record_init_success must not be reached");
+        }
+
+        fn record_init_failure(
+            &self,
+            _tracker_issue_number: u64,
+            _error_message: &str,
+        ) -> Result<()> {
+            panic!("PanickingIssueRepo::record_init_failure must not be reached");
+        }
+
+        fn update_state(&self, _tracker_issue_number: u64, _state: State) -> Result<()> {
+            panic!("PanickingIssueRepo::update_state must not be reached");
+        }
+
+        fn apply_persist_writes(
+            &self,
+            _tracker_issue_number: u64,
+            _state: State,
+            _metadata_updates: &MetadataUpdates,
+        ) -> Result<()> {
+            panic!("PanickingIssueRepo::apply_persist_writes must not be reached");
+        }
+
+        fn find_state_by_tracker_issue_number(
+            &self,
+            _tracker_issue_number: u64,
+        ) -> Result<Option<State>> {
+            panic!("PanickingIssueRepo::find_state_by_tracker_issue_number must not be reached");
+        }
+
+        fn find_state_by_issue_id(&self, _issue_id: i64) -> Result<Option<State>> {
+            panic!("PanickingIssueRepo::find_state_by_issue_id must not be reached");
+        }
+
+        fn soft_reset_to_idle(&self, _tracker_issue_number: u64) -> Result<bool> {
+            panic!("PanickingIssueRepo::soft_reset_to_idle must not be reached");
+        }
+
+        fn find_worktree_path(&self, _tracker_issue_number: u64) -> Result<Option<PathBuf>> {
+            panic!("PanickingIssueRepo::find_worktree_path must not be reached");
+        }
+
+        fn find_pr_numbers_for_issue(&self, _tracker_issue_number: u64) -> Result<Vec<u64>> {
+            panic!("PanickingIssueRepo::find_pr_numbers_for_issue must not be reached");
+        }
+
+        fn find_latest_pr_numbers(&self, _tracker_issue_number: u64) -> Result<LatestPrNumbers> {
+            panic!("PanickingIssueRepo::find_latest_pr_numbers must not be reached");
+        }
+
+        fn clear_hard_reset_artifacts(&self, _tracker_issue_number: u64) -> Result<()> {
+            panic!("PanickingIssueRepo::clear_hard_reset_artifacts must not be reached");
+        }
+    }
+
+    fn idle_issue(tracker_issue_number: u64) -> Issue {
+        Issue::new(
+            State::Idle,
+            None,
+            0,
+            format!("issue-{tracker_issue_number}"),
+        )
+        .with_tracker_issue_number(tracker_issue_number)
+    }
+
     #[tokio::test]
     async fn execute_decision_swallows_remove_label_error() {
         // Same contract through the public `execute_decision` entry point
         // the integration test uses, so a future regression on the
-        // dispatcher wrapper alone is also caught.
+        // dispatcher wrapper alone is also caught. The decision carries
+        // only a `tracker_actions` entry, so the worktree / repo stubs
+        // are guaranteed not to be touched — any reach into them would
+        // panic and surface as a test failure.
         let tracker = FailingTracker::new();
+        let worktree = PanickingWorktree;
+        let issue_repo = PanickingIssueRepo;
+        let issue = idle_issue(7);
         let decision = Decision {
             tracker_actions: vec![TrackerAction::RejectUntrustedReadyIssue],
-            ..Decision::stay(crate::domain::state::State::Idle)
+            ..Decision::stay(State::Idle)
         };
 
-        let result = execute_decision(&tracker, 7, &decision).await;
+        let result = execute_decision(
+            &worktree,
+            &issue_repo,
+            &tracker,
+            Path::new("/repo"),
+            "main",
+            &issue,
+            &decision,
+        )
+        .await;
 
         assert!(result.is_ok());
         assert_eq!(tracker.remove_label_call_count(), 1);
+    }
+
+    /// Recording `IssueRepository` whose `record_init_success` and
+    /// `record_init_failure` calls are captured for assertion. Every
+    /// other method panics — only the two write surfaces
+    /// `execute_local_actions` reaches today are exercised.
+    struct RecordingIssueRepo {
+        record_init_success_calls: Mutex<Vec<(u64, PathBuf)>>,
+        record_init_failure_calls: Mutex<Vec<(u64, String)>>,
+    }
+
+    impl RecordingIssueRepo {
+        fn new() -> Self {
+            Self {
+                record_init_success_calls: Mutex::new(Vec::new()),
+                record_init_failure_calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn success_calls(&self) -> Vec<(u64, PathBuf)> {
+            self.record_init_success_calls
+                .lock()
+                .map(|guard| guard.clone())
+                .unwrap_or_default()
+        }
+
+        fn failure_calls(&self) -> Vec<(u64, String)> {
+            self.record_init_failure_calls
+                .lock()
+                .map(|guard| guard.clone())
+                .unwrap_or_default()
+        }
+    }
+
+    impl IssueRepository for RecordingIssueRepo {
+        fn insert_idle_if_absent(&self, _record: &OpenIssueRecord) -> Result<bool> {
+            panic!("RecordingIssueRepo::insert_idle_if_absent must not be reached");
+        }
+
+        fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>> {
+            panic!("RecordingIssueRepo::list_active_issues must not be reached");
+        }
+
+        fn list_issues_for_decide(&self) -> Result<Vec<Issue>> {
+            panic!("RecordingIssueRepo::list_issues_for_decide must not be reached");
+        }
+
+        fn read_issue_for_decide(&self, _tracker_issue_number: u64) -> Result<Option<Issue>> {
+            panic!("RecordingIssueRepo::read_issue_for_decide must not be reached");
+        }
+
+        fn record_init_success(
+            &self,
+            tracker_issue_number: u64,
+            worktree_path: &Path,
+        ) -> Result<()> {
+            if let Ok(mut guard) = self.record_init_success_calls.lock() {
+                guard.push((tracker_issue_number, worktree_path.to_path_buf()));
+            }
+            Ok(())
+        }
+
+        fn record_init_failure(
+            &self,
+            tracker_issue_number: u64,
+            error_message: &str,
+        ) -> Result<()> {
+            if let Ok(mut guard) = self.record_init_failure_calls.lock() {
+                guard.push((tracker_issue_number, error_message.to_string()));
+            }
+            Ok(())
+        }
+
+        fn update_state(&self, _tracker_issue_number: u64, _state: State) -> Result<()> {
+            panic!("RecordingIssueRepo::update_state must not be reached");
+        }
+
+        fn apply_persist_writes(
+            &self,
+            _tracker_issue_number: u64,
+            _state: State,
+            _metadata_updates: &MetadataUpdates,
+        ) -> Result<()> {
+            panic!("RecordingIssueRepo::apply_persist_writes must not be reached");
+        }
+
+        fn find_state_by_tracker_issue_number(
+            &self,
+            _tracker_issue_number: u64,
+        ) -> Result<Option<State>> {
+            panic!("RecordingIssueRepo::find_state_by_tracker_issue_number must not be reached");
+        }
+
+        fn find_state_by_issue_id(&self, _issue_id: i64) -> Result<Option<State>> {
+            panic!("RecordingIssueRepo::find_state_by_issue_id must not be reached");
+        }
+
+        fn soft_reset_to_idle(&self, _tracker_issue_number: u64) -> Result<bool> {
+            panic!("RecordingIssueRepo::soft_reset_to_idle must not be reached");
+        }
+
+        fn find_worktree_path(&self, _tracker_issue_number: u64) -> Result<Option<PathBuf>> {
+            panic!("RecordingIssueRepo::find_worktree_path must not be reached");
+        }
+
+        fn find_pr_numbers_for_issue(&self, _tracker_issue_number: u64) -> Result<Vec<u64>> {
+            panic!("RecordingIssueRepo::find_pr_numbers_for_issue must not be reached");
+        }
+
+        fn find_latest_pr_numbers(&self, _tracker_issue_number: u64) -> Result<LatestPrNumbers> {
+            panic!("RecordingIssueRepo::find_latest_pr_numbers must not be reached");
+        }
+
+        fn clear_hard_reset_artifacts(&self, _tracker_issue_number: u64) -> Result<()> {
+            panic!("RecordingIssueRepo::clear_hard_reset_artifacts must not be reached");
+        }
+    }
+
+    /// `GitWorktree` fake whose every method fails on demand. Drives the
+    /// fail-fast contract from a unit-test surface so we do not need a
+    /// real git repo to lock in the per-action error semantics.
+    struct FailingWorktree;
+
+    impl GitWorktree for FailingWorktree {
+        fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
+            Err(anyhow!("simulated git failure"))
+        }
+
+        fn create_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+            Err(anyhow!("simulated git failure"))
+        }
+
+        fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+            Err(anyhow!("simulated git failure"))
+        }
+    }
+
+    /// Fail-fast unit guard: a failed `InitializeWorkspace` returns
+    /// `Err` instead of swallowing it so the dispatcher can stop the
+    /// rest of this issue's chains. The integration test in
+    /// `tests/execute_init_failure.rs` covers the persistence side
+    /// against a real SQLite repo; this unit test pins the contract
+    /// at the dispatcher boundary so a future change that re-routed
+    /// the failure into best-effort would surface here first.
+    #[tokio::test]
+    async fn execute_local_actions_propagates_init_failure_and_records_failure_write() {
+        let worktree = FailingWorktree;
+        let issue_repo = RecordingIssueRepo::new();
+        let issue = idle_issue(11);
+        let actions = vec![LocalAction::InitializeWorkspace];
+
+        let result = execute_local_actions(
+            &worktree,
+            &issue_repo,
+            Path::new("/repo"),
+            "main",
+            &issue,
+            &actions,
+        )
+        .await;
+
+        let Err(_error) = result else {
+            panic!(
+                "fail-fast contract: a failed InitializeWorkspace must return Err, \
+                 not be swallowed",
+            );
+        };
+
+        let failure_calls = issue_repo.failure_calls();
+        assert_eq!(
+            failure_calls.len(),
+            1,
+            "record_init_failure must run exactly once on a failed InitializeWorkspace; \
+             observed: {failure_calls:?}",
+        );
+        let (tracker_issue_number, message) = &failure_calls[0];
+        assert_eq!(*tracker_issue_number, 11);
+        assert!(
+            !message.is_empty(),
+            "the persisted error message must not be empty; observed: {message:?}",
+        );
+
+        assert!(
+            issue_repo.success_calls().is_empty(),
+            "record_init_success must NOT run on the failure path",
+        );
     }
 }
