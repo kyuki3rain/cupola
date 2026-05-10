@@ -28,7 +28,7 @@
 
 use anyhow::Result;
 
-use crate::domain::process_run::{NewProcessRun, ParsedOutput, ProcessRun};
+use crate::domain::process_run::{NewProcessRun, ParsedOutput, ProcessRun, ProcessRunKind};
 
 /// Outbound port for the `process_runs` table.
 ///
@@ -254,4 +254,56 @@ pub trait ProcessRunRepository: Send + Sync {
     ///   "skip-if-present" guard into the append surface would mask
     ///   that regression and inflate the gate this slice ships.
     fn append_delivered_thread_id(&self, run_id: i64, thread_id: &str) -> Result<()>;
+
+    /// Count the trailing run of `Failed` ProcessRun rows for one
+    /// `(issue_id, kind, run_generation)` triple per the
+    /// `consecutive_failures derivation` algorithm in
+    /// `docs/architecture/data-model.md`:
+    ///
+    /// > For `(issue_id, kind, run_generation = issue.run_generation)`,
+    /// > scan `ProcessRun` rows by `index DESC`:
+    /// > - skip rows where `is_stale = true`
+    /// > - count rows where `state = Failed`
+    /// > - stop at the first `state = Succeeded` or `state = Running`
+    ///
+    /// Returns the count of trailing `Failed` rows.
+    ///
+    /// Decide reads this counter to gate the retry-exhaustion
+    /// transitions per `docs/architecture/state-machine.md` (the
+    /// `Idle -> Paused` row when init retries are spent, the
+    /// `*Fixing -> Paused` rows when a fix kind exhausts its budget).
+    /// Issue #115 introduces this surface so the `Paused` transitions
+    /// stop being unreachable in production: until now no read path
+    /// existed that reproduced the doc's "scan idx DESC and stop at
+    /// the first non-Failed terminal" semantics.
+    ///
+    /// Behaviour:
+    ///
+    /// - The scan is keyed on `(issue_id, kind, run_generation)`, so a
+    ///   `cupola reset` that bumps `Issue.run_generation` partitions
+    ///   off the prior generation's failures cleanly. New ProcessRuns
+    ///   inherited the post-reset generation at INSERT time per the
+    ///   data-model doc; older rows with smaller `run_generation`
+    ///   never enter the count.
+    /// - Stale rows are skipped without resetting the count, matching
+    ///   the doc bullet "skip rows where is_stale = true". A stale
+    ///   row sandwiched between two genuine Failed rows therefore
+    ///   counts as two consecutive failures, not zero. The stale-guard
+    ///   is `polling-loop.md`'s mechanism for "this run was
+    ///   discarded"; treating it as a continuation of the trailing
+    ///   Failed run is what keeps retry budget honest across
+    ///   stale-guarded cycles.
+    /// - The first non-stale `Succeeded` or `Running` row stops the
+    ///   scan, even when there are older Failed rows behind it. This
+    ///   matches the spec's "trailing run of failures" semantics: a
+    ///   successful retry resets the budget for the next chain.
+    /// - An empty result set (no rows at all for this triple) returns
+    ///   `0`. That is the correct count: zero failures have been
+    ///   observed so the next attempt is the first one.
+    fn consecutive_failures(
+        &self,
+        issue_id: i64,
+        kind: ProcessRunKind,
+        run_generation: u32,
+    ) -> Result<u32>;
 }

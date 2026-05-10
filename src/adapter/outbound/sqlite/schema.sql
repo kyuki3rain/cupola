@@ -68,6 +68,23 @@ CREATE TABLE IF NOT EXISTS process_runs (
 CREATE INDEX IF NOT EXISTS idx_process_runs_running
     ON process_runs (id) WHERE state = 'Running';
 
+-- `consecutive_failures(issue_id, kind, run_generation)` runs once per
+-- Decide pass for every active row that needs the trailing-failure
+-- count, scanning `WHERE issue_id = ? AND kind = ? AND run_generation
+-- = ? AND is_stale = 0 ORDER BY idx DESC`. Without an index this
+-- degrades into a full-table scan as `process_runs` grows. A partial
+-- composite index keyed on the equality predicates and trailing on
+-- `idx` lets SQLite both filter and satisfy the ORDER BY directly.
+-- The `is_stale = 0` partial filter prunes stale rows out of the
+-- index, matching the doc bullet "skip rows where is_stale = true"
+-- and keeping the index dense over the rows the loop actually reads.
+-- `state` is included as a trailing covering column so the row body
+-- never has to be touched — only the `state` enum drives the count
+-- loop's match arms.
+CREATE INDEX IF NOT EXISTS idx_process_runs_consecutive_failures
+    ON process_runs (issue_id, kind, run_generation, idx, state)
+    WHERE is_stale = 0;
+
 -- T7.1 lays down the trusted review-comment snapshot table per
 -- `docs/architecture/data-model.md`'s "Trusted review snapshots"
 -- section. Persist owns the only write surface (`INSERT OR IGNORE` on

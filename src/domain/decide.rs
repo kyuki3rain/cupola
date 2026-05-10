@@ -733,13 +733,13 @@ mod tests {
     use crate::domain::snapshot::{PrSnapshot, ProcessesSnapshot};
 
     fn idle_issue(worktree_path: Option<&str>, init_failure_count: u32) -> Issue {
-        Issue {
-            state: State::Idle,
-            worktree_path: worktree_path.map(str::to_owned),
+        Issue::new(
+            State::Idle,
+            worktree_path.map(str::to_owned),
             init_failure_count,
-            feature_name: "issue-1".to_owned(),
-            ci_fix_count: 0,
-        }
+            "issue-1",
+        )
+        .with_tracker_issue_number(1)
     }
 
     fn open_issue(has_ready_label: bool, ready_label_trusted: bool) -> IssueSnapshot {
@@ -989,23 +989,11 @@ mod tests {
     }
 
     fn paused_issue() -> Issue {
-        Issue {
-            state: State::Paused,
-            worktree_path: None,
-            init_failure_count: 0,
-            feature_name: "issue-1".to_owned(),
-            ci_fix_count: 0,
-        }
+        Issue::new(State::Paused, None, 0, "issue-1").with_tracker_issue_number(1)
     }
 
     fn closed_issue() -> Issue {
-        Issue {
-            state: State::Closed,
-            worktree_path: None,
-            init_failure_count: 0,
-            feature_name: "issue-1".to_owned(),
-            ci_fix_count: 0,
-        }
+        Issue::new(State::Closed, None, 0, "issue-1").with_tracker_issue_number(1)
     }
 
     /// `Paused` row: the spec defines a single behaviour — "no
@@ -1089,23 +1077,23 @@ mod tests {
     const STRIP_CLOSE_KEYWORDS: bool = true;
 
     fn design_running_issue() -> Issue {
-        Issue {
-            state: State::DesignRunning,
-            worktree_path: Some("/tmp/wt".to_owned()),
-            init_failure_count: 0,
-            feature_name: FEATURE_NAME.to_owned(),
-            ci_fix_count: 0,
-        }
+        Issue::new(
+            State::DesignRunning,
+            Some("/tmp/wt".to_owned()),
+            0,
+            FEATURE_NAME,
+        )
+        .with_tracker_issue_number(37)
     }
 
     fn design_review_waiting_issue() -> Issue {
-        Issue {
-            state: State::DesignReviewWaiting,
-            worktree_path: Some("/tmp/wt".to_owned()),
-            init_failure_count: 0,
-            feature_name: FEATURE_NAME.to_owned(),
-            ci_fix_count: 0,
-        }
+        Issue::new(
+            State::DesignReviewWaiting,
+            Some("/tmp/wt".to_owned()),
+            0,
+            FEATURE_NAME,
+        )
+        .with_tracker_issue_number(37)
     }
 
     fn design_process(state: ProcessRunState, consecutive_failures: u32) -> ProcessSnapshot {
@@ -1568,23 +1556,23 @@ mod tests {
     // emits `cupola/{feature_name}/main` with `strip_close_keywords = false`.
 
     fn impl_running_issue() -> Issue {
-        Issue {
-            state: State::ImplementationRunning,
-            worktree_path: Some("/tmp/wt".to_owned()),
-            init_failure_count: 0,
-            feature_name: FEATURE_NAME.to_owned(),
-            ci_fix_count: 0,
-        }
+        Issue::new(
+            State::ImplementationRunning,
+            Some("/tmp/wt".to_owned()),
+            0,
+            FEATURE_NAME,
+        )
+        .with_tracker_issue_number(37)
     }
 
     fn impl_review_waiting_issue() -> Issue {
-        Issue {
-            state: State::ImplementationReviewWaiting,
-            worktree_path: Some("/tmp/wt".to_owned()),
-            init_failure_count: 0,
-            feature_name: FEATURE_NAME.to_owned(),
-            ci_fix_count: 0,
-        }
+        Issue::new(
+            State::ImplementationReviewWaiting,
+            Some("/tmp/wt".to_owned()),
+            0,
+            FEATURE_NAME,
+        )
+        .with_tracker_issue_number(37)
     }
 
     fn impl_process(state: ProcessRunState, consecutive_failures: u32) -> ProcessSnapshot {

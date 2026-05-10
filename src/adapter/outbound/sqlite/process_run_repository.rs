@@ -326,6 +326,82 @@ impl ProcessRunRepository for SqliteProcessRunRepository {
         Ok(())
     }
 
+    fn consecutive_failures(
+        &self,
+        issue_id: i64,
+        kind: ProcessRunKind,
+        run_generation: u32,
+    ) -> Result<u32> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("process_run repository mutex poisoned"))?;
+
+        let run_generation_i64 = i64::from(run_generation);
+
+        // Two-pass scan keyed on `(issue_id, kind, run_generation)`:
+        //
+        // 1. Pull every non-stale row for the triple in `idx DESC`
+        //    order. The `is_stale = 0` predicate is the SQL equivalent
+        //    of the doc bullet "skip rows where is_stale = true";
+        //    pushing it into the WHERE clause keeps the count loop
+        //    below straight.
+        // 2. Walk the rows in order and count `Failed` until the first
+        //    `Succeeded` or `Running`. The `Running` arm matters: a
+        //    row admitted but not yet reaped sits in `Running` and
+        //    must stop the count, otherwise a stuck spawn would
+        //    silently lock the issue into the `Paused` retry-exhausted
+        //    transition.
+        //
+        // The ORDER BY mirrors the doc's "scan idx DESC" so the loop
+        // sees the trailing rows first. SQLite returns no rows when
+        // the triple has never been admitted; the loop body just exits
+        // and `count` stays at `0`, which is the correct
+        // "no failures observed yet" answer.
+        let mut stmt = conn
+            .prepare(
+                "SELECT state FROM process_runs \
+                 WHERE issue_id = ?1 \
+                   AND kind = ?2 \
+                   AND run_generation = ?3 \
+                   AND is_stale = 0 \
+                 ORDER BY idx DESC",
+            )
+            .context("preparing consecutive_failures query")?;
+
+        let mapped = stmt
+            .query_map(
+                params![issue_id, kind.as_str(), run_generation_i64],
+                |row| row.get::<_, String>(0),
+            )
+            .context("executing consecutive_failures query")?;
+
+        let mut count: u32 = 0;
+        for row in mapped {
+            let state_str = row.context("reading consecutive_failures row")?;
+            match state_str.as_str() {
+                "Failed" => {
+                    count = count.checked_add(1).ok_or_else(|| {
+                        anyhow!(
+                            "consecutive_failures count overflowed u32 for \
+                             issue_id={issue_id} kind={kind} run_generation={run_generation}"
+                        )
+                    })?;
+                }
+                "Succeeded" | "Running" => break,
+                other => {
+                    return Err(anyhow!(
+                        "consecutive_failures: unknown ProcessRunState {other:?} for \
+                         issue_id={issue_id} kind={kind} run_generation={run_generation}; \
+                         schema invariant violated"
+                    ));
+                }
+            }
+        }
+
+        Ok(count)
+    }
+
     fn mark_stale(
         &self,
         run_id: i64,
