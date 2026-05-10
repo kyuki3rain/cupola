@@ -508,12 +508,7 @@ async fn materialise_inputs(
     }
 
     for (relative, bytes) in files {
-        if relative.is_absolute() {
-            return Err(anyhow!(
-                "input bundle path {:?} is absolute; only relative paths are accepted under .cupola/inputs/",
-                relative,
-            ));
-        }
+        ensure_safe_relative(relative)?;
         let target = inputs_dir.join(relative);
         if let Some(parent) = target.parent() {
             tokio::fs::create_dir_all(parent)
@@ -525,6 +520,54 @@ async fn materialise_inputs(
             .with_context(|| format!("writing input file {}", target.display()))?;
     }
 
+    Ok(())
+}
+
+/// Reject input-bundle paths that could escape `{worktree}/.cupola/inputs/`.
+///
+/// The bundle keys are nominally untrusted: they originate from the
+/// application's `InputBundle`, but the agent-runner adapter is the
+/// last hop before bytes hit the worktree, so the trust boundary lives
+/// here. A path that contains `..` or anchors to the filesystem root
+/// could write outside the inputs sandbox once joined to `inputs_dir`,
+/// which would let a malicious / buggy upstream clobber arbitrary
+/// worktree files (or, worse, files outside the worktree on platforms
+/// where `Path::join` happily walks past the parent).
+///
+/// We therefore require every path component to be a plain `Normal`
+/// segment — no `ParentDir` (`..`), no `RootDir` (`/`), no Windows
+/// `Prefix` (`C:\`), and no `CurDir` (`.`) anywhere in the chain. The
+/// is_absolute() check is folded in via the `RootDir` / `Prefix` reject.
+fn ensure_safe_relative(relative: &std::path::Path) -> Result<()> {
+    use std::path::Component;
+    if relative.as_os_str().is_empty() {
+        return Err(anyhow!(
+            "input bundle path is empty; relative paths under .cupola/inputs/ must be non-empty",
+        ));
+    }
+    for component in relative.components() {
+        match component {
+            Component::Normal(_) => {}
+            Component::ParentDir => {
+                return Err(anyhow!(
+                    "input bundle path {:?} contains `..`; paths must stay within .cupola/inputs/",
+                    relative,
+                ));
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(anyhow!(
+                    "input bundle path {:?} is absolute; only relative paths are accepted under .cupola/inputs/",
+                    relative,
+                ));
+            }
+            Component::CurDir => {
+                return Err(anyhow!(
+                    "input bundle path {:?} contains a `.` segment; paths must use plain components only",
+                    relative,
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -665,6 +708,83 @@ mod tests {
         assert!(
             err.to_string().contains("absolute"),
             "error must mention absolute path policy: {err}",
+        );
+        Ok(())
+    }
+
+    /// A bundle path that walks upward via `..` must be rejected
+    /// before the runner reaches `tokio::fs::write`. Without the
+    /// guard, `inputs_dir.join("../escape.txt")` would resolve to
+    /// `{worktree}/.cupola/escape.txt`, which lets a malicious or
+    /// buggy upstream clobber files outside the inputs sandbox.
+    #[tokio::test]
+    async fn materialise_inputs_rejects_parent_dir_traversal() -> Result<()> {
+        let tmp = tempfile::TempDir::new()?;
+        let mut files = BTreeMap::new();
+        files.insert(PathBuf::from("../escape.txt"), b"oops".to_vec());
+        let err = materialise_inputs(tmp.path(), &files)
+            .await
+            .expect_err("parent-dir traversal must be rejected");
+        assert!(
+            err.to_string().contains(".."),
+            "error must mention `..` policy: {err}",
+        );
+        // Crucially: the file must not have been written outside the
+        // sandbox. We verify both the legal sandbox and the parent of
+        // the worktree are clean.
+        assert!(!tmp.path().join(".cupola").join("escape.txt").exists());
+        assert!(!tmp.path().join("escape.txt").exists());
+        Ok(())
+    }
+
+    /// A nested `..` segment is just as dangerous (e.g.
+    /// `subdir/../../escape`); the guard validates every component.
+    #[tokio::test]
+    async fn materialise_inputs_rejects_nested_parent_dir_traversal() -> Result<()> {
+        let tmp = tempfile::TempDir::new()?;
+        let mut files = BTreeMap::new();
+        files.insert(PathBuf::from("subdir/../../escape.txt"), b"oops".to_vec());
+        let err = materialise_inputs(tmp.path(), &files)
+            .await
+            .expect_err("nested traversal must be rejected");
+        assert!(
+            err.to_string().contains(".."),
+            "error must mention `..` policy: {err}",
+        );
+        assert!(!tmp.path().join("escape.txt").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn materialise_inputs_rejects_empty_path() -> Result<()> {
+        let tmp = tempfile::TempDir::new()?;
+        let mut files = BTreeMap::new();
+        files.insert(PathBuf::new(), b"oops".to_vec());
+        let err = materialise_inputs(tmp.path(), &files)
+            .await
+            .expect_err("empty path must be rejected");
+        assert!(
+            err.to_string().contains("empty"),
+            "error must mention empty path policy: {err}",
+        );
+        Ok(())
+    }
+
+    /// A bare `.` segment is benign on its own but breaks the
+    /// "every component is a plain `Normal` segment" invariant we
+    /// rely on; reject for strictness so a future change cannot
+    /// quietly slip a `.` past a future `..` guard.
+    #[tokio::test]
+    async fn materialise_inputs_rejects_curdir_segment() -> Result<()> {
+        let tmp = tempfile::TempDir::new()?;
+        let mut files = BTreeMap::new();
+        files.insert(PathBuf::from("./issue.md"), b"oops".to_vec());
+        let err = materialise_inputs(tmp.path(), &files)
+            .await
+            .expect_err("`.` segment must be rejected");
+        assert!(
+            err.to_string().contains("`.`"),
+            "error must mention `.` segment policy: {err}",
         );
         Ok(())
     }

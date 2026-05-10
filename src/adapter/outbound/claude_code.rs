@@ -397,25 +397,57 @@ fn translate_exit_status(status: ExitStatus) -> AgentExitStatus {
 /// `result` envelope — partial JSON from a rolled-over front, malformed
 /// bytes from a non-Claude-Code child (e.g. the `/bin/sh` adapter
 /// smoke test), or a child that exited before printing anything.
+///
+/// The scan operates on raw bytes (not `&str`) because the rolling
+/// 64 KiB tail buffer may begin mid–multi-byte UTF-8 character once
+/// stdout exceeds the buffer cap. Going through `str::from_utf8` on
+/// the whole tail would fail in that case and silently drop a valid
+/// `result` envelope on the final line.
 fn parse_result_event(tail: &[u8]) -> Option<Value> {
+    // Fast path: `--output-format json` emits a single object that
+    // covers the entire stdout. `from_slice` ignores trailing
+    // whitespace, so a clean envelope (with or without trailing
+    // newline) parses straight through.
     if let Ok(value) = serde_json::from_slice::<Value>(tail)
         && is_result_event(&value)
     {
         return Some(value);
     }
-    let text = std::str::from_utf8(tail).ok()?;
-    for line in text.lines().rev() {
-        let line = line.trim();
+    // NDJSON path: split on `\n` byte boundaries (NDJSON is
+    // newline-delimited and JSON itself cannot contain a literal
+    // unescaped LF, so byte-level splitting is safe regardless of
+    // the surrounding UTF-8 state). Walking from the back finds the
+    // final `type=result` envelope without needing to validate the
+    // (possibly truncated) front of the buffer as UTF-8.
+    for raw_line in tail.rsplit(|b| *b == b'\n') {
+        let line = trim_ascii_whitespace(raw_line);
         if line.is_empty() {
             continue;
         }
-        if let Ok(value) = serde_json::from_str::<Value>(line)
+        if let Ok(value) = serde_json::from_slice::<Value>(line)
             && is_result_event(&value)
         {
             return Some(value);
         }
     }
     None
+}
+
+/// Strip ASCII whitespace from both ends of a byte slice. Equivalent
+/// to `str::trim` for the ASCII subset, which is all we expect at NDJSON
+/// line boundaries (`\r`, `\t`, ` `). Avoids a `from_utf8` round-trip
+/// on a slice that may start mid–multi-byte char, which is the whole
+/// reason `parse_result_event` operates on raw bytes.
+fn trim_ascii_whitespace(bytes: &[u8]) -> &[u8] {
+    let start = bytes
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|b| !b.is_ascii_whitespace())
+        .map_or(start, |i| i + 1);
+    &bytes[start..end]
 }
 
 fn is_result_event(value: &Value) -> bool {
@@ -711,6 +743,41 @@ mod tests {
     fn parse_result_event_returns_none_for_non_json_output() {
         // /bin/sh smoke-test child emits random bytes, never JSON.
         assert!(parse_result_event(b"\x00\x01\x02 not json at all").is_none());
+    }
+
+    /// Regression: when the rolling tail buffer overflows mid–multi-byte
+    /// UTF-8 character (`å` is two bytes; truncating after the first
+    /// byte leaves an invalid UTF-8 prefix), the scan must still find
+    /// the final NDJSON `result` line. The earlier implementation
+    /// converted the whole buffer to `&str` first and would silently
+    /// drop the valid trailing envelope here.
+    #[test]
+    fn parse_result_event_recovers_when_tail_starts_mid_multibyte_char() {
+        // `0xc3` is the lead byte of `å` (`0xc3 0xa5`); on its own it
+        // is invalid UTF-8 and is what a buffer rolled mid-character
+        // would expose at the front.
+        let mut bytes: Vec<u8> = vec![0xc3];
+        bytes.extend_from_slice(b"\nleftover non-json line\n");
+        bytes.extend_from_slice(result_event_json("session-tail", false, None).as_bytes());
+        bytes.push(b'\n');
+        let v = parse_result_event(&bytes)
+            .expect("must parse trailing result line despite invalid UTF-8 prefix");
+        assert_eq!(extract_session_id(&v).as_deref(), Some("session-tail"));
+    }
+
+    /// Trailing CR (`\r\n`) and intermediate whitespace must not
+    /// prevent line-level matching — `trim_ascii_whitespace`
+    /// normalises both ends of every candidate.
+    #[test]
+    fn parse_result_event_tolerates_crlf_and_blank_lines() {
+        let envelope = result_event_json("session-crlf", false, None);
+        let stream = format!(
+            "{}\r\n\r\n   \r\n{}\r\n",
+            r#"{"type":"system","subtype":"init"}"#, envelope,
+        );
+        let v = parse_result_event(stream.as_bytes())
+            .expect("CRLF / blank lines must not block matching");
+        assert_eq!(extract_session_id(&v).as_deref(), Some("session-crlf"));
     }
 
     #[test]

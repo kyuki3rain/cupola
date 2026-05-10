@@ -153,7 +153,11 @@ pub async fn resolve_exited_run(
     // on it without depending on the exact wording, mirroring the
     // `parse failure` and `stale guard` substrings the neighbouring
     // branches established.
-    if let Some(hit) = exit.rate_limit {
+    // Borrow the option rather than destructuring it by value so the
+    // surrounding `exit` stays fully usable for the non-zero-exit and
+    // parse-failure branches below — a future refactor that drops the
+    // early `return` here should not have to revisit ownership.
+    if let Some(hit) = exit.rate_limit.as_ref() {
         let error_message = format!("rate limited: {}", rate_limit_label(&hit.kind));
         repo.mark_stale(run_id, &error_message, exit.final_session_id.as_deref())
             .with_context(|| {
