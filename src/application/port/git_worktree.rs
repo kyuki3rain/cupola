@@ -54,4 +54,27 @@ pub trait GitWorktree: Send + Sync {
     /// stops the chain and `acted_on_output` stays `false` for retry on
     /// the next cycle.
     fn push(&self, worktree_path: &Path, branch: &str) -> Result<()>;
+
+    /// Remove the worktree at `path` from disk, including the git-side
+    /// metadata in `.git/worktrees/`. Used by Execute to carry out
+    /// [`crate::domain::decision::GitAction::CleanupWorktree`] for
+    /// `Completed` issues.
+    ///
+    /// Adapters mirror `git worktree remove --force {path}`. The
+    /// `--force` flag matches cupola-old's contract: a Completed-state
+    /// cleanup must succeed even if the worktree carries
+    /// agent-introduced uncommitted changes that would otherwise block
+    /// `git worktree remove`. Adapters must treat a missing path as
+    /// success (idempotent removal) so a redundant cycle does not
+    /// error: per `docs/architecture/decision.md` the persistent
+    /// `CleanupWorktree` action keeps re-firing until the row's
+    /// `worktree_path` is cleared, and a transient failure between
+    /// disk removal and the DB write must be safe to retry.
+    ///
+    /// `git_actions` are best-effort per
+    /// `docs/architecture/decision.md`'s "Fail-fast vs best-effort"
+    /// table: an `Err` here is logged and the dispatcher continues to
+    /// the next action, leaving `Issue.worktree_path` populated so the
+    /// next cycle re-emits `CleanupWorktree`.
+    fn cleanup_worktree(&self, path: &Path) -> Result<()>;
 }

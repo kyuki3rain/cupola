@@ -96,6 +96,9 @@ impl GitWorktree for PanickingGitWorktree {
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         unreachable!("push must not be reached this cycle");
     }
+    fn cleanup_worktree(&self, _path: &Path) -> Result<()> {
+        unreachable!("cleanup_worktree must not be reached this cycle");
+    }
 }
 
 /// Fake runner that hands out instantly-exited handles whose `wait()`

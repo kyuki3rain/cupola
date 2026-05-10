@@ -151,6 +151,10 @@ impl IssueRepository for RecordingIssueRepo {
     fn clear_hard_reset_artifacts(&self, _tracker_issue_number: u64) -> Result<()> {
         panic!("RecordingIssueRepo::clear_hard_reset_artifacts must not be reached");
     }
+
+    fn clear_worktree_path(&self, _tracker_issue_number: u64) -> Result<()> {
+        panic!("RecordingIssueRepo::clear_worktree_path must not be reached");
+    }
 }
 
 /// Set up a fresh repo whose initial branch is `main` and whose first

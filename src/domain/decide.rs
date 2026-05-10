@@ -8,13 +8,15 @@
 //! slices add the remaining states.
 //!
 //! Issue #118 added the top-level dispatcher (`decide(prev, snap, cfg)
-//! -> Decision`) on top of the per-row functions. The `match` is
-//! exhaustive over [`State`]; the three rows whose bodies have not yet
-//! landed (`DesignFixing`, `ImplementationFixing`, `Completed`) route
-//! to [`Decision::stay(prev.state)`] until their owning slices implement
-//! the real Decide rows. That stub keeps the cycle pipeline able to
-//! call `decide(...)` for any persisted state without a half-built
-//! default arm silently swallowing the missing rows.
+//! -> Decision`) on top of the per-row functions. Issue #124 fills in
+//! the three rows that #118 left as `Decision::stay(prev.state)` stubs
+//! — `DesignFixing`, `ImplementationFixing`, and `Completed` — so the
+//! `match` over [`State`] now reaches a real per-row body for every
+//! variant. The fix-state rows still defer the spawn / reply emission
+//! to the slice that owns the spawn-pool admission path; this slice
+//! lands the `next_state` and `metadata_updates.ci_fix_count` half of
+//! the spec table plus the persistent `Completed`-state actions
+//! (`CleanupWorktree`, `CloseIssue`).
 //!
 //! ## Config view
 //!
@@ -63,7 +65,7 @@
 //! the missing PR observations rather than widening the read.
 
 use crate::domain::decision::{
-    Decision, LocalAction, MetadataUpdates, PostProcessingAction, TrackerAction,
+    Decision, GitAction, LocalAction, MetadataUpdates, PostProcessingAction, TrackerAction,
 };
 use crate::domain::issue::Issue;
 use crate::domain::process_run::{ParsedOutput, ProcessRunState};
@@ -107,14 +109,12 @@ pub struct DecideConfig {
 /// [`State`] so adding a future variant fails the build until the
 /// dispatcher is updated.
 ///
-/// `DesignFixing`, `ImplementationFixing`, and `Completed` route to
-/// [`Decision::stay(prev.state)`] today — their per-row Decide bodies
-/// land in follow-up issues. The dispatcher still returns a typed
-/// `Decision` for those states so the cycle pipeline can call
-/// `decide(...)` for any persisted state without special-casing the
-/// not-yet-implemented rows; the stub is observably equivalent to "no
-/// snapshot-driven transition this cycle", which is the conservative
-/// behaviour we want until the real rows land.
+/// Every variant routes to a concrete per-row function. Issue #124
+/// landed the previously-stubbed `DesignFixing` / `ImplementationFixing`
+/// / `Completed` arms; the spawn / reply emission halves of the fix
+/// rows are still deferred to the slice that owns the spawn-pool
+/// admission path, so those rows return `next_state` /
+/// `metadata_updates` only.
 pub fn decide(prev: &Issue, snap: &WorldSnapshot, cfg: &DecideConfig) -> Decision {
     match prev.state {
         State::Idle => decide_idle(prev, snap, cfg.max_retries),
@@ -128,21 +128,13 @@ pub fn decide(prev: &Issue, snap: &WorldSnapshot, cfg: &DecideConfig) -> Decisio
             cfg.strip_close_keywords_from_design_pr,
         ),
         State::DesignReviewWaiting => decide_design_review_waiting(prev, snap),
-        // `decide_design_fixing` lands in a follow-up issue; until
-        // then the dispatcher holds the row in its current state so
-        // Persist sees no transition for `DesignFixing` rows.
-        State::DesignFixing => Decision::stay(prev.state),
+        State::DesignFixing => decide_design_fixing(prev, snap, cfg.max_retries),
         State::ImplementationRunning => {
             decide_impl_running(prev, snap, cfg.max_retries, &cfg.base_branch)
         }
         State::ImplementationReviewWaiting => decide_impl_review_waiting(prev, snap),
-        // Same stub rationale as `DesignFixing` above —
-        // `decide_impl_fixing` lands in a follow-up issue.
-        State::ImplementationFixing => Decision::stay(prev.state),
-        // Same stub rationale — `decide_completed` (which owns the
-        // `close_issue_on_completed` branch) lands in a follow-up
-        // issue.
-        State::Completed => Decision::stay(prev.state),
+        State::ImplementationFixing => decide_impl_fixing(prev, snap, cfg.max_retries),
+        State::Completed => decide_completed(prev, snap, cfg),
     }
 }
 
@@ -802,6 +794,282 @@ pub fn decide_impl_review_waiting(prev: &Issue, snap: &WorldSnapshot) -> Decisio
             }
         }
     }
+}
+
+/// Decide for one `DesignFixing` issue.
+///
+/// Rows are evaluated in `state-machine.md`'s declared priority — merge
+/// outranks closed outranks PR-vanished outranks the per-fix process
+/// rows. The per-fix rows below are split between this slice (which
+/// owns `next_state`) and the spawn / reply emission slice that wires
+/// `SpawnAction::Process { DesignFix, .. }` and the
+/// `Push + ReplyAndResolveThread*` chain. Rows that the spec describes
+/// as "— (emit `DesignFix` spawn)" or "— (emit `Push` +
+/// `ReplyAndResolveThread*` ...)" therefore stay in `DesignFixing`
+/// without attaching the matching action; the next cycle picks them up
+/// once the spawn / reply emission slice fires its arm.
+///
+/// `ci_fix_count` semantics mirror `decide_design_review_waiting`: the
+/// merge / closed transitions reset the counter to 0; every other row
+/// leaves it unchanged. The PR-vanished row drops back to
+/// `DesignRunning` with the counter unchanged so a fresh design spawn
+/// can use whatever per-issue retry budget remained.
+pub fn decide_design_fixing(prev: &Issue, snap: &WorldSnapshot, max_retries: u32) -> Decision {
+    debug_assert_eq!(
+        prev.state,
+        State::DesignFixing,
+        "decide_design_fixing called with non-DesignFixing prev.state",
+    );
+
+    // Row 1: tracker close beats every other row. `ci_fix_count` is
+    // unchanged per the per-row table.
+    if matches!(snap.issue, IssueSnapshot::Closed) {
+        return Decision::stay(State::Closed);
+    }
+
+    let reset_ci_fix_count = MetadataUpdates {
+        ci_fix_count: Some(0),
+    };
+
+    // Rows 2–4: smart-route by observed PR state. Merge outranks
+    // closed outranks vanished, matching `decide_design_review_waiting`'s
+    // priority. Open with review comments is the implicit "stay and
+    // run a fix"; that case falls through to the per-fix process rows
+    // below.
+    match &snap.design_pr {
+        None => {
+            // Row 4 (PR vanished): drop back to `DesignRunning`. The
+            // per-row table marks this row's `ci_fix_count` as
+            // unchanged.
+            return Decision::stay(State::DesignRunning);
+        }
+        Some(pr) => match pr.state {
+            PrState::Merged => {
+                return Decision {
+                    metadata_updates: reset_ci_fix_count,
+                    ..Decision::stay(State::ImplementationRunning)
+                };
+            }
+            PrState::Closed => {
+                return Decision {
+                    metadata_updates: reset_ci_fix_count,
+                    ..Decision::stay(State::DesignRunning)
+                };
+            }
+            PrState::Open => {}
+        },
+    }
+
+    // Rows 5–9 split on the `design_fix` `ProcessSnapshot`. The
+    // spec orders retry-cap above failed/succeeded so a budget-spent
+    // fix never re-spawns; the implicit Running fall-through stays in
+    // `DesignFixing` with no actions.
+    let process = match &snap.processes.design_fix {
+        // Row 9 (no process recorded yet): stay in `DesignFixing`.
+        // The spawn slice will emit `DesignFix` on the next cycle.
+        None => return Decision::stay(State::DesignFixing),
+        Some(p) => p,
+    };
+
+    // Row 5: retry budget exhausted → `Paused`. Boundary is `>=` so
+    // `count == limit` pauses, matching every other retry-cap row.
+    if process.consecutive_failures >= max_retries {
+        return Decision::stay(State::Paused);
+    }
+
+    match process.state {
+        // Row 6: failed run under the cap → stay in `DesignFixing`;
+        // the spawn slice re-emits `DesignFix` on the next cycle.
+        ProcessRunState::Failed => Decision::stay(State::DesignFixing),
+        // Implicit Running fall-through: wait for Resolve to flip the
+        // row terminal. No spawn, no transition, no metadata write.
+        ProcessRunState::Running => Decision::stay(State::DesignFixing),
+        ProcessRunState::Succeeded => decide_design_fixing_succeeded(process),
+    }
+}
+
+/// Inner branch of `decide_design_fixing` for the succeeded-state rows
+/// (rows 7 and 8 of the spec). Pulled out so the dispatcher above stays
+/// linearly readable.
+fn decide_design_fixing_succeeded(process: &ProcessSnapshot) -> Decision {
+    // Stale runs are excluded from the pending-reply computation per
+    // `decision.md`'s "Stale runs are ignored" rule, even though
+    // Resolve already clears `parsed_output` on stale: an explicit
+    // guard keeps Decide self-consistent rather than relying on a
+    // side-effect at the storage layer.
+    if process.is_stale {
+        return Decision::stay(State::DesignFixing);
+    }
+
+    // Row 7: succeeded with `ThreadReplies` and pending replies remain
+    // → stay in `DesignFixing`. The reply emission slice will attach
+    // the `Push + ReplyAndResolveThread*` chain.
+    // Row 8: succeeded with all replies delivered (or no
+    // `ThreadReplies` parsed output at all) → advance to
+    // `DesignReviewWaiting`. `ci_fix_count` is unchanged per the
+    // per-row table.
+    if has_pending_thread_replies(process) {
+        return Decision::stay(State::DesignFixing);
+    }
+    Decision::stay(State::DesignReviewWaiting)
+}
+
+/// Whether `process` carries a `ThreadReplies` parsed output with at
+/// least one thread id that has not yet been delivered. Per the spec's
+/// "Pending reply definition", `pending = thread_ids \ delivered`; this
+/// helper computes the same set membership without materialising the
+/// difference.
+fn has_pending_thread_replies(process: &ProcessSnapshot) -> bool {
+    let Some(ParsedOutput::ThreadReplies(replies)) = &process.parsed_output else {
+        return false;
+    };
+    replies
+        .iter()
+        .any(|reply| !process.delivered_thread_ids.contains(&reply.thread_id))
+}
+
+/// Decide for one `ImplementationFixing` issue.
+///
+/// Mirrors `decide_design_fixing` for the impl side and covers the full
+/// `state-machine.md` row table for this state. Two impl-specific
+/// notes:
+///
+/// 1. **Merge outranks issue close.** Per `state-machine.md` ("Merge
+///    outranks issue close here and in every implementation-phase
+///    state"), Row 1 is `impl_pr.state == Merged → Completed`, not the
+///    `issue is Closed → Closed` short-circuit `decide_design_fixing`
+///    leads with. Without the priority a merged impl PR could be
+///    swallowed by a tracker-side close that races the merge, leaving
+///    the issue in `Closed` when the spec requires `Completed`.
+/// 2. **Branch convention is `cupola/{feature_name}/main`** for the
+///    spawn slice that wires `SpawnAction::Process { ImplFix, .. }`;
+///    this slice itself emits no spawn so the convention is documented
+///    here for the slice that does.
+pub fn decide_impl_fixing(prev: &Issue, snap: &WorldSnapshot, max_retries: u32) -> Decision {
+    debug_assert_eq!(
+        prev.state,
+        State::ImplementationFixing,
+        "decide_impl_fixing called with non-ImplementationFixing prev.state",
+    );
+
+    let reset_ci_fix_count = MetadataUpdates {
+        ci_fix_count: Some(0),
+    };
+
+    // Row 1: merged impl PR → `Completed` and reset `ci_fix_count`.
+    // Merge outranks issue-close per the spec; check before the
+    // issue-closed short-circuit and the PR-vanished row.
+    if let Some(pr) = &snap.impl_pr
+        && pr.state == PrState::Merged
+    {
+        return Decision {
+            metadata_updates: reset_ci_fix_count,
+            ..Decision::stay(State::Completed)
+        };
+    }
+
+    // Row 2: tracker close (no merged PR) → `Closed`, `ci_fix_count`
+    // unchanged.
+    if matches!(snap.issue, IssueSnapshot::Closed) {
+        return Decision::stay(State::Closed);
+    }
+
+    // Rows 3–4: smart-route by observed impl PR state. Closed →
+    // `ImplementationRunning` (reset). Vanished → `ImplementationRunning`
+    // (unchanged).
+    match &snap.impl_pr {
+        None => {
+            return Decision::stay(State::ImplementationRunning);
+        }
+        Some(pr) => match pr.state {
+            // Already covered by Row 1 above. Defensive duplicate so a
+            // refactor that pulls the merged-PR check out of the early
+            // return does not silently drop the transition.
+            PrState::Merged => {
+                return Decision {
+                    metadata_updates: reset_ci_fix_count,
+                    ..Decision::stay(State::Completed)
+                };
+            }
+            PrState::Closed => {
+                return Decision {
+                    metadata_updates: reset_ci_fix_count,
+                    ..Decision::stay(State::ImplementationRunning)
+                };
+            }
+            PrState::Open => {}
+        },
+    }
+
+    // Rows 5–9 split on the `impl_fix` `ProcessSnapshot`, mirroring
+    // `decide_design_fixing`. The spawn / reply emission halves are
+    // owned by the slice that wires `SpawnAction::Process { ImplFix,
+    // .. }` and the `Push + ReplyAndResolveThread*` chain.
+    let process = match &snap.processes.impl_fix {
+        None => return Decision::stay(State::ImplementationFixing),
+        Some(p) => p,
+    };
+
+    if process.consecutive_failures >= max_retries {
+        return Decision::stay(State::Paused);
+    }
+
+    match process.state {
+        ProcessRunState::Failed => Decision::stay(State::ImplementationFixing),
+        ProcessRunState::Running => Decision::stay(State::ImplementationFixing),
+        ProcessRunState::Succeeded => decide_impl_fixing_succeeded(process),
+    }
+}
+
+/// Inner branch of `decide_impl_fixing` for the succeeded-state rows.
+/// Same shape as `decide_design_fixing_succeeded`.
+fn decide_impl_fixing_succeeded(process: &ProcessSnapshot) -> Decision {
+    if process.is_stale {
+        return Decision::stay(State::ImplementationFixing);
+    }
+    if has_pending_thread_replies(process) {
+        return Decision::stay(State::ImplementationFixing);
+    }
+    Decision::stay(State::ImplementationReviewWaiting)
+}
+
+/// Decide for one `Completed` issue.
+///
+/// `Completed` is terminal — `next_state` is always `Completed`, and
+/// the transition table in `state-machine.md` defines no state-changing
+/// rows here. Per `state-machine.md` and `decision.md`'s per-`next_state`
+/// table, the per-cycle work is two persistent actions that re-fire
+/// each cycle until the row's worktree is gone and the tracker
+/// confirms the issue is closed:
+///
+/// - `git_actions += [CleanupWorktree { worktree_path }]` when
+///   `prev.worktree_path.is_some()`.
+/// - `tracker_actions += [CloseIssue]` when
+///   `cfg.close_issue_on_completed && snap.issue is Open`.
+///
+/// Both actions are best-effort per `decision.md`'s "Fail-fast vs
+/// best-effort" table: a failure logs and the row stays in `Completed`
+/// so the next cycle re-emits whichever action did not stick.
+pub fn decide_completed(prev: &Issue, snap: &WorldSnapshot, cfg: &DecideConfig) -> Decision {
+    debug_assert_eq!(
+        prev.state,
+        State::Completed,
+        "decide_completed called with non-Completed prev.state",
+    );
+
+    let mut decision = Decision::stay(State::Completed);
+
+    if cfg.close_issue_on_completed && matches!(snap.issue, IssueSnapshot::Open { .. }) {
+        decision.tracker_actions.push(TrackerAction::CloseIssue);
+    }
+
+    if let Some(worktree_path) = &prev.worktree_path {
+        decision.git_actions.push(GitAction::CleanupWorktree {
+            worktree_path: worktree_path.clone(),
+        });
+    }
+
+    decision
 }
 
 #[cfg(test)]

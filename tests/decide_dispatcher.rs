@@ -14,14 +14,15 @@
 //! arm — e.g. `Idle` → `decide_paused` — would produce a different
 //! `next_state` and fail the assertion.
 //!
-//! Per the issue body, `decide_design_fixing`, `decide_impl_fixing`, and
-//! `decide_completed` are stubs that route to `Decision::stay(prev.state)`
-//! until their owning slices land. This test pins those stubs explicitly
-//! so a future slice that wires the real bodies is forced to update this
-//! routing test in the same change.
+//! Issue #124 landed `decide_design_fixing`, `decide_impl_fixing`, and
+//! `decide_completed`, replacing the prior stubs that returned
+//! `Decision::stay(prev.state)`. The dispatcher tests below pin the
+//! real bodies' routing — each picks an input that is unambiguous and
+//! unique to the matching arm, so a future regression that misroutes a
+//! state arm fails loudly rather than silently misclassifying issues.
 
 use cupola::domain::decide::{DecideConfig, decide};
-use cupola::domain::decision::TrackerAction;
+use cupola::domain::decision::{GitAction, TrackerAction};
 use cupola::domain::issue::Issue;
 use cupola::domain::snapshot::{
     IssueSnapshot, PrSnapshot, PrState, ProcessesSnapshot, WorldSnapshot,
@@ -199,58 +200,65 @@ fn dispatcher_routes_impl_review_waiting_to_decide_impl_review_waiting() {
     assert_eq!(decision.next_state, State::Completed);
 }
 
-/// DesignFixing → stays DesignFixing (stub). Issue #118 routes this
-/// state to `Decision::stay(prev.state)` because `decide_design_fixing`
-/// lands in a follow-up issue. This test pins the stub so the slice
-/// that wires the real body is forced to update routing here in the
-/// same change.
+/// DesignFixing + closed-on-tracker → Closed. Row 1 of
+/// `decide_design_fixing` short-circuits to `Closed`, which only that
+/// arm produces from this snapshot shape. A regression that left the
+/// stub `Decision::stay(prev.state)` would surface here as
+/// `next_state = DesignFixing`.
 #[test]
-fn dispatcher_design_fixing_stub_stays() {
+fn dispatcher_routes_design_fixing_to_decide_design_fixing() {
     let prev = issue(State::DesignFixing);
     let snap = snap(IssueSnapshot::Closed);
 
     let decision = decide(&prev, &snap, &cfg());
 
-    assert_eq!(decision.next_state, State::DesignFixing);
-    assert!(decision.tracker_actions.is_empty());
-    assert!(decision.local_actions.is_empty());
-    assert!(decision.spawn.is_none());
-    assert!(decision.post_processing.is_empty());
-    assert!(decision.git_actions.is_empty());
+    assert_eq!(decision.next_state, State::Closed);
 }
 
-/// ImplementationFixing → stays ImplementationFixing (stub). Same
-/// rationale as the `DesignFixing` stub above.
+/// ImplementationFixing + merged impl PR → Completed. Row 1 of
+/// `decide_impl_fixing` short-circuits to `Completed` (merge outranks
+/// every other row, including the issue-closed short-circuit). Picking
+/// the merged-PR snapshot here pins both the dispatch arm and the
+/// impl-side priority quirk: a regression that misrouted to
+/// `decide_design_fixing` would not produce `Completed` from this
+/// shape.
 #[test]
-fn dispatcher_impl_fixing_stub_stays() {
+fn dispatcher_routes_impl_fixing_to_decide_impl_fixing() {
     let prev = issue(State::ImplementationFixing);
-    let snap = snap(IssueSnapshot::Closed);
-
-    let decision = decide(&prev, &snap, &cfg());
-
-    assert_eq!(decision.next_state, State::ImplementationFixing);
-    assert!(decision.tracker_actions.is_empty());
-    assert!(decision.local_actions.is_empty());
-    assert!(decision.spawn.is_none());
-    assert!(decision.post_processing.is_empty());
-    assert!(decision.git_actions.is_empty());
-}
-
-/// Completed → stays Completed (stub). Same rationale as the fixing
-/// stubs above. The slice that wires `decide_completed` will own the
-/// `close_issue_on_completed` branch and the `CleanupWorktree` /
-/// `CloseIssue` action emissions; this test must be updated then.
-#[test]
-fn dispatcher_completed_stub_stays() {
-    let prev = issue(State::Completed);
-    let snap = snap(IssueSnapshot::Closed);
+    let snap = snap_with_impl_pr(
+        open_trusted_ready(),
+        PrSnapshot::new(PrState::Merged, false),
+    );
 
     let decision = decide(&prev, &snap, &cfg());
 
     assert_eq!(decision.next_state, State::Completed);
-    assert!(decision.tracker_actions.is_empty());
-    assert!(decision.local_actions.is_empty());
-    assert!(decision.spawn.is_none());
-    assert!(decision.post_processing.is_empty());
-    assert!(decision.git_actions.is_empty());
+}
+
+/// Completed + open-on-tracker + worktree set → stays Completed and
+/// emits both `CloseIssue` and `CleanupWorktree`. Pins the dispatch
+/// arm and the routed function's full action contract: a regression
+/// that left the stub `Decision::stay(prev.state)` (or that misrouted
+/// to a snapshot-blind arm) would lose the actions and surface here.
+#[test]
+fn dispatcher_routes_completed_to_decide_completed() {
+    let prev = Issue::new(
+        State::Completed,
+        Some("/tmp/wt-completed".to_string()),
+        0,
+        "issue-completed",
+    )
+    .with_tracker_issue_number(1);
+    let snap = snap(open_trusted_ready());
+
+    let decision = decide(&prev, &snap, &cfg());
+
+    assert_eq!(decision.next_state, State::Completed);
+    assert_eq!(decision.tracker_actions, vec![TrackerAction::CloseIssue]);
+    assert_eq!(
+        decision.git_actions,
+        vec![GitAction::CleanupWorktree {
+            worktree_path: "/tmp/wt-completed".to_string(),
+        }],
+    );
 }

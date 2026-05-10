@@ -300,6 +300,23 @@ pub trait IssueRepository: Send + Sync {
     /// in the family carries a PR number, the slot is `None`.
     fn find_latest_pr_numbers(&self, tracker_issue_number: u64) -> Result<LatestPrNumbers>;
 
+    /// Clear `Issue.worktree_path` to NULL on one issue row. Used by
+    /// Execute as the deferred persist write that follows a successful
+    /// [`GitAction::CleanupWorktree`](crate::domain::decision::GitAction::CleanupWorktree)
+    /// dispatch per `docs/architecture/decision.md`. Calling this on a
+    /// row whose `worktree_path` is already NULL is a safe no-op (the
+    /// `UPDATE` simply touches zero or one row depending on the prior
+    /// value), which keeps the persistent action's re-fire pattern
+    /// safe across cycles.
+    ///
+    /// Returning `Err` for a missing issue row matches the loud-failure
+    /// rationale used by every other site that writes through this
+    /// port: a row that disappeared between Decide reading it and
+    /// Execute writing it is a regression worth surfacing rather than
+    /// silently swallowing. Implementations also bump `updated_at` so
+    /// the row's last-write timestamp tracks the cleanup.
+    fn clear_worktree_path(&self, tracker_issue_number: u64) -> Result<()>;
+
     /// Apply the `cupola reset --hard` DB-clear write set per
     /// `docs/commands/reset.md`'s "DB clear" step:
     ///

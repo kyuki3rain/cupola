@@ -193,6 +193,10 @@ impl IssueRepository for CountingIssueRepository {
         self.inner.clear_hard_reset_artifacts(tracker_issue_number)
     }
 
+    fn clear_worktree_path(&self, tracker_issue_number: u64) -> Result<()> {
+        self.inner.clear_worktree_path(tracker_issue_number)
+    }
+
     fn read_issue_for_decide(&self, tracker_issue_number: u64) -> Result<Option<Issue>> {
         self.read_issue_for_decide_calls
             .fetch_add(1, Ordering::SeqCst);
@@ -405,6 +409,10 @@ impl GitWorktree for PanickingGitWorktree {
 
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         panic!("PanickingGitWorktree::push must not be reached");
+    }
+
+    fn cleanup_worktree(&self, _path: &Path) -> Result<()> {
+        panic!("PanickingGitWorktree::cleanup_worktree must not be reached");
     }
 }
 
@@ -1021,6 +1029,10 @@ impl IssueRepository for PersistFailingIssueRepository {
 
     fn clear_hard_reset_artifacts(&self, tracker_issue_number: u64) -> Result<()> {
         self.inner.clear_hard_reset_artifacts(tracker_issue_number)
+    }
+
+    fn clear_worktree_path(&self, tracker_issue_number: u64) -> Result<()> {
+        self.inner.clear_worktree_path(tracker_issue_number)
     }
 }
 

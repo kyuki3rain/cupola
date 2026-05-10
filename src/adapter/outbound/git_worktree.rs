@@ -209,4 +209,32 @@ impl GitWorktree for GitCli {
         self.run_git_in(worktree_path, &["push", "-u", "origin", branch])
             .with_context(|| format!("failed to push branch {branch}"))
     }
+
+    fn cleanup_worktree(&self, path: &Path) -> Result<()> {
+        // `git worktree remove --force {path}` is run from the repo
+        // root rather than the worktree itself: `git` refuses to remove
+        // the worktree it is currently executing in, so the parent
+        // checkout is the only safe cwd here. This matches cupola-old's
+        // `remove` adapter.
+        //
+        // Idempotent on a missing path: if the worktree has already been
+        // removed (e.g. by a previous best-effort cycle that cleaned the
+        // disk but failed to clear the DB column), `git worktree remove`
+        // exits non-zero with a "is not a working tree" message. We
+        // pre-check `path.exists()` so a missing directory is treated as
+        // success per the port contract; that keeps the persistent
+        // `CleanupWorktree` action safe to re-fire.
+        if !path.exists() {
+            tracing::info!(
+                path = %path.display(),
+                "cleanup_worktree: path does not exist, skipping git worktree remove",
+            );
+            return Ok(());
+        }
+
+        let path_str = path.to_string_lossy();
+        let repo_root = self.repo_root.clone();
+        self.run_git_in(&repo_root, &["worktree", "remove", "--force", &path_str])
+            .with_context(|| format!("failed to remove worktree at {}", path.display()))
+    }
 }

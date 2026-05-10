@@ -45,7 +45,9 @@ use crate::application::port::git_worktree::GitWorktree;
 use crate::application::port::issue_repository::IssueRepository;
 use crate::application::port::tracker::Tracker;
 use crate::application::workspace;
-use crate::domain::decision::{Decision, LocalAction, PostProcessingAction, TrackerAction};
+use crate::domain::decision::{
+    Decision, GitAction, LocalAction, PostProcessingAction, TrackerAction,
+};
 use crate::domain::issue::Issue;
 use crate::domain::tracker::{CreatePrRequest, READY_LABEL};
 
@@ -169,6 +171,88 @@ where
                     );
                 }
             }
+            TrackerAction::CloseIssue => {
+                // Persistent `Completed`-state action per
+                // `decision.md`. The tracker port contract is
+                // idempotent (closing an already-closed issue succeeds
+                // as a no-op), so the persistent re-fire pattern is
+                // safe — Decide keeps emitting `CloseIssue` until the
+                // next Collect observes the issue as closed and the
+                // row stops matching the "still open" predicate.
+                // Failures are best-effort per the spec.
+                if let Err(error) = tracker.close_issue(issue_number).await {
+                    tracing::warn!(
+                        issue_number,
+                        error = %error,
+                        "CloseIssue: tracker.close_issue failed; \
+                         continuing per best-effort contract — the next \
+                         cycle will re-emit the persistent action",
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Run the `git_actions` half of `decision` for one issue.
+///
+/// `tracker_issue_number` keys the deferred persistence write that
+/// follows a successful [`GitAction::CleanupWorktree`] dispatch:
+/// [`IssueRepository::clear_worktree_path`] sets `Issue.worktree_path`
+/// to NULL so the persistent action stops re-firing on the next cycle.
+///
+/// Failures from individual actions are logged via `tracing::warn!` and
+/// the function continues to the next action. Per
+/// `docs/architecture/decision.md` this matches the best-effort
+/// contract: a transient git or DB outage must not abort the per-issue
+/// Execute path, and the next cycle re-emits the same action because
+/// the row's `worktree_path` stays populated until both the disk
+/// removal and the DB clear succeed.
+pub async fn execute_git_actions<W, R>(
+    worktree: &W,
+    issue_repo: &R,
+    tracker_issue_number: u64,
+    actions: &[GitAction],
+) -> Result<()>
+where
+    W: GitWorktree + ?Sized,
+    R: IssueRepository + ?Sized,
+{
+    for action in actions {
+        // Exhaustive match by design — see the module doc.
+        match action {
+            GitAction::CleanupWorktree { worktree_path } => {
+                let path = Path::new(worktree_path);
+                if let Err(error) = worktree.cleanup_worktree(path) {
+                    tracing::warn!(
+                        tracker_issue_number,
+                        worktree_path = %worktree_path,
+                        error = %error,
+                        "CleanupWorktree: worktree.cleanup_worktree failed; \
+                         continuing per best-effort contract — the next \
+                         cycle will re-emit the persistent action",
+                    );
+                    // The disk removal failed, so the DB column stays
+                    // populated and the persistent action re-fires.
+                    // Skipping the `clear_worktree_path` call here is
+                    // load-bearing: clearing the column without the
+                    // matching disk cleanup would let Decide stop
+                    // re-emitting `CleanupWorktree` while the
+                    // directory still lingered on disk.
+                    continue;
+                }
+                if let Err(error) = issue_repo.clear_worktree_path(tracker_issue_number) {
+                    tracing::warn!(
+                        tracker_issue_number,
+                        worktree_path = %worktree_path,
+                        error = %error,
+                        "CleanupWorktree: issue_repo.clear_worktree_path failed; \
+                         continuing per best-effort contract — the next \
+                         cycle will re-emit the persistent action",
+                    );
+                }
+            }
         }
     }
     Ok(())
@@ -285,14 +369,16 @@ where
 /// Per `docs/architecture/decision.md`, the `Decision` field order is the
 /// execution order: `local_actions` → `spawn` → `post_processing` →
 /// `tracker_actions` → `git_actions`. Issue #123 wires `local_actions`
-/// alongside the existing `tracker_actions` dispatch; `spawn` /
-/// `post_processing` / `git_actions` are still owned by their respective
-/// slices and are intentionally not invoked here.
+/// alongside the existing `tracker_actions` dispatch; issue #124 adds
+/// the `git_actions` half so the Completed-state `CleanupWorktree`
+/// action lands. `spawn` / `post_processing` are still owned by their
+/// respective slices and are intentionally not invoked here.
 ///
 /// `local_actions` is fail-fast: a failure short-circuits the remaining
-/// chains for this issue. `tracker_actions` is best-effort and runs even
-/// when no local action was produced; per the spec they only follow the
-/// fail-fast chains when the upstream chain succeeded.
+/// chains for this issue. `tracker_actions` and `git_actions` are
+/// best-effort and run even when no local action was produced; per the
+/// spec they only follow the fail-fast chains when the upstream chain
+/// succeeded.
 pub async fn execute_decision<W, R, T>(
     worktree: &W,
     issue_repo: &R,
@@ -324,6 +410,13 @@ where
         tracker,
         issue.tracker_issue_number,
         &decision.tracker_actions,
+    )
+    .await?;
+    execute_git_actions(
+        worktree,
+        issue_repo,
+        issue.tracker_issue_number,
+        &decision.git_actions,
     )
     .await
 }
@@ -456,6 +549,10 @@ mod tests {
         fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
             panic!("PanickingWorktree::push must not be reached");
         }
+
+        fn cleanup_worktree(&self, _path: &Path) -> Result<()> {
+            panic!("PanickingWorktree::cleanup_worktree must not be reached");
+        }
     }
 
     /// Stub `IssueRepository` whose every method panics. Used by the
@@ -539,6 +636,10 @@ mod tests {
 
         fn clear_hard_reset_artifacts(&self, _tracker_issue_number: u64) -> Result<()> {
             panic!("PanickingIssueRepo::clear_hard_reset_artifacts must not be reached");
+        }
+
+        fn clear_worktree_path(&self, _tracker_issue_number: u64) -> Result<()> {
+            panic!("PanickingIssueRepo::clear_worktree_path must not be reached");
         }
     }
 
@@ -698,6 +799,10 @@ mod tests {
         fn clear_hard_reset_artifacts(&self, _tracker_issue_number: u64) -> Result<()> {
             panic!("RecordingIssueRepo::clear_hard_reset_artifacts must not be reached");
         }
+
+        fn clear_worktree_path(&self, _tracker_issue_number: u64) -> Result<()> {
+            panic!("RecordingIssueRepo::clear_worktree_path must not be reached");
+        }
     }
 
     /// `GitWorktree` fake whose every method fails on demand. Drives the
@@ -715,6 +820,10 @@ mod tests {
         }
 
         fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+            Err(anyhow!("simulated git failure"))
+        }
+
+        fn cleanup_worktree(&self, _path: &Path) -> Result<()> {
             Err(anyhow!("simulated git failure"))
         }
     }
