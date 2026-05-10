@@ -34,7 +34,7 @@
 //! `docs/architecture/world-snapshot.md`: `ProcessSnapshot` gains
 //! `index`, `session_id`, and `delivered_thread_ids` so the spec's
 //! pending-reply computation
-//! (`pending = parsed_output.ThreadReplies.thread_ids \ delivered`) is
+//! (`pending = parsed_output.ThreadReplies.thread_ids \ delivered_thread_ids`) is
 //! reachable from a snapshot, and `ProcessesSnapshot` gains the
 //! `design_fix` / `impl_fix` slots that future fix-state decide
 //! functions and the fix-spawn issuance pipeline need. The slots are
@@ -176,7 +176,7 @@ impl PrSnapshot {
 /// post-processing so executors can correlate downstream effects with the
 /// originating run; and `delivered_thread_ids` feeds the fix-state
 /// "pending reply" computation
-/// (`pending = parsed_output.ThreadReplies.thread_ids \ delivered`)
+/// (`pending = parsed_output.ThreadReplies.thread_ids \ delivered_thread_ids`)
 /// described in the spec. All three are populated by future slices that
 /// own fix-state decide / spawn — the read-side adapter that fills them
 /// in lands with that work.
@@ -193,7 +193,7 @@ pub struct ProcessSnapshot {
     pub acted_on_output: bool,
     pub parsed_output: Option<ParsedOutput>,
     pub consecutive_failures: u32,
-    pub index: Option<i64>,
+    pub index: Option<u32>,
     pub session_id: Option<String>,
     pub delivered_thread_ids: Vec<String>,
 }
@@ -234,7 +234,7 @@ impl ProcessSnapshot {
     /// Override `index` on a `ProcessSnapshot` built via [`Self::new`].
     /// Builder-shaped because the field is `#[non_exhaustive]`-fronted
     /// and callers under `tests/` cannot use struct update syntax.
-    pub fn with_index(mut self, index: i64) -> Self {
+    pub fn with_index(mut self, index: u32) -> Self {
         self.index = Some(index);
         self
     }
@@ -266,7 +266,7 @@ impl ProcessSnapshot {
 /// completes the envelope shape by adding the two fix slots (`design_fix`
 /// / `impl_fix`) the spec calls for: future fix-state decide functions
 /// and the fix-spawn issuance pipeline read these slots, and the
-/// `pending = parsed_output.ThreadReplies.thread_ids \ delivered`
+/// `pending = parsed_output.ThreadReplies.thread_ids \ delivered_thread_ids`
 /// computation per `world-snapshot.md` runs against the
 /// `delivered_thread_ids` carried inside each fix slot's
 /// [`ProcessSnapshot`]. The read-side adapter that populates them with
@@ -274,8 +274,9 @@ impl ProcessSnapshot {
 /// then Collect emits `None`, which the existing decide rows treat the
 /// same as "no fix run yet".
 ///
-/// The `impl_` and `impl_fix` field names carry a trailing underscore
-/// because `impl` is a Rust keyword. The trailing-underscore spelling
+/// The `impl_` field name carries a trailing underscore because `impl`
+/// is a Rust keyword; `impl_fix` keeps `impl` only as a prefix and so
+/// does not need the same escape. The trailing-underscore spelling
 /// matches `docs/architecture/world-snapshot.md`'s `ProcessesSnapshot`
 /// shape.
 ///
