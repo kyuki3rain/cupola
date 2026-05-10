@@ -1104,6 +1104,9 @@ mod tests {
             acted_on_output: false,
             parsed_output: None,
             consecutive_failures,
+            index: None,
+            session_id: None,
+            delivered_thread_ids: Vec::new(),
         }
     }
 
@@ -1125,7 +1128,9 @@ mod tests {
             impl_pr: None,
             processes: ProcessesSnapshot {
                 design: Some(process),
+                design_fix: None,
                 impl_: None,
+                impl_fix: None,
             },
             ci_fix_exhausted: false,
         }
@@ -1583,6 +1588,9 @@ mod tests {
             acted_on_output: false,
             parsed_output: None,
             consecutive_failures,
+            index: None,
+            session_id: None,
+            delivered_thread_ids: Vec::new(),
         }
     }
 
@@ -1604,7 +1612,9 @@ mod tests {
             impl_pr: None,
             processes: ProcessesSnapshot {
                 design: None,
+                design_fix: None,
                 impl_: Some(process),
+                impl_fix: None,
             },
             ci_fix_exhausted: false,
         }

@@ -28,9 +28,20 @@
 //! `WorldSnapshot::ci_fix_exhausted` are added so that table's rows 5–8
 //! (CI failure / conflict, with /without exhaustion) can be evaluated.
 //! Design-phase CI/conflict are intentionally ignored per the spec, so
-//! the design-side rows continue to leave these fields inert. The other
-//! process kinds (`design_fix` / `impl_fix` slots) stay deferred to the
-//! T7.x slices that read them.
+//! the design-side rows continue to leave these fields inert.
+//!
+//! Issue #116 completes the snapshot shape against
+//! `docs/architecture/world-snapshot.md`: `ProcessSnapshot` gains
+//! `index`, `session_id`, and `delivered_thread_ids` so the spec's
+//! pending-reply computation
+//! (`pending = parsed_output.ThreadReplies.thread_ids \ delivered`) is
+//! reachable from a snapshot, and `ProcessesSnapshot` gains the
+//! `design_fix` / `impl_fix` slots that future fix-state decide
+//! functions and the fix-spawn issuance pipeline need. The slots are
+//! present on the type now even though no `decide_*` function reads
+//! them yet — landing them ahead of the read side keeps the snapshot
+//! shape stable across the slices that introduce those rows, so each
+//! follow-up only has to add behaviour rather than reshape the input.
 //!
 //! See `docs/architecture/world-snapshot.md`. Field naming intentionally
 //! drops the `Github` prefix used in the legacy code so the type stays
@@ -158,9 +169,21 @@ impl PrSnapshot {
 /// through to `PostProcessingAction::Push` / `CreatePr` so Execute's
 /// deferred `mark_pr_created` write targets the right row.
 ///
+/// `index`, `session_id`, and `delivered_thread_ids` complete the snapshot
+/// shape per `docs/architecture/world-snapshot.md`. `index` exposes the
+/// per-kind run index so resume / retry-numbering decisions have a stable
+/// ordinal; `session_id` carries the agent runtime identifier through to
+/// post-processing so executors can correlate downstream effects with the
+/// originating run; and `delivered_thread_ids` feeds the fix-state
+/// "pending reply" computation
+/// (`pending = parsed_output.ThreadReplies.thread_ids \ delivered`)
+/// described in the spec. All three are populated by future slices that
+/// own fix-state decide / spawn — the read-side adapter that fills them
+/// in lands with that work.
+///
 /// Marked `#[non_exhaustive]` for the same reason as the other snapshot
-/// types: `index` and `session_id` (per `world-snapshot.md`) will land
-/// when their owning slice introduces them.
+/// types: future fields stay additive without forcing coordinated updates
+/// across the test crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ProcessSnapshot {
@@ -170,6 +193,9 @@ pub struct ProcessSnapshot {
     pub acted_on_output: bool,
     pub parsed_output: Option<ParsedOutput>,
     pub consecutive_failures: u32,
+    pub index: Option<i64>,
+    pub session_id: Option<String>,
+    pub delivered_thread_ids: Vec<String>,
 }
 
 impl ProcessSnapshot {
@@ -177,6 +203,13 @@ impl ProcessSnapshot {
     /// today. Mirrors `Issue::new` and `PrSnapshot::new` so external
     /// tests under `tests/` (which cannot use struct literal syntax on
     /// the `#[non_exhaustive]` type) have one shape to construct in.
+    ///
+    /// `index`, `session_id`, and `delivered_thread_ids` default to inert
+    /// values (`None` / `None` / empty) so pre-existing callers (and the
+    /// many `decide_*` row tests that build snapshots via this
+    /// constructor) keep compiling unchanged. Callers that need to drive
+    /// the new fields should chain [`Self::with_index`],
+    /// [`Self::with_session_id`], and [`Self::with_delivered_thread_ids`].
     pub fn new(
         run_id: i64,
         state: ProcessRunState,
@@ -192,7 +225,35 @@ impl ProcessSnapshot {
             acted_on_output,
             parsed_output,
             consecutive_failures,
+            index: None,
+            session_id: None,
+            delivered_thread_ids: Vec::new(),
         }
+    }
+
+    /// Override `index` on a `ProcessSnapshot` built via [`Self::new`].
+    /// Builder-shaped because the field is `#[non_exhaustive]`-fronted
+    /// and callers under `tests/` cannot use struct update syntax.
+    pub fn with_index(mut self, index: i64) -> Self {
+        self.index = Some(index);
+        self
+    }
+
+    /// Override `session_id` on a `ProcessSnapshot` built via [`Self::new`].
+    /// Builder-shaped for the same reason as [`Self::with_index`].
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+
+    /// Override `delivered_thread_ids` on a `ProcessSnapshot` built via
+    /// [`Self::new`]. Builder-shaped for the same reason as
+    /// [`Self::with_index`]. Callers driving fix-state pending-reply
+    /// rows pass the trust-filtered set of thread IDs already delivered
+    /// in prior cycles.
+    pub fn with_delivered_thread_ids(mut self, ids: Vec<String>) -> Self {
+        self.delivered_thread_ids = ids;
+        self
     }
 }
 
@@ -200,23 +261,35 @@ impl ProcessSnapshot {
 ///
 /// Holds the latest `ProcessSnapshot` per kind in the current generation,
 /// per `docs/architecture/world-snapshot.md`. T6.5 wired the `design`
-/// slot for `decide_design_running`; T6.6 wires the `impl_` slot for
-/// `decide_impl_running` / `decide_impl_review_waiting`. The remaining
-/// slots (`design_fix` / `impl_fix`) are added by the T7.x slices that
-/// introduce them.
+/// slot for `decide_design_running`; T6.6 wired the `impl_` slot for
+/// `decide_impl_running` / `decide_impl_review_waiting`. Issue #116
+/// completes the envelope shape by adding the two fix slots (`design_fix`
+/// / `impl_fix`) the spec calls for: future fix-state decide functions
+/// and the fix-spawn issuance pipeline read these slots, and the
+/// `pending = parsed_output.ThreadReplies.thread_ids \ delivered`
+/// computation per `world-snapshot.md` runs against the
+/// `delivered_thread_ids` carried inside each fix slot's
+/// [`ProcessSnapshot`]. The read-side adapter that populates them with
+/// real data lands with the slice that owns fix-state decide; until
+/// then Collect emits `None`, which the existing decide rows treat the
+/// same as "no fix run yet".
 ///
-/// The `impl_` field name carries a trailing underscore because `impl`
-/// is a Rust keyword. The trailing-underscore spelling matches
-/// `docs/architecture/world-snapshot.md`'s `ProcessesSnapshot` shape.
+/// The `impl_` and `impl_fix` field names carry a trailing underscore
+/// because `impl` is a Rust keyword. The trailing-underscore spelling
+/// matches `docs/architecture/world-snapshot.md`'s `ProcessesSnapshot`
+/// shape.
 ///
-/// Marked `#[non_exhaustive]` so adding those forthcoming slots does not
-/// force a coordinated update of every external constructor / exhaustive
-/// match.
+/// Marked `#[non_exhaustive]` so any further additive widening (none
+/// expected against the spec but still possible if a future field lands
+/// alongside an integration concern) does not force a coordinated update
+/// of every external constructor / exhaustive match.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ProcessesSnapshot {
     pub design: Option<ProcessSnapshot>,
+    pub design_fix: Option<ProcessSnapshot>,
     pub impl_: Option<ProcessSnapshot>,
+    pub impl_fix: Option<ProcessSnapshot>,
 }
 
 impl ProcessesSnapshot {
@@ -227,7 +300,7 @@ impl ProcessesSnapshot {
     pub fn with_design(design: ProcessSnapshot) -> Self {
         Self {
             design: Some(design),
-            impl_: None,
+            ..Self::default()
         }
     }
 
@@ -236,9 +309,26 @@ impl ProcessesSnapshot {
     /// `decide_impl_review_waiting`'s test setup.
     pub fn with_impl(impl_: ProcessSnapshot) -> Self {
         Self {
-            design: None,
             impl_: Some(impl_),
+            ..Self::default()
         }
+    }
+
+    /// Populate the design-fix slot on an existing `ProcessesSnapshot`.
+    /// Builder-shaped so callers (in particular the integration tests
+    /// under `tests/`) can stack it on top of `with_design` /
+    /// `with_impl` to set up multi-kind fixtures without reaching past
+    /// the `#[non_exhaustive]` boundary via a struct literal.
+    pub fn with_design_fix(mut self, design_fix: ProcessSnapshot) -> Self {
+        self.design_fix = Some(design_fix);
+        self
+    }
+
+    /// Populate the impl-fix slot on an existing `ProcessesSnapshot`.
+    /// Mirrors [`Self::with_design_fix`] for the impl side.
+    pub fn with_impl_fix(mut self, impl_fix: ProcessSnapshot) -> Self {
+        self.impl_fix = Some(impl_fix);
+        self
     }
 }
 
@@ -279,6 +369,16 @@ impl WorldSnapshot {
     /// defaulting `ci_fix_exhausted` to `false`; callers driving the
     /// `ImplementationReviewWaiting` exhaustion rows should chain
     /// [`Self::with_ci_fix_exhausted`].
+    ///
+    /// Issue #116 widens the `ProcessesSnapshot` carried by `processes`
+    /// with the `design_fix` / `impl_fix` slots, so this signature itself
+    /// stays unchanged: callers that need to drive fix-state rows
+    /// populate the fix slots on the `processes` argument via
+    /// [`ProcessesSnapshot::with_design_fix`] /
+    /// [`ProcessesSnapshot::with_impl_fix`] before passing it in. The
+    /// existing in-crate row tests build `processes` via
+    /// [`ProcessesSnapshot::default()`], which sets every fix slot to
+    /// `None`, so the widening is source-compatible for them.
     pub fn new(
         issue: IssueSnapshot,
         design_pr: Option<PrSnapshot>,
