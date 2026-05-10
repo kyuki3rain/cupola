@@ -42,10 +42,17 @@ fn octocrab_for(server: &MockServer) -> Result<Octocrab, octocrab::Error> {
     Octocrab::builder().base_uri(server.uri())?.build()
 }
 
-/// Counts how many times an inner `ResponseTemplate` is invoked. Lets
-/// each test assert that the PATCH happened exactly once — a regression
-/// that retried on success or that fell through to a second PATCH on
-/// idempotent re-close would surface as a non-1 count.
+/// Counts how many times an inner `ResponseTemplate` is invoked. Used by
+/// the success-path tests to assert that the PATCH happened exactly once
+/// — a regression that double-fired on success or that fell through to a
+/// second PATCH on idempotent re-close would surface as a non-1 count.
+///
+/// Not used by the 5xx test: `octocrab` runs its own retry-on-5xx
+/// middleware, so the observed PATCH count there is bound by library
+/// internals (currently 4 attempts) rather than by adapter behaviour, and
+/// pinning a specific count would couple this suite to an implementation
+/// detail of `octocrab`. The 5xx test instead verifies the surfaced error
+/// shape.
 struct CountingResponse {
     count: Arc<AtomicUsize>,
     template: ResponseTemplate,
