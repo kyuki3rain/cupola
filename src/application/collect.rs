@@ -33,9 +33,66 @@ use anyhow::Result;
 use crate::application::port::issue_repository::IssueRepository;
 use crate::application::port::tracker::Tracker;
 use crate::domain::issue::Issue;
-use crate::domain::snapshot::{IssueSnapshot, ProcessesSnapshot, WorldSnapshot};
+use crate::domain::snapshot::{IssueSnapshot, PrSnapshot, ProcessesSnapshot, WorldSnapshot};
 use crate::domain::state::State;
-use crate::domain::tracker::{LabelActorCtx, OpenIssueRecord, READY_LABEL, TrustOutcome};
+use crate::domain::tracker::{
+    LabelActorCtx, OpenIssueRecord, PrObservation, READY_LABEL, ReviewThread, TrustOutcome,
+};
+
+/// Trust-filter inputs Collect threads through to the PR observation
+/// half of `build_world_snapshots`. Mirrors the architecture's two
+/// trust-filter dimensions:
+///
+/// - `trusted_associations` is the role / author-association allow-list
+///   (`OWNER`, `MEMBER`, `COLLABORATOR`, ...). Comparison is
+///   case-insensitive so the operator can configure `["owner",
+///   "member"]` without worrying about the `OWNER` / `MEMBER` GraphQL
+///   vocabulary.
+/// - `trusted_reviewers` is the per-author allow-list (e.g. the
+///   `copilot-pull-request-reviewer` bot login). Comparison is
+///   case-sensitive — GitHub logins are case-sensitive in the API
+///   surface, and lower-casing them here would make a stray
+///   capitalisation in config silently match the wrong account.
+///
+/// Bundling both into one borrow keeps `build_world_snapshots`'s
+/// signature flat: cycle wiring already projects the loaded
+/// application `Config` once, and a single carrier with two slices is
+/// the minimum surface that lets the trust filter read either source.
+#[derive(Debug, Clone, Copy)]
+pub struct TrustFilter<'a> {
+    pub trusted_associations: &'a [String],
+    pub trusted_reviewers: &'a [String],
+}
+
+impl TrustFilter<'_> {
+    /// Decide whether `comment` carries a trusted authorial signal per
+    /// the rule in `docs/architecture/world-snapshot.md`: the comment
+    /// is trusted if either its author-association is in
+    /// `trusted_associations` (case-insensitive) **or** its author
+    /// login is in `trusted_reviewers` (case-sensitive). The two halves
+    /// are an `OR`, not an `AND`, so either check is sufficient on its
+    /// own; the `||` short-circuits in the common case where most
+    /// trusted comments come from the role allow-list.
+    fn is_comment_trusted(&self, association: &str, author: &str) -> bool {
+        self.trusted_associations
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(association))
+            || self.trusted_reviewers.iter().any(|r| r == author)
+    }
+
+    /// Apply the trust filter across every comment of every unresolved
+    /// thread on `observation` and return whether any thread carries
+    /// at least one trusted comment. Resolved threads are dropped per
+    /// the spec — a resolved thread cannot drive a fix run, so its
+    /// comments do not count even when they are otherwise trusted.
+    fn has_trusted_review_comments(&self, threads: &[ReviewThread]) -> bool {
+        threads.iter().filter(|t| !t.is_resolved).any(|t| {
+            t.comments
+                .iter()
+                .any(|c| self.is_comment_trusted(&c.association, &c.author))
+        })
+    }
+}
 
 /// Build the per-issue [`WorldSnapshot`] envelope for every persisted issue
 /// returned by `repo.list_issues_for_decide()`, threading the projected
@@ -72,6 +129,7 @@ pub async fn build_world_snapshots<R, T>(
     repo: &R,
     tracker: &T,
     open_set: &[OpenIssueRecord],
+    trust: TrustFilter<'_>,
 ) -> Result<Vec<(Issue, WorldSnapshot)>>
 where
     R: IssueRepository + ?Sized,
@@ -126,66 +184,109 @@ where
             }
             None => IssueSnapshot::Closed,
         };
-        // T3.4 widens `WorldSnapshot` with `design_pr` / `impl_pr` so
-        // `decide` can smart-route from `Idle`. The actual PR observation
-        // (`observe_pr`) lands in a later slice; until then Collect emits
-        // `None` for both, which `decide` treats the same as "no PR yet"
-        // — exactly the pre-T3.4 behaviour for any caller that did not
-        // depend on PR routing.
+        // Issue #119 wires the design / impl PR observation through
+        // `Tracker::observe_pr`, replacing the prior pre-T3.4 hardcoded
+        // `None`. The PR-number lookup is per-kind (`Design` /
+        // `DesignFix` produce one PR; `Impl` / `ImplFix` another) and
+        // spans every generation per `world-snapshot.md`'s "Build
+        // sequence" — soft reset must be able to resume from existing
+        // PRs. `observe_pr` failures are absorbed at this seam: per
+        // the failure-semantics table in `tracker.md`, an `Err` for
+        // one PR is a single-issue cycle-skip that drops just this row
+        // from the cycle's snapshots, leaving sibling issues
+        // unaffected. `Ok(None)` (PR no longer exists upstream) is
+        // mapped to `None` so Decide treats the slot as "no PR yet"
+        // — the same fall-through it took before #119.
         //
-        // T6.5 adds the `processes` envelope for the same reason and on
-        // the same deferral schedule: `decide_design_running` /
-        // `decide_design_review_waiting` read it, but the read-side
-        // adapter that projects `process_runs` rows into a
-        // [`ProcessSnapshot`] (and the matching `IssueRepository` widen
-        // that lets daemon Collect rebuild `Issue.feature_name` etc.)
-        // lands with the spawn-pool / process-observation slice. Until
-        // then Collect emits the default empty envelope, which the new
-        // rows treat as "no design process yet" — the same `Design`
-        // spawn fall-through `decide_design_running` already takes for
-        // `processes.design == None`. The new T6.5 `Push + CreatePr`
-        // and review-comment transitions are exercised end-to-end via
-        // `tests/decide_design_post_processing.rs`; reaching them from
-        // the daemon is the next-slice's job, not this one's.
-        //
-        // T7.6 widens `WorldSnapshot` again with the envelope-level
-        // `ci_fix_exhausted` flag (`Issue.ci_fix_count >=
-        // max_ci_fix_cycles`). PR #138 widened the read path
-        // (`list_issues_for_decide`) to project `ci_fix_count`, so the
-        // value is now in `prev` here; the wiring that derives the
-        // envelope-level flag from `prev.ci_fix_count` plus the
-        // `Config` budget still lands with the slice that consumes it.
-        // Until then Collect emits `false`, which
-        // `decide_impl_review_waiting` correctly treats as "budget
-        // remains" — the same default the row tests in
-        // `src/domain/decide.rs` exercise for the not-yet-exhausted
-        // halves of rows 5–6.
-        //
-        // Issue #116 widens `ProcessesSnapshot` with the two fix slots
-        // (`design_fix` / `impl_fix`) the spec calls for, plus carries
-        // `index` / `session_id` / `delivered_thread_ids` on every
-        // `ProcessSnapshot` so future fix-state decide rows have the
-        // pending-reply set
-        // (`pending = parsed_output.ThreadReplies.thread_ids \
-        // delivered_thread_ids`) reachable from this envelope. The
-        // populate path stays inert here — `ProcessesSnapshot::default()`
-        // already sets every slot to `None`, so the outer envelope keeps
-        // emitting "no fix run yet" until `observe_pr` (and the
-        // process-runs read-side adapter) wire real fix data in.
-        // Materializing fix-slot data before that read side exists would
-        // forge values for fields no `decide_*` function reads yet, so
-        // Collect intentionally keeps `design_fix` / `impl_fix` as
-        // `None` here even though the slots now exist on the envelope.
+        // `processes` and `ci_fix_exhausted` stay at their inert
+        // defaults here on the same per-slice growth schedule
+        // documented before #119: the read-side adapters that
+        // populate them land with the slices that consume them.
+        let pr_numbers = repo.find_latest_pr_numbers(issue_number)?;
+        let design_pr = match pr_numbers.design {
+            Some(n) => match observe_pr_snapshot(tracker, n, trust, "design").await {
+                Ok(snap) => snap,
+                Err(()) => continue,
+            },
+            None => None,
+        };
+        let impl_pr = match pr_numbers.impl_ {
+            Some(n) => match observe_pr_snapshot(tracker, n, trust, "impl").await {
+                Ok(snap) => snap,
+                Err(()) => continue,
+            },
+            None => None,
+        };
+
         out.push((
             prev,
             WorldSnapshot {
                 issue,
-                design_pr: None,
-                impl_pr: None,
+                design_pr,
+                impl_pr,
                 processes: ProcessesSnapshot::default(),
                 ci_fix_exhausted: false,
             },
         ));
     }
     Ok(out)
+}
+
+/// Fetch the per-kind PR observation through `Tracker::observe_pr`
+/// and project it into the `decide`-side `PrSnapshot`. Returns
+/// `Ok(None)` for a backend "PR does not exist", `Ok(Some(..))` for a
+/// successful observation, and `Err(())` for a tracker-side failure
+/// the caller must interpret as a per-issue cycle-skip per
+/// `docs/architecture/tracker.md`'s failure-semantics table — the
+/// callsite in [`build_world_snapshots`] turns that signal into a
+/// `continue` so sibling issues stay in the cycle.
+///
+/// The trust filter is applied here (rather than in the adapter) so
+/// the filter rule lives next to the configuration that drives it.
+/// `has_review_comments` is true iff at least one unresolved thread
+/// has at least one trusted comment, exactly matching
+/// `world-snapshot.md`'s definition.
+async fn observe_pr_snapshot<T>(
+    tracker: &T,
+    pr_number: u64,
+    trust: TrustFilter<'_>,
+    pr_kind: &'static str,
+) -> Result<Option<PrSnapshot>, ()>
+where
+    T: Tracker + ?Sized,
+{
+    match tracker.observe_pr(pr_number).await {
+        Ok(Some(observation)) => Ok(Some(into_pr_snapshot(observation, trust))),
+        Ok(None) => Ok(None),
+        Err(error) => {
+            tracing::warn!(
+                pr_number,
+                pr_kind,
+                error = %error,
+                "observe_pr failed; skipping issue from world snapshots this cycle",
+            );
+            Err(())
+        }
+    }
+}
+
+/// Project a tracker-neutral `PrObservation` into the `decide`-side
+/// `PrSnapshot`. `mergeable` is inverted into `has_conflict`; the
+/// trust filter computes `has_review_comments`; everything else
+/// flows through verbatim.
+///
+/// `has_review_comments` is computed purely from the unresolved /
+/// trusted-comment rule per `docs/architecture/world-snapshot.md` —
+/// the PR's `state` is intentionally NOT a guard here. A merged or
+/// closed PR with an unresolved trusted thread still reports the
+/// thread; whether `decide` should act on that is the routing
+/// layer's concern, not Collect's. Folding the state check in here
+/// would silently zero the field for `Merged` / `Closed` rows and
+/// hide diagnostic signal that future Decide rows (e.g. post-merge
+/// follow-up review surfacing) may still want to consume.
+fn into_pr_snapshot(observation: PrObservation, trust: TrustFilter<'_>) -> PrSnapshot {
+    let has_review_comments = trust.has_trusted_review_comments(&observation.review_threads);
+    PrSnapshot::new(observation.state, has_review_comments)
+        .with_ci_status(observation.ci_status)
+        .with_has_conflict(!observation.mergeable)
 }

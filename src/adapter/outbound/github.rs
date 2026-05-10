@@ -13,10 +13,11 @@ use octocrab::params::State;
 use serde_json::{Value, json};
 
 use crate::application::port::tracker::{Tracker, TrackerProbe};
+use crate::domain::snapshot::{CiStatus, PrState};
 use crate::domain::task_weight::TaskWeight;
 use crate::domain::tracker::{
-    CreatePrRequest, LabelActorCtx, OpenIssueRecord, PrObservation, READY_LABEL, ReviewThread,
-    TrustOutcome,
+    CreatePrRequest, LabelActorCtx, OpenIssueRecord, PrObservation, READY_LABEL, ReviewComment,
+    ReviewThread, TrustOutcome,
 };
 
 const WEIGHT_LIGHT: &str = "weight:light";
@@ -33,17 +34,43 @@ const REVIEW_THREADS_PAGE_CAP: u32 = 50;
 /// GraphQL query for `observe_pr`. The `first: 100` page size is ported
 /// from `cupola-old`; per `docs/architecture/world-snapshot.md`, v1
 /// starts from those practical fetch caps and only revisits them under
-/// measured pressure. T7.2 selects only the fields the issue scope
-/// requires (`reviewThreads.nodes.id` for "fetch to completion") — the
-/// remaining fields named in `docs/architecture/tracker.md` (PR state,
-/// mergeable, head_sha, CI checks, comment text + author + association)
-/// land in the slices that read them.
+/// measured pressure. Issue #119 widens the selection to every field
+/// the tracker-neutral `PrObservation` carries — `state`, `mergeable`,
+/// `headRefOid`, the `statusCheckRollup` aggregate, plus per-thread
+/// resolved flag and per-comment `(author.login, authorAssociation,
+/// body)` so the trust-filter rule from `world-snapshot.md`
+/// (`has_review_comments`) is computable from a single round-trip.
+///
+/// Per-thread comments use a fixed `first: 100` cap matching
+/// `cupola-old`'s adapter constant. Per `world-snapshot.md`, v1 uses
+/// the same practical cap until measurement proves a busier PR needs
+/// per-comment cursoring.
 const OBSERVE_PR_QUERY: &str = r#"query($owner: String!, $repo: String!, $pr: Int!, $threadAfter: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $pr) {
+      state
+      mergeable
+      headRefOid
       reviewThreads(first: 100, after: $threadAfter) {
         pageInfo { hasNextPage endCursor }
-        nodes { id }
+        nodes {
+          id
+          isResolved
+          comments(first: 100) {
+            nodes {
+              body
+              author { login }
+              authorAssociation
+            }
+          }
+        }
+      }
+      commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup { state }
+          }
+        }
       }
     }
   }
@@ -264,19 +291,24 @@ impl Tracker for GithubTracker {
         }
     }
 
-    /// Cursor-paginate review threads to completion via GitHub's
-    /// GraphQL API.
+    /// Observe one PR via a single GraphQL round-trip per page,
+    /// cursor-paginating review threads to completion.
     ///
     /// Per `docs/architecture/tracker.md`, observation is the batched
     /// unit for trust-sensitive PR-side data; the v1 contract requires
-    /// every unresolved review thread to be returned, not just the
-    /// first page. Per `docs/architecture/world-snapshot.md`, the
-    /// per-cycle observation budget assumes the adapter can skip
-    /// unchanged PRs cheaply but must remain correct for the PRs it
-    /// does fetch. T7.2 nails down that pagination loop only — the
-    /// remaining fields named in the spec (`state`, `mergeable`,
-    /// `head_sha`, `ci_status`, comment metadata) belong to later
-    /// slices that read them.
+    /// every review thread to be returned, not just the first page.
+    /// Issue #119 widens the surface from "thread ids only" to every
+    /// field the tracker-neutral `PrObservation` carries: `state`,
+    /// `mergeable`, `head_sha`, `ci_status`, plus per-thread resolved
+    /// flag and per-comment `(author, association, body)` so Collect
+    /// can compute `has_review_comments` from one round-trip.
+    ///
+    /// Per-PR fields (`state`, `mergeable`, `headRefOid`, the
+    /// `statusCheckRollup` aggregate) are parsed from the first page
+    /// only; subsequent pages contribute additional review-thread
+    /// nodes. The page-1-vs-rest split mirrors `cupola-old`'s pattern
+    /// — re-deriving these constants on every page would burn the
+    /// observation budget for no behavioural gain.
     ///
     /// Returns `Ok(None)` when GitHub reports the PR does not exist
     /// (the GraphQL `pullRequest` node is null). The
@@ -301,6 +333,7 @@ impl Tracker for GithubTracker {
         })?;
         let mut threads: Vec<ReviewThread> = Vec::new();
         let mut cursor: Option<String> = None;
+        let mut header: Option<PrHeader> = None;
 
         for page_index in 0..REVIEW_THREADS_PAGE_CAP {
             let after = match &cursor {
@@ -345,20 +378,35 @@ impl Tracker for GithubTracker {
                 return Ok(None);
             }
 
+            // Header fields land once on page 1. Subsequent pages share
+            // the same selection set (so the JSON still carries them)
+            // but parsing them again would just re-derive identical
+            // values; matching `cupola-old`'s page-1-only convention
+            // keeps the per-page parse cost flat.
+            if header.is_none() {
+                header = Some(parse_pr_header(
+                    pr_node,
+                    pr_number,
+                    &self.owner,
+                    &self.repo,
+                )?);
+            }
+
             let review_threads = &pr_node["reviewThreads"];
             if let Some(nodes) = review_threads["nodes"].as_array() {
                 for node in nodes {
-                    if let Some(id) = node.get("id").and_then(Value::as_str) {
-                        threads.push(ReviewThread::new(id));
+                    if let Some(thread) = parse_review_thread(node) {
+                        threads.push(thread);
                     }
                 }
             }
 
-            // T7.2's correctness requirement is "fetch to completion", so
-            // a missing or non-bool `hasNextPage` cannot be silently
-            // treated as `false` — that would truncate the thread list
-            // and be exactly the regression the pagination loop is here
-            // to prevent. Surface it as `Err` (cycle-skip) instead.
+            // The pagination loop's correctness requirement is "fetch
+            // to completion", so a missing or non-bool `hasNextPage`
+            // cannot be silently treated as `false` — that would
+            // truncate the thread list and be exactly the regression
+            // this loop is here to prevent. Surface it as `Err`
+            // (cycle-skip) instead.
             let has_next = review_threads["pageInfo"]["hasNextPage"]
                 .as_bool()
                 .ok_or_else(|| {
@@ -373,7 +421,29 @@ impl Tracker for GithubTracker {
                     )
                 })?;
             if !has_next {
-                return Ok(Some(PrObservation::new(threads)));
+                // `header` is populated above on the first iteration
+                // and never reset, so by the time `hasNextPage=false`
+                // breaks the loop it is always `Some`. The match is a
+                // belt-and-braces guard that avoids `expect()` (banned
+                // by clippy) while keeping the success branch the
+                // common case.
+                return match header {
+                    Some(h) => Ok(Some(PrObservation::new(
+                        h.state,
+                        h.mergeable,
+                        h.head_sha,
+                        threads,
+                        h.ci_status,
+                    ))),
+                    None => Err(anyhow!(
+                        "observe_pr(pr={}) on {}/{} page {}: header was not parsed before \
+                         hasNextPage=false; this is a logic bug in the pagination loop",
+                        pr_number,
+                        self.owner,
+                        self.repo,
+                        page_index,
+                    )),
+                };
             }
             match review_threads["pageInfo"]["endCursor"].as_str() {
                 Some(next) => cursor = Some(next.to_string()),
@@ -692,6 +762,132 @@ fn is_duplicate_pr_error(err: &octocrab::Error) -> bool {
             })
         })
         .unwrap_or(false)
+}
+
+/// Per-PR fields that are set once on the first page of `observe_pr`'s
+/// pagination loop and re-used after every subsequent page completes.
+/// Bundles `(state, mergeable, head_sha, ci_status)` into one carrier so
+/// the loop body has one place to thread "page-1-only" data through.
+struct PrHeader {
+    state: PrState,
+    mergeable: bool,
+    head_sha: String,
+    ci_status: CiStatus,
+}
+
+/// Parse the per-PR fields off the GraphQL `pullRequest` node — every
+/// field that does not vary across review-thread pagination pages.
+///
+/// `state` is required and validated strictly: only the documented
+/// GitHub `PullRequestState` variants (`OPEN` / `MERGED` / `CLOSED`)
+/// are accepted, and a missing or unrecognised value surfaces as
+/// `Err` so a malformed response cannot be silently treated as
+/// `Open` and drive Decide into the wrong post-processing branch.
+/// `headRefOid` follows the same strict rule: a missing oid would
+/// force the conflict / CI fix prompts to act on a stale ref.
+/// `mergeable` is the only field that defaults optimistically:
+/// anything other than the explicit `CONFLICTING` signal is reported
+/// as `mergeable = true` so a transient `UNKNOWN` does not trigger
+/// a conflict-fix run.
+fn parse_pr_header(pr_node: &Value, pr_number: u64, owner: &str, repo: &str) -> Result<PrHeader> {
+    let state = match pr_node["state"].as_str() {
+        Some("OPEN") => PrState::Open,
+        Some("MERGED") => PrState::Merged,
+        Some("CLOSED") => PrState::Closed,
+        other => {
+            return Err(anyhow!(
+                "observe_pr(pr={pr_number}) on {owner}/{repo}: GraphQL response is missing or has \
+                 unrecognised pullRequest.state {other:?} (expected OPEN | MERGED | CLOSED); \
+                 refusing to default to Open and risk routing Decide into the wrong branch",
+            ));
+        }
+    };
+    // GitHub reports `MERGEABLE` / `CONFLICTING` / `UNKNOWN`; treat
+    // anything other than the explicit conflict signal as "no conflict
+    // observed this cycle" so we never start a conflict-fix run from a
+    // transient unknown.
+    let mergeable = !matches!(pr_node["mergeable"].as_str(), Some("CONFLICTING"));
+    let head_sha = pr_node["headRefOid"]
+        .as_str()
+        .ok_or_else(|| {
+            anyhow!(
+                "observe_pr(pr={pr_number}) on {owner}/{repo}: GraphQL response is missing \
+                 pullRequest.headRefOid; refusing to emit an empty head_sha that would silently \
+                 act on a stale PR ref",
+            )
+        })?
+        .to_string();
+    let ci_status = parse_ci_status(pr_node);
+    Ok(PrHeader {
+        state,
+        mergeable,
+        head_sha,
+        ci_status,
+    })
+}
+
+/// Map the GraphQL `commits(last: 1).nodes[0].commit.statusCheckRollup.state`
+/// aggregate onto the tracker-neutral [`CiStatus`].
+///
+/// The aggregate is the cheapest single GraphQL field that covers
+/// `decide_impl_review_waiting`'s CI-failure rows: only `FAILURE` /
+/// `ERROR` triggers a fix run; `SUCCESS` is the all-clear; anything
+/// else (including a missing rollup, which means "no checks were
+/// configured") is treated as `Unknown` so a transient `PENDING`
+/// does not race a snapshot into reporting CI status it has not
+/// observed yet.
+fn parse_ci_status(pr_node: &Value) -> CiStatus {
+    let rollup = &pr_node["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"];
+    match rollup.as_str() {
+        Some("SUCCESS") => CiStatus::Ok,
+        Some("FAILURE") | Some("ERROR") => CiStatus::Failure,
+        _ => CiStatus::Unknown,
+    }
+}
+
+/// Parse one `reviewThreads.nodes[*]` entry into a tracker-neutral
+/// `ReviewThread`. Returns `None` only when the node is missing the
+/// required `id` — a thread without an id cannot be addressed by a
+/// later `reply_and_resolve_thread` call, so dropping it is safer
+/// than emitting a stub the adapter cannot act on.
+///
+/// Per-comment fields (`author.login`, `authorAssociation`, `body`)
+/// are required for the `ReviewComment` "carried through verbatim"
+/// contract. The previous implementation defaulted any of these to
+/// `""`, which silently let a deleted-user comment match a
+/// misconfigured `trusted_reviewers = [""]` allow-list and
+/// fabricated empty associations against the trust filter. Comments
+/// with any missing required field are now dropped via `filter_map`
+/// — the same pattern `cupola-old`'s `parse_review_thread` uses for
+/// its `author?` short-circuit. A skipped comment cannot drive
+/// `has_review_comments` and would have no usable body to freeze
+/// even if it did.
+fn parse_review_thread(node: &Value) -> Option<ReviewThread> {
+    let id = node.get("id").and_then(Value::as_str)?.to_string();
+    let is_resolved = node["isResolved"].as_bool().unwrap_or(false);
+    let comments: Vec<ReviewComment> = node["comments"]["nodes"]
+        .as_array()
+        .map(|nodes| {
+            nodes
+                .iter()
+                .filter_map(|c| {
+                    let author = c["author"]["login"].as_str()?.to_string();
+                    let association = c["authorAssociation"].as_str()?.to_string();
+                    let body = c["body"].as_str()?.to_string();
+                    Some(ReviewComment {
+                        author,
+                        association,
+                        body,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(ReviewThread {
+        id,
+        is_resolved,
+        comments,
+    })
 }
 
 fn parse_weight(labels: &[String]) -> Option<TaskWeight> {

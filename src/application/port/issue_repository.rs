@@ -229,6 +229,26 @@ pub trait IssueRepository: Send + Sync {
     /// cares about PRs that actually have a tracker-side handle to close.
     fn find_pr_numbers_for_issue(&self, tracker_issue_number: u64) -> Result<Vec<u64>>;
 
+    /// Return the latest design-side and impl-side PR numbers recorded
+    /// against this issue's `process_runs` rows, scoped to "across all
+    /// generations" per `docs/architecture/world-snapshot.md`'s "Build
+    /// sequence" — soft reset must be able to resume from existing PRs,
+    /// so generation filtering is the wrong lens here.
+    ///
+    /// The two slots collapse the per-kind read pattern Collect would
+    /// otherwise issue twice: a `(Design, DesignFix)` family produces
+    /// the design PR, and `(Impl, ImplFix)` produces the impl PR. Both
+    /// fix kinds share the same PR with their non-fix counterpart, so
+    /// taking the most recent non-NULL `pr_number` across the family
+    /// is what "latest" means for this read. `MAX(id)` is the
+    /// tiebreaker because rows are inserted in insertion order — the
+    /// stable monotonic surrogate for "most recent".
+    ///
+    /// Rows with `pr_number IS NULL` (e.g. an `InitializeWorkspace`
+    /// run that hasn't reached PR creation yet) are skipped; if no row
+    /// in the family carries a PR number, the slot is `None`.
+    fn find_latest_pr_numbers(&self, tracker_issue_number: u64) -> Result<LatestPrNumbers>;
+
     /// Apply the `cupola reset --hard` DB-clear write set per
     /// `docs/commands/reset.md`'s "DB clear" step:
     ///
@@ -258,4 +278,18 @@ pub trait IssueRepository: Send + Sync {
 pub struct ActiveIssueRow {
     pub tracker_issue_number: u64,
     pub state: String,
+}
+
+/// Per-kind latest PR numbers returned by
+/// [`IssueRepository::find_latest_pr_numbers`]. `design` and `impl_`
+/// stay separate slots rather than a `HashMap<ProcessRunKind, u64>`
+/// because Collect's downstream consumers branch on the named slot,
+/// not on a generic key.
+///
+/// `impl_` has a trailing underscore for the same reason
+/// `ProcessesSnapshot` does: `impl` is a reserved keyword in Rust.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LatestPrNumbers {
+    pub design: Option<u64>,
+    pub impl_: Option<u64>,
 }

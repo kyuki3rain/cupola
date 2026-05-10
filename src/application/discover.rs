@@ -159,6 +159,15 @@ mod tests {
             );
         }
 
+        fn find_latest_pr_numbers(
+            &self,
+            _tracker_issue_number: u64,
+        ) -> Result<crate::application::port::issue_repository::LatestPrNumbers> {
+            panic!(
+                "InMemoryRepo::find_latest_pr_numbers must not be called from discover unit tests"
+            );
+        }
+
         fn clear_hard_reset_artifacts(&self, _tracker_issue_number: u64) -> Result<()> {
             panic!(
                 "InMemoryRepo::clear_hard_reset_artifacts must not be called from discover unit tests"
