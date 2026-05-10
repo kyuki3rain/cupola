@@ -21,12 +21,13 @@
 //! - **Phase 4 (Decide)** is dispatched through
 //!   [`crate::domain::decide::decide`] — the typed top-level dispatcher
 //!   added by issue #118. The `prev` argument is the widened [`Issue`]
-//!   projection produced by `IssueRepository::read_issue_for_decide`,
-//!   so every per-state row (including the `Idle` trusted-ready
-//!   smart-route and the active-state rows) is reachable without a
-//!   forged default. `DecideConfig::from(&deps.config)` projects the
-//!   application-side `Config` into the domain view the dispatcher
-//!   consumes.
+//!   projection [`crate::application::collect::build_world_snapshots`]
+//!   threads through alongside each [`WorldSnapshot`], so every
+//!   per-state row (including the `Idle` trusted-ready smart-route and
+//!   the active-state rows) is reachable without a forged default and
+//!   without a per-issue point lookup against `issues`.
+//!   `DecideConfig::from(&deps.config)` projects the application-side
+//!   `Config` into the domain view the dispatcher consumes.
 //! - **Phase 5 (Persist)** is the `IssueRepository::update_state` call
 //!   only. Decision.metadata_updates is owned by #118 because the SQL
 //!   write surface and the failing tests that pin per-row behaviour live
@@ -83,6 +84,7 @@ use crate::application::port::process_run_repository::ProcessRunRepository;
 use crate::application::port::tracker::Tracker;
 use crate::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository;
 use crate::domain::decide::{DecideConfig, decide};
+use crate::domain::issue::Issue;
 use crate::domain::snapshot::WorldSnapshot;
 
 /// Dependency carrier for one polling-loop cycle.
@@ -150,9 +152,9 @@ pub async fn cycle(deps: &CycleDeps) -> Result<()> {
     let decide_cfg = DecideConfig::from(deps.config.as_ref());
 
     // === Phases 4 + 5 + 6: per-issue Decide → Persist → Execute ===
-    for (issue_number, snap) in snapshots {
-        if let Err(error) = decide_persist_execute_one(deps, issue_number, &snap, &decide_cfg).await
-        {
+    for (prev, snap) in snapshots {
+        let issue_number = prev.tracker_issue_number;
+        if let Err(error) = decide_persist_execute_one(deps, &prev, &snap, &decide_cfg).await {
             // Per-issue isolation: a failure here must not stop the rest
             // of the cycle, mirroring the `decision.md` "Fail-fast vs
             // best-effort" surface. Phase-level Errs were already
@@ -174,22 +176,17 @@ pub async fn cycle(deps: &CycleDeps) -> Result<()> {
 /// than a sequence of `if let Err(...)` arms inside the loop.
 async fn decide_persist_execute_one(
     deps: &CycleDeps,
-    issue_number: u64,
+    prev: &Issue,
     snap: &WorldSnapshot,
     decide_cfg: &DecideConfig,
 ) -> Result<()> {
-    // Phase 4: Decide. The widened persisted projection comes from
-    // `read_issue_for_decide`, which surfaces every column Decide
-    // reads (`state`, `worktree_path`, `init_failure_count`,
-    // `feature_name`, `ci_fix_count`, …). A `None` here means the row
-    // was deleted between Collect's read and this read — skip silently
-    // rather than synthesise a fake `Issue`.
-    let Some(prev) = deps.issue_repo.read_issue_for_decide(issue_number)? else {
-        return Ok(());
-    };
-
+    // Phase 4: Decide. The widened persisted projection rides through
+    // from Collect via `list_issues_for_decide` so the cycle pays one
+    // SQL read against `issues` per cycle — not `1 + N` once for the
+    // bulk list and once per issue.
+    let issue_number = prev.tracker_issue_number;
     let current_state = prev.state;
-    let decision = decide(&prev, snap, decide_cfg);
+    let decision = decide(prev, snap, decide_cfg);
 
     // Phase 5: Persist. Only `update_state` is wired today —
     // `Decision.metadata_updates` (e.g. `ci_fix_count`) and the trusted

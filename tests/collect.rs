@@ -220,7 +220,10 @@ async fn collect_builds_open_or_closed_issue_snapshot_per_persisted_row() -> Tes
 
     let snapshots = collect::build_world_snapshots(&repo, &tracker, &open_set).await?;
 
-    let by_num: HashMap<u64, WorldSnapshot> = snapshots.into_iter().collect();
+    let by_num: HashMap<u64, WorldSnapshot> = snapshots
+        .into_iter()
+        .map(|(prev, snap)| (prev.tracker_issue_number, snap))
+        .collect();
     assert_eq!(
         by_num.len(),
         3,
@@ -264,7 +267,7 @@ async fn collect_builds_open_or_closed_issue_snapshot_per_persisted_row() -> Tes
 
 #[tokio::test]
 async fn collect_includes_terminal_state_rows() -> TestResult {
-    // Regression guard for `list_known_issues`: it must return every
+    // Regression guard for `list_issues_for_decide`: it must return every
     // persisted row, including terminal `Completed` / `Paused` ones. The
     // earlier `list_active_issues` query intentionally filters to active
     // states; if Collect's read accidentally inherits that filter, terminal
@@ -311,7 +314,10 @@ async fn collect_includes_terminal_state_rows() -> TestResult {
     let open_set = vec![unready_record(7)];
     let snapshots = collect::build_world_snapshots(&repo, &NoTrustCheckTracker, &open_set).await?;
 
-    let by_num: HashMap<u64, WorldSnapshot> = snapshots.into_iter().collect();
+    let by_num: HashMap<u64, WorldSnapshot> = snapshots
+        .into_iter()
+        .map(|(prev, snap)| (prev.tracker_issue_number, snap))
+        .collect();
     assert_eq!(
         by_num.len(),
         2,
@@ -389,7 +395,10 @@ async fn collect_propagates_ready_label_trust_outcome_for_idle_rows() -> TestRes
 
     let snapshots = collect::build_world_snapshots(&repo, &tracker, &open_set).await?;
 
-    let by_num: HashMap<u64, WorldSnapshot> = snapshots.into_iter().collect();
+    let by_num: HashMap<u64, WorldSnapshot> = snapshots
+        .into_iter()
+        .map(|(prev, snap)| (prev.tracker_issue_number, snap))
+        .collect();
     assert_eq!(
         by_num.len(),
         4,
@@ -482,14 +491,20 @@ async fn collect_skips_issue_when_trust_check_errors() -> TestResult {
 
     let snapshots = collect::build_world_snapshots(&repo, &tracker, &open_set).await?;
 
-    let numbers: Vec<u64> = snapshots.iter().map(|(n, _)| *n).collect();
+    let numbers: Vec<u64> = snapshots
+        .iter()
+        .map(|(prev, _)| prev.tracker_issue_number)
+        .collect();
     assert_eq!(
         numbers,
         vec![7],
         "issue with check_label_actor Err must be dropped from the snapshot list",
     );
 
-    let by_num: HashMap<u64, WorldSnapshot> = snapshots.into_iter().collect();
+    let by_num: HashMap<u64, WorldSnapshot> = snapshots
+        .into_iter()
+        .map(|(prev, snap)| (prev.tracker_issue_number, snap))
+        .collect();
     assert_eq!(
         by_num[&7].issue,
         IssueSnapshot::Open {

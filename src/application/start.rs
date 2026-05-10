@@ -26,7 +26,7 @@
 //! adapter. Resolve is intentionally absent from the wiring until the
 //! `RunnerPool` shell lands in #122; the cycle body simply does not
 //! call it. The widened typed Decide dispatcher and the
-//! `KnownIssueRef` projection that surfaces every column Decide reads
+//! `IssueRepository::list_issues_for_decide` bulk read it consumes
 //! land with #118.
 
 use std::fs;

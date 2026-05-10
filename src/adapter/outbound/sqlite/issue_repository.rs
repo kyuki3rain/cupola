@@ -16,7 +16,7 @@ use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::application::port::issue_repository::{ActiveIssueRow, IssueRepository, KnownIssueRef};
+use crate::application::port::issue_repository::{ActiveIssueRow, IssueRepository};
 use crate::domain::issue::Issue;
 use crate::domain::state::State;
 use crate::domain::task_weight::TaskWeight;
@@ -549,145 +549,154 @@ impl IssueRepository for SqliteIssueRepository {
             format!("tracker issue number {tracker_issue_number} does not fit in i64")
         })?;
 
-        // The projection lists every column Decide reads. Keeping the
-        // column order in sync with the positional `row.get(...)` reads
-        // below is intentional: a column added to the SELECT must also
-        // land in the matching `Issue` field, and reviewing a single
-        // statement keeps the contract obvious. The narrow Collect-side
-        // `KnownIssueRef` projection (`tracker_issue_number`, `state`)
-        // stays separate so the per-cycle list-and-filter pass does not
-        // pay for the wider read.
         let raw = conn
             .query_row(
-                "SELECT \
-                    state, \
-                    worktree_path, \
-                    init_failure_count, \
-                    last_init_error, \
-                    run_generation, \
-                    feature_name, \
-                    ci_fix_count, \
-                    frozen_issue_title, \
-                    frozen_issue_body \
-                 FROM issues \
-                 WHERE tracker_issue_number = ?1",
+                &format!(
+                    "SELECT {ISSUE_FOR_DECIDE_COLUMNS} FROM issues \
+                     WHERE tracker_issue_number = ?1"
+                ),
                 params![issue_number],
-                |row| {
-                    let state_str: String = row.get(0)?;
-                    let worktree_path: Option<String> = row.get(1)?;
-                    let init_failure_count: i64 = row.get(2)?;
-                    let last_init_error: Option<String> = row.get(3)?;
-                    let run_generation: i64 = row.get(4)?;
-                    let feature_name: String = row.get(5)?;
-                    let ci_fix_count: i64 = row.get(6)?;
-                    let frozen_issue_title: String = row.get(7)?;
-                    let frozen_issue_body: String = row.get(8)?;
-                    Ok((
-                        state_str,
-                        worktree_path,
-                        init_failure_count,
-                        last_init_error,
-                        run_generation,
-                        feature_name,
-                        ci_fix_count,
-                        frozen_issue_title,
-                        frozen_issue_body,
-                    ))
-                },
+                read_issue_row,
             )
             .optional()
             .with_context(|| {
                 format!("reading issue row for tracker issue #{tracker_issue_number}")
             })?;
 
-        let Some((
-            state_str,
-            worktree_path,
-            init_failure_count,
-            last_init_error,
-            run_generation,
-            feature_name,
-            ci_fix_count,
-            frozen_issue_title,
-            frozen_issue_body,
-        )) = raw
-        else {
-            return Ok(None);
-        };
-
-        // An unknown `state` variant is a schema-invariant violation:
-        // every writer routes through `State::as_str`. Surface it
-        // loudly rather than collapsing to `None`, which would mask the
-        // regression behind the missing-row branch and let Decide
-        // silently skip the row.
-        let state = State::from_persisted(&state_str).ok_or_else(|| {
-            anyhow!(
-                "tracker issue #{tracker_issue_number} has unknown persisted state \
-                 {state_str:?}; schema invariant violated"
-            )
-        })?;
-
-        let init_failure_count = u32::try_from(init_failure_count).with_context(|| {
-            format!(
-                "init_failure_count {init_failure_count} for tracker issue \
-                 #{tracker_issue_number} does not fit in u32"
-            )
-        })?;
-        let run_generation = u32::try_from(run_generation).with_context(|| {
-            format!(
-                "run_generation {run_generation} for tracker issue \
-                 #{tracker_issue_number} does not fit in u32"
-            )
-        })?;
-        let ci_fix_count = u32::try_from(ci_fix_count).with_context(|| {
-            format!(
-                "ci_fix_count {ci_fix_count} for tracker issue \
-                 #{tracker_issue_number} does not fit in u32"
-            )
-        })?;
-
-        Ok(Some(
-            Issue::new(state, worktree_path, init_failure_count, feature_name)
-                .with_tracker_issue_number(tracker_issue_number)
-                .with_run_generation(run_generation)
-                .with_last_init_error(last_init_error)
-                .with_ci_fix_count(ci_fix_count)
-                .with_frozen_issue_title(frozen_issue_title)
-                .with_frozen_issue_body(frozen_issue_body),
-        ))
+        raw.map(decode_issue_row).transpose()
     }
 
-    fn list_known_issues(&self) -> Result<Vec<KnownIssueRef>> {
+    fn list_issues_for_decide(&self) -> Result<Vec<Issue>> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
 
         let mut stmt = conn
-            .prepare(
-                "SELECT tracker_issue_number, state FROM issues \
-                 ORDER BY tracker_issue_number ASC",
-            )
-            .context("preparing list_known_issues query")?;
+            .prepare(&format!(
+                "SELECT {ISSUE_FOR_DECIDE_COLUMNS} FROM issues \
+                 ORDER BY tracker_issue_number ASC"
+            ))
+            .context("preparing list_issues_for_decide query")?;
         let mapped = stmt
-            .query_map([], |row| {
-                let issue_number: i64 = row.get(0)?;
-                let state: String = row.get(1)?;
-                Ok((issue_number, state))
-            })
-            .context("executing list_known_issues query")?;
+            .query_map([], read_issue_row)
+            .context("executing list_issues_for_decide query")?;
 
         let mut out = Vec::new();
         for row in mapped {
-            let (issue_number, state) = row.context("reading known issue row")?;
-            let tracker_issue_number = u64::try_from(issue_number).with_context(|| {
-                format!("tracker_issue_number {issue_number} does not fit in u64")
-            })?;
-            out.push(KnownIssueRef {
-                tracker_issue_number,
-                state,
-            });
+            let raw = row.context("reading row from list_issues_for_decide")?;
+            out.push(decode_issue_row(raw)?);
         }
         Ok(out)
     }
+}
+
+/// Column list shared by `read_issue_for_decide` and
+/// `list_issues_for_decide` so the SELECT and the positional
+/// [`read_issue_row`] decoder stay in lock-step. Adding a column means
+/// touching this constant and the decoder together; reviewing a single
+/// site keeps the contract obvious.
+const ISSUE_FOR_DECIDE_COLUMNS: &str = "tracker_issue_number, \
+    state, \
+    worktree_path, \
+    init_failure_count, \
+    last_init_error, \
+    run_generation, \
+    feature_name, \
+    ci_fix_count, \
+    frozen_issue_title, \
+    frozen_issue_body";
+
+/// Raw projection of one `issues` row, in the column order
+/// [`ISSUE_FOR_DECIDE_COLUMNS`] declares.
+type IssueRowRaw = (
+    i64,            // tracker_issue_number
+    String,         // state
+    Option<String>, // worktree_path
+    i64,            // init_failure_count
+    Option<String>, // last_init_error
+    i64,            // run_generation
+    String,         // feature_name
+    i64,            // ci_fix_count
+    String,         // frozen_issue_title
+    String,         // frozen_issue_body
+);
+
+/// Positional rusqlite row reader matching [`ISSUE_FOR_DECIDE_COLUMNS`].
+fn read_issue_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IssueRowRaw> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+        row.get(8)?,
+        row.get(9)?,
+    ))
+}
+
+/// Project an [`IssueRowRaw`] into a typed [`Issue`], surfacing schema
+/// violations (unknown `state`, signed-int overflow on counters) as
+/// [`Err`] so neither read path can collapse a regression into a silent
+/// skip or a forged default.
+fn decode_issue_row(raw: IssueRowRaw) -> Result<Issue> {
+    let (
+        tracker_issue_number_i64,
+        state_str,
+        worktree_path,
+        init_failure_count,
+        last_init_error,
+        run_generation,
+        feature_name,
+        ci_fix_count,
+        frozen_issue_title,
+        frozen_issue_body,
+    ) = raw;
+
+    let tracker_issue_number = u64::try_from(tracker_issue_number_i64).with_context(|| {
+        format!("tracker_issue_number {tracker_issue_number_i64} does not fit in u64")
+    })?;
+
+    // An unknown `state` variant is a schema-invariant violation: every
+    // writer routes through `State::as_str`. Surface it loudly rather
+    // than letting it collapse into a missing-row / silent-skip branch
+    // higher up.
+    let state = State::from_persisted(&state_str).ok_or_else(|| {
+        anyhow!(
+            "tracker issue #{tracker_issue_number} has unknown persisted state \
+             {state_str:?}; schema invariant violated"
+        )
+    })?;
+
+    let init_failure_count = u32::try_from(init_failure_count).with_context(|| {
+        format!(
+            "init_failure_count {init_failure_count} for tracker issue \
+             #{tracker_issue_number} does not fit in u32"
+        )
+    })?;
+    let run_generation = u32::try_from(run_generation).with_context(|| {
+        format!(
+            "run_generation {run_generation} for tracker issue \
+             #{tracker_issue_number} does not fit in u32"
+        )
+    })?;
+    let ci_fix_count = u32::try_from(ci_fix_count).with_context(|| {
+        format!(
+            "ci_fix_count {ci_fix_count} for tracker issue \
+             #{tracker_issue_number} does not fit in u32"
+        )
+    })?;
+
+    Ok(
+        Issue::new(state, worktree_path, init_failure_count, feature_name)
+            .with_tracker_issue_number(tracker_issue_number)
+            .with_run_generation(run_generation)
+            .with_last_init_error(last_init_error)
+            .with_ci_fix_count(ci_fix_count)
+            .with_frozen_issue_title(frozen_issue_title)
+            .with_frozen_issue_body(frozen_issue_body),
+    )
 }

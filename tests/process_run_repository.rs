@@ -72,10 +72,11 @@ fn ready_record(issue_number: u64) -> OpenIssueRecord {
 
 /// Look up the auto-assigned `issues.id` for the seeded tracker number.
 /// `IssueRepository::insert_idle_if_absent` does not surface the new id
-/// (it answers "did I create a row?"), and T5.1 has not yet introduced a
-/// `KnownIssueRef.id` projection — so the test reads the FK target
-/// directly. A future slice that grows the issue read path can replace
-/// this helper.
+/// (it answers "did I create a row?"), and the existing read paths
+/// (`list_issues_for_decide` / `read_issue_for_decide`) project the
+/// tracker-issue number, not the internal `id` — so the test reads the
+/// FK target directly. A future slice that grows the issue read path
+/// can replace this helper.
 fn issue_id_for(db_path: &std::path::Path, tracker_issue_number: u64) -> Result<i64> {
     let conn = Connection::open(db_path)?;
     let id = conn.query_row(

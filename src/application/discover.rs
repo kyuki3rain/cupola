@@ -81,9 +81,7 @@ mod tests {
             Ok(Vec::new())
         }
 
-        fn list_known_issues(
-            &self,
-        ) -> Result<Vec<crate::application::port::issue_repository::KnownIssueRef>> {
+        fn list_issues_for_decide(&self) -> Result<Vec<crate::domain::issue::Issue>> {
             // Same rationale as `list_active_issues` above — Discover unit
             // tests only assert the insert path, so the read side is stubbed
             // to keep the fixture small.

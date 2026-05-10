@@ -46,45 +46,46 @@ pub trait IssueRepository: Send + Sync {
     /// rendered output is stable across cycles.
     fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>>;
 
-    /// Return every persisted issue with its current `state`, including
-    /// terminal rows.
+    /// Return every persisted issue projected into the wider [`Issue`]
+    /// view that Decide reads — including terminal rows.
     ///
-    /// Collect builds a `WorldSnapshot` per persisted issue so it can detect
-    /// the tracker `Open -> Closed` transition; that visibility must extend
-    /// to terminal rows as well, because `Completed` issues still emit
-    /// persistent cleanup actions and `Paused` issues remain on the books
-    /// until `cupola reset` reopens them. T3.2 also needs the persisted
-    /// `state` here to gate `check_label_actor` to `Idle` rows — calling it
-    /// for any other state would burn the per-issue trust-check budget on a
-    /// verdict that `decide` would discard. Rows are returned in ascending
-    /// `tracker_issue_number` order to keep cycle output stable for tests
-    /// and logs.
-    fn list_known_issues(&self) -> Result<Vec<KnownIssueRef>>;
-
-    /// Project one persisted issue row into the wider [`Issue`] view that
-    /// `decide` reads. Returns `None` when no row exists for
-    /// `tracker_issue_number`.
+    /// Collect builds a `WorldSnapshot` per persisted issue so it can
+    /// detect the tracker `Open -> Closed` transition; that visibility
+    /// must extend to terminal rows as well, because `Completed` issues
+    /// still emit persistent cleanup actions and `Paused` issues remain
+    /// on the books until `cupola reset` reopens them. T3.2 also needs
+    /// the persisted `state` here to gate `check_label_actor` to `Idle`
+    /// rows — calling it for any other state would burn the per-issue
+    /// trust-check budget on a verdict that `decide` would discard.
     ///
-    /// `KnownIssueRef` is the narrow Collect/Discover projection
-    /// (`tracker_issue_number`, `state`); this method is the matching
-    /// Decide-side read that surfaces every column the per-state Decide
-    /// rows touch (`worktree_path`, `init_failure_count`,
+    /// Issue #118's PR #138 collapsed the prior narrow Collect-side
+    /// projection plus the per-issue Decide-side point lookup into this
+    /// single bulk read so the polling cycle pays one SQL query (and
+    /// one SQLite mutex acquire) for the issues table per cycle, not
+    /// `1 + N`. The wider projection surfaces every column the per-state
+    /// Decide rows touch (`worktree_path`, `init_failure_count`,
     /// `last_init_error`, `run_generation`, `feature_name`,
-    /// `ci_fix_count`, `frozen_issue_title`, `frozen_issue_body`).
+    /// `ci_fix_count`, `frozen_issue_title`, `frozen_issue_body`) so
+    /// Collect can hand the [`Issue`] straight through to Decide.
     ///
-    /// Issue #115 introduces this read surface only. Wiring it into the
-    /// per-cycle dispatcher in `src/application/cycle.rs` (replacing the
-    /// placeholder `Issue::new(...)` and lifting the trusted-ready /
-    /// active-state skip arms) is the job of issue #118; the cycle
-    /// pipeline still constructs the placeholder `Issue` and skips
-    /// those rows until that slice lands.
+    /// Rows are returned in ascending `tracker_issue_number` order to
+    /// keep cycle output stable for tests and logs. Implementations
+    /// route the persisted text `state` column through
+    /// [`State::from_persisted`] so an unknown variant surfaces as a
+    /// schema-invariant `Err` rather than a silent skip that would mask
+    /// a regression behind a missing-row branch.
+    fn list_issues_for_decide(&self) -> Result<Vec<Issue>>;
+
+    /// Project one persisted issue row into the wider [`Issue`] view
+    /// Decide reads, or `None` when no row exists for
+    /// `tracker_issue_number`. Same projection as
+    /// [`Self::list_issues_for_decide`], scoped to a single row.
     ///
-    /// The read is one query against `issues` keyed by
-    /// `tracker_issue_number`. Implementations route the persisted text
-    /// `state` column through [`State::from_persisted`] so an unknown
-    /// variant surfaces as a schema-invariant `Err` rather than a
-    /// silent `None` that would mask a regression as a missing-row
-    /// branch.
+    /// The polling cycle reaches for the bulk
+    /// [`Self::list_issues_for_decide`] read instead — keeping the
+    /// per-issue lookup as a port method gives single-issue read paths
+    /// (e.g. future `cupola show <issue>` rendering) a typed entry
+    /// point without forcing them through the bulk projection.
     fn read_issue_for_decide(&self, tracker_issue_number: u64) -> Result<Option<Issue>>;
 
     /// Apply the immediate Execute writes a successful `InitializeWorkspace`
@@ -255,19 +256,6 @@ pub trait IssueRepository: Send + Sync {
 /// than introduce a parallel one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveIssueRow {
-    pub tracker_issue_number: u64,
-    pub state: String,
-}
-
-/// Reference to one persisted issue row consumed by Collect.
-///
-/// `state` is the textual variant tag stored in the `issues` table. T3.2
-/// only needs to compare it against the literal `"Idle"` to decide whether
-/// `check_label_actor` is worth calling, which is why a typed `State` enum
-/// is intentionally deferred until a slice that actually branches on the
-/// other variants lands.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KnownIssueRef {
     pub tracker_issue_number: u64,
     pub state: String,
 }

@@ -166,10 +166,10 @@ async fn untrusted_ready_idle_issue_emits_and_executes_label_removal() -> TestRe
     //    mock flows into `ready_label_trusted = false`.
     let snapshots = collect::build_world_snapshots(&repo, &tracker, &open_set).await?;
     assert_eq!(snapshots.len(), 1, "exactly one snapshot must be produced");
-    let (issue_number, world) = snapshots
+    let (prev, world) = snapshots
         .first()
         .ok_or("snapshot vector unexpectedly empty")?;
-    assert_eq!(*issue_number, 7);
+    assert_eq!(prev.tracker_issue_number, 7);
     match &world.issue {
         IssueSnapshot::Open {
             has_ready_label,
@@ -206,7 +206,7 @@ async fn untrusted_ready_idle_issue_emits_and_executes_label_removal() -> TestRe
     //    tracker_actions, so the call returns Ok even when individual
     //    actions log a warning. The mock returns Ok, so we additionally
     //    assert *what* was removed.
-    execute::execute_decision(&tracker, *issue_number, &decision).await?;
+    execute::execute_decision(&tracker, prev.tracker_issue_number, &decision).await?;
 
     let removals = tracker.label_removals();
     assert_eq!(
@@ -235,7 +235,7 @@ async fn trusted_ready_idle_issue_does_not_remove_label() -> TestResult {
     let tracker = MockTracker::new().with_trust_outcome(42, TrustOutcome::Trusted);
 
     let snapshots = collect::build_world_snapshots(&repo, &tracker, &open_set).await?;
-    let (issue_number, world) = snapshots
+    let (prev, world) = snapshots
         .first()
         .ok_or("snapshot vector unexpectedly empty")?;
 
@@ -245,7 +245,7 @@ async fn trusted_ready_idle_issue_does_not_remove_label() -> TestResult {
         "trusted-ready row 5 must not emit RejectUntrustedReadyIssue",
     );
 
-    execute::execute_decision(&tracker, *issue_number, &decision).await?;
+    execute::execute_decision(&tracker, prev.tracker_issue_number, &decision).await?;
 
     assert!(
         tracker.label_removals().is_empty(),
@@ -277,7 +277,7 @@ async fn open_idle_without_ready_label_does_not_remove_label() -> TestResult {
     let tracker = MockTracker::new();
 
     let snapshots = collect::build_world_snapshots(&repo, &tracker, &open_set).await?;
-    let (issue_number, world) = snapshots
+    let (prev, world) = snapshots
         .first()
         .ok_or("snapshot vector unexpectedly empty")?;
 
@@ -287,7 +287,7 @@ async fn open_idle_without_ready_label_does_not_remove_label() -> TestResult {
         "row 2 (no ready label) must not emit RejectUntrustedReadyIssue",
     );
 
-    execute::execute_decision(&tracker, *issue_number, &decision).await?;
+    execute::execute_decision(&tracker, prev.tracker_issue_number, &decision).await?;
 
     assert!(
         tracker.label_removals().is_empty(),

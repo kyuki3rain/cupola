@@ -44,10 +44,11 @@ use cupola::adapter::outbound::sqlite::{SqliteIssueRepository, bootstrap};
 use cupola::application::config::{AgentConfig, Config, LogConfig, RunnerConfig, TrackerConfig};
 use cupola::application::cycle::{CycleDeps, cycle};
 use cupola::application::port::git_worktree::GitWorktree;
-use cupola::application::port::issue_repository::{ActiveIssueRow, IssueRepository, KnownIssueRef};
+use cupola::application::port::issue_repository::{ActiveIssueRow, IssueRepository};
 use cupola::application::port::process_run_repository::ProcessRunRepository;
 use cupola::application::port::tracker::Tracker;
 use cupola::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository;
+use cupola::domain::issue::Issue;
 use cupola::domain::process_run::{NewProcessRun, ParsedOutput, ProcessRun};
 use cupola::domain::review_snapshot::{NewTrustedReviewSnapshot, PrKind, TrustedReviewSnapshot};
 use cupola::domain::state::State;
@@ -59,11 +60,21 @@ use cupola::domain::tracker::{
 type TestResult = Result<()>;
 
 /// Counting `IssueRepository` wrapper that delegates to a real
-/// [`SqliteIssueRepository`] but spies on `update_state` so the test
-/// can assert Persist actually fired.
+/// [`SqliteIssueRepository`] but spies on the read/write surface the
+/// tests assert against:
+///
+/// - `update_state_calls` proves Persist fired with the right
+///   transition.
+/// - `list_issues_for_decide_calls` and `read_issue_for_decide_calls`
+///   pin the cycle's per-issues-table SQL budget at exactly one bulk
+///   read per cycle (issue #118 / PR #138). A regression that
+///   re-introduces a per-issue point lookup or a parallel narrow read
+///   is observable here, not via a downstream perf bug.
 struct CountingIssueRepository {
     inner: SqliteIssueRepository,
     update_state_calls: Mutex<Vec<(u64, State)>>,
+    list_issues_for_decide_calls: AtomicUsize,
+    read_issue_for_decide_calls: AtomicUsize,
 }
 
 impl CountingIssueRepository {
@@ -71,6 +82,8 @@ impl CountingIssueRepository {
         Self {
             inner,
             update_state_calls: Mutex::new(Vec::new()),
+            list_issues_for_decide_calls: AtomicUsize::new(0),
+            read_issue_for_decide_calls: AtomicUsize::new(0),
         }
     }
 
@@ -80,6 +93,14 @@ impl CountingIssueRepository {
             .lock()
             .map_err(|_| anyhow!("update_state_calls mutex poisoned"))?;
         Ok(guard.clone())
+    }
+
+    fn list_issues_for_decide_count(&self) -> usize {
+        self.list_issues_for_decide_calls.load(Ordering::SeqCst)
+    }
+
+    fn read_issue_for_decide_count(&self) -> usize {
+        self.read_issue_for_decide_calls.load(Ordering::SeqCst)
     }
 }
 
@@ -92,8 +113,10 @@ impl IssueRepository for CountingIssueRepository {
         self.inner.list_active_issues()
     }
 
-    fn list_known_issues(&self) -> Result<Vec<KnownIssueRef>> {
-        self.inner.list_known_issues()
+    fn list_issues_for_decide(&self) -> Result<Vec<Issue>> {
+        self.list_issues_for_decide_calls
+            .fetch_add(1, Ordering::SeqCst);
+        self.inner.list_issues_for_decide()
     }
 
     fn record_init_success(&self, tracker_issue_number: u64, worktree_path: &Path) -> Result<()> {
@@ -138,10 +161,9 @@ impl IssueRepository for CountingIssueRepository {
         self.inner.clear_hard_reset_artifacts(tracker_issue_number)
     }
 
-    fn read_issue_for_decide(
-        &self,
-        tracker_issue_number: u64,
-    ) -> Result<Option<cupola::domain::issue::Issue>> {
+    fn read_issue_for_decide(&self, tracker_issue_number: u64) -> Result<Option<Issue>> {
+        self.read_issue_for_decide_calls
+            .fetch_add(1, Ordering::SeqCst);
         self.inner.read_issue_for_decide(tracker_issue_number)
     }
 }
@@ -416,6 +438,23 @@ async fn cycle_drives_discover_decide_persist_execute_for_one_idle_issue() -> Te
         remove_label_calls,
         vec![(42, READY_LABEL.to_string())],
         "Execute must reach Tracker::remove_label for the RejectUntrustedReadyIssue action",
+    );
+
+    // === Issues-table SQL budget === — PR #138 collapsed the prior
+    // `list_known_issues` + per-issue `read_issue_for_decide` chain
+    // into one bulk read. A regression that re-introduces the
+    // per-issue lookup (the original N+1 pattern) trips here, before
+    // it shows up as a perf bug under real workload.
+    assert_eq!(
+        issue_repo.list_issues_for_decide_count(),
+        1,
+        "cycle must drive `list_issues_for_decide` exactly once per cycle",
+    );
+    assert_eq!(
+        issue_repo.read_issue_for_decide_count(),
+        0,
+        "cycle must NOT call per-issue `read_issue_for_decide`; the projection \
+         rides through Collect's threaded `Issue`",
     );
 
     Ok(())
