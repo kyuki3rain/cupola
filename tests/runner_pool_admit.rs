@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -60,6 +60,7 @@ struct FakeRunnerInner {
     id: String,
     started_at: DateTime<Utc>,
     next_pid: AtomicU32,
+    try_wait_errs: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -71,7 +72,16 @@ impl FakeRunner {
             id: id.to_string(),
             started_at,
             next_pid: AtomicU32::new(8000),
+            try_wait_errs: AtomicBool::new(false),
         }))
+    }
+
+    /// All handles spawned after this call return `Err` from
+    /// `try_wait()` — used to pin the
+    /// "permanently-broken probe stays in the pool" branch of
+    /// `RunnerPool::collect_exited`.
+    fn make_handles_err_on_try_wait(&self) {
+        self.0.try_wait_errs.store(true, Ordering::SeqCst);
     }
 }
 
@@ -97,6 +107,7 @@ impl AgentRunner for FakeRunner {
             started_at: self.0.started_at,
             release,
             try_wait_calls: AtomicUsize::new(0),
+            try_wait_errs: self.0.try_wait_errs.load(Ordering::SeqCst),
         }))
     }
 
@@ -114,6 +125,7 @@ struct FakeHandle {
     started_at: DateTime<Utc>,
     release: Option<SlotRelease>,
     try_wait_calls: AtomicUsize,
+    try_wait_errs: bool,
 }
 
 impl Drop for FakeHandle {
@@ -136,6 +148,9 @@ impl AgentHandle for FakeHandle {
 
     fn try_wait(&mut self) -> Result<bool> {
         self.try_wait_calls.fetch_add(1, Ordering::SeqCst);
+        if self.try_wait_errs {
+            return Err(anyhow::anyhow!("simulated try_wait probe failure"));
+        }
         // Instantly exited fake — `collect_exited` drains immediately.
         Ok(true)
     }
@@ -366,5 +381,58 @@ async fn admit_does_not_record_entry_when_deferred() -> TestResult {
 
     // Mute the unused-fields warning a `Mutex` import would force.
     let _ = Mutex::new(());
+    Ok(())
+}
+
+/// Pins the conservative `try_wait` error policy in
+/// `RunnerPool::collect_exited`: when a handle's probe returns `Err`,
+/// the entry must remain in the pool. Draining a possibly-still-live
+/// handle would hand it to Resolve, whose `wait()` could then block
+/// the cycle indefinitely. The eventual cleanup path is the shutdown
+/// SIGTERM → SIGKILL → drain sequence, not a single broken
+/// `try_wait` call.
+#[tokio::test]
+async fn collect_exited_keeps_entry_when_try_wait_errors() -> TestResult {
+    let tmp = TempDir::new()?;
+    let db_path = tmp.path().join("cupola.db");
+
+    {
+        let conn = bootstrap(&db_path)?;
+        let issue_repo = SqliteIssueRepository::new(conn);
+        assert!(issue_repo.insert_idle_if_absent(&ready_record(703))?);
+    }
+    let issue_id = issue_id_for(&db_path, 703)?;
+
+    let conn = bootstrap(&db_path)?;
+    let process_repo = SqliteProcessRunRepository::new(conn);
+
+    let runner = FakeRunner::new("claude-code", fixed_started_at());
+    runner.make_handles_err_on_try_wait();
+    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(runner)];
+    let mut pool = RunnerPool::new(runners);
+
+    let action = SpawnAction::Process {
+        kind: ProcessRunKind::Design,
+        causes: vec![],
+        session: SessionMode::New,
+    };
+
+    let outcome = pool
+        .admit(&process_repo, sample_context(issue_id), action, State::Idle)
+        .await?;
+    assert!(matches!(outcome, PoolAdmissionOutcome::Admitted(_)));
+    assert_eq!(pool.len(), 1);
+
+    let exited = pool.collect_exited();
+    assert!(
+        exited.is_empty(),
+        "try_wait Err must NOT drain the entry — Resolve.wait() could hang on a live child",
+    );
+    assert_eq!(
+        pool.len(),
+        1,
+        "entry with broken try_wait probe must stay in the pool until shutdown reaps it",
+    );
+
     Ok(())
 }

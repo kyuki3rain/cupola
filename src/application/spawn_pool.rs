@@ -405,11 +405,13 @@ impl RunnerPool {
     /// entry's handle. The pool itself does not call Resolve so the
     /// ordering / failure-isolation policy stays with cycle.rs.
     ///
-    /// A handle whose [`AgentHandle::try_wait`] returns `Err` is also
-    /// drained: the entry is moved out so a permanently-broken handle
-    /// cannot block subsequent shutdowns. The error is logged at warn
-    /// level so a regression in the underlying probe surfaces in daemon
-    /// logs rather than silently leaking entries.
+    /// A handle whose [`AgentHandle::try_wait`] returns `Err` is left
+    /// in the pool — draining it would hand a possibly-still-running
+    /// handle to Resolve, whose `wait()` could block the cycle
+    /// indefinitely. The error is logged at warn level so a regression
+    /// in the underlying probe surfaces in daemon logs; if the probe
+    /// is permanently broken the entry will be reaped by the
+    /// SIGTERM → SIGKILL → drain path in [`Self::shutdown`].
     pub fn collect_exited(&mut self) -> Vec<(i64, SpawnEntry)> {
         let mut exited_ids: Vec<i64> = Vec::new();
         for (run_id, entry) in self.entries.iter_mut() {
@@ -422,9 +424,8 @@ impl RunnerPool {
                         issue_id = entry.issue_id,
                         pid = entry.handle.pid(),
                         error = %err,
-                        "RunnerPool::collect_exited try_wait failed; draining entry to avoid leak",
+                        "RunnerPool::collect_exited try_wait failed; entry stays in pool until shutdown reaps it",
                     );
-                    exited_ids.push(*run_id);
                 }
             }
         }
@@ -556,12 +557,15 @@ impl RunnerPool {
                                 issue_id = entry.issue_id,
                                 pid = entry.handle.pid(),
                                 error = %err,
-                                "RunnerPool::shutdown try_wait error during SIGTERM wait",
+                                "RunnerPool::shutdown try_wait error during SIGTERM wait; treating as still running",
                             );
-                            // A broken probe is treated as exited so a
-                            // permanently-failing try_wait does not
-                            // hold the daemon hostage past `timeout`.
-                            false
+                            // A broken probe is treated as still
+                            // running: the deadline still bounds the
+                            // wait, and the SIGKILL escalation pass
+                            // below will fire if the probe stays
+                            // broken — better than skipping SIGKILL on
+                            // a child that is actually alive.
+                            true
                         }
                     })
                     .unwrap_or(false)
@@ -575,14 +579,26 @@ impl RunnerPool {
             tokio::time::sleep(poll_interval).await;
         }
 
-        // SIGKILL escalation for whatever is still running.
+        // SIGKILL escalation for whatever is still running. A
+        // try_wait error is treated as "still alive" so a broken
+        // probe falls through to SIGKILL rather than being silently
+        // skipped — the alternative would let the final-drain `wait()`
+        // block on a live child whose exit we never forced.
         for run_id in &run_ids {
             if let Some(entry) = self.entries.get_mut(run_id) {
-                let still_alive = entry
-                    .handle
-                    .try_wait()
-                    .map(|exited| !exited)
-                    .unwrap_or(false);
+                let still_alive = match entry.handle.try_wait() {
+                    Ok(exited) => !exited,
+                    Err(err) => {
+                        tracing::warn!(
+                            run_id,
+                            issue_id = entry.issue_id,
+                            pid = entry.handle.pid(),
+                            error = %err,
+                            "RunnerPool::shutdown try_wait error before SIGKILL; treating as still alive",
+                        );
+                        true
+                    }
+                };
                 if still_alive {
                     let pid = entry.handle.pid();
                     if let Err(err) = entry.handle.request_kill(KillSignal::Kill).await {
