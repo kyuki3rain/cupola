@@ -33,6 +33,7 @@ use anyhow::Result;
 use crate::application::port::issue_repository::IssueRepository;
 use crate::application::port::tracker::Tracker;
 use crate::domain::issue::Issue;
+use crate::domain::review_snapshot::{NewTrustedReviewSnapshot, PrKind};
 use crate::domain::snapshot::{IssueSnapshot, PrSnapshot, ProcessesSnapshot, WorldSnapshot};
 use crate::domain::state::State;
 use crate::domain::tracker::{
@@ -94,6 +95,35 @@ impl TrustFilter<'_> {
     }
 }
 
+/// Output of one Collect-phase run.
+///
+/// Two collections so the cycle can pipe each into its matching
+/// Persist write surface without further bookkeeping:
+///
+/// - `snapshots` is the per-issue Decide input — `(prev, snap)` for
+///   every persisted issue still under consideration this cycle. Rows
+///   dropped earlier (Tracker trust-check or `observe_pr` failure)
+///   are absent here.
+/// - `trusted_review_snapshot_candidates` is the flat list of every
+///   trusted comment Collect saw across the cycle's PRs, shaped for
+///   [`crate::application::persist::persist_trusted_snapshots`]. The
+///   list is order-stable per issue (issues iterate in
+///   ascending-tracker-issue-number order, design before impl, and
+///   each thread's comments stay in the order `observe_pr` returned
+///   them) so a regression that re-orders Collect's iteration shows
+///   up directly in the integration tests rather than as flaky log
+///   diffs.
+///
+/// Marked `#[non_exhaustive]` so further additive outputs (e.g. a
+/// future per-issue ProcessesSnapshot read consumer) can be added
+/// without a coordinated update of every test destructuring site.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct CollectOutput {
+    pub snapshots: Vec<(Issue, WorldSnapshot)>,
+    pub trusted_review_snapshot_candidates: Vec<NewTrustedReviewSnapshot>,
+}
+
 /// Build the per-issue [`WorldSnapshot`] envelope for every persisted issue
 /// returned by `repo.list_issues_for_decide()`, threading the projected
 /// [`Issue`] through alongside each snapshot so the cycle's Decide phase
@@ -130,7 +160,7 @@ pub async fn build_world_snapshots<R, T>(
     tracker: &T,
     open_set: &[OpenIssueRecord],
     trust: TrustFilter<'_>,
-) -> Result<Vec<(Issue, WorldSnapshot)>>
+) -> Result<CollectOutput>
 where
     R: IssueRepository + ?Sized,
     T: Tracker + ?Sized,
@@ -142,6 +172,7 @@ where
         .collect();
 
     let mut out = Vec::with_capacity(known.len());
+    let mut trusted_review_snapshot_candidates: Vec<NewTrustedReviewSnapshot> = Vec::new();
     for prev in known {
         let issue_number = prev.tracker_issue_number;
         let issue = match open_by_number.get(&issue_number) {
@@ -204,15 +235,35 @@ where
         // populate them land with the slices that consume them.
         let pr_numbers = repo.find_latest_pr_numbers(issue_number)?;
         let design_pr = match pr_numbers.design {
-            Some(n) => match observe_pr_snapshot(tracker, n, trust, "design").await {
-                Ok(snap) => snap,
+            Some(n) => match observe_pr_for_collect(tracker, n, trust, "design").await {
+                Ok(Some((observation, snap))) => {
+                    gather_trusted_review_snapshot_candidates(
+                        &observation,
+                        prev.id,
+                        PrKind::Design,
+                        trust,
+                        &mut trusted_review_snapshot_candidates,
+                    );
+                    Some(snap)
+                }
+                Ok(None) => None,
                 Err(()) => continue,
             },
             None => None,
         };
         let impl_pr = match pr_numbers.impl_ {
-            Some(n) => match observe_pr_snapshot(tracker, n, trust, "impl").await {
-                Ok(snap) => snap,
+            Some(n) => match observe_pr_for_collect(tracker, n, trust, "impl").await {
+                Ok(Some((observation, snap))) => {
+                    gather_trusted_review_snapshot_candidates(
+                        &observation,
+                        prev.id,
+                        PrKind::Impl,
+                        trust,
+                        &mut trusted_review_snapshot_candidates,
+                    );
+                    Some(snap)
+                }
+                Ok(None) => None,
                 Err(()) => continue,
             },
             None => None,
@@ -229,34 +280,46 @@ where
             },
         ));
     }
-    Ok(out)
+    Ok(CollectOutput {
+        snapshots: out,
+        trusted_review_snapshot_candidates,
+    })
 }
 
 /// Fetch the per-kind PR observation through `Tracker::observe_pr`
-/// and project it into the `decide`-side `PrSnapshot`. Returns
-/// `Ok(None)` for a backend "PR does not exist", `Ok(Some(..))` for a
-/// successful observation, and `Err(())` for a tracker-side failure
-/// the caller must interpret as a per-issue cycle-skip per
-/// `docs/architecture/tracker.md`'s failure-semantics table — the
-/// callsite in [`build_world_snapshots`] turns that signal into a
-/// `continue` so sibling issues stay in the cycle.
+/// and project it into the `decide`-side `PrSnapshot`, returning the
+/// raw [`PrObservation`] alongside so the caller can also gather
+/// trusted-review snapshot candidates from the same payload.
+///
+/// Returns:
+/// - `Ok(Some((observation, snapshot)))` for a successful observation,
+///   carrying both the full payload (for snapshot gather) and the
+///   `decide`-side projection.
+/// - `Ok(None)` for a backend "PR does not exist".
+/// - `Err(())` for a tracker-side failure the caller interprets as a
+///   per-issue cycle-skip per `docs/architecture/tracker.md`'s
+///   failure-semantics table; [`build_world_snapshots`] turns that
+///   signal into a `continue` so sibling issues stay in the cycle.
 ///
 /// The trust filter is applied here (rather than in the adapter) so
 /// the filter rule lives next to the configuration that drives it.
 /// `has_review_comments` is true iff at least one unresolved thread
 /// has at least one trusted comment, exactly matching
 /// `world-snapshot.md`'s definition.
-async fn observe_pr_snapshot<T>(
+async fn observe_pr_for_collect<T>(
     tracker: &T,
     pr_number: u64,
     trust: TrustFilter<'_>,
     pr_kind: &'static str,
-) -> Result<Option<PrSnapshot>, ()>
+) -> Result<Option<(PrObservation, PrSnapshot)>, ()>
 where
     T: Tracker + ?Sized,
 {
     match tracker.observe_pr(pr_number).await {
-        Ok(Some(observation)) => Ok(Some(into_pr_snapshot(observation, trust))),
+        Ok(Some(observation)) => {
+            let snap = into_pr_snapshot(&observation, trust);
+            Ok(Some((observation, snap)))
+        }
         Ok(None) => Ok(None),
         Err(error) => {
             tracing::warn!(
@@ -266,6 +329,49 @@ where
                 "observe_pr failed; skipping issue from world snapshots this cycle",
             );
             Err(())
+        }
+    }
+}
+
+/// Walk one PR's review threads and append a [`NewTrustedReviewSnapshot`]
+/// for every comment the trust filter accepts. Resolved threads are
+/// skipped (matching the `has_review_comments` rule in
+/// `docs/architecture/world-snapshot.md`) — a resolved thread cannot
+/// drive a fix run, so persisting its comments would freeze text the
+/// fix-input materialisation never consumes.
+///
+/// The `INSERT OR IGNORE` semantics on the unique key
+/// `(issue_id, pr_kind, comment_id)` make re-observing the same
+/// comment a no-op, so this gather emits a candidate per trusted
+/// comment regardless of whether one was previously persisted; the
+/// idempotency lives at the storage layer per
+/// `docs/architecture/metadata.md`'s "Trusted review snapshots"
+/// table.
+fn gather_trusted_review_snapshot_candidates(
+    observation: &PrObservation,
+    issue_id: i64,
+    pr_kind: PrKind,
+    trust: TrustFilter<'_>,
+    out: &mut Vec<NewTrustedReviewSnapshot>,
+) {
+    for thread in &observation.review_threads {
+        if thread.is_resolved {
+            continue;
+        }
+        for comment in &thread.comments {
+            if !trust.is_comment_trusted(&comment.association, &comment.author) {
+                continue;
+            }
+            out.push(NewTrustedReviewSnapshot {
+                issue_id,
+                pr_kind,
+                thread_id: thread.id.clone(),
+                comment_id: comment.id.clone(),
+                author_login: comment.author.clone(),
+                author_association: comment.association.clone(),
+                body: comment.body.clone(),
+                comment_created_at: comment.created_at,
+            });
         }
     }
 }
@@ -284,7 +390,7 @@ where
 /// would silently zero the field for `Merged` / `Closed` rows and
 /// hide diagnostic signal that future Decide rows (e.g. post-merge
 /// follow-up review surfacing) may still want to consume.
-fn into_pr_snapshot(observation: PrObservation, trust: TrustFilter<'_>) -> PrSnapshot {
+fn into_pr_snapshot(observation: &PrObservation, trust: TrustFilter<'_>) -> PrSnapshot {
     let has_review_comments = trust.has_trusted_review_comments(&observation.review_threads);
     PrSnapshot::new(observation.state, has_review_comments)
         .with_ci_status(observation.ci_status)

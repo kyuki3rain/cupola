@@ -123,6 +123,20 @@ mod tests {
             panic!("InMemoryRepo::update_state must not be called from discover unit tests");
         }
 
+        fn apply_persist_writes(
+            &self,
+            _tracker_issue_number: u64,
+            _state: crate::domain::state::State,
+            _metadata_updates: &crate::domain::decision::MetadataUpdates,
+        ) -> Result<()> {
+            // Persist writes belong to the cycle's Persist phase, not
+            // Discover. A call from this layer is a regression worth
+            // surfacing loudly.
+            panic!(
+                "InMemoryRepo::apply_persist_writes must not be called from discover unit tests"
+            );
+        }
+
         fn find_state_by_tracker_issue_number(
             &self,
             _tracker_issue_number: u64,

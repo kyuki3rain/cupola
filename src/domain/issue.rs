@@ -39,6 +39,11 @@ use crate::domain::state::State;
 /// table). The remaining fields mirror the `docs/architecture/data-model.md`
 /// `Issue` columns Decide consumes:
 ///
+/// - `id` — surrogate primary key (`issues.id`). Decide does not read it
+///   directly, but Persist threads it through alongside the typed
+///   projection so trusted-review-snapshot writes can populate the
+///   `(issue_id, pr_kind, comment_id)` foreign key without a second
+///   lookup against `issues`.
 /// - `tracker_issue_number` — keys retry accounting and persist writes.
 /// - `worktree_path` — `initialized ≡ worktree_path.is_some()` per the
 ///   state-machine spec.
@@ -58,6 +63,7 @@ use crate::domain::state::State;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Issue {
+    pub id: i64,
     pub state: State,
     pub tracker_issue_number: u64,
     pub worktree_path: Option<String>,
@@ -89,6 +95,7 @@ impl Issue {
         feature_name: impl Into<String>,
     ) -> Self {
         Self {
+            id: 0,
             state,
             tracker_issue_number: 0,
             worktree_path,
@@ -100,6 +107,15 @@ impl Issue {
             frozen_issue_title: String::new(),
             frozen_issue_body: String::new(),
         }
+    }
+
+    /// Override `id` on an `Issue` built via [`Self::new`]. Production
+    /// callers (the SQLite read path) populate it from `issues.id`;
+    /// row tests under `tests/` keep the safe `0` default unless they
+    /// exercise the snapshot-FK path Persist threads through.
+    pub fn with_id(mut self, id: i64) -> Self {
+        self.id = id;
+        self
     }
 
     /// Override `ci_fix_count` on an `Issue` built via [`Self::new`].

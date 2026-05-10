@@ -272,7 +272,8 @@ async fn idle_transitions_to_paused_after_max_retries_init_failures() -> TestRes
                 trusted_reviewers: &[],
             },
         )
-        .await?;
+        .await?
+        .snapshots;
         assert_eq!(
             snapshots.len(),
             1,

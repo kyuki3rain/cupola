@@ -19,6 +19,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::application::port::issue_repository::{
     ActiveIssueRow, IssueRepository, LatestPrNumbers,
 };
+use crate::domain::decision::MetadataUpdates;
 use crate::domain::issue::Issue;
 use crate::domain::state::State;
 use crate::domain::task_weight::TaskWeight;
@@ -299,6 +300,63 @@ impl IssueRepository for SqliteIssueRepository {
             return Err(anyhow!(
                 "no issues row found for tracker issue #{tracker_issue_number}; \
                  cannot update state",
+            ));
+        }
+        Ok(())
+    }
+
+    fn apply_persist_writes(
+        &self,
+        tracker_issue_number: u64,
+        state: State,
+        metadata_updates: &MetadataUpdates,
+    ) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
+
+        let issue_number = i64::try_from(tracker_issue_number).with_context(|| {
+            format!("tracker issue number {tracker_issue_number} does not fit in i64")
+        })?;
+        let now = Utc::now().to_rfc3339();
+
+        // Build the UPDATE dynamically so a `None` metadata field never
+        // surfaces as an explicit column write — leaving `ci_fix_count`
+        // untouched on a `Decision::stay(_)` row matches
+        // `MetadataUpdates::default()`'s "all-None means leave alone"
+        // semantics. State and `updated_at` are always written; every
+        // metadata column with a `Some(_)` value joins the same
+        // statement so the whole apply is one atomic SQLite write.
+        let mut sql = String::from("UPDATE issues SET state = ?1, updated_at = ?2");
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> =
+            vec![Box::new(state.as_str()), Box::new(now)];
+
+        if let Some(ci_fix_count) = metadata_updates.ci_fix_count {
+            let ci_fix_count_i64 = i64::from(ci_fix_count);
+            sql.push_str(&format!(", ci_fix_count = ?{}", params.len() + 1));
+            params.push(Box::new(ci_fix_count_i64));
+        }
+
+        sql.push_str(&format!(
+            " WHERE tracker_issue_number = ?{}",
+            params.len() + 1
+        ));
+        params.push(Box::new(issue_number));
+
+        let updated = conn
+            .execute(&sql, rusqlite::params_from_iter(params.iter()))
+            .with_context(|| {
+                format!("applying persist writes for tracker issue #{tracker_issue_number}",)
+            })?;
+
+        if updated == 0 {
+            // Same loud-failure rationale as `update_state`: an empty
+            // UPDATE here means Persist fired against an issue number
+            // with no persisted row.
+            return Err(anyhow!(
+                "no issues row found for tracker issue #{tracker_issue_number}; \
+                 cannot apply persist writes",
             ));
         }
         Ok(())
@@ -648,7 +706,8 @@ impl IssueRepository for SqliteIssueRepository {
 /// [`read_issue_row`] decoder stay in lock-step. Adding a column means
 /// touching this constant and the decoder together; reviewing a single
 /// site keeps the contract obvious.
-const ISSUE_FOR_DECIDE_COLUMNS: &str = "tracker_issue_number, \
+const ISSUE_FOR_DECIDE_COLUMNS: &str = "id, \
+    tracker_issue_number, \
     state, \
     worktree_path, \
     init_failure_count, \
@@ -662,6 +721,7 @@ const ISSUE_FOR_DECIDE_COLUMNS: &str = "tracker_issue_number, \
 /// Raw projection of one `issues` row, in the column order
 /// [`ISSUE_FOR_DECIDE_COLUMNS`] declares.
 type IssueRowRaw = (
+    i64,            // id
     i64,            // tracker_issue_number
     String,         // state
     Option<String>, // worktree_path
@@ -687,6 +747,7 @@ fn read_issue_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IssueRowRaw> {
         row.get(7)?,
         row.get(8)?,
         row.get(9)?,
+        row.get(10)?,
     ))
 }
 
@@ -696,6 +757,7 @@ fn read_issue_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IssueRowRaw> {
 /// skip or a forged default.
 fn decode_issue_row(raw: IssueRowRaw) -> Result<Issue> {
     let (
+        id,
         tracker_issue_number_i64,
         state_str,
         worktree_path,
@@ -744,6 +806,7 @@ fn decode_issue_row(raw: IssueRowRaw) -> Result<Issue> {
 
     Ok(
         Issue::new(state, worktree_path, init_failure_count, feature_name)
+            .with_id(id)
             .with_tracker_issue_number(tracker_issue_number)
             .with_run_generation(run_generation)
             .with_last_init_error(last_init_error)

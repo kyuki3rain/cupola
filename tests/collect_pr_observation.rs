@@ -209,9 +209,12 @@ fn observation_with_one_comment(
     is_resolved: bool,
 ) -> PrObservation {
     let comment = ReviewComment {
+        id: "PRRC_1".into(),
         author: author.into(),
         association: association.into(),
         body: "please address".into(),
+        created_at: chrono::DateTime::<chrono::Utc>::from_timestamp(1768523400, 0)
+            .unwrap_or_else(chrono::Utc::now),
     };
     let thread = ReviewThread::new("PRRT_1")
         .with_resolved(is_resolved)
@@ -262,7 +265,9 @@ async fn collect_marks_has_review_comments_when_trusted_comment_exists() -> Test
         trusted_reviewers: &trusted_reviewers,
     };
 
-    let snapshots = collect::build_world_snapshots(&repo, &tracker, &open_set, trust).await?;
+    let snapshots = collect::build_world_snapshots(&repo, &tracker, &open_set, trust)
+        .await?
+        .snapshots;
     assert_eq!(
         snapshots.len(),
         1,
@@ -339,7 +344,8 @@ async fn collect_drops_resolved_threads_from_has_review_comments() -> TestResult
         &[unready_open_record(ISSUE_NUMBER)],
         trust,
     )
-    .await?;
+    .await?
+    .snapshots;
     let (_, world) = &snapshots[0];
     let design = world
         .design_pr
@@ -393,7 +399,8 @@ async fn collect_marks_has_review_comments_via_trusted_reviewer_login() -> TestR
         &[unready_open_record(ISSUE_NUMBER)],
         trust,
     )
-    .await?;
+    .await?
+    .snapshots;
     let (_, world) = &snapshots[0];
     let design = world
         .design_pr
@@ -451,7 +458,8 @@ async fn collect_skips_issue_when_observe_pr_errors() -> TestResult {
         &[unready_open_record(ISSUE_NUMBER), unready_open_record(8)],
         trust,
     )
-    .await?;
+    .await?
+    .snapshots;
 
     let numbers: Vec<u64> = snapshots
         .iter()
@@ -498,7 +506,8 @@ async fn collect_emits_none_when_pr_observation_returns_not_found() -> TestResul
         &[unready_open_record(ISSUE_NUMBER)],
         trust,
     )
-    .await?;
+    .await?
+    .snapshots;
     let (_, world) = &snapshots[0];
     assert!(
         world.design_pr.is_none(),
@@ -549,7 +558,8 @@ async fn collect_marks_has_review_comments_regardless_of_pr_state() -> TestResul
         &[unready_open_record(ISSUE_NUMBER)],
         trust,
     )
-    .await?;
+    .await?
+    .snapshots;
     let (_, world) = &snapshots[0];
     let design = world
         .design_pr
@@ -608,7 +618,8 @@ async fn collect_passes_through_ci_status_and_conflict_from_observation() -> Tes
         &[unready_open_record(ISSUE_NUMBER)],
         trust,
     )
-    .await?;
+    .await?
+    .snapshots;
     let (_, world) = &snapshots[0];
     let impl_ = world
         .impl_pr
