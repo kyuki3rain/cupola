@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::domain::snapshot::{CiStatus, PrState};
 use crate::domain::task_weight::TaskWeight;
 
 /// Canonical name of the ready label trust-checked by `Tracker::check_label_actor`.
@@ -54,66 +55,124 @@ pub struct CreatePrRequest {
     pub strip_close_keywords: bool,
 }
 
+/// One comment posted on a review thread, as observed by
+/// `Tracker::observe_pr`.
+///
+/// `association` is the raw tracker-side actor association (for GitHub,
+/// the `authorAssociation` enum tag — `OWNER`, `MEMBER`, `COLLABORATOR`,
+/// `CONTRIBUTOR`, `NONE`, ...). It stays as a `String` rather than a
+/// typed enum so the trust-filter rule
+/// (`trusted_associations` membership) can be applied case-insensitively
+/// without forcing every backend to ship the same enum vocabulary.
+///
+/// `body` is the comment text, carried through verbatim so future
+/// frozen-input materialisation (`tracker.md` "frozen reviews" surface)
+/// can persist it without re-fetching.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewComment {
+    pub author: String,
+    pub association: String,
+    pub body: String,
+}
+
 /// One review thread observed on a PR by `Tracker::observe_pr`.
 ///
-/// T7.2 only carries the `id` field because the issue scope is "fetch
-/// review threads to completion": the pagination loop in the adapter
-/// must accumulate every thread across cursor pages, and the primary
-/// adapter test asserts that by checking the returned `id` set. Other
-/// fields named in `docs/architecture/tracker.md` (resolved flag, path,
-/// line, comment text + author + association) belong to the later
-/// slices that read them — T7.4 (`reply_and_resolve_thread` execution)
-/// and T7.3 (frozen-input materialization from snapshots), respectively
-/// — so adding them here would widen the surface beyond what this issue
-/// implements.
+/// Issue #119 widens this to carry the data the trust-filter rule from
+/// `docs/architecture/world-snapshot.md` (`has_review_comments`) needs:
+/// the resolved flag and the per-comment `(author, association, body)`
+/// triples. The frozen-input materialisation slice (T7.3) reuses the
+/// same vector to persist comment text against a thread id, so the type
+/// is shaped for both consumers.
 ///
-/// Marked `#[non_exhaustive]` so those forthcoming fields land without
-/// breaking external constructors.
+/// Marked `#[non_exhaustive]` so further additive fields (path, line,
+/// or any future tracker-neutral metadata) land without breaking
+/// external constructors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ReviewThread {
     pub id: String,
+    pub is_resolved: bool,
+    pub comments: Vec<ReviewComment>,
 }
 
 impl ReviewThread {
-    /// Construct a `ReviewThread` from the columns T7.2 reads. Mirrors
-    /// the `new` constructors on `PrSnapshot` / `ProcessSnapshot` so
-    /// adapter tests can build expected values without touching a
-    /// `#[non_exhaustive]` struct literal.
+    /// Construct a `ReviewThread` carrying only its node id; resolved
+    /// defaults to `false` and `comments` defaults to empty. Used by
+    /// the T7.2 paginate-to-completion adapter test which only asserts
+    /// the accumulated id set; downstream `has_review_comments`-aware
+    /// callers reach for `with_resolved` / `with_comments` to populate
+    /// the additional fields.
     pub fn new(id: impl Into<String>) -> Self {
-        Self { id: id.into() }
+        Self {
+            id: id.into(),
+            is_resolved: false,
+            comments: Vec::new(),
+        }
+    }
+
+    /// Override `is_resolved` on a thread built via [`Self::new`].
+    /// Builder-shaped because the field is `#[non_exhaustive]`-fronted
+    /// and callers under `tests/` cannot use struct update syntax.
+    pub fn with_resolved(mut self, is_resolved: bool) -> Self {
+        self.is_resolved = is_resolved;
+        self
+    }
+
+    /// Override `comments` on a thread built via [`Self::new`].
+    /// Builder-shaped for the same reason as [`Self::with_resolved`].
+    pub fn with_comments(mut self, comments: Vec<ReviewComment>) -> Self {
+        self.comments = comments;
+        self
     }
 }
 
 /// Tracker-neutral read model for one PR returned by `Tracker::observe_pr`.
 ///
-/// T7.2 only carries `review_threads` because the issue scope is the
-/// pagination loop: the adapter test mocks paginated GraphQL responses
-/// and asserts that every thread across every cursor page is present in
-/// the accumulated vector. The other fields named in
-/// `docs/architecture/tracker.md` (`state`, `mergeable`, `head_sha`,
-/// `ci_status`) are deferred to the slices whose `decide` rows actually
-/// read them, mirroring the per-slice growth pattern used by
-/// `PrSnapshot` / `WorldSnapshot`.
+/// Issue #119 widens this to carry every field the
+/// `docs/architecture/tracker.md` "Tracker-neutral types" section names —
+/// `state`, `mergeable`, `head_sha`, `review_threads`, and `ci_status` —
+/// in a single round-trip per PR. The shape matches the
+/// `world-snapshot.md` observation budget: one `observe_pr` call per
+/// PR, batched.
 ///
-/// Marked `#[non_exhaustive]` so those forthcoming fields land without
-/// breaking external constructors. `Option<PrObservation>` is the
-/// "PR exists / does not exist" signal — the empty-vector case means
-/// "PR exists but has no review threads".
+/// `mergeable` is a `bool` rather than a tri-state: backends that do
+/// not (yet) know the answer report the optimistic / safe-no-action
+/// reading (`true`), so a transient `UNKNOWN` from GitHub does not
+/// trigger a conflict-fix run.
+///
+/// Marked `#[non_exhaustive]` so future additive fields (e.g. PR-level
+/// review aggregates) land without forcing a coordinated update of every
+/// external constructor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PrObservation {
+    pub state: PrState,
+    pub mergeable: bool,
+    pub head_sha: String,
     pub review_threads: Vec<ReviewThread>,
+    pub ci_status: CiStatus,
 }
 
 impl PrObservation {
-    /// Construct a `PrObservation` from the columns T7.2 emits. Mirrors
-    /// the `new` constructor on `PrSnapshot` for the same
-    /// `#[non_exhaustive]` reason: external callers (in particular
-    /// adapter tests under `tests/`) cannot use a struct literal even
-    /// for the field that already exists.
-    pub fn new(review_threads: Vec<ReviewThread>) -> Self {
-        Self { review_threads }
+    /// Construct a `PrObservation` from the columns issue #119 widens
+    /// the surface to. `PrObservation` is `#[non_exhaustive]` so
+    /// external callers (in particular adapter tests under `tests/`)
+    /// cannot use a struct literal; this constructor centralises the
+    /// shape so future fields land additive.
+    pub fn new(
+        state: PrState,
+        mergeable: bool,
+        head_sha: impl Into<String>,
+        review_threads: Vec<ReviewThread>,
+        ci_status: CiStatus,
+    ) -> Self {
+        Self {
+            state,
+            mergeable,
+            head_sha: head_sha.into(),
+            review_threads,
+            ci_status,
+        }
     }
 }
 

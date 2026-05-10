@@ -51,10 +51,12 @@ use cupola::application::port::trusted_review_snapshot_repository::TrustedReview
 use cupola::domain::issue::Issue;
 use cupola::domain::process_run::{NewProcessRun, ParsedOutput, ProcessRun};
 use cupola::domain::review_snapshot::{NewTrustedReviewSnapshot, PrKind, TrustedReviewSnapshot};
+use cupola::domain::snapshot::{CiStatus, PrState};
 use cupola::domain::state::State;
 use cupola::domain::task_weight::TaskWeight;
 use cupola::domain::tracker::{
-    CreatePrRequest, LabelActorCtx, OpenIssueRecord, READY_LABEL, TrustOutcome,
+    CreatePrRequest, LabelActorCtx, OpenIssueRecord, PrObservation, READY_LABEL, ReviewComment,
+    ReviewThread, TrustOutcome,
 };
 
 type TestResult = Result<()>;
@@ -155,6 +157,13 @@ impl IssueRepository for CountingIssueRepository {
 
     fn find_pr_numbers_for_issue(&self, tracker_issue_number: u64) -> Result<Vec<u64>> {
         self.inner.find_pr_numbers_for_issue(tracker_issue_number)
+    }
+
+    fn find_latest_pr_numbers(
+        &self,
+        tracker_issue_number: u64,
+    ) -> Result<cupola::application::port::issue_repository::LatestPrNumbers> {
+        self.inner.find_latest_pr_numbers(tracker_issue_number)
     }
 
     fn clear_hard_reset_artifacts(&self, tracker_issue_number: u64) -> Result<()> {
@@ -572,6 +581,196 @@ async fn cycle_dispatcher_routes_paused_issue_to_decide_paused() -> TestResult {
     assert!(
         remove_label_calls.is_empty(),
         "decide_paused must not emit tracker actions; observed {remove_label_calls:?}",
+    );
+
+    Ok(())
+}
+
+/// Tracker that returns a fixed open-issue list and answers
+/// `observe_pr` with a canned [`PrObservation`] keyed by PR number,
+/// recording every call so the test can assert Collect actually drove
+/// the observation. Issue #119's cycle integration test reads the
+/// recorded calls plus the persisted state to prove that PR
+/// observation flows end-to-end (Collect → Decide → Persist) for a
+/// row whose Decide arm depends on the PR snapshot.
+struct ObservingTracker {
+    issues: Vec<OpenIssueRecord>,
+    observations: Mutex<std::collections::HashMap<u64, PrObservation>>,
+    observe_calls: Mutex<Vec<u64>>,
+}
+
+impl ObservingTracker {
+    fn new(
+        issues: Vec<OpenIssueRecord>,
+        observations: std::collections::HashMap<u64, PrObservation>,
+    ) -> Self {
+        Self {
+            issues,
+            observations: Mutex::new(observations),
+            observe_calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn observe_calls(&self) -> Result<Vec<u64>> {
+        let guard = self
+            .observe_calls
+            .lock()
+            .map_err(|_| anyhow!("observe_calls mutex poisoned"))?;
+        Ok(guard.clone())
+    }
+}
+
+#[async_trait]
+impl Tracker for ObservingTracker {
+    async fn list_open_issues(&self) -> Result<Vec<OpenIssueRecord>> {
+        Ok(self.issues.clone())
+    }
+
+    async fn check_label_actor(&self, _ctx: LabelActorCtx) -> Result<TrustOutcome> {
+        // The PR-observation cycle test promotes its row past `Idle`,
+        // so a trust check call here would mean Collect's gating
+        // regressed. Panic loudly to surface that regression in the
+        // failing test rather than via a snapshot mismatch downstream.
+        panic!(
+            "ObservingTracker::check_label_actor must not be called for a non-Idle row \
+             — Collect's trust-check gate regressed",
+        );
+    }
+
+    async fn create_or_find_pr(&self, _req: CreatePrRequest) -> Result<u64> {
+        panic!("ObservingTracker::create_or_find_pr must not be called from cycle wiring test");
+    }
+
+    async fn observe_pr(&self, pr_number: u64) -> Result<Option<PrObservation>> {
+        if let Ok(mut g) = self.observe_calls.lock() {
+            g.push(pr_number);
+        }
+        let map = self
+            .observations
+            .lock()
+            .map_err(|_| anyhow!("observations mutex poisoned"))?;
+        Ok(map.get(&pr_number).cloned())
+    }
+
+    async fn remove_label(&self, _issue_number: u64, _label: &str) -> Result<()> {
+        // The DesignReviewWaiting row routed by this test does not
+        // emit `RejectUntrustedReadyIssue`, so any remove_label call
+        // would be misrouting. Panic to surface the regression.
+        panic!("ObservingTracker::remove_label must not be reached from this row");
+    }
+}
+
+/// End-to-end pipe-through verification for issue #119: a row with a
+/// recorded design PR runs through the full Discover → Collect →
+/// Decide → Persist → Execute cycle, with `observe_pr` providing the
+/// PR observation and the resulting `PrSnapshot.has_review_comments`
+/// driving Decide's transition. The test pins three properties:
+///
+/// 1. **Collect calls `observe_pr` for the recorded PR exactly once.**
+///    This proves issue #119's wiring (PR-number lookup +
+///    observation) actually fires from the cycle.
+/// 2. **Decide consumes the trust-filtered `has_review_comments`.**
+///    `decide_design_review_waiting` row 1 of `state-machine.md`
+///    transitions `DesignReviewWaiting → DesignFixing` exactly when
+///    `design_pr.has_review_comments = true`. The seeded observation
+///    carries one trusted comment, so the cycle must persist
+///    `next_state = DesignFixing`.
+/// 3. **Persist applies that next_state.** Asserted via the spy on
+///    `update_state`, the same way the existing cycle tests pin
+///    Persist behaviour.
+///
+/// A regression that left `design_pr` as `None`, dropped trust
+/// filtering, or misrouted the snapshot would persist a different
+/// state and fail the assertion below.
+#[tokio::test]
+async fn cycle_threads_pr_snapshot_from_observe_pr_into_decide() -> TestResult {
+    let tmp = TempDir::new()?;
+    let db_path = tmp.path().join(".cupola").join("cupola.db");
+
+    let conn = bootstrap(&db_path)?;
+    let issue_repo_inner = SqliteIssueRepository::new(conn);
+
+    // Seed via the production Discover insert (so the row's `id` is a
+    // real auto-increment value), then promote past Idle to
+    // `DesignReviewWaiting`. Discover only writes `Idle`, so the
+    // promotion is the only way to reach this state in a test —
+    // matches the pattern in `tests/collect.rs` for non-Idle rows.
+    issue_repo_inner.insert_idle_if_absent(&ready_record(99))?;
+    issue_repo_inner.update_state(99, State::DesignReviewWaiting)?;
+
+    // Attach a design PR reference via raw SQL — the production
+    // `mark_pr_created` write is owned by Execute and not under test
+    // here. The columns mirror what `insert_running` plus
+    // `mark_pr_created` would write together.
+    let setup_conn = Connection::open(&db_path)?;
+    let issue_id: i64 = setup_conn.query_row(
+        "SELECT id FROM issues WHERE tracker_issue_number = ?1",
+        rusqlite::params![99i64],
+        |row| row.get(0),
+    )?;
+    setup_conn.execute(
+        "INSERT INTO process_runs ( \
+            issue_id, kind, idx, run_generation, state, is_stale, \
+            pr_number, causes, acted_on_output, delivered_thread_ids, started_at \
+         ) VALUES (?1, 'Design', 0, 0, 'Succeeded', 0, ?2, '[]', 1, '[]', \
+                  '2025-01-01T00:00:00Z')",
+        rusqlite::params![issue_id, 555i64],
+    )?;
+    drop(setup_conn);
+
+    let issue_repo = Arc::new(CountingIssueRepository::new(issue_repo_inner));
+
+    // Build a PR observation carrying one unresolved trusted comment.
+    // `MEMBER` is in the test config's `trusted_associations`, so the
+    // trust filter must mark `has_review_comments = true`, which is
+    // what drives the DesignReviewWaiting → DesignFixing row.
+    let trusted_comment = ReviewComment {
+        author: "alice".into(),
+        association: "MEMBER".into(),
+        body: "please address".into(),
+    };
+    let observation = PrObservation::new(
+        PrState::Open,
+        true,
+        "abc123",
+        vec![ReviewThread::new("PRRT_1").with_comments(vec![trusted_comment])],
+        CiStatus::Ok,
+    );
+    let mut observations = std::collections::HashMap::new();
+    observations.insert(555u64, observation);
+
+    let tracker = Arc::new(ObservingTracker::new(vec![ready_record(99)], observations));
+
+    let deps = CycleDeps {
+        tracker: tracker.clone(),
+        issue_repo: issue_repo.clone(),
+        process_run_repo: Arc::new(PanickingProcessRunRepository),
+        snapshot_repo: Arc::new(PanickingSnapshotRepository),
+        worktree: Arc::new(PanickingGitWorktree),
+        config: Arc::new(build_test_config()),
+    };
+
+    cycle(&deps).await?;
+
+    // === Collect → observe_pr === — the recorded PR was fetched
+    // exactly once. A regression that dropped the `find_latest_pr_numbers`
+    // call or skipped `observe_pr` for non-`Idle` rows would leave
+    // this empty.
+    let observe_calls = tracker.observe_calls()?;
+    assert_eq!(
+        observe_calls,
+        vec![555u64],
+        "Collect must call observe_pr exactly once for the recorded design PR",
+    );
+
+    // === Decide → Persist === — `decide_design_review_waiting` row 1
+    // transitions to `DesignFixing` because the trust-filter pipe
+    // through marked `has_review_comments = true`. Persist applies it.
+    let persist_calls = issue_repo.update_state_calls()?;
+    assert_eq!(
+        persist_calls,
+        vec![(99, State::DesignFixing)],
+        "trust-filtered design PR snapshot must drive DesignReviewWaiting → DesignFixing",
     );
 
     Ok(())

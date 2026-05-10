@@ -16,7 +16,9 @@ use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::application::port::issue_repository::{ActiveIssueRow, IssueRepository};
+use crate::application::port::issue_repository::{
+    ActiveIssueRow, IssueRepository, LatestPrNumbers,
+};
 use crate::domain::issue::Issue;
 use crate::domain::state::State;
 use crate::domain::task_weight::TaskWeight;
@@ -452,6 +454,56 @@ impl IssueRepository for SqliteIssueRepository {
             out.push(pr_number);
         }
         Ok(out)
+    }
+
+    fn find_latest_pr_numbers(&self, tracker_issue_number: u64) -> Result<LatestPrNumbers> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
+
+        let issue_number = i64::try_from(tracker_issue_number).with_context(|| {
+            format!("tracker issue number {tracker_issue_number} does not fit in i64")
+        })?;
+
+        // One query per kind family: filter on `kind IN (...)` so a
+        // future kind variant inside the family lands additive without
+        // a SQL rewrite, and pick the row with the highest `id`. `id`
+        // is monotonic in insertion order, so `MAX(id)` is the stable
+        // surrogate for "most recent" — the schema does not guarantee
+        // a `started_at` ordering tracks insertion order under clock
+        // skew. Rows with `pr_number IS NULL` are skipped at the SQL
+        // layer, mirroring `find_pr_numbers_for_issue`'s predicate.
+        let sql = "SELECT pr_number FROM process_runs \
+                   WHERE issue_id = (SELECT id FROM issues WHERE tracker_issue_number = ?1) \
+                     AND pr_number IS NOT NULL \
+                     AND kind IN (?2, ?3) \
+                   ORDER BY id DESC \
+                   LIMIT 1";
+
+        let design = conn
+            .query_row(sql, params![issue_number, "Design", "DesignFix"], |row| {
+                row.get::<_, i64>(0)
+            })
+            .optional()
+            .context("looking up latest design PR number")?
+            .map(|n| {
+                u64::try_from(n)
+                    .with_context(|| format!("design pr_number {n} does not fit in u64"))
+            })
+            .transpose()?;
+        let impl_ = conn
+            .query_row(sql, params![issue_number, "Impl", "ImplFix"], |row| {
+                row.get::<_, i64>(0)
+            })
+            .optional()
+            .context("looking up latest impl PR number")?
+            .map(|n| {
+                u64::try_from(n).with_context(|| format!("impl pr_number {n} does not fit in u64"))
+            })
+            .transpose()?;
+
+        Ok(LatestPrNumbers { design, impl_ })
     }
 
     fn clear_hard_reset_artifacts(&self, tracker_issue_number: u64) -> Result<()> {

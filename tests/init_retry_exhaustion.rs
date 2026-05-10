@@ -263,7 +263,16 @@ async fn idle_transitions_to_paused_after_max_retries_init_failures() -> TestRes
         // (2) Collect produces the per-issue WorldSnapshot through the
         //     production path so the snapshot shape this test feeds into
         //     `decide_idle` matches what the daemon would see.
-        let snapshots = collect::build_world_snapshots(&repo, &tracker, &open_set).await?;
+        let snapshots = collect::build_world_snapshots(
+            &repo,
+            &tracker,
+            &open_set,
+            collect::TrustFilter {
+                trusted_associations: &[],
+                trusted_reviewers: &[],
+            },
+        )
+        .await?;
         assert_eq!(
             snapshots.len(),
             1,

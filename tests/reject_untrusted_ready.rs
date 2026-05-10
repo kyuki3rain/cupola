@@ -164,7 +164,16 @@ async fn untrusted_ready_idle_issue_emits_and_executes_label_removal() -> TestRe
 
     // 1. Collect builds the per-issue snapshot. The trust outcome from the
     //    mock flows into `ready_label_trusted = false`.
-    let snapshots = collect::build_world_snapshots(&repo, &tracker, &open_set).await?;
+    let snapshots = collect::build_world_snapshots(
+        &repo,
+        &tracker,
+        &open_set,
+        collect::TrustFilter {
+            trusted_associations: &[],
+            trusted_reviewers: &[],
+        },
+    )
+    .await?;
     assert_eq!(snapshots.len(), 1, "exactly one snapshot must be produced");
     let (prev, world) = snapshots
         .first()
@@ -234,7 +243,16 @@ async fn trusted_ready_idle_issue_does_not_remove_label() -> TestResult {
     let open_set = vec![ready_record(42)];
     let tracker = MockTracker::new().with_trust_outcome(42, TrustOutcome::Trusted);
 
-    let snapshots = collect::build_world_snapshots(&repo, &tracker, &open_set).await?;
+    let snapshots = collect::build_world_snapshots(
+        &repo,
+        &tracker,
+        &open_set,
+        collect::TrustFilter {
+            trusted_associations: &[],
+            trusted_reviewers: &[],
+        },
+    )
+    .await?;
     let (prev, world) = snapshots
         .first()
         .ok_or("snapshot vector unexpectedly empty")?;
@@ -276,7 +294,16 @@ async fn open_idle_without_ready_label_does_not_remove_label() -> TestResult {
     let open_set = vec![unready_record(100)];
     let tracker = MockTracker::new();
 
-    let snapshots = collect::build_world_snapshots(&repo, &tracker, &open_set).await?;
+    let snapshots = collect::build_world_snapshots(
+        &repo,
+        &tracker,
+        &open_set,
+        collect::TrustFilter {
+            trusted_associations: &[],
+            trusted_reviewers: &[],
+        },
+    )
+    .await?;
     let (prev, world) = snapshots
         .first()
         .ok_or("snapshot vector unexpectedly empty")?;

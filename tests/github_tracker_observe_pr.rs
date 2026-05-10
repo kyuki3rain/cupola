@@ -89,6 +89,14 @@ async fn observe_pr_paginates_review_threads_to_completion() -> TestResult {
     // Page 3 → done. Each page intentionally returns a different number
     // of threads so a single-page truncation regression would shrink the
     // accumulated vector visibly rather than just reordering it.
+    // Each page returns the same per-PR header fields (state /
+    // mergeable / headRefOid / commits.statusCheckRollup) — issue #119
+    // widened the adapter to parse these on page 1 and reuse them
+    // across pagination, so a realistic mock must serve them. The
+    // pagination test continues to focus on the thread accumulation
+    // contract; the header values are arbitrary-but-valid placeholders
+    // that the parse-fields fixture test
+    // (`tests/observe_pr_full.rs`) pins separately.
     let pages = Arc::new(vec![
         (
             None,
@@ -96,6 +104,9 @@ async fn observe_pr_paginates_review_threads_to_completion() -> TestResult {
                 "data": {
                     "repository": {
                         "pullRequest": {
+                            "state": "OPEN",
+                            "mergeable": "MERGEABLE",
+                            "headRefOid": "deadbeef",
                             "reviewThreads": {
                                 "pageInfo": {
                                     "hasNextPage": true,
@@ -105,6 +116,11 @@ async fn observe_pr_paginates_review_threads_to_completion() -> TestResult {
                                     { "id": "T1" },
                                     { "id": "T2" },
                                 ],
+                            },
+                            "commits": {
+                                "nodes": [
+                                    { "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }
+                                ]
                             }
                         }
                     }
@@ -117,6 +133,9 @@ async fn observe_pr_paginates_review_threads_to_completion() -> TestResult {
                 "data": {
                     "repository": {
                         "pullRequest": {
+                            "state": "OPEN",
+                            "mergeable": "MERGEABLE",
+                            "headRefOid": "deadbeef",
                             "reviewThreads": {
                                 "pageInfo": {
                                     "hasNextPage": true,
@@ -126,6 +145,11 @@ async fn observe_pr_paginates_review_threads_to_completion() -> TestResult {
                                     { "id": "T3" },
                                     { "id": "T4" },
                                 ],
+                            },
+                            "commits": {
+                                "nodes": [
+                                    { "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }
+                                ]
                             }
                         }
                     }
@@ -138,6 +162,9 @@ async fn observe_pr_paginates_review_threads_to_completion() -> TestResult {
                 "data": {
                     "repository": {
                         "pullRequest": {
+                            "state": "OPEN",
+                            "mergeable": "MERGEABLE",
+                            "headRefOid": "deadbeef",
                             "reviewThreads": {
                                 "pageInfo": {
                                     "hasNextPage": false,
@@ -146,6 +173,11 @@ async fn observe_pr_paginates_review_threads_to_completion() -> TestResult {
                                 "nodes": [
                                     { "id": "T5" },
                                 ],
+                            },
+                            "commits": {
+                                "nodes": [
+                                    { "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }
+                                ]
                             }
                         }
                     }
@@ -213,6 +245,9 @@ async fn observe_pr_errors_when_has_next_page_but_end_cursor_is_null() -> TestRe
         "data": {
             "repository": {
                 "pullRequest": {
+                    "state": "OPEN",
+                    "mergeable": "MERGEABLE",
+                    "headRefOid": "deadbeef",
                     "reviewThreads": {
                         "pageInfo": {
                             "hasNextPage": true,
@@ -221,6 +256,11 @@ async fn observe_pr_errors_when_has_next_page_but_end_cursor_is_null() -> TestRe
                         "nodes": [
                             { "id": "T1" },
                         ],
+                    },
+                    "commits": {
+                        "nodes": [
+                            { "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }
+                        ]
                     }
                 }
             }
@@ -269,6 +309,9 @@ async fn observe_pr_errors_when_has_next_page_is_missing_or_non_bool() -> TestRe
         "data": {
             "repository": {
                 "pullRequest": {
+                    "state": "OPEN",
+                    "mergeable": "MERGEABLE",
+                    "headRefOid": "deadbeef",
                     "reviewThreads": {
                         "pageInfo": {
                             "hasNextPage": "yes",
@@ -277,6 +320,11 @@ async fn observe_pr_errors_when_has_next_page_is_missing_or_non_bool() -> TestRe
                         "nodes": [
                             { "id": "T1" },
                         ],
+                    },
+                    "commits": {
+                        "nodes": [
+                            { "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }
+                        ]
                     }
                 }
             }

@@ -142,9 +142,21 @@ pub async fn cycle(deps: &CycleDeps) -> Result<()> {
     // === Phase 3: Collect ===
     // Reuses `open_set` so the tracker open-listing call is paid once
     // per cycle, per the observation budget in `world-snapshot.md`.
-    let snapshots =
-        collect::build_world_snapshots(deps.issue_repo.as_ref(), deps.tracker.as_ref(), &open_set)
-            .await?;
+    // Issue #119 widens the call to thread the trust-filter inputs
+    // through; the adapter's `observe_pr` returns raw comments and
+    // the application-layer Collect filters them against the
+    // configured `trusted_associations` / `trusted_reviewers`.
+    let trust = collect::TrustFilter {
+        trusted_associations: &deps.config.tracker.trusted_associations,
+        trusted_reviewers: &deps.config.tracker.trusted_reviewers,
+    };
+    let snapshots = collect::build_world_snapshots(
+        deps.issue_repo.as_ref(),
+        deps.tracker.as_ref(),
+        &open_set,
+        trust,
+    )
+    .await?;
 
     // The domain-side projection of the loaded `Config`. Built once per
     // cycle so per-issue dispatch in the loop below does not reclone
