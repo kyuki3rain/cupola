@@ -154,6 +154,22 @@ where
         // "budget remains" — the same default the row tests in
         // `src/domain/decide.rs` exercise for the not-yet-exhausted
         // halves of rows 5–6.
+        //
+        // Issue #116 widens `ProcessesSnapshot` with the two fix slots
+        // (`design_fix` / `impl_fix`) the spec calls for, plus carries
+        // `index` / `session_id` / `delivered_thread_ids` on every
+        // `ProcessSnapshot` so future fix-state decide rows have the
+        // pending-reply set
+        // (`pending = parsed_output.ThreadReplies.thread_ids \
+        // delivered_thread_ids`) reachable from this envelope. The
+        // populate path stays inert here — `ProcessesSnapshot::default()`
+        // already sets every slot to `None`, so the outer envelope keeps
+        // emitting "no fix run yet" until `observe_pr` (and the
+        // process-runs read-side adapter) wire real fix data in.
+        // Materializing fix-slot data before that read side exists would
+        // forge values for fields no `decide_*` function reads yet, so
+        // Collect intentionally keeps `design_fix` / `impl_fix` as
+        // `None` here even though the slots now exist on the envelope.
         out.push((
             issue_number,
             WorldSnapshot {
