@@ -209,6 +209,23 @@ pub trait IssueRepository: Send + Sync {
         tracker_issue_number: u64,
     ) -> Result<Option<State>>;
 
+    /// Look up the persisted [`State`] for one issue by its primary
+    /// key, or return `None` when no row exists.
+    ///
+    /// Used by the polling-loop's Phase 1 Resolve wiring (issue #122) so
+    /// the runner pool can look up the *current* `state` for each exited
+    /// `SpawnEntry` without re-reading the row through
+    /// `tracker_issue_number`. The pool keys its `entries` map on
+    /// `process_runs.issue_id` (the FK into `issues.id`) and Resolve
+    /// needs that same primary-key projection to compute the stale
+    /// guard's `current_state` argument per
+    /// `docs/architecture/polling-loop.md`'s Phase 1 pseudocode.
+    ///
+    /// Returning `None` is a per-row signal — Resolve treats a missing
+    /// issue as a stale-guard hit (the issue was deleted between
+    /// admission and reap) rather than a phase-level error.
+    fn find_state_by_issue_id(&self, issue_id: i64) -> Result<Option<State>>;
+
     /// Apply the `cupola reset` soft-reset write set per
     /// `docs/commands/reset.md`'s "State reset (always done, even
     /// without `--hard`)" section, gated to rows currently in

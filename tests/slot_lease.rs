@@ -162,6 +162,10 @@ impl AgentHandle for FakeCappedHandle {
         self.started_at
     }
 
+    fn try_wait(&mut self) -> Result<bool> {
+        Ok(true)
+    }
+
     async fn request_kill(&mut self, _signal: KillSignal) -> Result<()> {
         Ok(())
     }

@@ -240,6 +240,12 @@ impl AgentHandle for FakeHandle {
         self.started_at
     }
 
+    fn try_wait(&mut self) -> Result<bool> {
+        // Test fakes never block on `wait()`, so signalling "exited" is
+        // the right answer for any pool consumer that polls this handle.
+        Ok(true)
+    }
+
     async fn request_kill(&mut self, signal: KillSignal) -> Result<()> {
         self.inner
             .kill_signals
