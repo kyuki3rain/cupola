@@ -20,7 +20,9 @@ use crate::adapter::outbound::process_alive::NixProcessAlive;
 use crate::adapter::outbound::signal_sender::NixSignalSender;
 use crate::application::config::{Config, RunnerConfig};
 use crate::application::doctor;
-use crate::application::init::{self, CONFIG_FILE, CUPOLA_DIR, InitError, InitOutcome, ItemStatus};
+use crate::application::init::{
+    self, CONFIG_FILE, CUPOLA_DIR, InitError, InitOutcome, ItemStatus, assets,
+};
 use crate::application::logs::{self, DEFAULT_TAIL_LINES, FOLLOW_POLL_INTERVAL, LogsError};
 use crate::application::port::agent_runner::AgentRunner;
 use crate::application::port::tracker::Tracker;
@@ -165,10 +167,13 @@ fn run_init_from_cwd() -> ExitCode {
 ///   config:     created (.cupola/cupola.toml)
 ///   .gitignore: created (.cupola/.gitignore)
 ///   specs:      ensured (.cupola/specs/)
+///   assets:     installed (claude-code)
 /// ```
 ///
-/// The `assets:` line documented in the spec is intentionally omitted
-/// until Claude Code asset installation lands in a follow-up slice.
+/// The `assets:` line uses a fixed verb ("installed") regardless of
+/// whether individual skill files were freshly created or already
+/// present, matching the spec's wording. Per-file status is preserved
+/// in [`InitOutcome::assets`] for tests that need it.
 fn print_outcome(repo_root: &Path, outcome: &InitOutcome) {
     // The database always reports `initialized` since the schema migration
     // runs every time and is idempotent.
@@ -188,6 +193,7 @@ fn print_outcome(repo_root: &Path, outcome: &InitOutcome) {
         dir_verb(outcome.specs_status),
         relative(repo_root, &outcome.specs_path),
     );
+    println!("  assets:     installed (claude-code)");
 }
 
 fn file_verb(status: ItemStatus) -> &'static str {
@@ -382,13 +388,12 @@ fn run_logs_from_cwd(follow: bool, lines: usize) -> ExitCode {
     }
 }
 
-/// Bundled-asset version recorded by `cupola init --upgrade` and
-/// compared against `.cupola/settings/.version`. Per
-/// `docs/commands/doctor.md`, this is a literal-string match — not a
-/// semver compatibility check — so the value lives here as a plain
-/// constant rather than a parsed type. The first stable bundle is
-/// tracked at v0.1.0; later asset bumps update this constant in lockstep.
-const BUNDLED_ASSETS_VERSION: &str = "v0.1.0";
+/// Bundled-asset version threaded into `doctor::run`. The canonical
+/// value lives in `init::assets::BUNDLED_VERSION` so `cupola init`
+/// (writer) and `cupola doctor` (reader) share one constant — bumping
+/// the bundle requires updating one place. Aliased here so the spread
+/// of changes when the bundle moves stays narrow.
+const BUNDLED_ASSETS_VERSION: &str = assets::BUNDLED_VERSION;
 
 /// Map `[[agent.runners]]` entries from `cupola.toml` onto live
 /// runner adapters. Only `kind = "claude-code"` is wired; other kinds
