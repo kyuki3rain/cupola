@@ -23,10 +23,15 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::adapter::outbound::sqlite::{self, SqliteIssueRepository, SqliteOpenError};
+use crate::adapter::outbound::sqlite::{
+    self, SqliteIssueRepository, SqliteOpenError, SqliteProcessRunRepository,
+};
 use crate::application::init::{CONFIG_FILE, CUPOLA_DIR, DATABASE_FILE, PID_FILE};
-use crate::application::port::issue_repository::{ActiveIssueRow, AllIssueRow, IssueRepository};
+use crate::application::port::issue_repository::{IssueListingRow, IssueRepository};
 use crate::application::port::process_alive::ProcessAlivePort;
+use crate::application::port::process_run_repository::ProcessRunRepository;
+use crate::domain::process_run::ProcessRunKind;
+use crate::domain::state::State;
 
 /// Failure modes surfaced by [`run`]. Each variant maps to a documented
 /// error condition in `docs/commands/status.md`.
@@ -95,6 +100,69 @@ pub enum ProcessState {
     StalePidCleanupFailed,
 }
 
+/// Renderer-side projection of one issue row, populated by the use
+/// case from the SQL-side [`IssueListingRow`] plus per-row enrichment:
+/// `consecutive_failures` is computed via the `process_runs`
+/// repository per the kind active in the current state; `pid_alive`
+/// rides the [`ProcessAlivePort`] liveness probe; `max_retries` comes
+/// from the operator's `cupola.toml`. Each field maps 1:1 to the doc's
+/// "Per-issue line fields" table in `docs/commands/status.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveIssueRow {
+    pub tracker_issue_number: u64,
+    pub state: State,
+    /// Latest design PR number recorded against any
+    /// `Design` / `DesignFix` ProcessRun for this issue.
+    pub design_pr: Option<u64>,
+    /// Latest impl PR number recorded against any
+    /// `Impl` / `ImplFix` ProcessRun for this issue.
+    pub impl_pr: Option<u64>,
+    /// `consecutive_failures` for the [`ProcessRunKind`] active in the
+    /// current state — `Design` for Design* states, `DesignFix` for
+    /// `DesignFixing`, `Impl` for Implementation* states, `ImplFix` for
+    /// `ImplementationFixing`. `0` for Idle / terminal states, where
+    /// the active-kind concept does not apply and the renderer shows
+    /// `retry:-` (or omits the field).
+    pub consecutive_failures: u32,
+    pub init_failure_count: u32,
+    /// Mirrored copy of `cupola.toml`'s `max_retries` so the renderer
+    /// can produce `init_retry:N/M` without a follow-on config read.
+    /// Identical for every row in a single invocation.
+    pub max_retries: u32,
+    pub worktree_path: Option<String>,
+    /// Latest `Running`-state `process_runs.pid` for this issue, or
+    /// `None` when no running spawn carries one. Probed for liveness
+    /// via [`ProcessAlivePort::is_alive`] before rendering.
+    pub pid: Option<u32>,
+    /// Outcome of the `kill(pid, 0)`-style liveness probe — `Some(true)`
+    /// for alive, `Some(false)` for dead. `None` when no `pid` was
+    /// available to probe.
+    pub pid_alive: Option<bool>,
+    /// Latest `Failed`-state `process_runs.error_message`. The renderer
+    /// uses this for the active-row `error_message:` label; `Paused`
+    /// rows render `Issue.last_init_error` via `err:"…"` instead per
+    /// the doc.
+    pub error_message: Option<String>,
+    /// `Issue.last_init_error` — surfaced as `init_error:` on `Idle`
+    /// rows whose initialization is currently failing, and as `err:"…"`
+    /// on `Paused` rows per `docs/commands/status.md`.
+    pub last_init_error: Option<String>,
+}
+
+/// Aggregate runner-slot accounting for the status report's
+/// `Runner slots (aggregate): {used}/{total}` line.
+///
+/// `used` counts ProcessRuns currently in state `Running` (the
+/// daemon's live in-flight work, as observed by the read-only command
+/// since the daemon owns the only `Running` writer). `total` is the
+/// sum of `max_concurrent` across configured `[[agent.runners]]`
+/// entries in `cupola.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunnerSlots {
+    pub used: u32,
+    pub total: u32,
+}
+
 /// Outcome of one successful `status` invocation. Render-side concerns
 /// (how to phrase each line, which fields to include) live in the CLI
 /// adapter so the use case can be unit-tested without parsing strings.
@@ -102,16 +170,18 @@ pub enum ProcessState {
 pub struct StatusReport {
     pub process: ProcessState,
     pub active_issues: Vec<ActiveIssueRow>,
+    pub runner_slots: RunnerSlots,
 }
 
 /// Outcome of `cupola status --all`. Mirrors [`StatusReport`] but
-/// carries the wider [`AllIssueRow`] projection so terminal-state rows
-/// (`Completed`, `Closed`, `Paused`) participate, with the extra
-/// `last_init_error` field the renderer needs for the `err:"…"` suffix.
+/// carries every persisted row (terminal states included). The
+/// renderer adds the documented `hint: cupola reset …` suffix for
+/// `Paused` / `Closed` rows.
 #[derive(Debug, Clone)]
 pub struct FullStatusReport {
     pub process: ProcessState,
-    pub all_issues: Vec<AllIssueRow>,
+    pub all_issues: Vec<ActiveIssueRow>,
+    pub runner_slots: RunnerSlots,
 }
 
 /// Inspect `repo_root/.cupola/` and produce a [`StatusReport`].
@@ -120,8 +190,17 @@ pub struct FullStatusReport {
 /// Walking up from the user's cwd is the CLI adapter's responsibility,
 /// exactly as in `application::init::run`. `alive` is the OS liveness
 /// probe — the adapter wires the production `nix`-backed implementation;
-/// tests substitute a fake.
-pub fn run<A>(repo_root: impl AsRef<Path>, alive: &A) -> Result<StatusReport, StatusError>
+/// tests substitute a fake. `max_retries` mirrors `cupola.toml` so the
+/// renderer can produce `init_retry:N/M` without re-reading the
+/// config; `runner_slots_total` is the sum of `max_concurrent` across
+/// the configured `[[agent.runners]]` entries, used for the aggregate
+/// runner-slot line.
+pub fn run<A>(
+    repo_root: impl AsRef<Path>,
+    alive: &A,
+    max_retries: u32,
+    runner_slots_total: u32,
+) -> Result<StatusReport, StatusError>
 where
     A: ProcessAlivePort + ?Sized,
 {
@@ -144,28 +223,42 @@ where
     // the WAL pragma reapplication and schema migration that `bootstrap`
     // runs, so this path cannot contend for a write lock or fail on a
     // read-only filesystem.
-    let conn =
+    let issues_conn =
         sqlite::open_read_only(&db_path).map_err(|source| StatusError::Database { source })?;
-    let repo = SqliteIssueRepository::new(conn);
-    let active_issues = repo
+    let issue_repo = SqliteIssueRepository::new(issues_conn);
+    let rows = issue_repo
         .list_active_issues()
         .map_err(|source| StatusError::ReadIssues { source })?;
+
+    // ProcessRun reads run on their own read-only connection — the two
+    // never contend (SQLite serialises readers on a shared cache, and
+    // `open_read_only` is the same pragma surface) and reusing the
+    // existing pattern keeps the read path straightforward.
+    let process_runs_conn =
+        sqlite::open_read_only(&db_path).map_err(|source| StatusError::Database { source })?;
+    let process_runs = SqliteProcessRunRepository::new(process_runs_conn);
+
+    let active_issues = enrich_rows(&rows, &process_runs, alive, max_retries)?;
+    let runner_slots = compute_runner_slots(&process_runs, runner_slots_total)?;
 
     Ok(StatusReport {
         process,
         active_issues,
+        runner_slots,
     })
 }
 
 /// `cupola status --all` variant — same preconditions and PID inspection
 /// as [`run`], but the issue listing includes terminal-state rows
-/// (`Completed`, `Closed`, `Paused`).
-///
-/// Implemented as a sibling function rather than a flag on [`run`] so
-/// the default-listing read path keeps its narrow [`ActiveIssueRow`]
-/// projection: only callers that ask for `--all` pay for the wider
-/// [`AllIssueRow`] read.
-pub fn run_all<A>(repo_root: impl AsRef<Path>, alive: &A) -> Result<FullStatusReport, StatusError>
+/// (`Completed`, `Closed`, `Paused`). The renderer adds the documented
+/// hint suffix for `Paused` / `Closed` rows; every other field renders
+/// identically to the active-row format.
+pub fn run_all<A>(
+    repo_root: impl AsRef<Path>,
+    alive: &A,
+    max_retries: u32,
+    runner_slots_total: u32,
+) -> Result<FullStatusReport, StatusError>
 where
     A: ProcessAlivePort + ?Sized,
 {
@@ -181,17 +274,110 @@ where
     let pid_path = cupola_dir.join(PID_FILE);
     let process = inspect_pid_file(&pid_path, alive);
 
-    let conn =
+    let issues_conn =
         sqlite::open_read_only(&db_path).map_err(|source| StatusError::Database { source })?;
-    let repo = SqliteIssueRepository::new(conn);
-    let all_issues = repo
+    let issue_repo = SqliteIssueRepository::new(issues_conn);
+    let rows = issue_repo
         .list_all_issue_rows()
         .map_err(|source| StatusError::ReadIssues { source })?;
+
+    let process_runs_conn =
+        sqlite::open_read_only(&db_path).map_err(|source| StatusError::Database { source })?;
+    let process_runs = SqliteProcessRunRepository::new(process_runs_conn);
+
+    let all_issues = enrich_rows(&rows, &process_runs, alive, max_retries)?;
+    let runner_slots = compute_runner_slots(&process_runs, runner_slots_total)?;
 
     Ok(FullStatusReport {
         process,
         all_issues,
+        runner_slots,
     })
+}
+
+/// Per-row enrichment: take SQL-side [`IssueListingRow`] projections
+/// and layer on `consecutive_failures` (via the `process_runs`
+/// repository's per-kind count) plus `pid_alive` (via the OS liveness
+/// probe). The same enrichment applies to active and `--all` rows so
+/// both code paths see identical [`ActiveIssueRow`] shape, with the
+/// renderer branching on `State` for terminal-row hint suffixes.
+fn enrich_rows<P, A>(
+    rows: &[IssueListingRow],
+    process_runs: &P,
+    alive: &A,
+    max_retries: u32,
+) -> Result<Vec<ActiveIssueRow>, StatusError>
+where
+    P: ProcessRunRepository + ?Sized,
+    A: ProcessAlivePort + ?Sized,
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let consecutive_failures = match kind_for_state(row.state) {
+            Some(kind) => process_runs
+                .consecutive_failures(row.issue_id, kind, row.run_generation)
+                .map_err(|source| StatusError::ReadIssues { source })?,
+            None => 0,
+        };
+        let pid_alive = row.latest_pid.map(|pid| alive.is_alive(pid));
+        out.push(ActiveIssueRow {
+            tracker_issue_number: row.tracker_issue_number,
+            state: row.state,
+            design_pr: row.design_pr,
+            impl_pr: row.impl_pr,
+            consecutive_failures,
+            init_failure_count: row.init_failure_count,
+            max_retries,
+            worktree_path: row.worktree_path.clone(),
+            pid: row.latest_pid,
+            pid_alive,
+            error_message: row.latest_error_message.clone(),
+            last_init_error: row.last_init_error.clone(),
+        });
+    }
+    Ok(out)
+}
+
+/// Aggregate runner-slot accounting. `used` is the count of
+/// `Running`-state `process_runs` rows visible right now; `total` is
+/// the operator-provided cap (`sum(max_concurrent)` across the
+/// configured `[[agent.runners]]` entries). `Running` rows are the
+/// daemon's source of truth for in-flight work — the schema flips
+/// terminal states to `Failed`/`Succeeded` synchronously, so a
+/// snapshot read produces a stable count even though the daemon
+/// owns the writer.
+fn compute_runner_slots<P>(
+    process_runs: &P,
+    runner_slots_total: u32,
+) -> Result<RunnerSlots, StatusError>
+where
+    P: ProcessRunRepository + ?Sized,
+{
+    let running = process_runs
+        .list_running()
+        .map_err(|source| StatusError::ReadIssues { source })?;
+    let used = u32::try_from(running.len()).unwrap_or(u32::MAX);
+    Ok(RunnerSlots {
+        used,
+        total: runner_slots_total,
+    })
+}
+
+/// Map workflow [`State`] → [`ProcessRunKind`] for the
+/// `consecutive_failures` lookup, mirroring the per-state ownership in
+/// `docs/architecture/state-machine.md`. Idle / terminal states have
+/// no active kind — the renderer shows `retry:-` (or omits the field)
+/// for those.
+fn kind_for_state(state: State) -> Option<ProcessRunKind> {
+    match state {
+        State::DesignRunning | State::DesignReviewWaiting => Some(ProcessRunKind::Design),
+        State::DesignFixing => Some(ProcessRunKind::DesignFix),
+        State::ImplementationRunning | State::ImplementationReviewWaiting => {
+            Some(ProcessRunKind::Impl)
+        }
+        State::ImplementationFixing => Some(ProcessRunKind::ImplFix),
+        State::Idle | State::Completed | State::Paused | State::Closed => None,
+    }
 }
 
 /// Read the PID file at `pid_path`, decide which `Process:` branch to

@@ -17,7 +17,7 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::application::port::issue_repository::{
-    ActiveIssueRow, AllIssueRow, IssueRepository, LatestPrNumbers,
+    IssueListingRow, IssueRepository, LatestPrNumbers,
 };
 use crate::domain::decision::MetadataUpdates;
 use crate::domain::issue::Issue;
@@ -114,7 +114,7 @@ impl IssueRepository for SqliteIssueRepository {
         Ok(rows > 0)
     }
 
-    fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>> {
+    fn list_active_issues(&self) -> Result<Vec<IssueListingRow>> {
         let conn = self
             .conn
             .lock()
@@ -128,7 +128,7 @@ impl IssueRepository for SqliteIssueRepository {
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
-            "SELECT tracker_issue_number, state FROM issues \
+            "SELECT {ISSUE_LISTING_COLUMNS} FROM issues i \
              WHERE state IN ({placeholders}) \
              ORDER BY tracker_issue_number ASC",
         );
@@ -137,63 +137,47 @@ impl IssueRepository for SqliteIssueRepository {
             .prepare(&sql)
             .context("preparing list_active_issues query")?;
         let mapped = stmt
-            .query_map(rusqlite::params_from_iter(ACTIVE_STATES.iter()), |row| {
-                let issue_number: i64 = row.get(0)?;
-                let state: String = row.get(1)?;
-                Ok((issue_number, state))
-            })
+            .query_map(
+                rusqlite::params_from_iter(ACTIVE_STATES.iter()),
+                read_issue_listing_row,
+            )
             .context("executing list_active_issues query")?;
 
         let mut out = Vec::new();
         for row in mapped {
-            let (issue_number, state) = row.context("reading active issue row")?;
-            let tracker_issue_number = u64::try_from(issue_number).with_context(|| {
-                format!("tracker_issue_number {issue_number} does not fit in u64")
-            })?;
-            out.push(ActiveIssueRow {
-                tracker_issue_number,
-                state,
-            });
+            let raw = row.context("reading active issue row")?;
+            out.push(decode_issue_listing_row(raw)?);
         }
         Ok(out)
     }
 
-    fn list_all_issue_rows(&self) -> Result<Vec<AllIssueRow>> {
+    fn list_all_issue_rows(&self) -> Result<Vec<IssueListingRow>> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
 
         // `--all` removes the active-state filter — no `WHERE` clause is
-        // applied, every persisted row participates. Ordering remains
-        // ascending `tracker_issue_number` so the rendered table is
-        // stable across cycles and tests.
+        // applied, every persisted row participates. The same per-issue
+        // SELECT shape (and PR / pid / error_message subqueries) as the
+        // active listing rides along so the renderer reads identical
+        // fields for both Active and `--all` rows.
+        let sql = format!(
+            "SELECT {ISSUE_LISTING_COLUMNS} FROM issues i \
+             ORDER BY tracker_issue_number ASC",
+        );
+
         let mut stmt = conn
-            .prepare(
-                "SELECT tracker_issue_number, state, last_init_error FROM issues \
-                 ORDER BY tracker_issue_number ASC",
-            )
+            .prepare(&sql)
             .context("preparing list_all_issue_rows query")?;
         let mapped = stmt
-            .query_map([], |row| {
-                let issue_number: i64 = row.get(0)?;
-                let state: String = row.get(1)?;
-                let last_init_error: Option<String> = row.get(2)?;
-                Ok((issue_number, state, last_init_error))
-            })
+            .query_map([], read_issue_listing_row)
             .context("executing list_all_issue_rows query")?;
 
         let mut out = Vec::new();
         for row in mapped {
-            let (issue_number, state, last_init_error) = row.context("reading all-issue row")?;
-            let tracker_issue_number = u64::try_from(issue_number).with_context(|| {
-                format!("tracker_issue_number {issue_number} does not fit in u64")
-            })?;
-            out.push(AllIssueRow {
-                tracker_issue_number,
-                state,
-                last_init_error,
-            });
+            let raw = row.context("reading all-issue row")?;
+            out.push(decode_issue_listing_row(raw)?);
         }
         Ok(out)
     }
@@ -811,6 +795,152 @@ impl IssueRepository for SqliteIssueRepository {
         }
         Ok(out)
     }
+}
+
+/// Column list shared by [`SqliteIssueRepository::list_active_issues`]
+/// and [`SqliteIssueRepository::list_all_issue_rows`] so both readers
+/// agree on the projection that backs [`IssueListingRow`]. The
+/// PR-side and ProcessRun-side fields are pulled from `process_runs`
+/// via correlated subqueries:
+///
+/// - `design_pr` / `impl_pr`: latest non-NULL `pr_number` for the
+///   Design/`DesignFix` and Impl/`ImplFix` families, ordered by `id`
+///   so insertion order — the monotonic surrogate for recency — drives
+///   the choice. Same idea as `find_latest_pr_numbers` but inlined so
+///   one query carries the whole listing.
+/// - `latest_pid`: most recent `Running`-state row's `pid`, ordered by
+///   `id DESC`. The schema clears `pid` to NULL on terminal flip, so
+///   the result naturally falls back to NULL when no spawn is active.
+/// - `latest_error_message`: most recent `Failed`-state row's
+///   `error_message`. The renderer uses this only for the active-row
+///   `error_message:` label — `Paused` rows render
+///   `Issue.last_init_error` via `err:"…"` instead per the doc.
+const ISSUE_LISTING_COLUMNS: &str = "i.id, \
+    i.tracker_issue_number, \
+    i.state, \
+    i.worktree_path, \
+    i.init_failure_count, \
+    i.last_init_error, \
+    i.run_generation, \
+    (SELECT pr_number FROM process_runs \
+        WHERE issue_id = i.id AND pr_number IS NOT NULL \
+          AND kind IN ('Design', 'DesignFix') \
+        ORDER BY id DESC LIMIT 1) AS design_pr, \
+    (SELECT pr_number FROM process_runs \
+        WHERE issue_id = i.id AND pr_number IS NOT NULL \
+          AND kind IN ('Impl', 'ImplFix') \
+        ORDER BY id DESC LIMIT 1) AS impl_pr, \
+    (SELECT pid FROM process_runs \
+        WHERE issue_id = i.id AND state = 'Running' AND pid IS NOT NULL \
+        ORDER BY id DESC LIMIT 1) AS latest_pid, \
+    (SELECT error_message FROM process_runs \
+        WHERE issue_id = i.id AND state = 'Failed' AND error_message IS NOT NULL \
+        ORDER BY id DESC LIMIT 1) AS latest_error_message";
+
+/// Raw positional projection produced by [`read_issue_listing_row`],
+/// matching [`ISSUE_LISTING_COLUMNS`].
+type IssueListingRowRaw = (
+    i64,            // id
+    i64,            // tracker_issue_number
+    String,         // state
+    Option<String>, // worktree_path
+    i64,            // init_failure_count
+    Option<String>, // last_init_error
+    i64,            // run_generation
+    Option<i64>,    // design_pr
+    Option<i64>,    // impl_pr
+    Option<i64>,    // latest_pid
+    Option<String>, // latest_error_message
+);
+
+fn read_issue_listing_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IssueListingRowRaw> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+        row.get(8)?,
+        row.get(9)?,
+        row.get(10)?,
+    ))
+}
+
+/// Project [`IssueListingRowRaw`] into the typed [`IssueListingRow`],
+/// surfacing schema violations (unknown `state`, overflow on counters,
+/// negative PR numbers) as [`Err`] so the listing readers cannot
+/// collapse a regression into a silent default. PR numbers and pids
+/// arrive from SQLite as `i64`; we convert them through `u64` /
+/// `u32` here so the application layer never sees a signed-int value
+/// that downstream rendering would need to reinterpret.
+fn decode_issue_listing_row(raw: IssueListingRowRaw) -> Result<IssueListingRow> {
+    let (
+        issue_id,
+        tracker_issue_number_i64,
+        state_str,
+        worktree_path,
+        init_failure_count_i64,
+        last_init_error,
+        run_generation_i64,
+        design_pr_i64,
+        impl_pr_i64,
+        latest_pid_i64,
+        latest_error_message,
+    ) = raw;
+
+    let tracker_issue_number = u64::try_from(tracker_issue_number_i64).with_context(|| {
+        format!("tracker_issue_number {tracker_issue_number_i64} does not fit in u64")
+    })?;
+    let state = State::from_persisted(&state_str).ok_or_else(|| {
+        anyhow!(
+            "tracker issue #{tracker_issue_number} has unknown persisted state \
+             {state_str:?}; schema invariant violated"
+        )
+    })?;
+    let init_failure_count = u32::try_from(init_failure_count_i64).with_context(|| {
+        format!(
+            "init_failure_count {init_failure_count_i64} for tracker issue \
+             #{tracker_issue_number} does not fit in u32"
+        )
+    })?;
+    let run_generation = u32::try_from(run_generation_i64).with_context(|| {
+        format!(
+            "run_generation {run_generation_i64} for tracker issue \
+             #{tracker_issue_number} does not fit in u32"
+        )
+    })?;
+    let design_pr = design_pr_i64
+        .map(|n| {
+            u64::try_from(n).with_context(|| format!("design pr_number {n} does not fit in u64"))
+        })
+        .transpose()?;
+    let impl_pr = impl_pr_i64
+        .map(|n| {
+            u64::try_from(n).with_context(|| format!("impl pr_number {n} does not fit in u64"))
+        })
+        .transpose()?;
+    let latest_pid = latest_pid_i64
+        .map(|p| {
+            u32::try_from(p).with_context(|| format!("process_runs.pid {p} does not fit in u32"))
+        })
+        .transpose()?;
+
+    Ok(IssueListingRow {
+        issue_id,
+        tracker_issue_number,
+        state,
+        design_pr,
+        impl_pr,
+        init_failure_count,
+        worktree_path,
+        last_init_error,
+        run_generation,
+        latest_pid,
+        latest_error_message,
+    })
 }
 
 /// Column list shared by `read_issue_for_decide` and

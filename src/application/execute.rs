@@ -535,9 +535,7 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
-    use crate::application::port::issue_repository::{
-        ActiveIssueRow, AllIssueRow, LatestPrNumbers,
-    };
+    use crate::application::port::issue_repository::{IssueListingRow, LatestPrNumbers};
     use crate::domain::decision::MetadataUpdates;
     use crate::domain::state::State;
     use crate::domain::tracker::{CreatePrRequest, LabelActorCtx, OpenIssueRecord, TrustOutcome};
@@ -661,11 +659,11 @@ mod tests {
             panic!("PanickingIssueRepo::insert_idle_if_absent must not be reached");
         }
 
-        fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>> {
+        fn list_active_issues(&self) -> Result<Vec<IssueListingRow>> {
             panic!("PanickingIssueRepo::list_active_issues must not be reached");
         }
 
-        fn list_all_issue_rows(&self) -> Result<Vec<AllIssueRow>> {
+        fn list_all_issue_rows(&self) -> Result<Vec<IssueListingRow>> {
             panic!("PanickingIssueRepo::list_all_issue_rows must not be reached");
         }
 
@@ -821,11 +819,11 @@ mod tests {
             panic!("RecordingIssueRepo::insert_idle_if_absent must not be reached");
         }
 
-        fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>> {
+        fn list_active_issues(&self) -> Result<Vec<IssueListingRow>> {
             panic!("RecordingIssueRepo::list_active_issues must not be reached");
         }
 
-        fn list_all_issue_rows(&self) -> Result<Vec<AllIssueRow>> {
+        fn list_all_issue_rows(&self) -> Result<Vec<IssueListingRow>> {
             panic!("RecordingIssueRepo::list_all_issue_rows must not be reached");
         }
 

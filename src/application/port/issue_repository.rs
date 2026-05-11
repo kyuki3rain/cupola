@@ -44,20 +44,24 @@ pub trait IssueRepository: Send + Sync {
     /// so the use case does not need to know that list.
     ///
     /// Rows are returned in ascending `tracker_issue_number` order so the
-    /// rendered output is stable across cycles.
-    fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>>;
+    /// rendered output is stable across cycles. The wider
+    /// [`IssueListingRow`] projection carries every per-issue field the
+    /// renderer reads (design / impl PR numbers, latest pid, latest
+    /// failed run error, plus `issue_id` / `run_generation` for the
+    /// follow-on `consecutive_failures` lookup) so the use case does
+    /// not have to issue N+1 follow-on lookups per row.
+    fn list_active_issues(&self) -> Result<Vec<IssueListingRow>>;
 
     /// Return every persisted issue row — including terminal states
     /// (`Completed`, `Closed`, `Paused`) — for the `cupola status --all`
     /// listing per `docs/commands/status.md`. The active filter is
     /// removed; ordering remains ascending `tracker_issue_number` so the
-    /// rendered table is stable across invocations.
-    ///
-    /// The wider [`AllIssueRow`] projection carries the terminal-row
-    /// fields the renderer needs (e.g. `last_init_error` for the
-    /// `err:"…"` suffix Paused rows can show), so the use case does not
-    /// have to issue follow-on lookups per row.
-    fn list_all_issue_rows(&self) -> Result<Vec<AllIssueRow>>;
+    /// rendered table is stable across invocations. Same
+    /// [`IssueListingRow`] projection as [`Self::list_active_issues`] so
+    /// the per-issue line format is identical between active and
+    /// terminal rows; the renderer adds the documented hint suffix for
+    /// the `Paused` / `Closed` rows.
+    fn list_all_issue_rows(&self) -> Result<Vec<IssueListingRow>>;
 
     /// Return every persisted issue projected into the wider [`Issue`]
     /// view that Decide reads — including terminal rows.
@@ -356,29 +360,41 @@ pub trait IssueRepository: Send + Sync {
     fn clear_hard_reset_artifacts(&self, tracker_issue_number: u64) -> Result<()>;
 }
 
-/// Minimal projection of one `issues` row as it appears in the active-issue
-/// table. T2.5 only renders `tracker_issue_number` and `state`; later slices
-/// (worktree path, retry counts, PR references) extend this struct rather
-/// than introduce a parallel one.
+/// Projection of one `issues` row as the `cupola status` listing reads
+/// it from SQLite. Issue #129 widens the SELECT to populate every
+/// per-issue field documented in `docs/commands/status.md`'s
+/// "Per-issue line fields" table, with the PR-side fields pulled from
+/// `process_runs` via subqueries (latest non-NULL `pr_number` per
+/// design / impl family, latest `Running.pid`, latest
+/// `Failed.error_message`).
+///
+/// Both [`IssueRepository::list_active_issues`] and
+/// [`IssueRepository::list_all_issue_rows`] return rows in this shape;
+/// the only difference is the state-set filter. `issue_id` and
+/// `run_generation` ride along so the use case can ask the
+/// `process_runs` repository for the per-row `consecutive_failures`
+/// count without a second issues-table lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActiveIssueRow {
+pub struct IssueListingRow {
+    pub issue_id: i64,
     pub tracker_issue_number: u64,
-    pub state: String,
-}
-
-/// Projection of one `issues` row as it appears in the `cupola status
-/// --all` listing. Carries the same `tracker_issue_number` / `state`
-/// shape as [`ActiveIssueRow`], plus the terminal-state-only fields the
-/// renderer wants for `Paused`/`Closed` rows (currently
-/// `last_init_error` for the documented `err:"…"` suffix). Keeping a
-/// distinct row type from `ActiveIssueRow` lets the active-listing read
-/// path stay narrow — the wider columns are only paid for when `--all`
-/// is requested.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AllIssueRow {
-    pub tracker_issue_number: u64,
-    pub state: String,
+    pub state: State,
+    pub design_pr: Option<u64>,
+    pub impl_pr: Option<u64>,
+    pub init_failure_count: u32,
+    pub worktree_path: Option<String>,
     pub last_init_error: Option<String>,
+    pub run_generation: u32,
+    /// Latest `Running`-state `process_runs.pid` for this issue, or
+    /// `None` when no running spawn currently carries a pid (the
+    /// daemon set it to NULL on terminal flip per `mark_succeeded` /
+    /// `mark_failed`).
+    pub latest_pid: Option<u32>,
+    /// Most recent `Failed`-state `process_runs.error_message` for
+    /// this issue. The renderer ignores this for terminal-state
+    /// `Paused` rows (those use `Issue.last_init_error` instead per
+    /// the doc).
+    pub latest_error_message: Option<String>,
 }
 
 /// Per-kind latest PR numbers returned by

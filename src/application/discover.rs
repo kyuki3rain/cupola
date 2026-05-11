@@ -74,7 +74,7 @@ mod tests {
 
         fn list_active_issues(
             &self,
-        ) -> Result<Vec<crate::application::port::issue_repository::ActiveIssueRow>> {
+        ) -> Result<Vec<crate::application::port::issue_repository::IssueListingRow>> {
             // Discover tests do not exercise the read path; returning an
             // empty slice keeps the trait satisfied without inflating the
             // unit test scope.
@@ -83,7 +83,7 @@ mod tests {
 
         fn list_all_issue_rows(
             &self,
-        ) -> Result<Vec<crate::application::port::issue_repository::AllIssueRow>> {
+        ) -> Result<Vec<crate::application::port::issue_repository::IssueListingRow>> {
             Ok(Vec::new())
         }
 
