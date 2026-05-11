@@ -13,8 +13,12 @@
 //! `Push + ReplyAndResolveThread*` chains.
 
 use cupola::domain::decide::decide_impl_fixing;
+use cupola::domain::decision::SpawnAction;
 use cupola::domain::issue::Issue;
-use cupola::domain::process_run::{ParsedOutput, ProcessRunState, ThreadReply};
+use cupola::domain::process_run::{
+    FixingCause, ParsedOutput, ProcessRunKind, ProcessRunState, ThreadReply,
+};
+use cupola::domain::session::SessionMode;
 use cupola::domain::snapshot::{
     IssueSnapshot, PrSnapshot, PrState, ProcessSnapshot, ProcessesSnapshot, WorldSnapshot,
 };
@@ -158,18 +162,27 @@ fn impl_fixing_row_5_retry_exhausted_goes_paused() {
 }
 
 /// Row 6: `impl_fix.state == Failed` under the cap → stay in
-/// `ImplementationFixing`. The spawn slice re-emits `ImplFix` next
-/// cycle.
+/// `ImplementationFixing` and re-emit `ImplFix` so the spawn-pool
+/// admits a fresh attempt with the prior run's `causes`.
 #[test]
-fn impl_fixing_row_6_failed_under_cap_stays_impl_fixing() {
+fn impl_fixing_row_6_failed_under_cap_emits_impl_fix_spawn_with_prev_causes() {
     let prev = impl_fixing_issue();
-    let snap = snap_with_open_impl_pr_and_fix(Some(impl_fix_process(ProcessRunState::Failed, 1)));
+    let prev_causes = vec![FixingCause::CiFailure];
+    let process = impl_fix_process(ProcessRunState::Failed, 1).with_causes(prev_causes.clone());
+    let snap = snap_with_open_impl_pr_and_fix(Some(process));
 
     let decision = decide_impl_fixing(&prev, &snap, MAX_RETRIES);
 
     assert_eq!(decision.next_state, State::ImplementationFixing);
     assert_eq!(decision.metadata_updates.ci_fix_count, None);
-    assert!(decision.spawn.is_none());
+    assert_eq!(
+        decision.spawn,
+        Some(SpawnAction::Process {
+            kind: ProcessRunKind::ImplFix,
+            causes: prev_causes,
+            session: SessionMode::New,
+        }),
+    );
 }
 
 /// Row 7: `impl_fix.state == Succeeded` with pending replies remaining
@@ -233,17 +246,26 @@ fn impl_fixing_row_8_succeeded_with_all_replies_done_goes_impl_review_waiting() 
 }
 
 /// Row 9: no `impl_fix` process recorded yet → stay in
-/// `ImplementationFixing`. The spawn slice will emit `ImplFix` next
-/// cycle.
+/// `ImplementationFixing` and emit `ImplFix` so the spawn-pool admits
+/// the initial run. Causes are derived from the still-open PR — the
+/// fixture below carries `has_review_comments=true`, so the emitted
+/// causes contain `[ReviewComments]`.
 #[test]
-fn impl_fixing_row_9_no_process_stays_impl_fixing() {
+fn impl_fixing_row_9_no_process_emits_impl_fix_spawn() {
     let prev = impl_fixing_issue();
     let snap = snap_with_open_impl_pr_and_fix(None);
 
     let decision = decide_impl_fixing(&prev, &snap, MAX_RETRIES);
 
     assert_eq!(decision.next_state, State::ImplementationFixing);
-    assert!(decision.spawn.is_none());
+    assert_eq!(
+        decision.spawn,
+        Some(SpawnAction::Process {
+            kind: ProcessRunKind::ImplFix,
+            causes: vec![FixingCause::ReviewComments],
+            session: SessionMode::New,
+        }),
+    );
 }
 
 /// Implicit Running fall-through: a still-running `impl_fix` holds in

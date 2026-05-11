@@ -34,6 +34,10 @@ use cupola::domain::issue::Issue;
 use cupola::domain::process_run::{ParsedOutput, ProcessRunState};
 use cupola::domain::snapshot::{IssueSnapshot, ProcessSnapshot, ProcessesSnapshot, WorldSnapshot};
 use cupola::domain::state::State;
+
+#[path = "common/mod.rs"]
+mod common;
+use common::PanickingProcessRunRepo;
 use cupola::domain::tracker::{CreatePrRequest, LabelActorCtx, OpenIssueRecord, TrustOutcome};
 use tempfile::TempDir;
 
@@ -273,6 +277,7 @@ async fn impl_running_succeeded_emits_push_and_create_pr() -> TestResult {
     execute_post_processing(
         &worktree,
         &tracker,
+        &PanickingProcessRunRepo,
         &worktree_path,
         &decision.post_processing,
     )

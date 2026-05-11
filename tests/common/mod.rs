@@ -67,3 +67,75 @@ pub fn init_repo() -> Result<TempDir, Box<dyn std::error::Error>> {
     }
     Ok(tmp)
 }
+
+/// `ProcessRunRepository` stub whose every method panics. Used by tests
+/// that drive `execute_post_processing` for Push/CreatePr-only chains
+/// where the reply-side write surface should never be reached. A
+/// regression that misrouted a Push into the `ReplyAndResolveThread`
+/// arm (or vice versa) surfaces as a panic here rather than a silent
+/// no-op.
+#[allow(dead_code)]
+pub struct PanickingProcessRunRepo;
+
+#[allow(dead_code)]
+impl cupola::application::port::process_run_repository::ProcessRunRepository
+    for PanickingProcessRunRepo
+{
+    fn insert_running(
+        &self,
+        _new: &cupola::domain::process_run::NewProcessRun,
+    ) -> anyhow::Result<i64> {
+        panic!("PanickingProcessRunRepo::insert_running must not be reached from this test");
+    }
+
+    fn list_running(&self) -> anyhow::Result<Vec<cupola::domain::process_run::ProcessRun>> {
+        panic!("PanickingProcessRunRepo::list_running must not be reached from this test");
+    }
+
+    fn mark_succeeded(
+        &self,
+        _run_id: i64,
+        _parsed_output: &cupola::domain::process_run::ParsedOutput,
+        _final_session_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        panic!("PanickingProcessRunRepo::mark_succeeded must not be reached from this test");
+    }
+
+    fn mark_failed(
+        &self,
+        _run_id: i64,
+        _error_message: &str,
+        _final_session_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        panic!("PanickingProcessRunRepo::mark_failed must not be reached from this test");
+    }
+
+    fn mark_stale(
+        &self,
+        _run_id: i64,
+        _error_message: &str,
+        _final_session_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        panic!("PanickingProcessRunRepo::mark_stale must not be reached from this test");
+    }
+
+    fn mark_pr_created(&self, _run_id: i64, _pr_number: u64) -> anyhow::Result<()> {
+        panic!("PanickingProcessRunRepo::mark_pr_created must not be reached from this test");
+    }
+
+    fn append_delivered_thread_id(&self, _run_id: i64, _thread_id: &str) -> anyhow::Result<()> {
+        panic!(
+            "PanickingProcessRunRepo::append_delivered_thread_id must not be reached \
+             from this test — the test is supposed to exercise a Push/CreatePr-only chain"
+        );
+    }
+
+    fn consecutive_failures(
+        &self,
+        _issue_id: i64,
+        _kind: cupola::domain::process_run::ProcessRunKind,
+        _run_generation: u32,
+    ) -> anyhow::Result<u32> {
+        panic!("PanickingProcessRunRepo::consecutive_failures must not be reached from this test");
+    }
+}

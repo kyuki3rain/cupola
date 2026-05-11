@@ -28,6 +28,10 @@ use cupola::domain::decision::PostProcessingAction;
 use cupola::domain::tracker::{CreatePrRequest, LabelActorCtx, OpenIssueRecord, TrustOutcome};
 use tempfile::TempDir;
 
+#[path = "common/mod.rs"]
+mod common;
+use common::PanickingProcessRunRepo;
+
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// `Tracker` stub for tests that exercise only the `Push` arm of
@@ -154,7 +158,7 @@ async fn push_post_processing_publishes_worktree_branch_to_origin() -> TestResul
     }];
 
     let tracker = UnusedTracker;
-    execute_post_processing(&cli, &tracker, &wt_path, &actions).await?;
+    execute_post_processing(&cli, &tracker, &PanickingProcessRunRepo, &wt_path, &actions).await?;
 
     // The bare remote must now resolve the pushed branch to the same SHA
     // the worktree's HEAD points at. Comparing the SHA (rather than just
@@ -207,7 +211,8 @@ async fn push_post_processing_returns_err_when_push_fails() -> TestResult {
     }];
 
     let tracker = UnusedTracker;
-    let result = execute_post_processing(&cli, &tracker, &wt_path, &actions).await;
+    let result =
+        execute_post_processing(&cli, &tracker, &PanickingProcessRunRepo, &wt_path, &actions).await;
 
     assert!(
         result.is_err(),
