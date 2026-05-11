@@ -66,6 +66,18 @@ pub enum InitError {
         #[source]
         source: io::Error,
     },
+    #[error("failed to read file {}: {source}", path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("failed to inspect path {}: {source}", path.display())]
+    Stat {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error(
         "expected {} to be a {expected}, but it already exists as something else",
         path.display()
@@ -122,8 +134,8 @@ pub enum ItemStatus {
     /// File pre-existed but its contents differed from the embedded
     /// bundle and `cupola init --upgrade` rewrote it. Only reachable on
     /// `--upgrade` runs against Cupola-managed files; user-owned files
-    /// (e.g. `cupola.toml`, anything under `specs/`) never carry this
-    /// status.
+    /// (e.g. `.cupola/cupola.toml`, anything under `.cupola/specs/`)
+    /// never carry this status.
     Upgraded,
 }
 
@@ -181,7 +193,8 @@ pub struct SkillStatus {
 /// skill files under `.claude/commands/cupola/`, the
 /// `.cupola/settings/.version` marker) whose on-disk contents differ
 /// from the embedded bundle are overwritten; user-owned files
-/// (`cupola.toml`, anything under `.cupola/specs/`) are always skipped.
+/// (`.cupola/cupola.toml`, anything under `.cupola/specs/`) are always
+/// skipped.
 /// `upgrade == false` is the default first-run-only behaviour: missing
 /// files are created, present files are left alone regardless of
 /// content.
@@ -413,7 +426,7 @@ fn create_file_if_absent(path: &Path, contents: &str) -> Result<ItemStatus, Init
             })?;
             Ok(ItemStatus::Created)
         }
-        Err(source) => Err(InitError::Write {
+        Err(source) => Err(InitError::Stat {
             path: path.to_path_buf(),
             source,
         }),
@@ -453,7 +466,7 @@ fn create_or_upgrade_file(
             if !upgrade {
                 return Ok(ItemStatus::Existed);
             }
-            let existing = fs::read(path).map_err(|source| InitError::Write {
+            let existing = fs::read(path).map_err(|source| InitError::Read {
                 path: path.to_path_buf(),
                 source,
             })?;
@@ -481,7 +494,7 @@ fn create_or_upgrade_file(
             })?;
             Ok(ItemStatus::Created)
         }
-        Err(source) => Err(InitError::Write {
+        Err(source) => Err(InitError::Stat {
             path: path.to_path_buf(),
             source,
         }),

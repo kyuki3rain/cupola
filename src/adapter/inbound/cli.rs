@@ -52,7 +52,8 @@ enum Cmd {
         /// `.claude/commands/cupola/`, `.cupola/.gitignore`,
         /// `.cupola/settings/.version`) with the bundled latest when
         /// their on-disk contents differ. User-owned files
-        /// (`cupola.toml`, `.cupola/specs/*`) are always preserved.
+        /// (`.cupola/cupola.toml`, `.cupola/specs/*`) are always
+        /// preserved.
         /// Without this flag, existing files are left alone and only
         /// missing files are created.
         #[arg(long)]
