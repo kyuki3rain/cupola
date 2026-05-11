@@ -64,6 +64,8 @@
 //! column the smart-route rows need, so the remaining work is wiring
 //! the missing PR observations rather than widening the read.
 
+use std::collections::HashSet;
+
 use crate::domain::decision::{
     Decision, GitAction, LocalAction, MetadataUpdates, PostProcessingAction, SpawnAction,
     TrackerAction,
@@ -1045,9 +1047,17 @@ fn build_push_and_reply_chain(
         Some(ParsedOutput::ThreadReplies(replies)) => replies,
         _ => return (Vec::new(), false),
     };
+    // O(replies × delivered) lookups would dominate when a fix run
+    // accumulates many threads; prebuild a `HashSet` once so the
+    // pending filter stays O(replies + delivered).
+    let delivered: HashSet<&str> = process
+        .delivered_thread_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
     let pending: Vec<&crate::domain::process_run::ThreadReply> = replies
         .iter()
-        .filter(|reply| !process.delivered_thread_ids.contains(&reply.thread_id))
+        .filter(|reply| !delivered.contains(reply.thread_id.as_str()))
         .collect();
     if pending.is_empty() {
         return (Vec::new(), false);
@@ -1126,9 +1136,16 @@ fn has_pending_thread_replies(process: &ProcessSnapshot) -> bool {
     let Some(ParsedOutput::ThreadReplies(replies)) = &process.parsed_output else {
         return false;
     };
+    // Mirror `build_push_and_reply_chain`: a single `HashSet` build keeps
+    // the membership scan linear when both reply and delivered lists grow.
+    let delivered: HashSet<&str> = process
+        .delivered_thread_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
     replies
         .iter()
-        .any(|reply| !process.delivered_thread_ids.contains(&reply.thread_id))
+        .any(|reply| !delivered.contains(reply.thread_id.as_str()))
 }
 
 /// Decide for one `ImplementationFixing` issue.
