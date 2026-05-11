@@ -213,8 +213,13 @@ pub fn run(repo_root: impl AsRef<Path>) -> Result<InitOutcome, InitError> {
 pub fn install_assets(repo_root: impl AsRef<Path>) -> Result<AssetReport, InitError> {
     let repo_root = repo_root.as_ref();
 
+    // Walk the skills chain (`.claude` → `commands` → `cupola`) one
+    // component at a time so a hostile checkout that pre-seeded any
+    // intermediate as a symlink is rejected up front. Plain
+    // `create_dir_all` would happily traverse such a symlink and write
+    // skill bytes outside `repo_root`.
     let skills_dir = repo_root.join(assets::SKILLS_RELATIVE_DIR);
-    create_dir_all(&skills_dir)?;
+    create_dir_chain_no_symlinks(repo_root, Path::new(assets::SKILLS_RELATIVE_DIR))?;
     let mut skills = Vec::with_capacity(assets::SKILLS.len());
     for skill in assets::SKILLS {
         let path = skills_dir.join(skill.relative_path);
@@ -222,12 +227,19 @@ pub fn install_assets(repo_root: impl AsRef<Path>) -> Result<AssetReport, InitEr
         skills.push(SkillStatus { path, status });
     }
 
-    let settings_dir = repo_root.join(CUPOLA_DIR).join(assets::SETTINGS_SUBDIR);
-    let settings_status = create_dir_if_absent(&settings_dir)?;
+    // Same hardening for `.cupola/settings`. `.cupola` itself was just
+    // created above by `run`, but checking the chain again is cheap and
+    // keeps the symlink-rejection contract local to this function
+    // instead of relying on call-order invariants.
+    let settings_relative = PathBuf::from(CUPOLA_DIR).join(assets::SETTINGS_SUBDIR);
+    let settings_dir = repo_root.join(&settings_relative);
+    let settings_status = create_dir_chain_no_symlinks(repo_root, &settings_relative)?;
 
-    // The `.version` body has no trailing newline so the literal-match
-    // check in `cupola doctor` (which compares against the raw bundled
-    // string) succeeds without callers having to know to `.trim()`.
+    // The `.version` body is `BUNDLED_VERSION` written verbatim, with no
+    // trailing newline. `cupola doctor` trims whitespace before
+    // comparing, so an operator who hand-edits the file with a stray
+    // newline still matches — but writing the bundled literal keeps a
+    // freshly-init'd `.version` byte-for-byte minimal.
     let version_path = settings_dir.join(assets::VERSION_FILE);
     let version_status = create_file_if_absent(&version_path, assets::BUNDLED_VERSION)?;
 
@@ -278,6 +290,54 @@ fn create_dir_all(path: &Path) -> Result<(), InitError> {
         path: path.to_path_buf(),
         source,
     })
+}
+
+/// Like `fs::create_dir_all`, but walks `relative` one component at a
+/// time, refusing to traverse any pre-existing symlink. Each component
+/// is checked with `symlink_metadata` and either confirmed as a real
+/// directory or created with `fs::create_dir`. A symlink (even one that
+/// resolves to a directory) at any level is rejected as
+/// [`InitError::UnexpectedKind`].
+///
+/// The caller passes `relative` as a `repo_root`-relative path so the
+/// walk has a fixed starting point — `repo_root` itself is trusted (it
+/// is the directory the operator is running `cupola init` against), but
+/// every component beneath it could be operator-supplied.
+///
+/// Returns the [`ItemStatus`] of the *leaf* component so the caller can
+/// thread "this directory was created by this run" vs. "already there"
+/// into its `AssetReport` rows.
+fn create_dir_chain_no_symlinks(base: &Path, relative: &Path) -> Result<ItemStatus, InitError> {
+    let mut current = base.to_path_buf();
+    let mut leaf_status = ItemStatus::Existed;
+    for component in relative.components() {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.is_dir() => {
+                leaf_status = ItemStatus::Existed;
+            }
+            Ok(_) => {
+                return Err(InitError::UnexpectedKind {
+                    path: current,
+                    expected: ArtifactKind::Directory,
+                });
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir(&current).map_err(|source| InitError::CreateDir {
+                    path: current.clone(),
+                    source,
+                })?;
+                leaf_status = ItemStatus::Created;
+            }
+            Err(source) => {
+                return Err(InitError::CreateDir {
+                    path: current,
+                    source,
+                });
+            }
+        }
+    }
+    Ok(leaf_status)
 }
 
 fn create_dir_if_absent(path: &Path) -> Result<ItemStatus, InitError> {

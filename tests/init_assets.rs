@@ -106,6 +106,46 @@ fn init_renders_assets_line_for_claude_code() -> TestResult {
     Ok(())
 }
 
+/// A hostile checkout that pre-seeds `.claude` as a symlink pointing
+/// outside the repository must not coax `cupola init` into writing
+/// skill bytes through the symlink target. The init command is expected
+/// to fail and leave the symlink target untouched, since plain
+/// `create_dir_all` would have happily traversed the link and
+/// materialised `.claude/commands/cupola/*.md` into the target dir.
+#[cfg(unix)]
+#[test]
+fn init_rejects_symlinked_dot_claude_and_does_not_write_through_target() -> TestResult {
+    use std::os::unix::fs::symlink;
+
+    let repo = TempDir::new()?;
+    let target = TempDir::new()?;
+    git_init(repo.path())?;
+
+    // Pre-seed `.claude` as a symlink to the (otherwise empty) target.
+    symlink(target.path(), repo.path().join(".claude"))?;
+
+    let output = run_cmd(repo.path(), &["init"])?;
+    assert!(
+        !output.status.success(),
+        "init must fail when an intermediate path component is a symlink; \
+         stdout=`{}` stderr=`{}`",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    // Belt-and-braces: the symlink target must be untouched. A regression
+    // that re-introduces `create_dir_all` on the chain would silently
+    // create `commands/cupola/*.md` inside `target` here.
+    let leaked_skill_dir = target.path().join("commands").join("cupola");
+    assert!(
+        !leaked_skill_dir.exists(),
+        "skill bytes were written through the `.claude` symlink to {}",
+        leaked_skill_dir.display(),
+    );
+
+    Ok(())
+}
+
 #[test]
 fn doctor_reports_ok_for_assets_rows_after_init() -> TestResult {
     let tmp = TempDir::new()?;
