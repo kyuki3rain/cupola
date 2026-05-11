@@ -47,7 +47,17 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Cmd {
     /// Bootstrap a repository for use with Cupola (R-CMD.1).
-    Init,
+    Init {
+        /// Overwrite Cupola-managed files (skill files under
+        /// `.claude/commands/cupola/`, `.cupola/.gitignore`,
+        /// `.cupola/settings/.version`) with the bundled latest when
+        /// their on-disk contents differ. User-owned files
+        /// (`cupola.toml`, `.cupola/specs/*`) are always preserved.
+        /// Without this flag, existing files are left alone and only
+        /// missing files are created.
+        #[arg(long)]
+        upgrade: bool,
+    },
     /// Report daemon process state and per-issue workflow status (R-CMD.4).
     Status,
     /// Soft-reset a `Paused` or `Closed` issue back to `Idle` (R-CMD.7 soft half).
@@ -108,7 +118,7 @@ enum Cmd {
 pub fn run() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
-        Cmd::Init => run_init_from_cwd(),
+        Cmd::Init { upgrade } => run_init_from_cwd(upgrade),
         Cmd::Status => run_status_from_cwd(),
         Cmd::Reset {
             tracker_issue_number,
@@ -125,13 +135,13 @@ pub fn run() -> ExitCode {
     }
 }
 
-fn run_init_from_cwd() -> ExitCode {
+fn run_init_from_cwd(upgrade: bool) -> ExitCode {
     let repo_root = match resolve_repo_root() {
         Ok(p) => p,
         Err(code) => return code,
     };
 
-    match init::run(&repo_root) {
+    match init::run(&repo_root, upgrade) {
         Ok(outcome) => {
             print_outcome(&repo_root, &outcome);
             ExitCode::SUCCESS
@@ -200,15 +210,26 @@ fn file_verb(status: ItemStatus) -> &'static str {
     match status {
         ItemStatus::Created => "created",
         ItemStatus::Existed => "exists",
+        // `--upgrade` rewrote the file because its on-disk contents
+        // diverged from the embedded bundle. Surfacing this distinctly
+        // from `exists` is what tells the operator that the run did
+        // material work, rather than a no-op like a fresh `init`
+        // against an already-current tree.
+        ItemStatus::Upgraded => "upgraded",
     }
 }
 
 fn dir_verb(status: ItemStatus) -> &'static str {
-    // `ensured` covers both fresh-creation and already-present cases for
+    // `ensured` covers fresh-creation and already-present cases for
     // directories: the post-condition is "this directory exists", which
     // matches the spec's word choice in `docs/commands/init.md`.
+    // Directories never carry [`ItemStatus::Upgraded`] because
+    // `--upgrade` only rewrites Cupola-managed *files*; treating that
+    // arm as unreachable would force the CLI to panic on a future
+    // refactor that ever produced it, so we render the same `ensured`
+    // wording instead.
     match status {
-        ItemStatus::Created | ItemStatus::Existed => "ensured",
+        ItemStatus::Created | ItemStatus::Existed | ItemStatus::Upgraded => "ensured",
     }
 }
 

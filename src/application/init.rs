@@ -108,13 +108,23 @@ impl From<SqliteBootstrapError> for InitError {
     }
 }
 
-/// Whether an init step had to create a fresh artifact or found one already
-/// present. Tracking this lets the CLI render `created` vs. `exists` per
-/// `docs/commands/init.md` without re-stat'ing the filesystem.
+/// Whether an init step had to create a fresh artifact, found one already
+/// present, or overwrote a Cupola-managed file whose contents had drifted
+/// from the bundled version. Tracking this lets the CLI render
+/// `created` / `exists` / `upgraded` per `docs/commands/init.md` without
+/// re-stat'ing the filesystem, and lets `--upgrade` tests assert "this
+/// file was actually rewritten" instead of just "the post-state matches
+/// the bundle".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemStatus {
     Created,
     Existed,
+    /// File pre-existed but its contents differed from the embedded
+    /// bundle and `cupola init --upgrade` rewrote it. Only reachable on
+    /// `--upgrade` runs against Cupola-managed files; user-owned files
+    /// (e.g. `cupola.toml`, anything under `specs/`) never carry this
+    /// status.
+    Upgraded,
 }
 
 /// Result of one successful init invocation. Paths are absolute so callers
@@ -165,7 +175,17 @@ pub struct SkillStatus {
 /// responsible for walking up from the user's cwd to find it; keeping that
 /// concern out of the use case lets tests target a known root directly and
 /// avoids leaking process-global state (cwd) into application logic.
-pub fn run(repo_root: impl AsRef<Path>) -> Result<InitOutcome, InitError> {
+///
+/// `upgrade == true` mirrors `cupola init --upgrade` per
+/// `docs/commands/init.md`: Cupola-managed files (`.cupola/.gitignore`,
+/// skill files under `.claude/commands/cupola/`, the
+/// `.cupola/settings/.version` marker) whose on-disk contents differ
+/// from the embedded bundle are overwritten; user-owned files
+/// (`cupola.toml`, anything under `.cupola/specs/`) are always skipped.
+/// `upgrade == false` is the default first-run-only behaviour: missing
+/// files are created, present files are left alone regardless of
+/// content.
+pub fn run(repo_root: impl AsRef<Path>, upgrade: bool) -> Result<InitOutcome, InitError> {
     let repo_root = repo_root.as_ref();
     let cupola_dir = repo_root.join(CUPOLA_DIR);
 
@@ -179,16 +199,23 @@ pub fn run(repo_root: impl AsRef<Path>) -> Result<InitOutcome, InitError> {
     let database_path = cupola_dir.join(DATABASE_FILE);
     bootstrap_database(&database_path)?;
 
+    // `cupola.toml` is user-owned per `docs/commands/init.md`'s
+    // `--upgrade` table: even when the operator opted into an upgrade,
+    // their tracker config and any hand-tuned overrides must survive.
     let config_path = cupola_dir.join(CONFIG_FILE);
     let config_status = create_file_if_absent(&config_path, CONFIG_TEMPLATE)?;
 
+    // `.cupola/.gitignore` is Cupola-managed: the template lists the
+    // exact set of runtime files we want ignored, so a stale template
+    // (e.g. older bundle missing `worktrees/`) needs to be refreshed by
+    // `--upgrade`.
     let gitignore_path = cupola_dir.join(GITIGNORE_FILE);
-    let gitignore_status = create_file_if_absent(&gitignore_path, GITIGNORE_TEMPLATE)?;
+    let gitignore_status = create_or_upgrade_file(&gitignore_path, GITIGNORE_TEMPLATE, upgrade)?;
 
     let specs_path = cupola_dir.join(SPECS_DIR);
     let specs_status = create_dir_if_absent(&specs_path)?;
 
-    let assets = install_assets(repo_root)?;
+    let assets = install_assets(repo_root, upgrade)?;
 
     Ok(InitOutcome {
         cupola_dir,
@@ -207,10 +234,15 @@ pub fn run(repo_root: impl AsRef<Path>) -> Result<InitOutcome, InitError> {
 /// `.claude/commands/cupola/<skill>.md` and create the
 /// `.cupola/settings/` directory with a pinned `.version` marker.
 ///
-/// Existing files are left untouched (idempotent re-init); only missing
-/// files are created. The `--upgrade` flow that overwrites managed
-/// assets is scoped to a separate slice and is not implemented here.
-pub fn install_assets(repo_root: impl AsRef<Path>) -> Result<AssetReport, InitError> {
+/// When `upgrade == false` (the default), existing files are left
+/// untouched; only missing files are created. When `upgrade == true`,
+/// every managed file whose on-disk contents differ from the embedded
+/// bundle is rewritten — this is the surface `cupola doctor`'s
+/// `cupola init --upgrade` hint advertises.
+pub fn install_assets(
+    repo_root: impl AsRef<Path>,
+    upgrade: bool,
+) -> Result<AssetReport, InitError> {
     let repo_root = repo_root.as_ref();
 
     // Walk the skills chain (`.claude` → `commands` → `cupola`) one
@@ -223,7 +255,7 @@ pub fn install_assets(repo_root: impl AsRef<Path>) -> Result<AssetReport, InitEr
     let mut skills = Vec::with_capacity(assets::SKILLS.len());
     for skill in assets::SKILLS {
         let path = skills_dir.join(skill.relative_path);
-        let status = create_file_if_absent(&path, skill.contents)?;
+        let status = create_or_upgrade_file(&path, skill.contents, upgrade)?;
         skills.push(SkillStatus { path, status });
     }
 
@@ -239,9 +271,13 @@ pub fn install_assets(repo_root: impl AsRef<Path>) -> Result<AssetReport, InitEr
     // trailing newline. `cupola doctor` trims whitespace before
     // comparing, so an operator who hand-edits the file with a stray
     // newline still matches — but writing the bundled literal keeps a
-    // freshly-init'd `.version` byte-for-byte minimal.
+    // freshly-init'd `.version` byte-for-byte minimal. On `--upgrade`,
+    // any drift from `BUNDLED_VERSION` is rewritten so the operator
+    // explicitly accepts the new bundle — this is the signal `cupola
+    // doctor` consumes when deciding whether to surface the
+    // `assets version` warning.
     let version_path = settings_dir.join(assets::VERSION_FILE);
-    let version_status = create_file_if_absent(&version_path, assets::BUNDLED_VERSION)?;
+    let version_status = create_or_upgrade_file(&version_path, assets::BUNDLED_VERSION, upgrade)?;
 
     Ok(AssetReport {
         skills_dir,
@@ -363,6 +399,74 @@ fn create_dir_if_absent(path: &Path) -> Result<ItemStatus, InitError> {
 fn create_file_if_absent(path: &Path, contents: &str) -> Result<ItemStatus, InitError> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => Ok(ItemStatus::Existed),
+        Ok(_) => Err(InitError::UnexpectedKind {
+            path: path.to_path_buf(),
+            expected: ArtifactKind::File,
+        }),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent() {
+                create_dir_all(parent)?;
+            }
+            fs::write(path, contents).map_err(|source| InitError::Write {
+                path: path.to_path_buf(),
+                source,
+            })?;
+            Ok(ItemStatus::Created)
+        }
+        Err(source) => Err(InitError::Write {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Same shape as [`create_file_if_absent`], but the `upgrade` flag lets
+/// `cupola init --upgrade` rewrite a Cupola-managed file whose contents
+/// have drifted from the embedded bundle.
+///
+/// Semantics, per the `--upgrade` row of `docs/commands/init.md`:
+///
+/// - File missing → write `contents`, return [`ItemStatus::Created`].
+/// - File present with `read(path) == contents` → no write, return
+///   [`ItemStatus::Existed`]. The byte-equal check guarantees that
+///   re-running `--upgrade` against an already-current bundle does not
+///   touch the file (no spurious mtime bumps, no churn in operator
+///   tooling that watches for changes).
+/// - File present with different contents and `upgrade == true` →
+///   overwrite with `contents`, return [`ItemStatus::Upgraded`].
+/// - File present with different contents and `upgrade == false` →
+///   leave the user's edits in place, return [`ItemStatus::Existed`].
+///   This is the first-run-only contract: a user who customised a
+///   bundled skill must not have their edits clobbered by an idle
+///   `cupola init`.
+///
+/// `symlink_metadata` is used (not `metadata`) so a symlink with a
+/// regular-file target is still rejected as the wrong kind, matching
+/// the symlink-hardening contract that the rest of `init` enforces.
+fn create_or_upgrade_file(
+    path: &Path,
+    contents: &str,
+    upgrade: bool,
+) -> Result<ItemStatus, InitError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {
+            if !upgrade {
+                return Ok(ItemStatus::Existed);
+            }
+            let existing = fs::read(path).map_err(|source| InitError::Write {
+                path: path.to_path_buf(),
+                source,
+            })?;
+            if existing == contents.as_bytes() {
+                Ok(ItemStatus::Existed)
+            } else {
+                fs::write(path, contents).map_err(|source| InitError::Write {
+                    path: path.to_path_buf(),
+                    source,
+                })?;
+                Ok(ItemStatus::Upgraded)
+            }
+        }
         Ok(_) => Err(InitError::UnexpectedKind {
             path: path.to_path_buf(),
             expected: ArtifactKind::File,
