@@ -26,25 +26,13 @@ use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::process::Command;
 
+use crate::application::init::assets::{
+    SETTINGS_SUBDIR, SKILLS_RELATIVE_DIR as SKILLS_SUBDIR, VERSION_FILE as SETTINGS_VERSION_FILE,
+};
 use crate::application::init::{CONFIG_FILE, CUPOLA_DIR, DATABASE_FILE};
 use crate::application::port::agent_runner::AgentRunner;
 use crate::application::port::tracker::{Tracker, TrackerCapabilityNotImplemented};
 use crate::domain::tracker::READY_LABEL;
-
-/// Subdirectory under `.cupola/` that `cupola init --upgrade` is meant
-/// to populate with bundled assets, mirrored from the spec. The
-/// individual files inside are not checked yet — only the directory's
-/// existence — because asset materialisation lands in a separate slice.
-const SETTINGS_SUBDIR: &str = "settings";
-/// File `cupola init --upgrade` writes to record which bundled-asset
-/// version was materialised. A literal mismatch (per
-/// `docs/commands/doctor.md`'s caveat: not semver) drives the
-/// `assets version` Warn row.
-const SETTINGS_VERSION_FILE: &str = ".version";
-/// Conventional path the agent skill bundle is materialised at. Doctor
-/// only checks for the directory's presence here; per-skill validation
-/// is owned by the asset installer in a later slice.
-const SKILLS_SUBDIR: &str = ".claude/commands/cupola";
 
 /// Weight labels checked for in operational readiness. `weight:medium`
 /// is intentionally optional per `docs/commands/doctor.md` (equivalent
