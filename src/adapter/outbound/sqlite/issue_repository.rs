@@ -17,7 +17,7 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::application::port::issue_repository::{
-    ActiveIssueRow, IssueRepository, LatestPrNumbers,
+    ActiveIssueRow, AllIssueRow, IssueRepository, LatestPrNumbers,
 };
 use crate::domain::decision::MetadataUpdates;
 use crate::domain::issue::Issue;
@@ -153,6 +153,46 @@ impl IssueRepository for SqliteIssueRepository {
             out.push(ActiveIssueRow {
                 tracker_issue_number,
                 state,
+            });
+        }
+        Ok(out)
+    }
+
+    fn list_all_issue_rows(&self) -> Result<Vec<AllIssueRow>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
+
+        // `--all` removes the active-state filter — no `WHERE` clause is
+        // applied, every persisted row participates. Ordering remains
+        // ascending `tracker_issue_number` so the rendered table is
+        // stable across cycles and tests.
+        let mut stmt = conn
+            .prepare(
+                "SELECT tracker_issue_number, state, last_init_error FROM issues \
+                 ORDER BY tracker_issue_number ASC",
+            )
+            .context("preparing list_all_issue_rows query")?;
+        let mapped = stmt
+            .query_map([], |row| {
+                let issue_number: i64 = row.get(0)?;
+                let state: String = row.get(1)?;
+                let last_init_error: Option<String> = row.get(2)?;
+                Ok((issue_number, state, last_init_error))
+            })
+            .context("executing list_all_issue_rows query")?;
+
+        let mut out = Vec::new();
+        for row in mapped {
+            let (issue_number, state, last_init_error) = row.context("reading all-issue row")?;
+            let tracker_issue_number = u64::try_from(issue_number).with_context(|| {
+                format!("tracker_issue_number {issue_number} does not fit in u64")
+            })?;
+            out.push(AllIssueRow {
+                tracker_issue_number,
+                state,
+                last_init_error,
             });
         }
         Ok(out)

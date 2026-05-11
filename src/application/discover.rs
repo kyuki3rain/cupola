@@ -81,6 +81,12 @@ mod tests {
             Ok(Vec::new())
         }
 
+        fn list_all_issue_rows(
+            &self,
+        ) -> Result<Vec<crate::application::port::issue_repository::AllIssueRow>> {
+            Ok(Vec::new())
+        }
+
         fn list_issues_for_decide(&self) -> Result<Vec<crate::domain::issue::Issue>> {
             // Same rationale as `list_active_issues` above — Discover unit
             // tests only assert the insert path, so the read side is stubbed

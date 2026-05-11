@@ -34,7 +34,7 @@ use anyhow::Result;
 use cupola::adapter::outbound::git_worktree::GitCli;
 use cupola::application::execute;
 use cupola::application::port::issue_repository::{
-    ActiveIssueRow, IssueRepository, LatestPrNumbers,
+    ActiveIssueRow, AllIssueRow, IssueRepository, LatestPrNumbers,
 };
 use cupola::domain::decision::{LocalAction, MetadataUpdates};
 use cupola::domain::issue::Issue;
@@ -84,6 +84,10 @@ impl IssueRepository for RecordingIssueRepo {
 
     fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>> {
         panic!("RecordingIssueRepo::list_active_issues must not be reached");
+    }
+
+    fn list_all_issue_rows(&self) -> Result<Vec<AllIssueRow>> {
+        panic!("RecordingIssueRepo::list_all_issue_rows must not be reached");
     }
 
     fn list_issues_for_decide(&self) -> Result<Vec<Issue>> {

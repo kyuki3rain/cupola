@@ -25,7 +25,7 @@ use thiserror::Error;
 
 use crate::adapter::outbound::sqlite::{self, SqliteIssueRepository, SqliteOpenError};
 use crate::application::init::{CONFIG_FILE, CUPOLA_DIR, DATABASE_FILE, PID_FILE};
-use crate::application::port::issue_repository::{ActiveIssueRow, IssueRepository};
+use crate::application::port::issue_repository::{ActiveIssueRow, AllIssueRow, IssueRepository};
 use crate::application::port::process_alive::ProcessAlivePort;
 
 /// Failure modes surfaced by [`run`]. Each variant maps to a documented
@@ -55,7 +55,7 @@ pub enum StatusError {
         #[source]
         source: SqliteOpenError,
     },
-    #[error("failed to read active issues: {source}")]
+    #[error("failed to read issues: {source}")]
     ReadIssues {
         #[source]
         source: anyhow::Error,
@@ -104,6 +104,16 @@ pub struct StatusReport {
     pub active_issues: Vec<ActiveIssueRow>,
 }
 
+/// Outcome of `cupola status --all`. Mirrors [`StatusReport`] but
+/// carries the wider [`AllIssueRow`] projection so terminal-state rows
+/// (`Completed`, `Closed`, `Paused`) participate, with the extra
+/// `last_init_error` field the renderer needs for the `err:"…"` suffix.
+#[derive(Debug, Clone)]
+pub struct FullStatusReport {
+    pub process: ProcessState,
+    pub all_issues: Vec<AllIssueRow>,
+}
+
 /// Inspect `repo_root/.cupola/` and produce a [`StatusReport`].
 ///
 /// `repo_root` must point at the directory that contains `.git`.
@@ -144,6 +154,43 @@ where
     Ok(StatusReport {
         process,
         active_issues,
+    })
+}
+
+/// `cupola status --all` variant — same preconditions and PID inspection
+/// as [`run`], but the issue listing includes terminal-state rows
+/// (`Completed`, `Closed`, `Paused`).
+///
+/// Implemented as a sibling function rather than a flag on [`run`] so
+/// the default-listing read path keeps its narrow [`ActiveIssueRow`]
+/// projection: only callers that ask for `--all` pay for the wider
+/// [`AllIssueRow`] read.
+pub fn run_all<A>(repo_root: impl AsRef<Path>, alive: &A) -> Result<FullStatusReport, StatusError>
+where
+    A: ProcessAlivePort + ?Sized,
+{
+    let repo_root = repo_root.as_ref();
+    let cupola_dir = repo_root.join(CUPOLA_DIR);
+
+    let config_path = cupola_dir.join(CONFIG_FILE);
+    require_regular_file(&config_path, |path| StatusError::ConfigMissing { path })?;
+
+    let db_path = cupola_dir.join(DATABASE_FILE);
+    require_regular_file(&db_path, |path| StatusError::DatabaseMissing { path })?;
+
+    let pid_path = cupola_dir.join(PID_FILE);
+    let process = inspect_pid_file(&pid_path, alive);
+
+    let conn =
+        sqlite::open_read_only(&db_path).map_err(|source| StatusError::Database { source })?;
+    let repo = SqliteIssueRepository::new(conn);
+    let all_issues = repo
+        .list_all_issue_rows()
+        .map_err(|source| StatusError::ReadIssues { source })?;
+
+    Ok(FullStatusReport {
+        process,
+        all_issues,
     })
 }
 
