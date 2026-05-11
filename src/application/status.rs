@@ -55,7 +55,7 @@ pub enum StatusError {
         #[source]
         source: SqliteOpenError,
     },
-    #[error("failed to read active issues: {source}")]
+    #[error("failed to read issues: {source}")]
     ReadIssues {
         #[source]
         source: anyhow::Error,

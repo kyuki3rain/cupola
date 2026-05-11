@@ -31,6 +31,7 @@ use crate::application::start::{self, StartError, StartOptions};
 use crate::application::status::{self, FullStatusReport, ProcessState, StatusError, StatusReport};
 use crate::application::stop::{self, DEFAULT_SIGTERM_TIMEOUT, StopError, StopOutcome};
 use crate::bootstrap::logger;
+use crate::domain::state::State;
 
 /// Top-level Cupola CLI entry point.
 #[derive(Parser, Debug)]
@@ -341,6 +342,13 @@ fn print_status(report: &StatusReport) {
 /// stays minimal — later slices flesh it out (worktree paths, PR
 /// references, retry counters) as the corresponding columns become
 /// renderable.
+///
+/// The persisted `state` column is parsed through [`State::from_persisted`]
+/// so the renderer matches on typed variants rather than re-typing the
+/// string vocabulary defined in `src/domain/state.rs`. An unknown string
+/// — only possible if a future schema diverges from [`State::as_str`] —
+/// renders without any suffix, which is the conservative fall-through
+/// that matches the active-listing renderer's behaviour for the same case.
 fn print_status_all(report: &FullStatusReport) {
     println!("{}", process_line(&report.process));
     println!();
@@ -349,12 +357,21 @@ fn print_status_all(report: &FullStatusReport) {
     } else {
         for issue in &report.all_issues {
             print!("  #{}  {}", issue.tracker_issue_number, issue.state);
-            if let Some(err) = &issue.last_init_error
+            let parsed_state = State::from_persisted(&issue.state);
+            // `err:"…"` is the documented Paused-row label for
+            // `last_init_error`. Idle init failures render via a separate
+            // `init_error:` label per `docs/commands/status.md`, so gating
+            // here prevents non-Paused rows from being mislabeled while the
+            // wider terminal-row format is still being filled in.
+            if parsed_state == Some(State::Paused)
+                && let Some(err) = &issue.last_init_error
                 && !err.is_empty()
             {
                 print!("  err:{}", quoted(err));
             }
-            if let Some(hint) = terminal_state_hint(&issue.state, issue.tracker_issue_number) {
+            if let Some(hint) =
+                parsed_state.and_then(|s| terminal_state_hint(s, issue.tracker_issue_number))
+            {
                 print!("  {hint}");
             }
             println!();
@@ -366,10 +383,10 @@ fn print_status_all(report: &FullStatusReport) {
 /// or `None` for any other state (including `Completed`, which the doc
 /// shows without a hint). Returning `None` for non-terminal states
 /// keeps the renderer's branching narrow at the call site.
-fn terminal_state_hint(state: &str, tracker_issue_number: u64) -> Option<String> {
+fn terminal_state_hint(state: State, tracker_issue_number: u64) -> Option<String> {
     match state {
-        "Paused" => Some(format!("hint: cupola reset {tracker_issue_number}")),
-        "Closed" => Some(format!(
+        State::Paused => Some(format!("hint: cupola reset {tracker_issue_number}")),
+        State::Closed => Some(format!(
             "hint: reopen on tracker, then cupola reset {tracker_issue_number}"
         )),
         _ => None,
