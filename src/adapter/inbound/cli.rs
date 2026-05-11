@@ -28,7 +28,7 @@ use crate::application::port::agent_runner::AgentRunner;
 use crate::application::port::tracker::Tracker;
 use crate::application::reset::{self, ResetError, ResetOutcome};
 use crate::application::start::{self, StartError, StartOptions};
-use crate::application::status::{self, ProcessState, StatusError, StatusReport};
+use crate::application::status::{self, FullStatusReport, ProcessState, StatusError, StatusReport};
 use crate::application::stop::{self, DEFAULT_SIGTERM_TIMEOUT, StopError, StopOutcome};
 use crate::bootstrap::logger;
 
@@ -60,7 +60,13 @@ enum Cmd {
         upgrade: bool,
     },
     /// Report daemon process state and per-issue workflow status (R-CMD.4).
-    Status,
+    Status {
+        /// Include issues in terminal states (`Completed`, `Closed`,
+        /// `Paused`) in the listing per `docs/commands/status.md`.
+        /// Without this flag, only active workflow states are shown.
+        #[arg(long)]
+        all: bool,
+    },
     /// Soft-reset a `Paused` or `Closed` issue back to `Idle` (R-CMD.7 soft half).
     Reset {
         /// Tracker issue number to reset. T7.7 only models the
@@ -120,7 +126,7 @@ pub fn run() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Cmd::Init { upgrade } => run_init_from_cwd(upgrade),
-        Cmd::Status => run_status_from_cwd(),
+        Cmd::Status { all } => run_status_from_cwd(all),
         Cmd::Reset {
             tracker_issue_number,
         } => run_reset_from_cwd(tracker_issue_number),
@@ -239,16 +245,25 @@ fn relative(repo_root: &Path, path: &Path) -> String {
     display.display().to_string()
 }
 
-fn run_status_from_cwd() -> ExitCode {
+fn run_status_from_cwd(all: bool) -> ExitCode {
     let repo_root = match resolve_repo_root() {
         Ok(p) => p,
         Err(code) => return code,
     };
 
     let alive = NixProcessAlive::new();
-    match status::run(&repo_root, &alive) {
-        Ok(report) => {
+    let result = if all {
+        status::run_all(&repo_root, &alive).map(StatusOutput::All)
+    } else {
+        status::run(&repo_root, &alive).map(StatusOutput::Active)
+    };
+    match result {
+        Ok(StatusOutput::Active(report)) => {
             print_status(&report);
+            ExitCode::SUCCESS
+        }
+        Ok(StatusOutput::All(report)) => {
+            print_status_all(&report);
             ExitCode::SUCCESS
         }
         Err(err) => {
@@ -268,6 +283,15 @@ fn run_status_from_cwd() -> ExitCode {
             }
         }
     }
+}
+
+/// Tagged variant carrying whichever report shape the active flag
+/// selected, so [`run_status_from_cwd`] can route to the right
+/// renderer in one place rather than duplicating the success/error
+/// translation across the two branches.
+enum StatusOutput {
+    Active(StatusReport),
+    All(FullStatusReport),
 }
 
 /// Resolve the repo root from the current working directory, sharing the
@@ -307,6 +331,56 @@ fn print_status(report: &StatusReport) {
             println!("  #{}  {}", issue.tracker_issue_number, issue.state);
         }
     }
+}
+
+/// Render a [`FullStatusReport`] for `cupola status --all`. Same
+/// `Process:` line / empty-listing wording as [`print_status`]; the
+/// difference is the wider row set, with a recovery hint suffix
+/// appended to `Paused` / `Closed` rows per
+/// `docs/commands/status.md`. The terminal-row format intentionally
+/// stays minimal — later slices flesh it out (worktree paths, PR
+/// references, retry counters) as the corresponding columns become
+/// renderable.
+fn print_status_all(report: &FullStatusReport) {
+    println!("{}", process_line(&report.process));
+    println!();
+    if report.all_issues.is_empty() {
+        println!("No issues.");
+    } else {
+        for issue in &report.all_issues {
+            print!("  #{}  {}", issue.tracker_issue_number, issue.state);
+            if let Some(err) = &issue.last_init_error
+                && !err.is_empty()
+            {
+                print!("  err:{}", quoted(err));
+            }
+            if let Some(hint) = terminal_state_hint(&issue.state, issue.tracker_issue_number) {
+                print!("  {hint}");
+            }
+            println!();
+        }
+    }
+}
+
+/// Recovery-hint suffix for the documented `Paused` / `Closed` rows,
+/// or `None` for any other state (including `Completed`, which the doc
+/// shows without a hint). Returning `None` for non-terminal states
+/// keeps the renderer's branching narrow at the call site.
+fn terminal_state_hint(state: &str, tracker_issue_number: u64) -> Option<String> {
+    match state {
+        "Paused" => Some(format!("hint: cupola reset {tracker_issue_number}")),
+        "Closed" => Some(format!(
+            "hint: reopen on tracker, then cupola reset {tracker_issue_number}"
+        )),
+        _ => None,
+    }
+}
+
+/// Wrap `s` in double quotes for the `err:"…"` rendering documented in
+/// `docs/commands/status.md`. Internal quotes are kept verbatim — the
+/// output is informational, not parsed downstream.
+fn quoted(s: &str) -> String {
+    format!("\"{s}\"")
 }
 
 fn process_line(state: &ProcessState) -> String {

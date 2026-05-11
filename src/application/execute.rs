@@ -535,7 +535,9 @@ mod tests {
     use async_trait::async_trait;
 
     use super::*;
-    use crate::application::port::issue_repository::{ActiveIssueRow, LatestPrNumbers};
+    use crate::application::port::issue_repository::{
+        ActiveIssueRow, AllIssueRow, LatestPrNumbers,
+    };
     use crate::domain::decision::MetadataUpdates;
     use crate::domain::state::State;
     use crate::domain::tracker::{CreatePrRequest, LabelActorCtx, OpenIssueRecord, TrustOutcome};
@@ -661,6 +663,10 @@ mod tests {
 
         fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>> {
             panic!("PanickingIssueRepo::list_active_issues must not be reached");
+        }
+
+        fn list_all_issue_rows(&self) -> Result<Vec<AllIssueRow>> {
+            panic!("PanickingIssueRepo::list_all_issue_rows must not be reached");
         }
 
         fn list_issues_for_decide(&self) -> Result<Vec<Issue>> {
@@ -817,6 +823,10 @@ mod tests {
 
         fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>> {
             panic!("RecordingIssueRepo::list_active_issues must not be reached");
+        }
+
+        fn list_all_issue_rows(&self) -> Result<Vec<AllIssueRow>> {
+            panic!("RecordingIssueRepo::list_all_issue_rows must not be reached");
         }
 
         fn list_issues_for_decide(&self) -> Result<Vec<Issue>> {

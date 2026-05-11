@@ -46,7 +46,7 @@ use cupola::adapter::outbound::sqlite::{
 use cupola::application::config::{AgentConfig, Config, LogConfig, RunnerConfig, TrackerConfig};
 use cupola::application::cycle::{CycleDeps, cycle};
 use cupola::application::port::git_worktree::GitWorktree;
-use cupola::application::port::issue_repository::{ActiveIssueRow, IssueRepository};
+use cupola::application::port::issue_repository::{ActiveIssueRow, AllIssueRow, IssueRepository};
 use cupola::application::port::process_run_repository::ProcessRunRepository;
 use cupola::application::port::tracker::Tracker;
 use cupola::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository;
@@ -117,6 +117,10 @@ impl IssueRepository for CountingIssueRepository {
 
     fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>> {
         self.inner.list_active_issues()
+    }
+
+    fn list_all_issue_rows(&self) -> Result<Vec<AllIssueRow>> {
+        self.inner.list_all_issue_rows()
     }
 
     fn list_issues_for_decide(&self) -> Result<Vec<Issue>> {
@@ -949,6 +953,10 @@ impl IssueRepository for PersistFailingIssueRepository {
 
     fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>> {
         self.inner.list_active_issues()
+    }
+
+    fn list_all_issue_rows(&self) -> Result<Vec<AllIssueRow>> {
+        self.inner.list_all_issue_rows()
     }
 
     fn list_issues_for_decide(&self) -> Result<Vec<Issue>> {

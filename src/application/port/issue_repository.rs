@@ -47,6 +47,18 @@ pub trait IssueRepository: Send + Sync {
     /// rendered output is stable across cycles.
     fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>>;
 
+    /// Return every persisted issue row — including terminal states
+    /// (`Completed`, `Closed`, `Paused`) — for the `cupola status --all`
+    /// listing per `docs/commands/status.md`. The active filter is
+    /// removed; ordering remains ascending `tracker_issue_number` so the
+    /// rendered table is stable across invocations.
+    ///
+    /// The wider [`AllIssueRow`] projection carries the terminal-row
+    /// fields the renderer needs (e.g. `last_init_error` for the
+    /// `err:"…"` suffix Paused rows can show), so the use case does not
+    /// have to issue follow-on lookups per row.
+    fn list_all_issue_rows(&self) -> Result<Vec<AllIssueRow>>;
+
     /// Return every persisted issue projected into the wider [`Issue`]
     /// view that Decide reads — including terminal rows.
     ///
@@ -352,6 +364,21 @@ pub trait IssueRepository: Send + Sync {
 pub struct ActiveIssueRow {
     pub tracker_issue_number: u64,
     pub state: String,
+}
+
+/// Projection of one `issues` row as it appears in the `cupola status
+/// --all` listing. Carries the same `tracker_issue_number` / `state`
+/// shape as [`ActiveIssueRow`], plus the terminal-state-only fields the
+/// renderer wants for `Paused`/`Closed` rows (currently
+/// `last_init_error` for the documented `err:"…"` suffix). Keeping a
+/// distinct row type from `ActiveIssueRow` lets the active-listing read
+/// path stay narrow — the wider columns are only paid for when `--all`
+/// is requested.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllIssueRow {
+    pub tracker_issue_number: u64,
+    pub state: String,
+    pub last_init_error: Option<String>,
 }
 
 /// Per-kind latest PR numbers returned by
