@@ -798,10 +798,14 @@ pub fn decide_impl_review_waiting(prev: &Issue, snap: &WorldSnapshot) -> Decisio
 
 /// Decide for one `DesignFixing` issue.
 ///
-/// Rows are evaluated in `state-machine.md`'s declared priority — merge
-/// outranks closed outranks PR-vanished outranks the per-fix process
-/// rows. The per-fix rows below are split between this slice (which
-/// owns `next_state`) and the spawn / reply emission slice that wires
+/// Rows are evaluated in `state-machine.md`'s declared priority —
+/// tracker-closed outranks merge outranks PR-closed outranks PR-vanished
+/// outranks the per-fix process rows. This is the design-side ordering;
+/// `decide_impl_fixing` flips the top two rows (merge outranks
+/// tracker-closed) per the spec's "Merge outranks issue close" note for
+/// implementation-phase states. The per-fix rows below are split
+/// between this slice (which owns `next_state`) and the spawn / reply
+/// emission slice that wires
 /// `SpawnAction::Process { DesignFix, .. }` and the
 /// `Push + ReplyAndResolveThread*` chain. Rows that the spec describes
 /// as "— (emit `DesignFix` spawn)" or "— (emit `Push` +

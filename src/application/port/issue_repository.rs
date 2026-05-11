@@ -303,18 +303,24 @@ pub trait IssueRepository: Send + Sync {
     /// Clear `Issue.worktree_path` to NULL on one issue row. Used by
     /// Execute as the deferred persist write that follows a successful
     /// [`GitAction::CleanupWorktree`](crate::domain::decision::GitAction::CleanupWorktree)
-    /// dispatch per `docs/architecture/decision.md`. Calling this on a
-    /// row whose `worktree_path` is already NULL is a safe no-op (the
-    /// `UPDATE` simply touches zero or one row depending on the prior
-    /// value), which keeps the persistent action's re-fire pattern
-    /// safe across cycles.
+    /// dispatch per `docs/architecture/decision.md`.
+    ///
+    /// Idempotent on already-NULL `worktree_path`: the implementation
+    /// always issues the `UPDATE` against the matched row (and bumps
+    /// `updated_at` along the way), so calling this twice in a row is
+    /// safe — the second call simply re-writes NULL and refreshes the
+    /// timestamp. This keeps the persistent action's re-fire pattern
+    /// safe across cycles, regardless of whether the previous cycle
+    /// already cleared the column.
     ///
     /// Returning `Err` for a missing issue row matches the loud-failure
     /// rationale used by every other site that writes through this
     /// port: a row that disappeared between Decide reading it and
     /// Execute writing it is a regression worth surfacing rather than
-    /// silently swallowing. Implementations also bump `updated_at` so
-    /// the row's last-write timestamp tracks the cleanup.
+    /// silently swallowing. Implementations detect this as
+    /// `rows_affected == 0` after the `UPDATE`; an already-NULL value
+    /// on an existing row still counts as one affected row, so the
+    /// zero-row case is exclusively the missing-row case.
     fn clear_worktree_path(&self, tracker_issue_number: u64) -> Result<()>;
 
     /// Apply the `cupola reset --hard` DB-clear write set per
