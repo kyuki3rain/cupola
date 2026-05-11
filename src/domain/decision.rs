@@ -20,7 +20,10 @@
 //! - `SpawnAction::Process` — landed in T5.4 (spawn pool admission path)
 //! - `PostProcessingAction::Push` / `CreatePr` / `ReplyAndResolveThread` — Slices 6 and 8
 //! - `TrackerAction::RejectUntrustedReadyIssue` — landed in T3.6
-//! - `TrackerAction::CloseIssue` and `GitAction::CleanupWorktree` — Completed-state slice
+//! - `TrackerAction::CloseIssue` and `GitAction::CleanupWorktree` —
+//!   landed alongside `decide_completed` (issue #124) so the Completed
+//!   row's persistent actions can be emitted by Decide and dispatched
+//!   by Execute.
 //!
 //! Mirroring `IssueSnapshot`, the placeholder enums are introduced now so
 //! `Decision`'s field types are stable from the start; future slices add
@@ -176,12 +179,32 @@ pub enum TrackerAction {
     /// applied by an untrusted actor; it is never emitted from active states.
     /// MVP scope is label removal only — no tracker comment is posted.
     RejectUntrustedReadyIssue,
+    /// Close the tracker-side issue. Per
+    /// `docs/architecture/decision.md`, this is the persistent
+    /// `Completed`-state action Decide emits when
+    /// `tracker.close_issue_on_completed = true` and the tracker still
+    /// reports the issue as open. The tracker-side contract is
+    /// idempotent so the persistent re-fire pattern is safe — Decide
+    /// keeps emitting `CloseIssue` each cycle until the next Collect
+    /// observes the issue as closed and the row stops matching the
+    /// "still open" predicate.
+    CloseIssue,
 }
 
 /// Best-effort local git mutations executed last in the per-issue chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum GitAction {}
+pub enum GitAction {
+    /// Remove the worktree directory associated with a Completed issue
+    /// and clear `Issue.worktree_path` to NULL so the persistent action
+    /// stops re-firing on the next cycle. Per
+    /// `docs/architecture/decision.md`, the path is carried on the
+    /// action so Execute does not need to re-read `Issue.worktree_path`
+    /// to dispatch — Decide's pure-function output stays
+    /// filesystem-agnostic but ships the precomputed path the per-issue
+    /// dispatcher needs.
+    CleanupWorktree { worktree_path: String },
+}
 
 /// Result of `decide` for one issue.
 ///

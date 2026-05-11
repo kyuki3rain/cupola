@@ -377,6 +377,15 @@ mod tests {
             // happens to share this mock with a Push action, so we no-op.
             Ok(())
         }
+
+        fn cleanup_worktree(&self, _path: &Path) -> Result<()> {
+            // The workspace use case never calls `cleanup_worktree`;
+            // only the Completed-state Execute dispatcher does. Same
+            // dead-code rationale as `push` above — no-op rather than
+            // panic so a future test that shares this mock with a
+            // CleanupWorktree action does not crash.
+            Ok(())
+        }
     }
 
     #[test]

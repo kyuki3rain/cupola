@@ -209,4 +209,48 @@ impl GitWorktree for GitCli {
         self.run_git_in(worktree_path, &["push", "-u", "origin", branch])
             .with_context(|| format!("failed to push branch {branch}"))
     }
+
+    fn cleanup_worktree(&self, path: &Path) -> Result<()> {
+        // `git worktree remove --force {path}` is run from the repo
+        // root rather than the worktree itself: `git` refuses to remove
+        // the worktree it is currently executing in, so the parent
+        // checkout is the only safe cwd here. This matches cupola-old's
+        // `remove` adapter.
+        //
+        // Idempotent on a missing path: if the worktree directory was
+        // deleted out-of-band (e.g. by a previous best-effort cycle that
+        // cleaned the disk but failed to clear the DB column, or by an
+        // operator `rm -rf`), `git worktree remove` exits non-zero with
+        // a "is not a working tree" message. We pre-check
+        // `path.exists()` so a missing directory is treated as success
+        // per the port contract; that keeps the persistent
+        // `CleanupWorktree` action safe to re-fire.
+        //
+        // The missing-path branch then runs `git worktree prune` so any
+        // stale `.git/worktrees/{name}` metadata left behind by the
+        // out-of-band deletion is cleared in the same call. Without the
+        // prune, Execute would clear `Issue.worktree_path` after this
+        // returns Ok and no later cycle would retry the cleanup, so the
+        // repo would carry a broken worktree entry indefinitely. Prune
+        // is a no-op when no stale entries exist.
+        let repo_root = self.repo_root.clone();
+        if !path.exists() {
+            tracing::info!(
+                path = %path.display(),
+                "cleanup_worktree: path does not exist, pruning stale worktree metadata",
+            );
+            return self
+                .run_git_in(&repo_root, &["worktree", "prune"])
+                .with_context(|| {
+                    format!(
+                        "failed to prune stale worktree metadata for missing path {}",
+                        path.display()
+                    )
+                });
+        }
+
+        let path_str = path.to_string_lossy();
+        self.run_git_in(&repo_root, &["worktree", "remove", "--force", &path_str])
+            .with_context(|| format!("failed to remove worktree at {}", path.display()))
+    }
 }

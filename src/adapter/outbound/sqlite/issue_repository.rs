@@ -597,6 +597,45 @@ impl IssueRepository for SqliteIssueRepository {
         Ok(LatestPrNumbers { design, impl_ })
     }
 
+    fn clear_worktree_path(&self, tracker_issue_number: u64) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
+
+        let issue_number = i64::try_from(tracker_issue_number).with_context(|| {
+            format!("tracker issue number {tracker_issue_number} does not fit in i64")
+        })?;
+        let now = Utc::now().to_rfc3339();
+
+        let updated = conn
+            .execute(
+                "UPDATE issues SET worktree_path = NULL, updated_at = ?1 \
+                 WHERE tracker_issue_number = ?2",
+                params![now, issue_number],
+            )
+            .with_context(|| {
+                format!(
+                    "clearing issues.worktree_path for tracker issue \
+                     #{tracker_issue_number} after CleanupWorktree"
+                )
+            })?;
+
+        if updated == 0 {
+            // Same loud-failure rationale as `record_init_success`,
+            // `update_state`, and `clear_hard_reset_artifacts`: an empty
+            // UPDATE means the row disappeared between Decide reading it
+            // and Execute writing it. Surface the regression at the
+            // boundary rather than silently swallowing.
+            return Err(anyhow!(
+                "no issues row found for tracker issue #{tracker_issue_number}; \
+                 cannot clear worktree_path"
+            ));
+        }
+
+        Ok(())
+    }
+
     fn clear_hard_reset_artifacts(&self, tracker_issue_number: u64) -> Result<()> {
         let mut conn = self
             .conn

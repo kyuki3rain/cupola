@@ -200,6 +200,10 @@ mod tests {
             );
         }
 
+        fn clear_worktree_path(&self, _tracker_issue_number: u64) -> Result<()> {
+            panic!("InMemoryRepo::clear_worktree_path must not be called from discover unit tests");
+        }
+
         fn read_issue_for_decide(
             &self,
             _tracker_issue_number: u64,

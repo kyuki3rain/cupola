@@ -73,6 +73,10 @@ impl GitWorktree for StubWorktree {
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         panic!("StubWorktree::push must not be reached from this test");
     }
+
+    fn cleanup_worktree(&self, _path: &Path) -> Result<()> {
+        panic!("StubWorktree::cleanup_worktree must not be reached from this test");
+    }
 }
 
 const MAX_RETRIES: u32 = 3;
