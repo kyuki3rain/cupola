@@ -634,10 +634,11 @@ async fn collect_passes_through_ci_status_and_conflict_from_observation() -> Tes
         .ok_or("impl PR snapshot must be populated")?;
     let expected = PrSnapshot::new(PrState::Open, false)
         .with_ci_status(CiStatus::Failure)
-        .with_has_conflict(true);
+        .with_has_conflict(true)
+        .with_pr_number(102);
     assert_eq!(
         impl_, &expected,
-        "ci_status and has_conflict must round-trip from observation to snapshot",
+        "ci_status, has_conflict, and pr_number must round-trip from observation to snapshot",
     );
     Ok(())
 }

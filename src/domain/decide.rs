@@ -64,12 +64,18 @@
 //! column the smart-route rows need, so the remaining work is wiring
 //! the missing PR observations rather than widening the read.
 
+use std::collections::HashSet;
+
 use crate::domain::decision::{
-    Decision, GitAction, LocalAction, MetadataUpdates, PostProcessingAction, TrackerAction,
+    Decision, GitAction, LocalAction, MetadataUpdates, PostProcessingAction, SpawnAction,
+    TrackerAction,
 };
 use crate::domain::issue::Issue;
-use crate::domain::process_run::{ParsedOutput, ProcessRunState};
-use crate::domain::snapshot::{CiStatus, IssueSnapshot, PrState, ProcessSnapshot, WorldSnapshot};
+use crate::domain::process_run::{FixingCause, ParsedOutput, ProcessRunKind, ProcessRunState};
+use crate::domain::session::SessionMode;
+use crate::domain::snapshot::{
+    CiStatus, IssueSnapshot, PrSnapshot, PrState, ProcessSnapshot, WorldSnapshot,
+};
 use crate::domain::state::State;
 
 /// Config view consumed by the [`decide`] dispatcher.
@@ -307,15 +313,15 @@ fn build_push_and_create_pr(
 ///
 /// Rows are evaluated in the order `docs/architecture/state-machine.md`
 /// lists them — first match wins. Most rows return [`Decision::stay`];
-/// the post-processing row attaches `Push + CreatePr`. Per
-/// `docs/architecture/decision.md`, the `SpawnAction::Process { Design,
-/// .. }` emission for the failed / running / succeeded-but-PR-vanished /
-/// no-process rows is owned by the spawn-pool admission slice (T5.4),
-/// which gates spawns on slot availability and other Cupola-side
-/// invariants `decide` deliberately does not see. `decide_design_running`
-/// therefore stays in `DesignRunning` for those rows without attaching a
-/// `SpawnAction`; the caller composes spawn admission separately. The two
-/// transitions Decide *does* own here are the spec-driven ones:
+/// the post-processing row attaches `Push + CreatePr`. Issue #125 wires
+/// the `SpawnAction::Process { Design, .. }` emission for the failed /
+/// no-process / succeeded-but-PR-closed rows so the spawn-pool admits
+/// a fresh `Design` run this cycle. The implicit Running fall-through
+/// stays `SpawnAction`-free: a still-running design process cannot
+/// produce a duplicate spawn admission, so the per-row table's
+/// "process is already running" gate naturally falls out of the
+/// `state == Running` arm not emitting one. The state-driving
+/// transitions Decide owns here are the spec-driven ones:
 /// retry-exhausted → `Paused`, succeeded-with-merged-PR →
 /// `ImplementationRunning`, and succeeded-with-open-PR →
 /// `DesignReviewWaiting`.
@@ -352,10 +358,14 @@ pub fn decide_design_running(
     }
 
     let process = match &snap.processes.design {
-        // Row 8: no design process recorded yet — Decide stays in
-        // `DesignRunning` and the spawn-pool admission slice owns the
-        // `SpawnAction::Process { Design, .. }` emission.
-        None => return Decision::stay(State::DesignRunning),
+        // Row 8: no design process recorded yet — emit the initial
+        // `Design` spawn so the spawn-pool admits a run this cycle.
+        None => {
+            return Decision {
+                spawn: Some(spawn_design()),
+                ..Decision::stay(State::DesignRunning)
+            };
+        }
         Some(p) => p,
     };
 
@@ -369,10 +379,13 @@ pub fn decide_design_running(
 
     // Rows 3–7 split on the design `ProcessRunState`.
     match process.state {
-        // Row 3: the previous run failed; Decide stays in `DesignRunning`
-        // and the spawn-pool admission slice will re-emit a fresh Design
-        // run on the next cycle.
-        ProcessRunState::Failed => Decision::stay(State::DesignRunning),
+        // Row 3: the previous run failed; emit a fresh `Design` spawn
+        // so the spawn-pool re-admits this cycle. Decide stays in
+        // `DesignRunning` while the new run is in flight.
+        ProcessRunState::Failed => Decision {
+            spawn: Some(spawn_design()),
+            ..Decision::stay(State::DesignRunning)
+        },
         // Running rows are an implicit "wait for Resolve to flip the row
         // terminal" — no spawn, no post-processing, no transition. Not a
         // numbered spec row; the spec lists only the terminal-state rows
@@ -388,6 +401,28 @@ pub fn decide_design_running(
     }
 }
 
+/// `SpawnAction` shape every `decide_design_running` non-terminal
+/// emission produces. Centralised so a future signature change (e.g.
+/// adding a session-resume policy) lands in one place.
+fn spawn_design() -> SpawnAction {
+    SpawnAction::Process {
+        kind: ProcessRunKind::Design,
+        causes: Vec::new(),
+        session: SessionMode::New,
+    }
+}
+
+/// `SpawnAction` shape every `decide_impl_running` non-terminal
+/// emission produces. Centralised for the same reason as
+/// [`spawn_design`].
+fn spawn_impl() -> SpawnAction {
+    SpawnAction::Process {
+        kind: ProcessRunKind::Impl,
+        causes: Vec::new(),
+        session: SessionMode::New,
+    }
+}
+
 /// Inner branch of `decide_design_running` for the four succeeded-state
 /// rows. Split out so the dispatcher above stays linearly readable.
 fn decide_design_running_succeeded(
@@ -399,14 +434,18 @@ fn decide_design_running_succeeded(
 ) -> Decision {
     // Smart-route by observed PR state when one exists (rows 5/6/7).
     // Rows 5 and 7 are pure transitions; row 6 stays in `DesignRunning`
-    // and lets the spawn-pool admission slice re-emit Design.
+    // and emits a fresh Design spawn so a closed PR triggers a new
+    // attempt this cycle.
     if let Some(pr) = &snap.design_pr {
         return match pr.state {
             PrState::Merged => Decision::stay(State::ImplementationRunning),
             PrState::Open => Decision::stay(State::DesignReviewWaiting),
-            // Closed PR: Decide stays in `DesignRunning`; spawn-pool
-            // admission re-emits a Design run on the next cycle.
-            PrState::Closed => Decision::stay(State::DesignRunning),
+            // Closed PR: emit a fresh `Design` spawn so the spawn-pool
+            // re-admits this cycle. Decide stays in `DesignRunning`.
+            PrState::Closed => Decision {
+                spawn: Some(spawn_design()),
+                ..Decision::stay(State::DesignRunning)
+            },
         };
     }
 
@@ -434,8 +473,9 @@ fn decide_design_running_succeeded(
     // Succeeded but the chain has already produced a PR (now hidden
     // from this snapshot, e.g. deleted), the run is stale, or the
     // parsed output is something other than `PrDraft`. Decide stays in
-    // `DesignRunning`; the spawn-pool admission slice will re-emit
-    // Design as needed on the next cycle.
+    // `DesignRunning` without emitting a spawn — the run already
+    // succeeded, so re-spawning would duplicate work; the next cycle
+    // will see whatever durable state Resolve / persist left.
     Decision::stay(State::DesignRunning)
 }
 
@@ -446,9 +486,13 @@ fn decide_design_running_succeeded(
 /// PR-vanished row is the fallback. Per the spec, design-PR CI failure
 /// and conflict are intentionally ignored at this state; the rows that
 /// would handle them on the implementation side are explicitly absent
-/// here. `DesignReviewWaiting` itself emits no actions today; transitions
-/// are pure state changes plus the `ci_fix_count` reset on the merge /
-/// closed / review rows.
+/// here.
+///
+/// Issue #125 wires the `causes ⊇ {ReviewComments}` half of the
+/// review-comments row: it now also emits
+/// `SpawnAction::Process { DesignFix, [ReviewComments], New }` so the
+/// next cycle's spawn-pool admission can run a fresh `DesignFix`
+/// against the trusted review threads.
 pub fn decide_design_review_waiting(prev: &Issue, snap: &WorldSnapshot) -> Decision {
     debug_assert_eq!(
         prev.state,
@@ -487,14 +531,17 @@ pub fn decide_design_review_waiting(prev: &Issue, snap: &WorldSnapshot) -> Decis
         },
         PrState::Open => {
             if pr.has_review_comments {
-                // Row 4: trusted review present → `DesignFixing` and
-                // reset `ci_fix_count`. The `causes ⊇ {ReviewComments}`
-                // half of the spec table is owned by the slice that
-                // wires the `SpawnAction::Process { DesignFix, .. }`
-                // emission; today this row stays focused on the state
-                // transition and metadata reset.
+                // Row 4: trusted review present → `DesignFixing`,
+                // reset `ci_fix_count`, and emit the `DesignFix`
+                // spawn so the spawn-pool admits a fresh fix run
+                // this cycle.
                 Decision {
                     metadata_updates: reset_ci_fix_count,
+                    spawn: Some(SpawnAction::Process {
+                        kind: ProcessRunKind::DesignFix,
+                        causes: vec![FixingCause::ReviewComments],
+                        session: SessionMode::New,
+                    }),
                     ..Decision::stay(State::DesignFixing)
                 }
             } else {
@@ -577,10 +624,14 @@ pub fn decide_impl_running(
 
     let process = match &snap.processes.impl_ {
         // Row 8 (last in the spec): no impl process recorded yet —
-        // Decide stays in `ImplementationRunning` and the spawn-pool
-        // admission slice owns the
-        // `SpawnAction::Process { Impl, .. }` emission.
-        None => return Decision::stay(State::ImplementationRunning),
+        // emit the initial `Impl` spawn so the spawn-pool admits a run
+        // this cycle.
+        None => {
+            return Decision {
+                spawn: Some(spawn_impl()),
+                ..Decision::stay(State::ImplementationRunning)
+            };
+        }
         Some(p) => p,
     };
 
@@ -591,10 +642,13 @@ pub fn decide_impl_running(
     }
 
     match process.state {
-        // Row 4: the previous run failed; Decide stays in
-        // `ImplementationRunning` and the spawn-pool admission slice
-        // will re-emit a fresh Impl run on the next cycle.
-        ProcessRunState::Failed => Decision::stay(State::ImplementationRunning),
+        // Row 4: the previous run failed; emit a fresh `Impl` spawn so
+        // the spawn-pool re-admits this cycle. Decide stays in
+        // `ImplementationRunning` while the new run is in flight.
+        ProcessRunState::Failed => Decision {
+            spawn: Some(spawn_impl()),
+            ..Decision::stay(State::ImplementationRunning)
+        },
         // Running rows are the implicit "wait for Resolve" fall-through,
         // matching the same shape `decide_design_running` uses.
         ProcessRunState::Running => Decision::stay(State::ImplementationRunning),
@@ -623,9 +677,13 @@ fn decide_impl_running_succeeded(
             // dispatcher does not silently drop the transition.
             PrState::Merged => Decision::stay(State::Completed),
             PrState::Open => Decision::stay(State::ImplementationReviewWaiting),
-            // Row 6: closed PR — Decide stays in `ImplementationRunning`
-            // and the spawn-pool admission slice re-emits an Impl run.
-            PrState::Closed => Decision::stay(State::ImplementationRunning),
+            // Row 6: closed PR — emit a fresh `Impl` spawn so the
+            // spawn-pool re-admits this cycle. Decide stays in
+            // `ImplementationRunning`.
+            PrState::Closed => Decision {
+                spawn: Some(spawn_impl()),
+                ..Decision::stay(State::ImplementationRunning)
+            },
         };
     }
 
@@ -756,9 +814,16 @@ pub fn decide_impl_review_waiting(prev: &Issue, snap: &WorldSnapshot) -> Decisio
                 // Row 4: trusted review present → `ImplementationFixing`
                 // and reset `ci_fix_count`. Review outranks CI/conflict
                 // per the spec's priority note, so this branch is
-                // checked before rows 5–6.
+                // checked before rows 5–6. Issue #125 attaches the
+                // matching `ImplFix` spawn so the spawn-pool admits a
+                // fresh fix run this cycle.
                 Decision {
                     metadata_updates: reset_ci_fix_count,
+                    spawn: Some(SpawnAction::Process {
+                        kind: ProcessRunKind::ImplFix,
+                        causes: vec![FixingCause::ReviewComments],
+                        session: SessionMode::New,
+                    }),
                     ..Decision::stay(State::ImplementationFixing)
                 }
             } else if (pr.ci_status == CiStatus::Failure || pr.has_conflict)
@@ -767,15 +832,25 @@ pub fn decide_impl_review_waiting(prev: &Issue, snap: &WorldSnapshot) -> Decisio
                 // Rows 5 & 6: CI failure or conflict, budget remains →
                 // `ImplementationFixing` and `ci_fix_count = prev + 1`.
                 // Both rows produce the same `next_state` /
-                // metadata-update shape; they differ only in the
-                // `causes` set the spawn slice will attach when it
-                // wires `SpawnAction::Process { ImplFix, .. }` (CI
-                // failure adds `CiFailure`; conflict adds `Conflict`;
-                // both-true adds both).
+                // metadata-update shape; they differ in the `causes`
+                // set the spawn carries — CI failure adds `CiFailure`;
+                // conflict adds `Conflict`; both-true adds both.
+                let mut causes: Vec<FixingCause> = Vec::new();
+                if pr.ci_status == CiStatus::Failure {
+                    causes.push(FixingCause::CiFailure);
+                }
+                if pr.has_conflict {
+                    causes.push(FixingCause::Conflict);
+                }
                 Decision {
                     metadata_updates: MetadataUpdates {
                         ci_fix_count: Some(prev.ci_fix_count.saturating_add(1)),
                     },
+                    spawn: Some(SpawnAction::Process {
+                        kind: ProcessRunKind::ImplFix,
+                        causes,
+                        session: SessionMode::New,
+                    }),
                     ..Decision::stay(State::ImplementationFixing)
                 }
             } else {
@@ -840,7 +915,7 @@ pub fn decide_design_fixing(prev: &Issue, snap: &WorldSnapshot, max_retries: u32
     // priority. Open with review comments is the implicit "stay and
     // run a fix"; that case falls through to the per-fix process rows
     // below.
-    match &snap.design_pr {
+    let pr = match &snap.design_pr {
         None => {
             // Row 4 (PR vanished): drop back to `DesignRunning`. The
             // per-row table marks this row's `ci_fix_count` as
@@ -860,18 +935,32 @@ pub fn decide_design_fixing(prev: &Issue, snap: &WorldSnapshot, max_retries: u32
                     ..Decision::stay(State::DesignRunning)
                 };
             }
-            PrState::Open => {}
+            PrState::Open => pr,
         },
-    }
+    };
 
     // Rows 5–9 split on the `design_fix` `ProcessSnapshot`. The
     // spec orders retry-cap above failed/succeeded so a budget-spent
     // fix never re-spawns; the implicit Running fall-through stays in
     // `DesignFixing` with no actions.
     let process = match &snap.processes.design_fix {
-        // Row 9 (no process recorded yet): stay in `DesignFixing`.
-        // The spawn slice will emit `DesignFix` on the next cycle.
-        None => return Decision::stay(State::DesignFixing),
+        // Row 9 (no process recorded yet): emit `DesignFix` so the
+        // spawn-pool admits a run this cycle. Causes are derived from
+        // the still-open PR — design-side only ever triggers on
+        // review comments per the spec's "Design phase CI/conflict are
+        // intentionally ignored" rule, so the set is `[ReviewComments]`
+        // when the PR still has unresolved trusted threads, otherwise
+        // empty.
+        None => {
+            return Decision {
+                spawn: Some(SpawnAction::Process {
+                    kind: ProcessRunKind::DesignFix,
+                    causes: design_fix_causes_from_pr(pr),
+                    session: SessionMode::New,
+                }),
+                ..Decision::stay(State::DesignFixing)
+            };
+        }
         Some(p) => p,
     };
 
@@ -882,20 +971,123 @@ pub fn decide_design_fixing(prev: &Issue, snap: &WorldSnapshot, max_retries: u32
     }
 
     match process.state {
-        // Row 6: failed run under the cap → stay in `DesignFixing`;
-        // the spawn slice re-emits `DesignFix` on the next cycle.
-        ProcessRunState::Failed => Decision::stay(State::DesignFixing),
+        // Row 6: failed run under the cap → emit `DesignFix` again,
+        // preserving the prior run's `causes` so the new row records
+        // the same trigger that produced the failed predecessor.
+        ProcessRunState::Failed => Decision {
+            spawn: Some(SpawnAction::Process {
+                kind: ProcessRunKind::DesignFix,
+                causes: process.causes.clone(),
+                session: SessionMode::New,
+            }),
+            ..Decision::stay(State::DesignFixing)
+        },
         // Implicit Running fall-through: wait for Resolve to flip the
         // row terminal. No spawn, no transition, no metadata write.
         ProcessRunState::Running => Decision::stay(State::DesignFixing),
-        ProcessRunState::Succeeded => decide_design_fixing_succeeded(process),
+        ProcessRunState::Succeeded => {
+            decide_design_fixing_succeeded(process, pr, &prev.feature_name)
+        }
     }
+}
+
+/// Causes Decide attaches to a `DesignFix` spawn when re-deriving from
+/// the snapshot — used when the prior `design_fix` row carries no
+/// `causes` to preserve (e.g. the No-process row 9 where the snapshot
+/// has nothing yet to read).
+fn design_fix_causes_from_pr(pr: &PrSnapshot) -> Vec<FixingCause> {
+    if pr.has_review_comments {
+        vec![FixingCause::ReviewComments]
+    } else {
+        // Conservative fallback: if the snapshot says the PR has no
+        // trusted review comments any more (the prior cycle's `Fixing`
+        // transition resolved them) we still need to admit *some*
+        // spawn — Decide is in `DesignFixing` after all — so emit
+        // empty causes rather than swallowing the spawn.
+        Vec::new()
+    }
+}
+
+/// Causes Decide attaches to an `ImplFix` spawn when re-deriving from
+/// the snapshot. Mirrors [`design_fix_causes_from_pr`] but covers the
+/// CI / conflict triggers that only impl-side rows respond to. The
+/// resulting set is the union of every condition that is currently
+/// true on the snapshot.
+fn impl_fix_causes_from_pr(pr: &PrSnapshot, ci_fix_exhausted: bool) -> Vec<FixingCause> {
+    let mut causes: Vec<FixingCause> = Vec::new();
+    if pr.has_review_comments {
+        causes.push(FixingCause::ReviewComments);
+    }
+    if !ci_fix_exhausted {
+        if pr.ci_status == CiStatus::Failure {
+            causes.push(FixingCause::CiFailure);
+        }
+        if pr.has_conflict {
+            causes.push(FixingCause::Conflict);
+        }
+    }
+    causes
+}
+
+/// Build the `Push + ReplyAndResolveThread*` chain Decide emits for
+/// the design / impl fixing rows whose succeeded fix run still has
+/// pending review-thread replies. Only the threads NOT already
+/// recorded in `delivered_thread_ids` are included so a crash mid-batch
+/// does not re-deliver acknowledged replies.
+///
+/// Returns `(actions, true)` when at least one pending reply remains;
+/// `(_, false)` when every parsed thread id has already been delivered
+/// (the caller advances to `*ReviewWaiting` in that case).
+fn build_push_and_reply_chain(
+    process: &ProcessSnapshot,
+    branch: String,
+    pr_number: u64,
+) -> (Vec<PostProcessingAction>, bool) {
+    let replies = match &process.parsed_output {
+        Some(ParsedOutput::ThreadReplies(replies)) => replies,
+        _ => return (Vec::new(), false),
+    };
+    // O(replies × delivered) lookups would dominate when a fix run
+    // accumulates many threads; prebuild a `HashSet` once so the
+    // pending filter stays O(replies + delivered).
+    let delivered: HashSet<&str> = process
+        .delivered_thread_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let pending: Vec<&crate::domain::process_run::ThreadReply> = replies
+        .iter()
+        .filter(|reply| !delivered.contains(reply.thread_id.as_str()))
+        .collect();
+    if pending.is_empty() {
+        return (Vec::new(), false);
+    }
+
+    let mut actions: Vec<PostProcessingAction> = Vec::with_capacity(1 + pending.len());
+    actions.push(PostProcessingAction::Push {
+        run_id: process.run_id,
+        branch,
+    });
+    for reply in pending {
+        actions.push(PostProcessingAction::ReplyAndResolveThread {
+            run_id: process.run_id,
+            pr_number,
+            thread_id: reply.thread_id.clone(),
+            body: reply.body.clone(),
+            resolved: reply.resolved,
+        });
+    }
+    (actions, true)
 }
 
 /// Inner branch of `decide_design_fixing` for the succeeded-state rows
 /// (rows 7 and 8 of the spec). Pulled out so the dispatcher above stays
 /// linearly readable.
-fn decide_design_fixing_succeeded(process: &ProcessSnapshot) -> Decision {
+fn decide_design_fixing_succeeded(
+    process: &ProcessSnapshot,
+    pr: &PrSnapshot,
+    feature_name: &str,
+) -> Decision {
     // Stale runs are excluded from the pending-reply computation per
     // `decision.md`'s "Stale runs are ignored" rule, even though
     // Resolve already clears `parsed_output` on stale: an explicit
@@ -906,15 +1098,32 @@ fn decide_design_fixing_succeeded(process: &ProcessSnapshot) -> Decision {
     }
 
     // Row 7: succeeded with `ThreadReplies` and pending replies remain
-    // → stay in `DesignFixing`. The reply emission slice will attach
-    // the `Push + ReplyAndResolveThread*` chain.
+    // → stay in `DesignFixing` and emit `Push + ReplyAndResolveThread*`
+    // for the still-undelivered thread ids. `pr_number` is required on
+    // the action; falling back to the no-op chain when the snapshot
+    // adapter has not yet populated it keeps Decide a pure function
+    // even before that wiring lands.
+    if let Some(pr_number) = pr.pr_number {
+        let (actions, has_pending) =
+            build_push_and_reply_chain(process, format!("cupola/{feature_name}/design"), pr_number);
+        if has_pending {
+            return Decision {
+                post_processing: actions,
+                ..Decision::stay(State::DesignFixing)
+            };
+        }
+    } else if has_pending_thread_replies(process) {
+        // No `pr_number` on the snapshot but the run still carries
+        // pending replies — without the PR id we cannot emit
+        // `ReplyAndResolveThread`, so hold in `DesignFixing` for
+        // another cycle rather than silently advancing past the
+        // pending tail.
+        return Decision::stay(State::DesignFixing);
+    }
     // Row 8: succeeded with all replies delivered (or no
     // `ThreadReplies` parsed output at all) → advance to
     // `DesignReviewWaiting`. `ci_fix_count` is unchanged per the
     // per-row table.
-    if has_pending_thread_replies(process) {
-        return Decision::stay(State::DesignFixing);
-    }
     Decision::stay(State::DesignReviewWaiting)
 }
 
@@ -927,9 +1136,16 @@ fn has_pending_thread_replies(process: &ProcessSnapshot) -> bool {
     let Some(ParsedOutput::ThreadReplies(replies)) = &process.parsed_output else {
         return false;
     };
+    // Mirror `build_push_and_reply_chain`: a single `HashSet` build keeps
+    // the membership scan linear when both reply and delivered lists grow.
+    let delivered: HashSet<&str> = process
+        .delivered_thread_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
     replies
         .iter()
-        .any(|reply| !process.delivered_thread_ids.contains(&reply.thread_id))
+        .any(|reply| !delivered.contains(reply.thread_id.as_str()))
 }
 
 /// Decide for one `ImplementationFixing` issue.
@@ -981,7 +1197,7 @@ pub fn decide_impl_fixing(prev: &Issue, snap: &WorldSnapshot, max_retries: u32) 
     // Rows 3–4: smart-route by observed impl PR state. Closed →
     // `ImplementationRunning` (reset). Vanished → `ImplementationRunning`
     // (unchanged).
-    match &snap.impl_pr {
+    let pr = match &snap.impl_pr {
         None => {
             return Decision::stay(State::ImplementationRunning);
         }
@@ -1001,16 +1217,25 @@ pub fn decide_impl_fixing(prev: &Issue, snap: &WorldSnapshot, max_retries: u32) 
                     ..Decision::stay(State::ImplementationRunning)
                 };
             }
-            PrState::Open => {}
+            PrState::Open => pr,
         },
-    }
+    };
 
     // Rows 5–9 split on the `impl_fix` `ProcessSnapshot`, mirroring
-    // `decide_design_fixing`. The spawn / reply emission halves are
-    // owned by the slice that wires `SpawnAction::Process { ImplFix,
-    // .. }` and the `Push + ReplyAndResolveThread*` chain.
+    // `decide_design_fixing`. Issue #125 lands the spawn / reply
+    // emission halves so this slice no longer needs the deferred
+    // owner.
     let process = match &snap.processes.impl_fix {
-        None => return Decision::stay(State::ImplementationFixing),
+        None => {
+            return Decision {
+                spawn: Some(SpawnAction::Process {
+                    kind: ProcessRunKind::ImplFix,
+                    causes: impl_fix_causes_from_pr(pr, snap.ci_fix_exhausted),
+                    session: SessionMode::New,
+                }),
+                ..Decision::stay(State::ImplementationFixing)
+            };
+        }
         Some(p) => p,
     };
 
@@ -1019,19 +1244,39 @@ pub fn decide_impl_fixing(prev: &Issue, snap: &WorldSnapshot, max_retries: u32) 
     }
 
     match process.state {
-        ProcessRunState::Failed => Decision::stay(State::ImplementationFixing),
+        ProcessRunState::Failed => Decision {
+            spawn: Some(SpawnAction::Process {
+                kind: ProcessRunKind::ImplFix,
+                causes: process.causes.clone(),
+                session: SessionMode::New,
+            }),
+            ..Decision::stay(State::ImplementationFixing)
+        },
         ProcessRunState::Running => Decision::stay(State::ImplementationFixing),
-        ProcessRunState::Succeeded => decide_impl_fixing_succeeded(process),
+        ProcessRunState::Succeeded => decide_impl_fixing_succeeded(process, pr, &prev.feature_name),
     }
 }
 
 /// Inner branch of `decide_impl_fixing` for the succeeded-state rows.
 /// Same shape as `decide_design_fixing_succeeded`.
-fn decide_impl_fixing_succeeded(process: &ProcessSnapshot) -> Decision {
+fn decide_impl_fixing_succeeded(
+    process: &ProcessSnapshot,
+    pr: &PrSnapshot,
+    feature_name: &str,
+) -> Decision {
     if process.is_stale {
         return Decision::stay(State::ImplementationFixing);
     }
-    if has_pending_thread_replies(process) {
+    if let Some(pr_number) = pr.pr_number {
+        let (actions, has_pending) =
+            build_push_and_reply_chain(process, format!("cupola/{feature_name}/main"), pr_number);
+        if has_pending {
+            return Decision {
+                post_processing: actions,
+                ..Decision::stay(State::ImplementationFixing)
+            };
+        }
+    } else if has_pending_thread_replies(process) {
         return Decision::stay(State::ImplementationFixing);
     }
     Decision::stay(State::ImplementationReviewWaiting)
@@ -1120,6 +1365,7 @@ mod tests {
             has_review_comments: false,
             ci_status: CiStatus::Unknown,
             has_conflict: false,
+            pr_number: None,
         }
     }
 
@@ -1461,6 +1707,7 @@ mod tests {
             index: None,
             session_id: None,
             delivered_thread_ids: Vec::new(),
+            causes: Vec::new(),
         }
     }
 
@@ -1496,6 +1743,7 @@ mod tests {
             has_review_comments,
             ci_status: CiStatus::Unknown,
             has_conflict: false,
+            pr_number: None,
         }
     }
 
@@ -1945,6 +2193,7 @@ mod tests {
             index: None,
             session_id: None,
             delivered_thread_ids: Vec::new(),
+            causes: Vec::new(),
         }
     }
 
@@ -2449,6 +2698,7 @@ mod tests {
             has_review_comments,
             ci_status,
             has_conflict,
+            pr_number: None,
         }
     }
 

@@ -43,12 +43,15 @@ use anyhow::{Context, Result};
 
 use crate::application::port::git_worktree::GitWorktree;
 use crate::application::port::issue_repository::IssueRepository;
+use crate::application::port::process_run_repository::ProcessRunRepository;
 use crate::application::port::tracker::Tracker;
+use crate::application::spawn_pool::{AdmissionContext, PoolAdmissionOutcome, RunnerPool};
 use crate::application::workspace;
 use crate::domain::decision::{
-    Decision, GitAction, LocalAction, PostProcessingAction, TrackerAction,
+    Decision, GitAction, LocalAction, PostProcessingAction, SpawnAction, TrackerAction,
 };
 use crate::domain::issue::Issue;
+use crate::domain::state::State;
 use crate::domain::tracker::{CreatePrRequest, READY_LABEL};
 
 /// Run the `post_processing` half of `decision` for one issue.
@@ -74,15 +77,36 @@ use crate::domain::tracker::{CreatePrRequest, READY_LABEL};
 /// `mark_pr_created` write per `docs/architecture/decision.md` belongs to
 /// the per-issue dispatcher slice that wires this function into the
 /// polling loop; today this function only carries out the chain itself.
-pub async fn execute_post_processing<W, T>(
+///
+/// Issue #125 adds the `ReplyAndResolveThread` arm. Per
+/// `docs/architecture/decision.md` "Execute responsibilities":
+///
+/// > each successful reply immediately persists its `thread_id` before
+/// > moving to the next thread.
+///
+/// The arm therefore calls
+/// [`ProcessRunRepository::append_delivered_thread_id`] right after a
+/// successful `Tracker::reply_and_resolve_thread`, *before* attempting
+/// the next thread. A crash between the tracker call and the persist
+/// call would re-fire that thread next cycle (duplicate reply on the
+/// same thread), which is the lesser harm — the alternative would be
+/// to silently drop a delivered thread from the persisted set and
+/// loop indefinitely on `*ReviewWaiting -> *Fixing`. The fail-fast
+/// chain semantics mean a tracker failure on thread N stops Execute
+/// from attempting threads N+1..end this cycle; the next cycle's
+/// snapshot reads the updated `delivered_thread_ids` and Decide
+/// re-emits replies only for the still-pending tail.
+pub async fn execute_post_processing<W, T, P>(
     worktree: &W,
     tracker: &T,
+    process_run_repo: &P,
     worktree_path: &Path,
     actions: &[PostProcessingAction],
 ) -> Result<()>
 where
     W: GitWorktree + ?Sized,
     T: Tracker + ?Sized,
+    P: ProcessRunRepository + ?Sized,
 {
     for action in actions {
         // Exhaustive match by design — see the module doc. Adding a new
@@ -126,6 +150,36 @@ where
                          against base {base}",
                     )
                 })?;
+            }
+            PostProcessingAction::ReplyAndResolveThread {
+                run_id,
+                pr_number,
+                thread_id,
+                body,
+                resolved,
+            } => {
+                tracker
+                    .reply_and_resolve_thread(*pr_number, thread_id, body, *resolved)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "ReplyAndResolveThread (run_id={run_id}) failed for \
+                             pr_number={pr_number}, thread_id={thread_id:?}",
+                        )
+                    })?;
+                // Eager persistence per `decision.md`: append the
+                // delivered thread id *before* attempting the next
+                // thread so a crash mid-batch can only duplicate
+                // unconfirmed work.
+                process_run_repo
+                    .append_delivered_thread_id(*run_id, thread_id)
+                    .with_context(|| {
+                        format!(
+                            "append_delivered_thread_id (run_id={run_id}, \
+                             thread_id={thread_id:?}) failed after successful \
+                             tracker reply",
+                        )
+                    })?;
             }
         }
     }
@@ -364,6 +418,41 @@ where
     Ok(())
 }
 
+/// Run the `spawn` half of `decision` for one issue.
+///
+/// Per `docs/architecture/decision.md`, `spawn` is fail-fast for that
+/// spawn only: an admission error (sync runner failure) propagates as
+/// `Err` so Execute can stop the rest of this issue's Execute path,
+/// matching the "Fail-fast vs best-effort" table. A
+/// [`PoolAdmissionOutcome::Deferred`] is *not* an error per the spec —
+/// every runner refused with a non-retry-consuming reason and the
+/// spawn will be reconsidered next cycle. It is logged at INFO so the
+/// daemon operator can see capacity-blocked spawns without a panic.
+///
+/// `registered_state` is captured so a subsequent Resolve pass can run
+/// the stale-guard `registered_state != current_state` check. Callers
+/// in cycle.rs read `prev.state` (the Decide-time view of the row's
+/// state) and pass it through unchanged so the entry's stale-guard
+/// half is correct even when Persist has already advanced the row to
+/// the new state.
+///
+/// `pool` is the shared [`RunnerPool`] guarded by an async mutex (the
+/// same reason `cycle::CycleDeps::pool` carries one). The lock is held
+/// only across `pool.admit`, which itself awaits the runner's `spawn`
+/// — so the cycle's per-issue serialisation does not block sibling
+/// issues for any longer than the slot acquisition + spawn round-trip.
+pub async fn execute_spawn(
+    pool: &tokio::sync::Mutex<RunnerPool>,
+    process_run_repo: &dyn ProcessRunRepository,
+    ctx: AdmissionContext,
+    action: SpawnAction,
+    registered_state: State,
+) -> Result<PoolAdmissionOutcome> {
+    let mut pool = pool.lock().await;
+    pool.admit(process_run_repo, ctx, action, registered_state)
+        .await
+}
+
 /// Run every action half of `decision` Execute owns today, in field order.
 ///
 /// Per `docs/architecture/decision.md`, the `Decision` field order is the
@@ -371,8 +460,11 @@ where
 /// `tracker_actions` → `git_actions`. Issue #123 wires `local_actions`
 /// alongside the existing `tracker_actions` dispatch; issue #124 adds
 /// the `git_actions` half so the Completed-state `CleanupWorktree`
-/// action lands. `spawn` / `post_processing` are still owned by their
-/// respective slices and are intentionally not invoked here.
+/// action lands. `spawn` and `post_processing` stay outside this
+/// dispatcher: their per-issue inputs (input bundle assembly,
+/// post-processing repository handle) live in the cycle wiring, not
+/// inside [`Decision`] or [`Issue`], so the cycle composes them
+/// alongside this call rather than threading them through here.
 ///
 /// `local_actions` is fail-fast: a failure short-circuits the remaining
 /// chains for this issue. `tracker_actions` and `git_actions` are
@@ -402,10 +494,11 @@ where
         &decision.local_actions,
     )
     .await?;
-    // `spawn` and `post_processing` land with their respective slices.
-    // The exhaustive comment is intentional: removing it without
-    // wiring those chains would silently drop actions a future Decide
-    // row emits.
+    // `spawn` and `post_processing` are wired by the per-issue cycle
+    // dispatcher around this call (see `cycle::decide_persist_execute_one`)
+    // rather than threaded through here; their inputs (RunnerPool
+    // handle, ProcessRunRepository handle, per-skill InputBundle)
+    // belong to the composition root, not to this dispatcher.
     execute_tracker_actions(
         tracker,
         issue.tracker_issue_number,

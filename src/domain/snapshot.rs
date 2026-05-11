@@ -47,7 +47,7 @@
 //! drops the `Github` prefix used in the legacy code so the type stays
 //! tracker-agnostic, matching how the spec already names it.
 
-use crate::domain::process_run::{ParsedOutput, ProcessRunState};
+use crate::domain::process_run::{FixingCause, ParsedOutput, ProcessRunState};
 use crate::domain::task_weight::TaskWeight;
 
 /// Snapshot of the tracker-side issue observed during Collect.
@@ -122,6 +122,14 @@ pub struct PrSnapshot {
     pub has_review_comments: bool,
     pub ci_status: CiStatus,
     pub has_conflict: bool,
+    /// Tracker-side PR number Collect already knew when it called
+    /// `observe_pr`. Carried on the snapshot so Decide can attach it
+    /// to actions that need it (in particular
+    /// `PostProcessingAction::ReplyAndResolveThread`) without a
+    /// second `IssueRepository::find_latest_pr_numbers` lookup at
+    /// Execute time. `None` is the safe default for callers (and row
+    /// tests) that do not exercise PR-keyed actions.
+    pub pr_number: Option<u64>,
 }
 
 impl PrSnapshot {
@@ -140,6 +148,7 @@ impl PrSnapshot {
             has_review_comments,
             ci_status: CiStatus::Unknown,
             has_conflict: false,
+            pr_number: None,
         }
     }
 
@@ -155,6 +164,16 @@ impl PrSnapshot {
     /// Builder-shaped for the same reason as [`Self::with_ci_status`].
     pub fn with_has_conflict(mut self, has_conflict: bool) -> Self {
         self.has_conflict = has_conflict;
+        self
+    }
+
+    /// Override `pr_number` on a `PrSnapshot` built via [`Self::new`].
+    /// Decide rows that emit `PostProcessingAction::ReplyAndResolveThread`
+    /// require this to be `Some(_)`; row tests for the reply chain set
+    /// it explicitly so the emitted action carries the tracker-side PR
+    /// id Execute hands to `Tracker::reply_and_resolve_thread`.
+    pub fn with_pr_number(mut self, pr_number: u64) -> Self {
+        self.pr_number = Some(pr_number);
         self
     }
 }
@@ -196,6 +215,13 @@ pub struct ProcessSnapshot {
     pub index: Option<u32>,
     pub session_id: Option<String>,
     pub delivered_thread_ids: Vec<String>,
+    /// Persisted `process_runs.causes` for this run. Empty for non-fix
+    /// kinds (`Design` / `Impl`) per the data-model doc; populated for
+    /// `*Fix` runs so the fix-state decide rows that re-spawn after a
+    /// failed run can preserve the original cause set on the new
+    /// `SpawnAction::Process` rather than re-deriving it from the
+    /// possibly-shifted PR snapshot.
+    pub causes: Vec<FixingCause>,
 }
 
 impl ProcessSnapshot {
@@ -228,6 +254,7 @@ impl ProcessSnapshot {
             index: None,
             session_id: None,
             delivered_thread_ids: Vec::new(),
+            causes: Vec::new(),
         }
     }
 
@@ -253,6 +280,16 @@ impl ProcessSnapshot {
     /// in prior cycles.
     pub fn with_delivered_thread_ids(mut self, ids: Vec<String>) -> Self {
         self.delivered_thread_ids = ids;
+        self
+    }
+
+    /// Override `causes` on a `ProcessSnapshot` built via [`Self::new`].
+    /// Builder-shaped for the same reason as [`Self::with_index`]. The
+    /// fix-state decide rows that re-spawn after a failed run read this
+    /// to preserve the original cause set on the freshly emitted
+    /// `SpawnAction::Process`.
+    pub fn with_causes(mut self, causes: Vec<FixingCause>) -> Self {
+        self.causes = causes;
         self
     }
 }

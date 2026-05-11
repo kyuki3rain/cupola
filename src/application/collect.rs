@@ -317,7 +317,11 @@ where
 {
     match tracker.observe_pr(pr_number).await {
         Ok(Some(observation)) => {
-            let snap = into_pr_snapshot(&observation, trust);
+            // `pr_number` is set on the snapshot here (rather than in
+            // `into_pr_snapshot`) because it travels through Collect
+            // alongside the observation and Decide needs it on the
+            // snapshot to attach to `PostProcessingAction::ReplyAndResolveThread`.
+            let snap = into_pr_snapshot(&observation, trust).with_pr_number(pr_number);
             Ok(Some((observation, snap)))
         }
         Ok(None) => Ok(None),

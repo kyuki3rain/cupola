@@ -92,16 +92,21 @@ use crate::application::collect;
 use crate::application::config::Config;
 use crate::application::discover;
 use crate::application::execute;
+use crate::application::fix_input;
 use crate::application::persist;
+use crate::application::port::agent_runner::InputBundle;
 use crate::application::port::git_worktree::GitWorktree;
 use crate::application::port::issue_repository::IssueRepository;
 use crate::application::port::process_run_repository::ProcessRunRepository;
 use crate::application::port::tracker::Tracker;
 use crate::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository;
 use crate::application::resolve;
-use crate::application::spawn_pool::RunnerPool;
+use crate::application::spawn_pool::{AdmissionContext, RunnerPool};
 use crate::domain::decide::{DecideConfig, decide};
+use crate::domain::decision::SpawnAction;
 use crate::domain::issue::Issue;
+use crate::domain::process_run::ProcessRunKind;
+use crate::domain::review_snapshot::PrKind;
 use crate::domain::snapshot::WorldSnapshot;
 use crate::domain::state::State;
 
@@ -342,22 +347,157 @@ async fn decide_persist_execute_one(
         "cycle decided",
     );
 
-    // Phase 6: Execute. `execute_decision` walks `local_actions`
-    // (fail-fast — issue #123) and `tracker_actions` (best-effort) for
-    // this issue per `decision.md`'s field-order execution contract.
-    // `spawn` / `post_processing` / `git_actions` remain owned by their
-    // respective slices and must not be silently re-routed through this
-    // seam.
-    execute::execute_decision(
+    // Phase 6: Execute. Per `docs/architecture/decision.md`'s
+    // "Execute responsibilities" the per-issue chain runs in field
+    // order: local_actions → spawn → post_processing → tracker_actions
+    // → git_actions. `execute_decision` only owns the bookend pieces
+    // (local_actions before, tracker_actions and git_actions after);
+    // the spawn and post_processing steps live here because they read
+    // per-cycle state (`pool`, `process_run_repo`) that does not
+    // belong on the dispatcher's signature.
+    execute::execute_local_actions(
         deps.worktree.as_ref(),
         deps.issue_repo.as_ref(),
-        deps.tracker.as_ref(),
         deps.repo_root.as_ref(),
         &deps.config.tracker.default_branch,
         prev,
-        &decision,
+        &decision.local_actions,
+    )
+    .await?;
+    if let Some(spawn) = &decision.spawn {
+        let inputs = build_inputs_for_spawn(deps, prev, spawn).await?;
+        let ctx = build_admission_context(prev, deps.config.as_ref(), inputs)?;
+        let outcome = execute::execute_spawn(
+            deps.pool.as_ref(),
+            deps.process_run_repo.as_ref(),
+            ctx,
+            spawn.clone(),
+            current_state,
+        )
+        .await?;
+        if let crate::application::spawn_pool::PoolAdmissionOutcome::Deferred(reason) = outcome {
+            tracing::info!(
+                issue_number,
+                ?reason,
+                "cycle: spawn deferred — every runner refused with a non-retry-consuming reason; \
+                 will reconsider next cycle",
+            );
+        }
+    }
+    if !decision.post_processing.is_empty() {
+        let worktree_path = prev.worktree_path.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "cycle: tracker issue #{issue_number} has post_processing actions but \
+                 worktree_path is NULL — Decide should not have emitted post-processing \
+                 without an initialised workspace"
+            )
+        })?;
+        execute::execute_post_processing(
+            deps.worktree.as_ref(),
+            deps.tracker.as_ref(),
+            deps.process_run_repo.as_ref(),
+            std::path::Path::new(worktree_path),
+            &decision.post_processing,
+        )
+        .await?;
+    }
+    execute::execute_tracker_actions(
+        deps.tracker.as_ref(),
+        prev.tracker_issue_number,
+        &decision.tracker_actions,
+    )
+    .await?;
+    execute::execute_git_actions(
+        deps.worktree.as_ref(),
+        deps.issue_repo.as_ref(),
+        prev.tracker_issue_number,
+        &decision.git_actions,
     )
     .await?;
 
     Ok(())
+}
+
+/// Materialise the per-skill `InputBundle` Decide does not see.
+///
+/// Per `docs/architecture/agent-runner.md`'s per-skill input contract:
+/// - `Design` requires `issue.md` (frozen issue title/body).
+/// - `Impl` needs no copied input — design output already lives in
+///   committed `.cupola/specs/`.
+/// - `*Fix` requires `review_threads.json` materialised from persisted
+///   trusted review snapshots, not live tracker text.
+async fn build_inputs_for_spawn(
+    deps: &CycleDeps,
+    prev: &Issue,
+    spawn: &SpawnAction,
+) -> Result<InputBundle> {
+    let SpawnAction::Process { kind, .. } = spawn;
+    let mut files: std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> =
+        std::collections::BTreeMap::new();
+    match kind {
+        ProcessRunKind::Design => {
+            // Frozen text per `agent-runner.md`'s design row. Empty
+            // body is allowed: the agent skill expects the file to
+            // exist but tolerates an empty body section.
+            let issue_md = format!(
+                "# {}\n\n{}\n",
+                prev.frozen_issue_title, prev.frozen_issue_body
+            );
+            files.insert(std::path::PathBuf::from("issue.md"), issue_md.into_bytes());
+        }
+        ProcessRunKind::Impl => {
+            // No inputs copied per the per-skill contract; the spec
+            // files in the worktree are the agent's input.
+        }
+        ProcessRunKind::DesignFix | ProcessRunKind::ImplFix => {
+            let pr_kind = match kind {
+                ProcessRunKind::DesignFix => PrKind::Design,
+                ProcessRunKind::ImplFix => PrKind::Impl,
+                _ => unreachable!("guarded by outer match"),
+            };
+            let snapshots = deps
+                .snapshot_repo
+                .list_by_issue_and_pr_kind(prev.id, pr_kind)?;
+            // The per-skill contract says at least one of
+            // `review_threads.json` / `ci_errors.txt` must exist. We
+            // only materialise `review_threads.json` here; the
+            // `ci_errors.txt` half lands with a future slice that
+            // collects CI logs.
+            let review_json = fix_input::materialize_review_threads_json(&snapshots)?;
+            files.insert(std::path::PathBuf::from("review_threads.json"), review_json);
+        }
+    }
+    Ok(InputBundle { files })
+}
+
+/// Build the [`AdmissionContext`] from the persisted Issue plus the
+/// per-cycle config. The worktree path is required — Decide should not
+/// have emitted a spawn without an initialised workspace, so a missing
+/// `worktree_path` is a per-issue bug worth surfacing.
+fn build_admission_context(
+    prev: &Issue,
+    config: &Config,
+    inputs: InputBundle,
+) -> Result<AdmissionContext> {
+    let worktree = prev
+        .worktree_path
+        .as_ref()
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "cycle: tracker issue #{} has SpawnAction emitted but worktree_path is NULL — \
+                 Decide should not emit spawn without an initialised workspace",
+                prev.tracker_issue_number,
+            )
+        })?
+        .clone();
+    Ok(AdmissionContext {
+        issue_id: prev.id,
+        worktree: std::path::PathBuf::from(worktree),
+        language: config.language.clone(),
+        // MVP autospawns: per `agent-runner.md`'s `model` field
+        // comment, the optional shape is kept on the request even
+        // though we always pass the same model id today.
+        model: Some("claude-sonnet-4-6".to_string()),
+        inputs,
+    })
 }

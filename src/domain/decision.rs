@@ -117,11 +117,13 @@ pub enum SpawnAction {
 
 /// Fail-fast post-spawn chain (Push → CreatePr → ReplyAndResolveThread).
 ///
-/// T6.1 introduced `Push`. T6.5 adds `CreatePr` because the
+/// T6.1 introduced `Push`. T6.5 added `CreatePr` because the
 /// `DesignRunning` row 4 of `docs/architecture/state-machine.md` emits
-/// `Push + CreatePr` as a pair, and the design-side wiring this slice
-/// owns has nowhere to land without it. `ReplyAndResolveThread` (T7.4)
-/// is still deferred behind the `#[non_exhaustive]` boundary.
+/// `Push + CreatePr` as a pair. Issue #125 lands `ReplyAndResolveThread`
+/// for the fix-state succeeded-with-pending-replies rows
+/// (`DesignFixing` / `ImplementationFixing`) so Decide can finally
+/// emit the `Push + ReplyAndResolveThread*` chain `decision.md` and
+/// `state-machine.md` describe.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PostProcessingAction {
@@ -162,6 +164,35 @@ pub enum PostProcessingAction {
         title: String,
         body: String,
         strip_close_keywords: bool,
+    },
+    /// Post one review-thread reply on `pr_number`'s thread `thread_id`,
+    /// and (when `resolved` is true) mark the thread resolved. Per
+    /// `docs/architecture/decision.md`, Decide emits one variant per
+    /// pending `thread_id` after a successful fix run, in the order the
+    /// agent surfaced them. Execute persists each successful
+    /// `thread_id` to `process_runs.delivered_thread_ids` immediately
+    /// after the tracker call returns so a crash mid-batch can only
+    /// duplicate the unconfirmed tail.
+    ///
+    /// `run_id` is the `process_runs.id` whose `parsed_output` produced
+    /// this reply; it lets Execute target the correct row when
+    /// appending to `delivered_thread_ids`. `pr_number` rides on the
+    /// action because Decide's pure-function output already saw it on
+    /// `snap.{design,impl}_pr` — re-reading it from the issue row at
+    /// dispatch time would couple Execute to a second `IssueRepository`
+    /// lookup for data Decide already had.
+    ///
+    /// `resolved=false` MUST NOT call the resolve mutation on the
+    /// tracker, mirroring the `Tracker::reply_and_resolve_thread`
+    /// contract documented in `application::port::tracker`. The
+    /// per-call boolean is what lets a reply-only fix run avoid
+    /// silently suppressing further reviewer attention.
+    ReplyAndResolveThread {
+        run_id: i64,
+        pr_number: u64,
+        thread_id: String,
+        body: String,
+        resolved: bool,
     },
 }
 

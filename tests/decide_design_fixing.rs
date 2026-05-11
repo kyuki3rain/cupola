@@ -14,8 +14,12 @@
 //! lands.
 
 use cupola::domain::decide::decide_design_fixing;
+use cupola::domain::decision::SpawnAction;
 use cupola::domain::issue::Issue;
-use cupola::domain::process_run::{ParsedOutput, ProcessRunState, ThreadReply};
+use cupola::domain::process_run::{
+    FixingCause, ParsedOutput, ProcessRunKind, ProcessRunState, ThreadReply,
+};
+use cupola::domain::session::SessionMode;
 use cupola::domain::snapshot::{
     IssueSnapshot, PrSnapshot, PrState, ProcessSnapshot, ProcessesSnapshot, WorldSnapshot,
 };
@@ -163,18 +167,28 @@ fn design_fixing_row_5_retry_exhausted_goes_paused() {
 }
 
 /// Row 6: `design_fix.state == Failed` under the cap → stay in
-/// `DesignFixing`. The spawn slice re-emits `DesignFix` next cycle.
+/// `DesignFixing` and re-emit `DesignFix` so the spawn-pool admits a
+/// fresh attempt. Issue #125 wired the spawn emission, preserving the
+/// prior run's `causes` so the new row records the same trigger.
 #[test]
-fn design_fixing_row_6_failed_under_cap_stays_design_fixing() {
+fn design_fixing_row_6_failed_under_cap_emits_design_fix_spawn_with_prev_causes() {
     let prev = design_fixing_issue();
-    let snap =
-        snap_with_open_design_pr_and_fix(Some(design_fix_process(ProcessRunState::Failed, 1)));
+    let prev_causes = vec![FixingCause::ReviewComments];
+    let process = design_fix_process(ProcessRunState::Failed, 1).with_causes(prev_causes.clone());
+    let snap = snap_with_open_design_pr_and_fix(Some(process));
 
     let decision = decide_design_fixing(&prev, &snap, MAX_RETRIES);
 
     assert_eq!(decision.next_state, State::DesignFixing);
     assert_eq!(decision.metadata_updates.ci_fix_count, None);
-    assert!(decision.spawn.is_none());
+    assert_eq!(
+        decision.spawn,
+        Some(SpawnAction::Process {
+            kind: ProcessRunKind::DesignFix,
+            causes: prev_causes,
+            session: SessionMode::New,
+        }),
+    );
     assert!(decision.post_processing.is_empty());
 }
 
@@ -264,16 +278,27 @@ fn design_fixing_row_8_succeeded_with_empty_output_goes_design_review_waiting() 
 }
 
 /// Row 9: no `design_fix` process recorded yet → stay in
-/// `DesignFixing`. The spawn slice will emit `DesignFix` next cycle.
+/// `DesignFixing` and emit `DesignFix` so the spawn-pool admits the
+/// initial run. Causes are derived from the still-open PR — the
+/// design side only ever triggers on review comments per the spec,
+/// so a PR that still has trusted unresolved threads attaches
+/// `[ReviewComments]`.
 #[test]
-fn design_fixing_row_9_no_process_stays_design_fixing() {
+fn design_fixing_row_9_no_process_emits_design_fix_spawn() {
     let prev = design_fixing_issue();
     let snap = snap_with_open_design_pr_and_fix(None);
 
     let decision = decide_design_fixing(&prev, &snap, MAX_RETRIES);
 
     assert_eq!(decision.next_state, State::DesignFixing);
-    assert!(decision.spawn.is_none());
+    assert_eq!(
+        decision.spawn,
+        Some(SpawnAction::Process {
+            kind: ProcessRunKind::DesignFix,
+            causes: vec![FixingCause::ReviewComments],
+            session: SessionMode::New,
+        }),
+    );
     assert!(decision.post_processing.is_empty());
 }
 
