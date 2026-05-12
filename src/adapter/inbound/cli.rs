@@ -1265,9 +1265,11 @@ fn build_tracker(cfg: &Config) -> Option<Box<dyn Tracker>> {
         builder = builder.personal_token(token);
     }
     let client = builder.build().ok()?;
-    Some(Box::new(GithubTracker::new(
-        client,
-        cfg.tracker.owner.clone(),
-        cfg.tracker.repo.clone(),
-    )))
+    Some(Box::new(
+        GithubTracker::new(client, cfg.tracker.owner.clone(), cfg.tracker.repo.clone())
+            .with_trust_config(
+                cfg.tracker.trusted_associations.clone(),
+                cfg.tracker.trusted_reviewers.clone(),
+            ),
+    ))
 }

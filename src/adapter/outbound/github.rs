@@ -19,6 +19,7 @@ use crate::domain::tracker::{
     CreatePrRequest, LabelActorCtx, OpenIssueRecord, PrObservation, READY_LABEL, ReviewComment,
     ReviewThread, TrustOutcome,
 };
+use chrono::{DateTime, Utc};
 
 const WEIGHT_LIGHT: &str = "weight:light";
 const WEIGHT_MEDIUM: &str = "weight:medium";
@@ -31,6 +32,13 @@ const PER_PAGE: u8 = 100;
 /// in an infinite GraphQL loop. 50 pages × 100 threads/page = 5000
 /// review threads, far above any realistic PR.
 const REVIEW_THREADS_PAGE_CAP: u32 = 50;
+/// Defensive ceiling on the `check_label_actor` timeline pagination
+/// loop. The shape mirrors [`REVIEW_THREADS_PAGE_CAP`]: GitHub's
+/// `pageInfo.hasNextPage` is authoritative under normal conditions, so
+/// the cap exists only to keep a stuck-cursor backend bug from wedging
+/// the polling cycle. 50 pages × 100 timeline items/page = 5000 label
+/// events, far above any realistic issue.
+const LABEL_TIMELINE_PAGE_CAP: u32 = 50;
 /// GraphQL query for `observe_pr`. The `first: 100` page size is ported
 /// from `cupola-old`; per `docs/architecture/world-snapshot.md`, v1
 /// starts from those practical fetch caps and only revisits them under
@@ -101,10 +109,57 @@ const RESOLVE_THREAD_MUTATION: &str = r#"mutation($threadId: ID!) {
   }
 }"#;
 
+/// GraphQL query backing `check_label_actor`. One round-trip per page
+/// pulls the issue state (used for the R-IT.13 closed-issue
+/// short-circuit) and the `LABELED_EVENT` timeline projection (used to
+/// resolve the actor who most recently applied the requested label).
+/// `itemTypes: [LABELED_EVENT]` filters server-side so we never fetch
+/// timeline noise the trust check would discard, keeping per-call
+/// payloads flat even on issues with long discussion histories.
+///
+/// The `first: 100` page size mirrors `OBSERVE_PR_QUERY` and
+/// `cupola-old`'s timeline pagination, matching the practical
+/// per-cycle observation budget documented in
+/// `docs/architecture/world-snapshot.md` until measured pressure
+/// proves otherwise.
+const CHECK_LABEL_ACTOR_QUERY: &str = r#"query($owner: String!, $repo: String!, $issueNumber: Int!, $after: String) {
+  repository(owner: $owner, name: $repo) {
+    issue(number: $issueNumber) {
+      state
+      timelineItems(first: 100, itemTypes: [LABELED_EVENT], after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          ... on LabeledEvent {
+            actor { login }
+            label { name }
+            createdAt
+          }
+        }
+      }
+    }
+  }
+}"#;
+
 pub struct GithubTracker {
     client: Octocrab,
     owner: String,
     repo: String,
+    /// Actor associations (`OWNER`, `MEMBER`, `COLLABORATOR`, ...)
+    /// considered trusted for the ready-label trust check. Compared
+    /// case-insensitively against the resolved label-actor association
+    /// so operators can configure `["Owner", "Member"]` regardless of
+    /// the GraphQL `authorAssociation` enum's uppercase vocabulary.
+    /// Empty by default; the bootstrap layer (`start.rs` / `cli.rs`)
+    /// projects the operator's `[tracker]` config in via
+    /// [`Self::with_trust_config`].
+    trusted_associations: Vec<String>,
+    /// Per-author login allow-list considered trusted for the
+    /// ready-label trust check. Compared case-sensitively because
+    /// GitHub logins are case-sensitive in the API surface and
+    /// lower-casing here would let a stray capitalisation in config
+    /// silently match the wrong account. Empty by default for the same
+    /// reason as [`Self::trusted_associations`].
+    trusted_reviewers: Vec<String>,
 }
 
 impl GithubTracker {
@@ -113,7 +168,30 @@ impl GithubTracker {
             client,
             owner: owner.into(),
             repo: repo.into(),
+            trusted_associations: Vec::new(),
+            trusted_reviewers: Vec::new(),
         }
+    }
+
+    /// Inject the operator-configured trust allow-lists used by
+    /// [`Tracker::check_label_actor`]. Builder-shaped so existing
+    /// `new(...)` call sites under `tests/` (which exercise the
+    /// non-trust surface) keep compiling while the bootstrap layer
+    /// (`start.rs` / `cli.rs`) wires the real config in.
+    ///
+    /// Trust judgement at the adapter is the OR of the two allow-lists
+    /// per `docs/architecture/tracker.md` (R-IT.11): a label-actor
+    /// passes when either its association is in `trusted_associations`
+    /// (case-insensitive) or its login is in `trusted_reviewers`
+    /// (case-sensitive).
+    pub fn with_trust_config(
+        mut self,
+        trusted_associations: Vec<String>,
+        trusted_reviewers: Vec<String>,
+    ) -> Self {
+        self.trusted_associations = trusted_associations;
+        self.trusted_reviewers = trusted_reviewers;
+        self
     }
 
     /// Issue one GraphQL mutation and verify the response carries no
@@ -154,6 +232,46 @@ impl GithubTracker {
             ));
         }
         Ok(())
+    }
+
+    /// Fetch `username`'s repository permission via
+    /// `GET /repos/{owner}/{repo}/collaborators/{username}/permission`.
+    /// Used by [`Tracker::check_label_actor`] to resolve the
+    /// label-actor's role for the `trusted_associations` check.
+    ///
+    /// A 404 means the user is not a collaborator on the repo — the
+    /// permission API surfaces this as a hard error, but for trust
+    /// purposes "non-collaborator" maps cleanly to the `read` level
+    /// (which downstream becomes [`AuthorAssociationLevel::None`]).
+    /// This mirrors `cupola-old`'s `fetch_user_permission`.
+    async fn fetch_user_permission(&self, username: &str) -> Result<RepoPermission> {
+        let route = format!(
+            "/repos/{}/{}/collaborators/{}/permission",
+            self.owner, self.repo, username,
+        );
+        let attempt: octocrab::Result<serde_json::Value> =
+            self.client.get(&route, None::<&()>).await;
+        let body = match attempt {
+            Ok(body) => body,
+            Err(octocrab::Error::GitHub { source, .. }) if source.status_code.as_u16() == 404 => {
+                return Ok(RepoPermission::Read);
+            }
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!(
+                        "GET {} failed while resolving label-actor permission on {}/{}",
+                        route, self.owner, self.repo,
+                    )
+                });
+            }
+        };
+        Ok(match body["permission"].as_str().unwrap_or("none") {
+            "admin" => RepoPermission::Admin,
+            "maintain" => RepoPermission::Maintain,
+            "write" => RepoPermission::Write,
+            "triage" => RepoPermission::Triage,
+            _ => RepoPermission::Read,
+        })
     }
 
     /// Look up the first open PR whose head ref matches `full_head`
@@ -213,17 +331,229 @@ impl Tracker for GithubTracker {
             .collect())
     }
 
-    /// Not implemented in T3.2: this slice only wires the trust-check seam
-    /// into Collect using a mock tracker. The real GitHub timeline lookup
-    /// belongs in the adapter slice that lands `check_label_actor` against
-    /// `cupola-old`'s `fetch_label_actor_login` + permissions check, and
-    /// returning an `Err` here keeps the cycle-skip semantics honest if any
-    /// caller wires the adapter in before that lands.
+    /// Trust-check the actor who most recently applied `ctx.label` to
+    /// `ctx.issue_number`.
+    ///
+    /// Per `docs/architecture/tracker.md` (Trust judgement) and
+    /// `docs/requirements.md` (R-IT.11–14), the verdict is the OR of:
+    ///
+    /// 1. actor login is in [`Self::trusted_reviewers`] (case-sensitive)
+    /// 2. actor association is in [`Self::trusted_associations`]
+    ///    (case-insensitive)
+    ///
+    /// Closed issues short-circuit to `Untrusted` regardless of policy
+    /// (R-IT.13) — a closed issue cannot drive Decide into
+    /// `InitializeWorkspace`, so refetching the actor's association
+    /// would burn the per-issue trust-check budget on a verdict that is
+    /// already decided.
+    ///
+    /// One GraphQL round-trip (paginated) fetches both the issue state
+    /// and the `LABELED_EVENT` timeline projection in the same call.
+    /// `trusted_reviewers` is consulted before the permission lookup so
+    /// the common copilot-bot-as-reviewer path costs zero extra REST
+    /// calls. Otherwise a single REST GET against the collaborator
+    /// permission endpoint resolves the actor's association.
+    ///
+    /// Failure semantics (per `docs/architecture/tracker.md`): `Err`
+    /// here is a cycle-skip signal, never a forged `Untrusted`. Backend
+    /// errors (GraphQL, REST), a missing `LABELED_EVENT` for the
+    /// requested label (the label is present but the timeline has no
+    /// matching event — a tracker-side anomaly), and a stuck-cursor
+    /// timeline all surface as `Err`. The
+    /// [`LABEL_TIMELINE_PAGE_CAP`] is a defensive ceiling; in practice
+    /// `pageInfo.hasNextPage` terminates the loop well before it.
     async fn check_label_actor(&self, ctx: LabelActorCtx) -> Result<TrustOutcome> {
+        // GitHub GraphQL `Int` is a signed 32-bit integer. Mirror the
+        // up-front guard in `observe_pr` so an unrealistic issue number
+        // surfaces a clear failure here, where the cause is local,
+        // rather than as an opaque GraphQL type error mid-cycle.
+        let issue_number_i32: i32 = i32::try_from(ctx.issue_number).map_err(|_| {
+            anyhow!(
+                "check_label_actor issue_number {} on {}/{} does not fit GitHub GraphQL Int \
+                 (i32); cannot encode as the $issueNumber variable",
+                ctx.issue_number,
+                self.owner,
+                self.repo,
+            )
+        })?;
+
+        let mut cursor: Option<String> = None;
+        let mut issue_state: Option<String> = None;
+        let mut latest_match: Option<(String, DateTime<Utc>)> = None;
+
+        for page_index in 0..LABEL_TIMELINE_PAGE_CAP {
+            let after = match &cursor {
+                Some(c) => Value::String(c.clone()),
+                None => Value::Null,
+            };
+            let payload = json!({
+                "query": CHECK_LABEL_ACTOR_QUERY,
+                "variables": {
+                    "owner": self.owner,
+                    "repo": self.repo,
+                    "issueNumber": issue_number_i32,
+                    "after": after,
+                },
+            });
+
+            let response: Value = self.client.graphql(&payload).await.with_context(|| {
+                format!(
+                    "POST /graphql for check_label_actor(issue=#{}, label={:?}) on {}/{} page {} failed",
+                    ctx.issue_number, ctx.label, self.owner, self.repo, page_index,
+                )
+            })?;
+
+            if let Some(errors) = response.get("errors").and_then(Value::as_array)
+                && !errors.is_empty()
+            {
+                let messages: Vec<&str> = errors
+                    .iter()
+                    .filter_map(|e| e.get("message").and_then(Value::as_str))
+                    .collect();
+                return Err(anyhow!(
+                    "GraphQL errors on check_label_actor(issue=#{}, label={:?}) on {}/{}: {}",
+                    ctx.issue_number,
+                    ctx.label,
+                    self.owner,
+                    self.repo,
+                    messages.join("; "),
+                ));
+            }
+
+            let issue_node = &response["data"]["repository"]["issue"];
+            if issue_node.is_null() {
+                // A null `issue` node is the GitHub GraphQL signal that
+                // the issue does not exist on the configured repo.
+                // Per the failure-semantics table in `tracker.md`,
+                // `Err` here cycle-skips this issue rather than
+                // forging `Untrusted` — Collect drops the row, Decide
+                // never sees it.
+                return Err(anyhow!(
+                    "check_label_actor(issue=#{}, label={:?}) on {}/{}: GraphQL reports the issue \
+                     does not exist; refusing to forge an Untrusted verdict",
+                    ctx.issue_number,
+                    ctx.label,
+                    self.owner,
+                    self.repo,
+                ));
+            }
+
+            // The issue `state` field is identical across every page
+            // (issues do not change state mid-pagination), so we record
+            // it once on page 1 and reuse it. Page-1-only matches the
+            // pattern `observe_pr` uses for its per-PR header fields.
+            if issue_state.is_none() {
+                let state = issue_node["state"].as_str().ok_or_else(|| {
+                    anyhow!(
+                        "check_label_actor(issue=#{}, label={:?}) on {}/{}: GraphQL response is \
+                         missing or has non-string issue.state; refusing to default to OPEN and \
+                         skip the closed-issue trust short-circuit",
+                        ctx.issue_number,
+                        ctx.label,
+                        self.owner,
+                        self.repo,
+                    )
+                })?;
+                issue_state = Some(state.to_string());
+            }
+
+            let timeline = &issue_node["timelineItems"];
+            if let Some(nodes) = timeline["nodes"].as_array() {
+                for node in nodes {
+                    if let Some(parsed) = parse_labeled_event(node, &ctx.label) {
+                        match &latest_match {
+                            Some((_, prev)) if *prev >= parsed.created_at => {}
+                            _ => latest_match = Some((parsed.actor_login, parsed.created_at)),
+                        }
+                    }
+                }
+            }
+
+            let has_next = timeline["pageInfo"]["hasNextPage"]
+                .as_bool()
+                .ok_or_else(|| {
+                    anyhow!(
+                        "check_label_actor(issue=#{}, label={:?}) on {}/{} page {}: GraphQL \
+                         response is missing or has non-bool timelineItems.pageInfo.hasNextPage; \
+                         refusing to risk a truncated label-event list",
+                        ctx.issue_number,
+                        ctx.label,
+                        self.owner,
+                        self.repo,
+                        page_index,
+                    )
+                })?;
+            if !has_next {
+                let state = issue_state.as_deref().unwrap_or("OPEN");
+                // R-IT.13: closed issues short-circuit to Untrusted
+                // regardless of policy. We do this AFTER pagination so
+                // the same loop body works for the open-issue path; the
+                // alternative would duplicate state-parsing logic for a
+                // single early return.
+                if state == "CLOSED" {
+                    return Ok(TrustOutcome::Untrusted);
+                }
+
+                let actor_login = match latest_match {
+                    Some((login, _)) => login,
+                    None => {
+                        return Err(anyhow!(
+                            "check_label_actor(issue=#{}, label={:?}) on {}/{}: no LABELED_EVENT \
+                             found for the requested label in the timeline; the label is reported \
+                             present on the issue but the timeline carries no matching event \
+                             (tracker-side anomaly, cycle-skip)",
+                            ctx.issue_number,
+                            ctx.label,
+                            self.owner,
+                            self.repo,
+                        ));
+                    }
+                };
+
+                // Per-author allow-list is checked first so the common
+                // bot-reviewer path (e.g. `copilot-pull-request-reviewer`)
+                // short-circuits without burning the REST permission call.
+                if self.trusted_reviewers.iter().any(|r| r == &actor_login) {
+                    return Ok(TrustOutcome::Trusted);
+                }
+
+                let permission = self.fetch_user_permission(&actor_login).await?;
+                let association =
+                    permission_to_author_association(permission, &actor_login, &self.owner);
+                if self
+                    .trusted_associations
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(&association))
+                {
+                    return Ok(TrustOutcome::Trusted);
+                }
+                return Ok(TrustOutcome::Untrusted);
+            }
+            match timeline["pageInfo"]["endCursor"].as_str() {
+                Some(next) => cursor = Some(next.to_string()),
+                None => {
+                    return Err(anyhow!(
+                        "check_label_actor(issue=#{}, label={:?}) on {}/{} page {}: GraphQL \
+                         reported hasNextPage=true with a null endCursor; refusing to act on a \
+                         truncated label-event list",
+                        ctx.issue_number,
+                        ctx.label,
+                        self.owner,
+                        self.repo,
+                        page_index,
+                    ));
+                }
+            }
+        }
+
         Err(anyhow!(
-            "GithubTracker::check_label_actor is not yet implemented (issue #{}, label {:?})",
+            "check_label_actor(issue=#{}, label={:?}) on {}/{} hit the {}-page timeline cap; \
+             refusing to loop further on a likely stuck cursor",
             ctx.issue_number,
             ctx.label,
+            self.owner,
+            self.repo,
+            LABEL_TIMELINE_PAGE_CAP,
         ))
     }
 
@@ -898,6 +1228,89 @@ fn parse_review_thread(node: &Value) -> Option<ReviewThread> {
     })
 }
 
+/// One `LabeledEvent` projection used by `check_label_actor` to pick
+/// the most recent labelling event for the requested label name.
+/// Held as a tiny carrier so the pagination loop has one place to
+/// thread `(actor_login, created_at)` through without re-walking the
+/// GraphQL `Value` shape on every comparison.
+struct LabeledEventMatch {
+    actor_login: String,
+    created_at: DateTime<Utc>,
+}
+
+/// Parse one `timelineItems.nodes[*]` entry under the
+/// `LabeledEvent`-only filter, keeping it iff its label matches
+/// `target_label` and every required field is present.
+///
+/// Returns `None` for non-`LabeledEvent` nodes (which the GraphQL
+/// `itemTypes` filter should already exclude, but the inline guard
+/// keeps the parse robust against accidental schema noise),
+/// label-name mismatches, missing actor / login (deleted actors), or
+/// timestamps that fail to round-trip through RFC3339. Dropping a
+/// malformed event is safer than fabricating a default actor: the
+/// trust check would otherwise compare an empty login against the
+/// allow-lists and produce a misleading verdict.
+fn parse_labeled_event(node: &Value, target_label: &str) -> Option<LabeledEventMatch> {
+    let label_name = node["label"]["name"].as_str()?;
+    if label_name != target_label {
+        return None;
+    }
+    let actor_login = node["actor"]["login"].as_str()?.to_string();
+    let created_at = DateTime::parse_from_rfc3339(node["createdAt"].as_str()?)
+        .ok()?
+        .with_timezone(&Utc);
+    Some(LabeledEventMatch {
+        actor_login,
+        created_at,
+    })
+}
+
+/// Repository permission level reported by
+/// `GET /repos/{owner}/{repo}/collaborators/{username}/permission`.
+/// One adapter-local enum keeps the JSON-string parse co-located with
+/// the trust-check call site, avoiding a domain-level type that would
+/// otherwise bleed GitHub vocabulary into shared code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RepoPermission {
+    Admin,
+    Maintain,
+    Write,
+    Triage,
+    Read,
+}
+
+/// Map a repository permission level onto the GitHub
+/// `authorAssociation` enum tag the trust filter is configured
+/// against (`OWNER`, `MEMBER`, `COLLABORATOR`, `CONTRIBUTOR`,
+/// `NONE`).
+///
+/// `Admin` is ambiguous on its own — the repository owner has admin,
+/// but so do other admin-tier collaborators — so the mapping
+/// promotes to `OWNER` only when the actor login matches the
+/// configured repository owner. Otherwise admin/maintain/write all
+/// collapse to `COLLABORATOR`, matching `cupola-old`'s conservative
+/// permission-to-association projection.
+///
+/// `triage` and `read` map to `NONE`. There is intentionally no
+/// `MEMBER` projection in v1: GitHub's REST permission endpoint does
+/// not report organisation membership, so an org member without
+/// per-repo admin reads as `write` or `read` here and trust must be
+/// granted via `trusted_associations: ["Collaborator"]` (or via the
+/// per-login `trusted_reviewers` axis) rather than via `Member`.
+fn permission_to_author_association(
+    permission: RepoPermission,
+    actor_login: &str,
+    repository_owner: &str,
+) -> String {
+    match permission {
+        RepoPermission::Admin if actor_login == repository_owner => "OWNER".to_string(),
+        RepoPermission::Admin | RepoPermission::Maintain | RepoPermission::Write => {
+            "COLLABORATOR".to_string()
+        }
+        RepoPermission::Triage | RepoPermission::Read => "NONE".to_string(),
+    }
+}
+
 fn parse_weight(labels: &[String]) -> Option<TaskWeight> {
     for name in labels {
         match name.as_str() {
@@ -969,34 +1382,47 @@ mod tests {
         );
     }
 
-    /// Pin the T3.2 stub contract: `check_label_actor` must return `Err`
-    /// (never silently succeed with `Untrusted`) so Collect's cycle-skip
-    /// path stays in effect until the real GitHub timeline lookup lands in
-    /// a follow-up adapter slice. A `Tracker` impl that quietly returned
-    /// `Ok(Untrusted)` here would degrade trust-check failure into a forged
-    /// untrusted verdict — exactly the regression
-    /// `docs/architecture/tracker.md` calls out and the test suite must
-    /// guard against. Uses no wiremock because the stub never makes an HTTP
-    /// call; a network-level adapter test is appropriate when the real
-    /// implementation lands.
-    #[tokio::test]
-    async fn check_label_actor_stub_returns_err_until_real_impl_lands() {
-        let tracker = GithubTracker::new(
-            Octocrab::default(),
-            "example-org".to_string(),
-            "example-repo".to_string(),
+    /// Unit-level coverage for the permission-to-association projection
+    /// used by `check_label_actor`. Network-level coverage (closed-issue
+    /// short-circuit, latest-LabeledEvent selection, trust verdicts) lives
+    /// in `tests/github_check_label_actor.rs`; these tests guard the
+    /// individual mapping rules so a refactor that breaks the OWNER vs
+    /// COLLABORATOR split is caught immediately rather than only via the
+    /// fixture-based suite.
+    #[test]
+    fn permission_to_author_association_promotes_admin_owner_to_owner() {
+        assert_eq!(
+            permission_to_author_association(RepoPermission::Admin, "kyuki3rain", "kyuki3rain"),
+            "OWNER",
         );
-        let outcome = tracker
-            .check_label_actor(LabelActorCtx {
-                issue_number: 7,
-                label: READY_LABEL.to_string(),
-            })
-            .await;
-        assert!(
-            outcome.is_err(),
-            "stub must surface Err so Collect drops the issue this cycle \
-             instead of forging an Untrusted verdict",
+        assert_eq!(
+            permission_to_author_association(RepoPermission::Admin, "someone-else", "kyuki3rain"),
+            "COLLABORATOR",
         );
+    }
+
+    #[test]
+    fn permission_to_author_association_collapses_write_tiers_to_collaborator() {
+        for p in [
+            RepoPermission::Maintain,
+            RepoPermission::Write,
+            // Admin (non-owner) is asserted in the previous test.
+        ] {
+            assert_eq!(
+                permission_to_author_association(p, "alice", "kyuki3rain"),
+                "COLLABORATOR",
+            );
+        }
+    }
+
+    #[test]
+    fn permission_to_author_association_maps_read_tiers_to_none() {
+        for p in [RepoPermission::Triage, RepoPermission::Read] {
+            assert_eq!(
+                permission_to_author_association(p, "alice", "kyuki3rain"),
+                "NONE",
+            );
+        }
     }
 
     /// Pin the T3.6 stub contract: `remove_label` must return `Err` until
