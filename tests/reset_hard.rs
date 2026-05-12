@@ -603,9 +603,11 @@ async fn reset_hard_skips_filesystem_cleanup_for_path_outside_worktrees_dir() ->
 /// commit. Per `docs/commands/reset.md`'s "Branches" step, a missing
 /// branch is the benign case the use case is supposed to absorb so a
 /// partial-cleanup re-run lands on `Idle` rather than failing the
-/// command. The renderer treats `NotPresent` as part of the benign
-/// `branches: removed` line — the warn-level log captures the
-/// per-branch detail for anyone digging in.
+/// command. The renderer maps `NotPresent` to the `branches: not present`
+/// label (or to a mixed per-branch breakdown when only one branch was
+/// missing); `try_delete_branch` deliberately does *not* log on this
+/// path because the case is expected, not an operator-visible
+/// diagnostic.
 #[tokio::test]
 async fn reset_hard_classifies_branch_not_found_as_not_present_and_still_completes() -> TestResult {
     let tmp = init_repo()?;

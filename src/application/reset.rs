@@ -294,10 +294,13 @@ pub fn run(
 ///    already been forgotten by the row.
 /// 6. Best-effort delete the local
 ///    `cupola/{feature_name}/{main,design}` branches via
-///    [`GitWorktree::delete_local_branch`]. Errors per branch are
-///    logged and skipped so a missing branch (the row's
+///    [`GitWorktree::delete_local_branch`]. A missing branch (the row's
 ///    `cleanup_worktree` already ran in a prior cycle, an operator
-///    `git branch -D` ran out-of-band, …) does not abort the cleanup.
+///    `git branch -D` ran out-of-band, …) collapses silently to
+///    `BranchAction::NotPresent`; only non-benign adapter errors are
+///    logged at warn level and surfaced as `BranchAction::Failed`. In
+///    both cases the cleanup continues so the row still lands on
+///    `Idle`.
 /// 7. Apply the same five-column state-reset transaction the soft
 ///    path uses.
 pub async fn run_hard(
@@ -442,10 +445,12 @@ pub async fn run_hard(
 
     // Step 5 — best-effort delete the local
     // `cupola/{feature_name}/{main,design}` branches. Per
-    // `docs/commands/reset.md`'s "Branches" step, errors per branch
-    // are logged and skipped: a missing branch (e.g. a prior cycle's
+    // `docs/commands/reset.md`'s "Branches" step, the cleanup must not
+    // abort on a missing branch (e.g. a prior cycle's
     // `cleanup_worktree` already pruned it, or the operator ran
-    // `git branch -D` out-of-band) must not abort the cleanup.
+    // `git branch -D` out-of-band). `try_delete_branch` absorbs that
+    // case silently as `NotPresent`; only non-benign adapter errors
+    // are logged at warn level and surfaced as `Failed`.
     //
     // The feature name is read from the row rather than reconstructed
     // from the issue number so the branch names stay tied to whatever

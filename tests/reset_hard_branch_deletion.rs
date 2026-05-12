@@ -262,6 +262,21 @@ async fn reset_hard_deletes_both_local_branches() -> TestResult {
         "design branch {design_branch} must no longer resolve after reset --hard",
     );
 
+    // The state-reset transaction must still have run end-to-end: a
+    // regression where the branch-deletion step short-circuited the
+    // `soft_reset_to_idle` call would pass every `BranchAction` check
+    // above but leave the row stuck on `Paused`.
+    let conn = Connection::open(&db_path)?;
+    let state: String = conn.query_row(
+        "SELECT state FROM issues WHERE tracker_issue_number = 42",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        state, "Idle",
+        "row must end in Idle after reset --hard deletes both branches",
+    );
+
     Ok(())
 }
 
@@ -361,6 +376,20 @@ async fn reset_hard_classifies_each_branch_independently() -> TestResult {
     assert!(
         !branch_exists(&repo, &design_branch),
         "the missing branch must remain missing — sanity check the fixture",
+    );
+
+    // Pins the best-effort semantics end-to-end: even with a mixed
+    // outcome (one `Removed`, one `NotPresent`) the hard-reset pipeline
+    // must still commit the state-reset transaction.
+    let conn = Connection::open(&db_path)?;
+    let state: String = conn.query_row(
+        "SELECT state FROM issues WHERE tracker_issue_number = 99",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(
+        state, "Idle",
+        "row must end in Idle even when only one of the two branches existed",
     );
 
     Ok(())
