@@ -200,6 +200,14 @@ async fn close_pr_is_idempotent_when_pr_is_merged() -> TestResult {
 /// Octocrab does not retry 4xx, so the exact-1 PATCH count guards
 /// against a regression that started looping on the 404 (e.g. a
 /// misclassification that re-tried the cleanup as a 5xx).
+///
+/// The `body_partial_json({"state":"closed"})` matcher is the same
+/// load-bearing assertion the success-path tests use: a regression
+/// that dropped the `state` field on the failure path would also
+/// fail to match here, the `CountingResponse` counter would stay at
+/// 0, and the `assert_eq!(.. , 1, ..)` check below would surface the
+/// regression — keeping the adapter contract pinned across both
+/// success and failure paths.
 #[tokio::test]
 async fn close_pr_is_idempotent_when_pr_is_not_found() -> TestResult {
     let server = MockServer::start().await;
@@ -208,6 +216,7 @@ async fn close_pr_is_idempotent_when_pr_is_not_found() -> TestResult {
     let patch_calls = Arc::new(AtomicUsize::new(0));
     Mock::given(method("PATCH"))
         .and(path(format!("/repos/{OWNER}/{REPO}/pulls/{pr_number}")))
+        .and(body_partial_json(serde_json::json!({ "state": "closed" })))
         .respond_with(CountingResponse {
             count: patch_calls.clone(),
             template: ResponseTemplate::new(404).set_body_json(serde_json::json!({
@@ -244,6 +253,19 @@ async fn close_pr_is_idempotent_when_pr_is_not_found() -> TestResult {
 /// seeing a generic GitHub error string. Per the failure-semantics
 /// table in `tracker.md`, the strict-ordering contract aborts the
 /// hard-reset for that issue here.
+///
+/// This test intentionally matches method + path only (no
+/// `body_partial_json` like the success-path and 404 tests). The
+/// `reqwest_middleware` retry layer underneath `octocrab` does not
+/// preserve the serialised request body when it replays the request
+/// on a 5xx, so a body matcher would match the first PATCH but
+/// silently miss the retries and collapse `patch_calls` to 1 — which
+/// would let a real regression in retry behaviour slip past the
+/// `>= 2` assertion below. The body shape is already pinned three
+/// times in the success-path tests; here the load-bearing assertion
+/// is "the retry layer actually retries on 5xx". The same matcher
+/// shape is used by `tests/github_tracker_close_issue.rs`'s 5xx
+/// test for the same reason.
 #[tokio::test]
 async fn close_pr_propagates_5xx_from_github_with_context() -> TestResult {
     let server = MockServer::start().await;
