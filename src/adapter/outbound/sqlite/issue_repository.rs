@@ -129,8 +129,8 @@ impl IssueRepository for SqliteIssueRepository {
             .join(", ");
         let sql = format!(
             "SELECT {ISSUE_LISTING_COLUMNS} FROM issues i \
-             WHERE state IN ({placeholders}) \
-             ORDER BY tracker_issue_number ASC",
+             WHERE i.state IN ({placeholders}) \
+             ORDER BY i.tracker_issue_number ASC",
         );
 
         let mut stmt = conn
@@ -164,7 +164,7 @@ impl IssueRepository for SqliteIssueRepository {
         // fields for both Active and `--all` rows.
         let sql = format!(
             "SELECT {ISSUE_LISTING_COLUMNS} FROM issues i \
-             ORDER BY tracker_issue_number ASC",
+             ORDER BY i.tracker_issue_number ASC",
         );
 
         let mut stmt = conn

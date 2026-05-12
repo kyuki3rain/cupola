@@ -255,11 +255,16 @@ fn run_status_from_cwd(all: bool) -> ExitCode {
     };
 
     // Pull `max_retries` and the runner-slot aggregate cap from the
-    // operator's `cupola.toml`. A missing or invalid config falls back
-    // to the documented defaults (3 retries, 0 total slots) so `status`
-    // still renders something useful — the operator opens `doctor` for
-    // the canonical config diagnosis. This mirrors the same
-    // best-effort config read pattern `run_doctor_from_cwd` uses.
+    // operator's `cupola.toml`. A *parseable-but-broken* config falls
+    // back to the documented defaults (3 retries, 0 total slots) so
+    // `status` still renders something useful — `Config::load` errors
+    // here collapse to `None`. A *missing* `.cupola/cupola.toml` is a
+    // different story: `application::status::run` /`run_all` still
+    // hard-error with `StatusError::ConfigMissing` upstream, since
+    // that case means the repo isn't initialised at all. The operator
+    // opens `doctor` for the canonical config diagnosis. This mirrors
+    // the same best-effort config read pattern `run_doctor_from_cwd`
+    // uses.
     let cfg = Config::load(repo_root.join(CUPOLA_DIR).join(CONFIG_FILE)).ok();
     let max_retries = cfg.as_ref().map(|c| c.max_retries).unwrap_or(3);
     let runner_slots_total = cfg
@@ -292,7 +297,8 @@ fn run_status_from_cwd(all: bool) -> ExitCode {
                 | StatusError::NotARegularFile { .. }
                 | StatusError::Inspect { .. }
                 | StatusError::Database { .. }
-                | StatusError::ReadIssues { .. } => {
+                | StatusError::ReadIssues { .. }
+                | StatusError::ReadProcessRuns { .. } => {
                     eprintln!("error: {err}");
                     ExitCode::from(1)
                 }
@@ -418,6 +424,13 @@ fn format_issue_line(row: &ActiveIssueRow) -> String {
         | State::ImplementationFixing => render_active_workflow_fields(row, &mut parts),
         State::Paused => render_paused_fields(row, &mut parts),
         State::Closed => {
+            // `Closed` rows have no per-issue fields to surface beyond
+            // the recovery hint, so the doc's example carries a `-`
+            // placeholder column between the state name and the hint
+            // (see `docs/commands/status.md`). Emitting it keeps the
+            // documented shape stable for downstream consumers that
+            // visually align on the placeholder column.
+            parts.push("-".to_string());
             parts.push(format!(
                 "hint: reopen on tracker, then cupola reset {}",
                 row.tracker_issue_number
@@ -480,7 +493,12 @@ fn render_active_workflow_fields(row: &ActiveIssueRow, parts: &mut Vec<String>) 
 }
 
 fn render_paused_fields(row: &ActiveIssueRow, parts: &mut Vec<String>) {
-    parts.push(format!("retry:{}", row.consecutive_failures));
+    // `Paused` has no still-active ProcessRunKind once the budget has
+    // been spent, so `consecutive_failures` is not derivable from
+    // `State` alone — the renderer emits the `retry:-` placeholder per
+    // `docs/commands/status.md`'s "no active kind" semantics rather
+    // than the misleading `retry:0` a literal lookup would produce.
+    parts.push("retry:-".to_string());
     if let Some(path) = &row.worktree_path {
         parts.push(path.clone());
     }

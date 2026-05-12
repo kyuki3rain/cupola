@@ -65,6 +65,11 @@ pub enum StatusError {
         #[source]
         source: anyhow::Error,
     },
+    #[error("failed to read process runs: {source}")]
+    ReadProcessRuns {
+        #[source]
+        source: anyhow::Error,
+    },
 }
 
 /// Mode the running daemon advertised via the second line of the PID
@@ -316,7 +321,7 @@ where
         let consecutive_failures = match kind_for_state(row.state) {
             Some(kind) => process_runs
                 .consecutive_failures(row.issue_id, kind, row.run_generation)
-                .map_err(|source| StatusError::ReadIssues { source })?,
+                .map_err(|source| StatusError::ReadProcessRuns { source })?,
             None => 0,
         };
         let pid_alive = row.latest_pid.map(|pid| alive.is_alive(pid));
@@ -355,7 +360,7 @@ where
 {
     let running = process_runs
         .list_running()
-        .map_err(|source| StatusError::ReadIssues { source })?;
+        .map_err(|source| StatusError::ReadProcessRuns { source })?;
     let used = u32::try_from(running.len()).unwrap_or(u32::MAX);
     Ok(RunnerSlots {
         used,

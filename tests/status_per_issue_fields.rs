@@ -154,19 +154,17 @@ fn status_renders_dead_pid_label_for_obviously_dead_running_row() -> TestResult 
     let tmp = init_repo()?;
     let db_path = tmp.path().join(".cupola/cupola.db");
 
-    // Reserved PID 0 is never a real process on Unix, so the `kill(pid, 0)`
-    // probe reliably returns "dead" without depending on a randomly-picked
-    // high pid that some unrelated process might happen to own.
+    // Pick a pid that is guaranteed not to be live: on Unix `pid_max`
+    // is bounded (≤ 4194304 on Linux, similar on macOS), so a pid in
+    // the multi-billion range cannot have been issued by the kernel
+    // and `kill(pid, 0)` reliably returns "dead". This avoids picking
+    // a randomly low pid that some unrelated process might happen to
+    // own at test time.
     seed_issue_in_design_running(
         &db_path,
         99,
         ".cupola/worktrees/issue-99",
         12,
-        // Use pid=1 (init) which is alive but unlikely to be — wait,
-        // init is always alive. Use a clearly-unused high pid by
-        // taking max u32 (4294967295). On Unix pids are bounded
-        // below by `pid_max` (≤ 4194304 on Linux), so this is a
-        // safe choice for "definitely not a live process".
         4_000_000_000,
         "stalled before completion",
     )?;
