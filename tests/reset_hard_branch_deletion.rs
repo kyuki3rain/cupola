@@ -32,6 +32,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use common::{TestResult, init_repo};
 use cupola::adapter::outbound::git_worktree::GitCli;
+use cupola::adapter::outbound::process_alive::NixProcessAlive;
 use cupola::application::reset::{self, BranchAction, WorktreeAction};
 use cupola::domain::state::State;
 use cupola::domain::tracker::{CreatePrRequest, LabelActorCtx, OpenIssueRecord, TrustOutcome};
@@ -230,7 +231,7 @@ async fn reset_hard_deletes_both_local_branches() -> TestResult {
 
     let tracker = PanickingTracker;
     let git = GitCli::new(&repo);
-    let outcome = reset::run_hard(&repo, 42, &tracker, &git).await?;
+    let outcome = reset::run_hard(&repo, 42, &tracker, &git, &NixProcessAlive::new()).await?;
 
     assert_eq!(
         outcome.previous_state,
@@ -307,7 +308,7 @@ async fn reset_hard_succeeds_when_branches_do_not_exist() -> TestResult {
 
     let tracker = PanickingTracker;
     let git = GitCli::new(&repo);
-    let outcome = reset::run_hard(&repo, 7, &tracker, &git).await?;
+    let outcome = reset::run_hard(&repo, 7, &tracker, &git, &NixProcessAlive::new()).await?;
 
     assert_eq!(
         outcome.previous_state,
@@ -365,7 +366,7 @@ async fn reset_hard_classifies_each_branch_independently() -> TestResult {
 
     let tracker = PanickingTracker;
     let git = GitCli::new(&repo);
-    let outcome = reset::run_hard(&repo, 99, &tracker, &git).await?;
+    let outcome = reset::run_hard(&repo, 99, &tracker, &git, &NixProcessAlive::new()).await?;
 
     assert_eq!(outcome.main_branch, BranchAction::Removed);
     assert_eq!(outcome.design_branch, BranchAction::NotPresent);

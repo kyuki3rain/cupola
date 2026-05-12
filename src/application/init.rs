@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::adapter::outbound::sqlite::{self, SqliteBootstrapError};
+use crate::application::daemon_gate::{self, DaemonGateError};
+use crate::application::port::process_alive::ProcessAlivePort;
 
 /// Directory name that hosts every Cupola-managed file inside a repository.
 pub const CUPOLA_DIR: &str = ".cupola";
@@ -50,10 +52,15 @@ pub enum InitError {
     #[error("not inside a git repository (no .git directory found at or above {})", start.display())]
     NotInGitRepo { start: PathBuf },
     #[error(
-        "cupola daemon appears to be running ({}); run `cupola stop` first",
+        "cupola daemon appears to be running (pid={pid}, {}); run `cupola stop` first",
         pid_path.display()
     )]
-    DaemonRunning { pid_path: PathBuf },
+    DaemonRunning { pid_path: PathBuf, pid: u32 },
+    #[error("failed to inspect daemon PID file: {source}")]
+    PidFileInspect {
+        #[source]
+        source: DaemonGateError,
+    },
     #[error("failed to create directory {}: {source}", path.display())]
     CreateDir {
         path: PathBuf,
@@ -198,14 +205,23 @@ pub struct SkillStatus {
 /// `upgrade == false` is the default first-run-only behaviour: missing
 /// files are created, present files are left alone regardless of
 /// content.
-pub fn run(repo_root: impl AsRef<Path>, upgrade: bool) -> Result<InitOutcome, InitError> {
+pub fn run<A>(
+    repo_root: impl AsRef<Path>,
+    upgrade: bool,
+    alive: &A,
+) -> Result<InitOutcome, InitError>
+where
+    A: ProcessAlivePort + ?Sized,
+{
     let repo_root = repo_root.as_ref();
     let cupola_dir = repo_root.join(CUPOLA_DIR);
 
     // Refuse to run while a daemon is presumed alive. We check this before
     // creating .cupola so the very first init in a fresh repo can never
-    // trip the guard.
-    refuse_if_daemon_running(&cupola_dir)?;
+    // trip the guard. A stale PID file (parseable but dead, or
+    // unparseable) is cleaned up here so the operator does not have to
+    // hand-delete it before re-running init.
+    refuse_if_daemon_running(&cupola_dir, alive)?;
 
     create_dir_all(&cupola_dir)?;
 
@@ -319,12 +335,16 @@ pub fn find_git_repo_root(start: impl AsRef<Path>) -> Option<PathBuf> {
     None
 }
 
-fn refuse_if_daemon_running(cupola_dir: &Path) -> Result<(), InitError> {
-    let pid = cupola_dir.join(PID_FILE);
-    if pid.exists() {
-        return Err(InitError::DaemonRunning { pid_path: pid });
+fn refuse_if_daemon_running<A>(cupola_dir: &Path, alive: &A) -> Result<(), InitError>
+where
+    A: ProcessAlivePort + ?Sized,
+{
+    let pid_path = cupola_dir.join(PID_FILE);
+    match daemon_gate::is_daemon_running(&pid_path, alive) {
+        Ok(None) => Ok(()),
+        Ok(Some(pid)) => Err(InitError::DaemonRunning { pid_path, pid }),
+        Err(source) => Err(InitError::PidFileInspect { source }),
     }
-    Ok(())
 }
 
 fn bootstrap_database(path: &Path) -> Result<(), InitError> {

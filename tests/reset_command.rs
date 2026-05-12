@@ -237,12 +237,15 @@ fn reset_refuses_with_exit_3_when_daemon_pid_file_is_present() -> TestResult {
     // proves the guard short-circuits before the soft-reset transaction.
     seed_issue(&db_path, 42, "Paused", 0, 0, 0, None)?;
 
-    // Simulate a running daemon by hand-placing the PID file, mirroring
-    // the equivalent guard test for `cupola init` in
-    // `tests/init_command.rs::init_refuses_to_run_when_daemon_pid_file_is_present`.
+    // Simulate a live daemon by writing the *current* process's PID
+    // into the file. The new stale-PID gate (see
+    // `src/application/daemon_gate.rs`) only blocks when the PID maps
+    // to a running process; a fictional PID like `12345` would now be
+    // treated as stale and cleaned up rather than refused.
+    let live_pid = std::process::id();
     std::fs::write(
         tmp.path().join(".cupola/cupola.pid"),
-        b"12345\nforeground\n",
+        format!("{live_pid}\nforeground\n").as_bytes(),
     )?;
 
     let output = run_cmd(tmp.path(), &["reset", "42"])?;

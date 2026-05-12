@@ -173,7 +173,8 @@ fn run_init_from_cwd(upgrade: bool) -> ExitCode {
         Err(code) => return code,
     };
 
-    match init::run(&repo_root, upgrade) {
+    let alive = NixProcessAlive::new();
+    match init::run(&repo_root, upgrade, &alive) {
         Ok(outcome) => {
             print_outcome(&repo_root, &outcome);
             ExitCode::SUCCESS
@@ -185,9 +186,9 @@ fn run_init_from_cwd(upgrade: bool) -> ExitCode {
             );
             ExitCode::from(1)
         }
-        Err(InitError::DaemonRunning { pid_path }) => {
+        Err(InitError::DaemonRunning { pid_path, pid }) => {
             eprintln!(
-                "error: cupola daemon appears to be running ({}); run `cupola stop` first",
+                "error: cupola daemon appears to be running (pid={pid}, {}); run `cupola stop` first",
                 pid_path.display()
             );
             ExitCode::from(3)
@@ -597,9 +598,10 @@ fn run_reset_from_cwd(tracker_issue_numbers: Vec<u64>, hard: bool) -> ExitCode {
     // accumulated as `u8` so the documented `DaemonRunning` priority
     // (`3` outranks the generic `1`) survives mixed-failure runs even
     // though `ExitCode` itself is opaque on stable Rust.
+    let alive = NixProcessAlive::new();
     let mut aggregate: u8 = 0;
     for issue in &tracker_issue_numbers {
-        match reset::run(&repo_root, *issue) {
+        match reset::run(&repo_root, *issue, &alive) {
             Ok(outcome) => print_reset_outcome(&outcome),
             // The exit-code mapping mirrors `docs/commands/reset.md`'s
             // "Errors" table: every documented soft-reset failure is
@@ -683,9 +685,16 @@ fn run_reset_hard(repo_root: &Path, tracker_issue_numbers: &[u64]) -> ExitCode {
     // every issue. Per-issue failures route through the same
     // [`promote_reset_exit_code`] helper as the soft path so the
     // documented exit-code precedence stays in one place.
+    let alive = NixProcessAlive::new();
     let mut aggregate: u8 = 0;
     for issue in tracker_issue_numbers {
-        match runtime.block_on(reset::run_hard(repo_root, *issue, tracker.as_ref(), &git)) {
+        match runtime.block_on(reset::run_hard(
+            repo_root,
+            *issue,
+            tracker.as_ref(),
+            &git,
+            &alive,
+        )) {
             Ok(outcome) => print_reset_hard_outcome(&outcome),
             Err(err) => {
                 eprintln!("error: {err}");
@@ -715,6 +724,7 @@ fn promote_reset_exit_code(current: u8, err: &ResetError) -> u8 {
         ResetError::ConfigMissing { .. }
         | ResetError::DatabaseMissing { .. }
         | ResetError::Inspect { .. }
+        | ResetError::PidFileInspect { .. }
         | ResetError::Database { .. }
         | ResetError::UnknownIssue { .. }
         | ResetError::WrongState { .. }
@@ -739,6 +749,7 @@ fn is_global_precondition_error(err: &ResetError) -> bool {
         ResetError::ConfigMissing { .. }
             | ResetError::DatabaseMissing { .. }
             | ResetError::Inspect { .. }
+            | ResetError::PidFileInspect { .. }
             | ResetError::Database { .. }
             | ResetError::DaemonRunning { .. }
     )
