@@ -32,6 +32,7 @@ use std::sync::Mutex;
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use common::{TestResult, init_repo};
+use cupola::adapter::outbound::process_alive::NixProcessAlive;
 use cupola::application::port::git_worktree::GitWorktree;
 use cupola::application::port::tracker::Tracker;
 use cupola::application::reset::{self, BranchAction, ResetError, WorktreeAction};
@@ -381,7 +382,7 @@ async fn reset_hard_closes_prs_clears_db_refs_and_resets_state() -> TestResult {
 
     let tracker = RecordingTracker::new();
     let git = RecordingGit::new();
-    let outcome = reset::run_hard(tmp.path(), 42, &tracker, &git).await?;
+    let outcome = reset::run_hard(tmp.path(), 42, &tracker, &git, &NixProcessAlive::new()).await?;
 
     assert_eq!(
         tracker.closed_prs()?,
@@ -486,7 +487,7 @@ async fn reset_hard_aborts_when_close_pr_fails_and_leaves_world_intact() -> Test
 
     let tracker = RecordingTracker::failing_on(21);
     let git = RecordingGit::new();
-    let result = reset::run_hard(tmp.path(), 99, &tracker, &git).await;
+    let result = reset::run_hard(tmp.path(), 99, &tracker, &git, &NixProcessAlive::new()).await;
 
     match result {
         Ok(outcome) => panic!("expected close_pr failure to surface as Err, got Ok({outcome:?})",),
@@ -561,7 +562,7 @@ async fn reset_hard_skips_filesystem_cleanup_for_path_outside_worktrees_dir() ->
 
     let tracker = RecordingTracker::new();
     let git = RecordingGit::new();
-    let outcome = reset::run_hard(tmp.path(), 77, &tracker, &git).await?;
+    let outcome = reset::run_hard(tmp.path(), 77, &tracker, &git, &NixProcessAlive::new()).await?;
 
     assert_eq!(outcome.previous_state, State::Paused);
     assert_eq!(outcome.tracker_issue_number, 77);
@@ -617,7 +618,7 @@ async fn reset_hard_classifies_branch_not_found_as_not_present_and_still_complet
 
     let tracker = RecordingTracker::new();
     let git = RecordingGit::new().with_not_found("cupola/issue-55/design");
-    let outcome = reset::run_hard(tmp.path(), 55, &tracker, &git).await?;
+    let outcome = reset::run_hard(tmp.path(), 55, &tracker, &git, &NixProcessAlive::new()).await?;
 
     assert_eq!(
         outcome.main_branch,
@@ -662,7 +663,7 @@ async fn reset_hard_classifies_other_branch_errors_as_failed_and_still_completes
     // the classifier looks for. The use case must surface this as
     // `Failed`, not `NotPresent`.
     let git = RecordingGit::new().with_other_failure("cupola/issue-56/main");
-    let outcome = reset::run_hard(tmp.path(), 56, &tracker, &git).await?;
+    let outcome = reset::run_hard(tmp.path(), 56, &tracker, &git, &NixProcessAlive::new()).await?;
 
     assert_eq!(
         outcome.main_branch,

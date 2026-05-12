@@ -1,6 +1,7 @@
 pub mod collect;
 pub mod config;
 pub mod cycle;
+pub mod daemon_gate;
 pub mod discover;
 pub mod doctor;
 pub mod execute;

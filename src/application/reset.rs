@@ -29,9 +29,11 @@ use std::path::{Component, Path, PathBuf};
 use thiserror::Error;
 
 use crate::adapter::outbound::sqlite::{self, SqliteBootstrapError, SqliteIssueRepository};
+use crate::application::daemon_gate::{self, DaemonGateError};
 use crate::application::init::{CONFIG_FILE, CUPOLA_DIR, DATABASE_FILE, PID_FILE};
 use crate::application::port::git_worktree::GitWorktree;
 use crate::application::port::issue_repository::IssueRepository;
+use crate::application::port::process_alive::ProcessAlivePort;
 use crate::application::port::tracker::Tracker;
 use crate::application::workspace::WORKTREES_SUBDIR;
 use crate::domain::state::State;
@@ -54,10 +56,15 @@ pub enum ResetError {
         source: io::Error,
     },
     #[error(
-        "cupola is running (pid file present at {}). Run `cupola stop` first.",
+        "cupola is running (pid={pid}, file at {}). Run `cupola stop` first.",
         pid_path.display()
     )]
-    DaemonRunning { pid_path: PathBuf },
+    DaemonRunning { pid_path: PathBuf, pid: u32 },
+    #[error("failed to inspect daemon PID file: {source}")]
+    PidFileInspect {
+        #[source]
+        source: DaemonGateError,
+    },
     #[error("failed to open the control-plane database: {source}")]
     Database {
         #[source]
@@ -207,10 +214,14 @@ pub struct HardResetOutcome {
 /// `repo_root` must be the directory that owns `.git/`; the CLI adapter
 /// walks up from the user's cwd to locate it, mirroring the pattern in
 /// `application::init::run` and `application::status::run`.
-pub fn run(
+pub fn run<A>(
     repo_root: impl AsRef<Path>,
     tracker_issue_number: u64,
-) -> Result<ResetOutcome, ResetError> {
+    alive: &A,
+) -> Result<ResetOutcome, ResetError>
+where
+    A: ProcessAlivePort + ?Sized,
+{
     let repo_root = repo_root.as_ref();
     let cupola_dir = repo_root.join(CUPOLA_DIR);
 
@@ -219,7 +230,7 @@ pub fn run(
     })?;
     let db_path = cupola_dir.join(DATABASE_FILE);
     require_regular_file(&db_path, |path| ResetError::DatabaseMissing { path })?;
-    refuse_if_daemon_running(&cupola_dir)?;
+    refuse_if_daemon_running(&cupola_dir, alive)?;
 
     // `cupola reset` writes (UPDATE), so the read-only connection used
     // by `cupola status` is not appropriate here. Bootstrap reapplies
@@ -303,12 +314,16 @@ pub fn run(
 ///    `Idle`.
 /// 7. Apply the same five-column state-reset transaction the soft
 ///    path uses.
-pub async fn run_hard(
+pub async fn run_hard<A>(
     repo_root: impl AsRef<Path>,
     tracker_issue_number: u64,
     tracker: &dyn Tracker,
     git: &dyn GitWorktree,
-) -> Result<HardResetOutcome, ResetError> {
+    alive: &A,
+) -> Result<HardResetOutcome, ResetError>
+where
+    A: ProcessAlivePort + ?Sized,
+{
     let repo_root = repo_root.as_ref();
     let cupola_dir = repo_root.join(CUPOLA_DIR);
 
@@ -317,7 +332,7 @@ pub async fn run_hard(
     })?;
     let db_path = cupola_dir.join(DATABASE_FILE);
     require_regular_file(&db_path, |path| ResetError::DatabaseMissing { path })?;
-    refuse_if_daemon_running(&cupola_dir)?;
+    refuse_if_daemon_running(&cupola_dir, alive)?;
 
     let conn = sqlite::bootstrap(&db_path).map_err(|source| ResetError::Database { source })?;
     let repo = SqliteIssueRepository::new(conn);
@@ -634,10 +649,14 @@ fn require_regular_file(
     }
 }
 
-fn refuse_if_daemon_running(cupola_dir: &Path) -> Result<(), ResetError> {
+fn refuse_if_daemon_running<A>(cupola_dir: &Path, alive: &A) -> Result<(), ResetError>
+where
+    A: ProcessAlivePort + ?Sized,
+{
     let pid_path = cupola_dir.join(PID_FILE);
-    if pid_path.exists() {
-        return Err(ResetError::DaemonRunning { pid_path });
+    match daemon_gate::is_daemon_running(&pid_path, alive) {
+        Ok(None) => Ok(()),
+        Ok(Some(pid)) => Err(ResetError::DaemonRunning { pid_path, pid }),
+        Err(source) => Err(ResetError::PidFileInspect { source }),
     }
-    Ok(())
 }

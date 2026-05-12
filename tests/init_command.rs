@@ -162,21 +162,29 @@ fn init_refuses_when_a_managed_path_is_the_wrong_kind() -> TestResult {
 }
 
 #[test]
-fn init_refuses_to_run_when_daemon_pid_file_is_present() -> TestResult {
+fn init_refuses_to_run_when_daemon_pid_file_names_live_process() -> TestResult {
     let tmp = TempDir::new()?;
     git_init(tmp.path())?;
 
-    // Simulate a daemon already running by hand-placing the pid file.
-    // Per docs/commands/init.md this must exit 3 and ask the user to stop
-    // the daemon first.
+    // Simulate a live daemon by writing the *current* process's PID
+    // into the pid file. The new stale-PID gate (see
+    // `src/application/daemon_gate.rs`) only blocks when the PID
+    // actually maps to a running process; planting a fictional PID like
+    // `12345` would now be treated as stale and cleaned up rather than
+    // refused. Using `std::process::id()` keeps this test honest about
+    // exercising the "daemon alive, refuse to run" branch.
     let cupola = tmp.path().join(".cupola");
     std::fs::create_dir_all(&cupola)?;
-    std::fs::write(cupola.join("cupola.pid"), b"12345\nforeground\n")?;
+    let live_pid = std::process::id();
+    std::fs::write(
+        cupola.join("cupola.pid"),
+        format!("{live_pid}\nforeground\n").as_bytes(),
+    )?;
 
     let output = run_cmd(tmp.path(), &["init"])?;
     assert!(
         !output.status.success(),
-        "expected init to refuse to run while daemon pid file exists",
+        "expected init to refuse to run while daemon pid file names a live PID",
     );
     assert_eq!(
         output.status.code(),
