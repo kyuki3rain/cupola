@@ -41,7 +41,8 @@ use rusqlite::Connection;
 use tempfile::TempDir;
 
 use cupola::adapter::outbound::sqlite::{
-    SqliteIssueRepository, SqliteTrustedReviewSnapshotRepository, bootstrap,
+    SqliteIssueRepository, SqliteProcessRunRepository, SqliteTrustedReviewSnapshotRepository,
+    bootstrap,
 };
 use cupola::application::config::{AgentConfig, Config, LogConfig, RunnerConfig, TrackerConfig};
 use cupola::application::cycle::{CycleDeps, cycle};
@@ -798,25 +799,35 @@ async fn cycle_threads_pr_snapshot_from_observe_pr_into_decide() -> TestResult {
     issue_repo_inner.insert_idle_if_absent(&ready_record(99))?;
     issue_repo_inner.update_state(99, State::DesignReviewWaiting)?;
 
-    // Attach a design PR reference via raw SQL — the production
-    // `mark_pr_created` write is owned by Execute and not under test
-    // here. The columns mirror what `insert_running` plus
-    // `mark_pr_created` would write together.
+    // Attach a design PR reference via the production write paths
+    // (`insert_running` → `mark_succeeded` with a `PrDraft` →
+    // `mark_pr_created`). Issue #154 wired `mark_pr_created` into
+    // Execute, so the test no longer hand-rolls the row via SQL — it
+    // walks the same sequence Execute would.
     let setup_conn = Connection::open(&db_path)?;
     let issue_id: i64 = setup_conn.query_row(
         "SELECT id FROM issues WHERE tracker_issue_number = ?1",
         rusqlite::params![99i64],
         |row| row.get(0),
     )?;
-    setup_conn.execute(
-        "INSERT INTO process_runs ( \
-            issue_id, kind, idx, run_generation, state, is_stale, \
-            pr_number, causes, acted_on_output, delivered_thread_ids, started_at \
-         ) VALUES (?1, 'Design', 0, 0, 'Succeeded', 0, ?2, '[]', 1, '[]', \
-                  '2025-01-01T00:00:00Z')",
-        rusqlite::params![issue_id, 555i64],
-    )?;
     drop(setup_conn);
+    {
+        let process_repo = SqliteProcessRunRepository::new(bootstrap(&db_path)?);
+        let run_id = process_repo.insert_running(&NewProcessRun {
+            issue_id,
+            kind: cupola::domain::process_run::ProcessRunKind::Design,
+            causes: vec![],
+        })?;
+        process_repo.mark_succeeded(
+            run_id,
+            &ParsedOutput::PrDraft {
+                pr_title: "Design".into(),
+                pr_body: String::new(),
+            },
+            None,
+        )?;
+        process_repo.mark_pr_created(run_id, 555)?;
+    }
 
     let issue_repo = Arc::new(CountingIssueRepository::new(issue_repo_inner));
 

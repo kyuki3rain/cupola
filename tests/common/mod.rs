@@ -17,6 +17,7 @@
 
 use std::path::Path;
 use std::process::{Command, Output};
+use std::sync::Mutex;
 
 use tempfile::TempDir;
 
@@ -137,5 +138,99 @@ impl cupola::application::port::process_run_repository::ProcessRunRepository
         _run_generation: u32,
     ) -> anyhow::Result<u32> {
         panic!("PanickingProcessRunRepo::consecutive_failures must not be reached from this test");
+    }
+}
+
+/// `ProcessRunRepository` stub that records `mark_pr_created` calls and
+/// panics on every other surface. Used by tests that drive
+/// `execute_post_processing` for a Push/CreatePr chain so the assertion
+/// can inspect what Execute persisted without standing up a full
+/// SQLite-backed repository.
+#[allow(dead_code)]
+pub struct RecordingPrProcessRunRepo {
+    pub mark_pr_created_calls: Mutex<Vec<(i64, u64)>>,
+}
+
+#[allow(dead_code)]
+impl RecordingPrProcessRunRepo {
+    pub fn new() -> Self {
+        Self {
+            mark_pr_created_calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn mark_pr_created_calls(&self) -> Vec<(i64, u64)> {
+        self.mark_pr_created_calls
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+}
+
+#[allow(dead_code)]
+impl cupola::application::port::process_run_repository::ProcessRunRepository
+    for RecordingPrProcessRunRepo
+{
+    fn insert_running(
+        &self,
+        _new: &cupola::domain::process_run::NewProcessRun,
+    ) -> anyhow::Result<i64> {
+        panic!("RecordingPrProcessRunRepo::insert_running must not be reached from this test");
+    }
+
+    fn list_running(&self) -> anyhow::Result<Vec<cupola::domain::process_run::ProcessRun>> {
+        panic!("RecordingPrProcessRunRepo::list_running must not be reached from this test");
+    }
+
+    fn mark_succeeded(
+        &self,
+        _run_id: i64,
+        _parsed_output: &cupola::domain::process_run::ParsedOutput,
+        _final_session_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        panic!("RecordingPrProcessRunRepo::mark_succeeded must not be reached from this test");
+    }
+
+    fn mark_failed(
+        &self,
+        _run_id: i64,
+        _error_message: &str,
+        _final_session_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        panic!("RecordingPrProcessRunRepo::mark_failed must not be reached from this test");
+    }
+
+    fn mark_stale(
+        &self,
+        _run_id: i64,
+        _error_message: &str,
+        _final_session_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        panic!("RecordingPrProcessRunRepo::mark_stale must not be reached from this test");
+    }
+
+    fn mark_pr_created(&self, run_id: i64, pr_number: u64) -> anyhow::Result<()> {
+        if let Ok(mut guard) = self.mark_pr_created_calls.lock() {
+            guard.push((run_id, pr_number));
+        }
+        Ok(())
+    }
+
+    fn append_delivered_thread_id(&self, _run_id: i64, _thread_id: &str) -> anyhow::Result<()> {
+        panic!(
+            "RecordingPrProcessRunRepo::append_delivered_thread_id must not be reached \
+             from this test — the test is supposed to exercise a Push/CreatePr-only chain"
+        );
+    }
+
+    fn consecutive_failures(
+        &self,
+        _issue_id: i64,
+        _kind: cupola::domain::process_run::ProcessRunKind,
+        _run_generation: u32,
+    ) -> anyhow::Result<u32> {
+        panic!(
+            "RecordingPrProcessRunRepo::consecutive_failures must not be reached from this test"
+        );
     }
 }

@@ -73,10 +73,21 @@ use crate::domain::tracker::{CreatePrRequest, READY_LABEL};
 /// deferred behind the `#[non_exhaustive]` boundary on
 /// [`PostProcessingAction`].
 ///
-/// `CreatePr` returns the tracker-side PR number on success. The deferred
-/// `mark_pr_created` write per `docs/architecture/decision.md` belongs to
-/// the per-issue dispatcher slice that wires this function into the
-/// polling loop; today this function only carries out the chain itself.
+/// `CreatePr` captures the tracker-side PR number returned by
+/// `Tracker::create_or_find_pr` and immediately persists it via
+/// [`ProcessRunRepository::mark_pr_created`], mirroring the eager-persist
+/// pattern `ReplyAndResolveThread` uses for `append_delivered_thread_id`.
+/// Per `docs/architecture/decision.md` "Execute responsibilities", that
+/// write flips `acted_on_output = true` and stores `pr_number` so Decide
+/// stops re-emitting `Push + CreatePr` for this run on the next cycle.
+///
+/// Crash-recovery semantics: a crash between `create_or_find_pr` and
+/// `mark_pr_created` leaves `pr_number = NULL` / `acted_on_output = 0`.
+/// `find_latest_pr_numbers` therefore returns `None`, Decide re-emits
+/// `Push + CreatePr`, `create_or_find_pr` returns the same PR
+/// (idempotent on the tracker side), and `mark_pr_created` is retried —
+/// its `state = 'Succeeded' AND acted_on_output = 0` gate still passes,
+/// so the retry lands cleanly.
 ///
 /// Issue #125 adds the `ReplyAndResolveThread` arm. Per
 /// `docs/architecture/decision.md` "Execute responsibilities":
@@ -129,14 +140,6 @@ where
                 body,
                 strip_close_keywords,
             } => {
-                // The tracker port already takes a `CreatePrRequest`, so
-                // the dispatcher arm is a near-1:1 forwarding step. The
-                // returned PR number is intentionally dropped here: the
-                // deferred `mark_pr_created` write that consumes it is
-                // owned by the per-issue dispatcher slice that wires this
-                // function into the polling loop. Keeping the dispatcher
-                // arm narrow here means that future slice can plug in
-                // without reshaping the chain.
                 let req = CreatePrRequest {
                     head: head.clone(),
                     base: base.clone(),
@@ -144,12 +147,28 @@ where
                     body: body.clone(),
                     strip_close_keywords: *strip_close_keywords,
                 };
-                tracker.create_or_find_pr(req).await.with_context(|| {
+                let pr_number = tracker.create_or_find_pr(req).await.with_context(|| {
                     format!(
                         "CreatePr (run_id={run_id}) failed for head {head} \
                          against base {base}",
                     )
                 })?;
+                // Eager persistence per `decision.md`: persist the
+                // returned PR number and flip `acted_on_output = true`
+                // before continuing the chain so Decide stops
+                // re-emitting `Push + CreatePr` for this run. A crash
+                // between the tracker call and this write is recoverable
+                // — `create_or_find_pr` is idempotent on the tracker
+                // side, so the next cycle re-runs the same chain and
+                // lands the persist via the same gate.
+                process_run_repo
+                    .mark_pr_created(*run_id, pr_number)
+                    .with_context(|| {
+                        format!(
+                            "mark_pr_created (run_id={run_id}, pr_number={pr_number}) \
+                             failed after successful CreatePr",
+                        )
+                    })?;
             }
             PostProcessingAction::ReplyAndResolveThread {
                 run_id,
