@@ -378,7 +378,7 @@ impl Tracker for GithubTracker {
         })?;
 
         let mut cursor: Option<String> = None;
-        let mut issue_state: Option<String> = None;
+        let mut issue_state: Option<IssueStateView> = None;
         let mut latest_match: Option<(String, DateTime<Utc>)> = None;
 
         for page_index in 0..LABEL_TIMELINE_PAGE_CAP {
@@ -439,22 +439,51 @@ impl Tracker for GithubTracker {
             }
 
             // The issue `state` field is identical across every page
-            // (issues do not change state mid-pagination), so we record
-            // it once on page 1 and reuse it. Page-1-only matches the
-            // pattern `observe_pr` uses for its per-PR header fields.
+            // (issues do not change state mid-pagination), so we parse
+            // it once on page 1 and reuse the result. Strict validation
+            // (`OPEN` / `CLOSED` only) matches the rule `parse_pr_header`
+            // applies to `pullRequest.state`: a missing or unrecognised
+            // value would otherwise be treated as "open" and silently
+            // bypass the R-IT.13 short-circuit on malformed data.
+            //
+            // When the state is `CLOSED` we return `Untrusted` here,
+            // before continuing to paginate the timeline. The actor
+            // identity does not influence the verdict for closed issues,
+            // so fetching additional `LABELED_EVENT` pages would just
+            // burn per-cycle observation budget on a verdict that is
+            // already decided.
             if issue_state.is_none() {
-                let state = issue_node["state"].as_str().ok_or_else(|| {
+                let state_str = issue_node["state"].as_str().ok_or_else(|| {
                     anyhow!(
                         "check_label_actor(issue=#{}, label={:?}) on {}/{}: GraphQL response is \
-                         missing or has non-string issue.state; refusing to default to OPEN and \
-                         skip the closed-issue trust short-circuit",
+                         missing or has non-string issue.state; refusing to default and risk \
+                         skipping the closed-issue trust short-circuit",
                         ctx.issue_number,
                         ctx.label,
                         self.owner,
                         self.repo,
                     )
                 })?;
-                issue_state = Some(state.to_string());
+                let state = match state_str {
+                    "OPEN" => IssueStateView::Open,
+                    "CLOSED" => IssueStateView::Closed,
+                    other => {
+                        return Err(anyhow!(
+                            "check_label_actor(issue=#{}, label={:?}) on {}/{}: GraphQL response \
+                             has unrecognised issue.state {:?} (expected OPEN | CLOSED); refusing \
+                             to forge a verdict on malformed data",
+                            ctx.issue_number,
+                            ctx.label,
+                            self.owner,
+                            self.repo,
+                            other,
+                        ));
+                    }
+                };
+                if state == IssueStateView::Closed {
+                    return Ok(TrustOutcome::Untrusted);
+                }
+                issue_state = Some(state);
             }
 
             let timeline = &issue_node["timelineItems"];
@@ -484,16 +513,10 @@ impl Tracker for GithubTracker {
                     )
                 })?;
             if !has_next {
-                let state = issue_state.as_deref().unwrap_or("OPEN");
-                // R-IT.13: closed issues short-circuit to Untrusted
-                // regardless of policy. We do this AFTER pagination so
-                // the same loop body works for the open-issue path; the
-                // alternative would duplicate state-parsing logic for a
-                // single early return.
-                if state == "CLOSED" {
-                    return Ok(TrustOutcome::Untrusted);
-                }
-
+                // The closed-issue short-circuit fires on page 1 above,
+                // so by the time `hasNextPage=false` ends the loop here
+                // the issue is guaranteed `OPEN` and we only need the
+                // latest-matching-label-event verdict.
                 let actor_login = match latest_match {
                     Some((login, _)) => login,
                     None => {
@@ -1226,6 +1249,17 @@ fn parse_review_thread(node: &Value) -> Option<ReviewThread> {
         is_resolved,
         comments,
     })
+}
+
+/// Strict, adapter-local projection of GitHub's `IssueState` enum.
+/// `check_label_actor` parses `repository.issue.state` into this type
+/// on page 1 so an unexpected backend value cannot be silently treated
+/// as `OPEN` and bypass the R-IT.13 short-circuit. Mirrors the strict
+/// `PrState` parse `parse_pr_header` applies to `pullRequest.state`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IssueStateView {
+    Open,
+    Closed,
 }
 
 /// One `LabeledEvent` projection used by `check_label_actor` to pick

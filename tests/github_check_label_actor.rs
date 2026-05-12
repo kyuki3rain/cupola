@@ -122,6 +122,136 @@ async fn check_label_actor_closed_issue_short_circuits_to_untrusted() -> TestRes
     Ok(())
 }
 
+/// Strengthens the R-IT.13 short-circuit contract: a closed issue
+/// whose timeline still reports `hasNextPage: true` must NOT trigger
+/// a second GraphQL page fetch. The verdict is already decided once
+/// the state is observed; paginating further would burn per-cycle
+/// observation budget for no behavioural gain.
+///
+/// The mock returns `hasNextPage: true` with a real cursor on the
+/// only page it serves. If the adapter were to follow the cursor
+/// the wiremock surface (no page-2 stub mounted) would refuse the
+/// second call and the test would fail with a transport error.
+#[tokio::test]
+async fn check_label_actor_closed_issue_short_circuits_before_paginating() -> TestResult {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wiremock::{Request, Respond};
+
+    struct CountingPageOneResponder {
+        body: Value,
+        hits: Arc<AtomicUsize>,
+    }
+    impl Respond for CountingPageOneResponder {
+        fn respond(&self, _req: &Request) -> ResponseTemplate {
+            self.hits.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(self.body.clone())
+        }
+    }
+
+    let server = MockServer::start().await;
+    let hits = Arc::new(AtomicUsize::new(0));
+
+    // hasNextPage=true with a non-null cursor would normally prompt
+    // the adapter to fetch page 2. The closed-issue short-circuit
+    // must fire before that ever happens.
+    let body = json!({
+        "data": {
+            "repository": {
+                "issue": {
+                    "state": "CLOSED",
+                    "timelineItems": {
+                        "pageInfo": { "hasNextPage": true, "endCursor": "cursor_2" },
+                        "nodes": [
+                            {
+                                "actor": { "login": "alice" },
+                                "label": { "name": READY_LABEL },
+                                "createdAt": "2026-05-12T10:00:00Z",
+                            }
+                        ],
+                    }
+                }
+            }
+        }
+    });
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(CountingPageOneResponder {
+            body,
+            hits: hits.clone(),
+        })
+        .mount(&server)
+        .await;
+
+    let tracker = GithubTracker::new(octocrab_for(&server)?, OWNER, REPO).with_trust_config(
+        vec!["Owner".into(), "Member".into(), "Collaborator".into()],
+        vec![],
+    );
+    let outcome = tracker
+        .check_label_actor(LabelActorCtx {
+            issue_number: 7,
+            label: READY_LABEL.to_string(),
+        })
+        .await?;
+    assert_eq!(outcome, TrustOutcome::Untrusted);
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "closed-issue short-circuit must fire on page 1; the adapter must not follow the cursor",
+    );
+    Ok(())
+}
+
+/// `repository.issue.state` is documented as `OPEN | CLOSED`. An
+/// unexpected enum value would silently be treated as "open" by a
+/// permissive parse — and a downstream regression that added
+/// e.g. a third state could then bypass the R-IT.13 short-circuit
+/// on malformed-looking data. The strict parse surfaces `Err`
+/// instead so Collect cycle-skips the issue rather than forging a
+/// verdict.
+#[tokio::test]
+async fn check_label_actor_errors_on_unrecognised_issue_state() -> TestResult {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {
+                "repository": {
+                    "issue": {
+                        "state": "ARCHIVED",
+                        "timelineItems": {
+                            "pageInfo": { "hasNextPage": false, "endCursor": null },
+                            "nodes": [],
+                        }
+                    }
+                }
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let tracker = GithubTracker::new(octocrab_for(&server)?, OWNER, REPO)
+        .with_trust_config(vec!["Owner".into()], vec![]);
+    let result = tracker
+        .check_label_actor(LabelActorCtx {
+            issue_number: 7,
+            label: READY_LABEL.to_string(),
+        })
+        .await;
+    let err = match result {
+        Ok(outcome) => panic!(
+            "unrecognised issue state must surface Err for cycle-skip; got verdict {outcome:?}"
+        ),
+        Err(e) => e,
+    };
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("unrecognised issue.state") && msg.contains("ARCHIVED"),
+        "error must name the offending value so the operator can diagnose; got: {msg}",
+    );
+    Ok(())
+}
+
 /// A trusted association (`COLLABORATOR` here, via `write` permission)
 /// produces `Trusted` after the REST permission lookup resolves the
 /// actor's role.
