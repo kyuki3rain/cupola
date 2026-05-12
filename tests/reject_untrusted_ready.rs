@@ -77,6 +77,10 @@ impl GitWorktree for StubWorktree {
     fn cleanup_worktree(&self, _path: &Path) -> Result<()> {
         panic!("StubWorktree::cleanup_worktree must not be reached from this test");
     }
+
+    fn delete_local_branch(&self, _branch: &str) -> Result<()> {
+        panic!("StubWorktree::delete_local_branch must not be reached from this test");
+    }
 }
 
 const MAX_RETRIES: u32 = 3;

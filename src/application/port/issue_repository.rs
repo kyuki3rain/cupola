@@ -281,6 +281,18 @@ pub trait IssueRepository: Send + Sync {
     /// case for state reads.
     fn find_worktree_path(&self, tracker_issue_number: u64) -> Result<Option<PathBuf>>;
 
+    /// Read the persisted `feature_name` for one issue, or `None` when
+    /// the row is missing.
+    ///
+    /// Used by the `cupola reset --hard` use case so the local
+    /// `cupola/{feature_name}/{main,design}` branches can be deleted
+    /// after the worktree directory is removed. Reading the value
+    /// through the port keeps the application layer free of
+    /// SQLite-specific projection code and mirrors
+    /// [`Self::find_worktree_path`]'s shape so the same use case can
+    /// project both columns the same way.
+    fn find_feature_name(&self, tracker_issue_number: u64) -> Result<Option<String>>;
+
     /// Return every distinct PR number recorded against this issue's
     /// `process_runs` rows, in ascending order so the per-call
     /// `Tracker::close_pr` sequence is stable across cycles and tests.

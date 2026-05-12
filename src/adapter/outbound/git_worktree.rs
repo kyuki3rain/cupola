@@ -253,4 +253,18 @@ impl GitWorktree for GitCli {
         self.run_git_in(&repo_root, &["worktree", "remove", "--force", &path_str])
             .with_context(|| format!("failed to remove worktree at {}", path.display()))
     }
+
+    fn delete_local_branch(&self, branch_name: &str) -> Result<()> {
+        // `git branch -D {name}` from the parent repo root: the
+        // worktree these branches were created in has already been
+        // removed by `cleanup_worktree` by the time the reset --hard
+        // path reaches this call, and `-D` will refuse to delete a
+        // branch that is still checked out somewhere. Running from the
+        // parent root mirrors `cleanup_worktree`'s contract for the
+        // same reason — a `git branch` invocation must not execute
+        // inside a worktree that is itself the target.
+        let repo_root = self.repo_root.clone();
+        self.run_git_in(&repo_root, &["branch", "-D", branch_name])
+            .with_context(|| format!("failed to delete local branch {branch_name}"))
+    }
 }

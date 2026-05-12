@@ -182,6 +182,10 @@ impl IssueRepository for CountingIssueRepository {
         self.inner.find_worktree_path(tracker_issue_number)
     }
 
+    fn find_feature_name(&self, tracker_issue_number: u64) -> Result<Option<String>> {
+        self.inner.find_feature_name(tracker_issue_number)
+    }
+
     fn find_pr_numbers_for_issue(&self, tracker_issue_number: u64) -> Result<Vec<u64>> {
         self.inner.find_pr_numbers_for_issue(tracker_issue_number)
     }
@@ -417,6 +421,10 @@ impl GitWorktree for PanickingGitWorktree {
 
     fn cleanup_worktree(&self, _path: &Path) -> Result<()> {
         panic!("PanickingGitWorktree::cleanup_worktree must not be reached");
+    }
+
+    fn delete_local_branch(&self, _branch: &str) -> Result<()> {
+        panic!("PanickingGitWorktree::delete_local_branch must not be reached");
     }
 }
 
@@ -1022,6 +1030,10 @@ impl IssueRepository for PersistFailingIssueRepository {
 
     fn find_worktree_path(&self, tracker_issue_number: u64) -> Result<Option<std::path::PathBuf>> {
         self.inner.find_worktree_path(tracker_issue_number)
+    }
+
+    fn find_feature_name(&self, tracker_issue_number: u64) -> Result<Option<String>> {
+        self.inner.find_feature_name(tracker_issue_number)
     }
 
     fn find_pr_numbers_for_issue(&self, tracker_issue_number: u64) -> Result<Vec<u64>> {

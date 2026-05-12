@@ -646,6 +646,10 @@ mod tests {
         fn cleanup_worktree(&self, _path: &Path) -> Result<()> {
             panic!("PanickingWorktree::cleanup_worktree must not be reached");
         }
+
+        fn delete_local_branch(&self, _branch: &str) -> Result<()> {
+            panic!("PanickingWorktree::delete_local_branch must not be reached");
+        }
     }
 
     /// Stub `IssueRepository` whose every method panics. Used by the
@@ -721,6 +725,10 @@ mod tests {
 
         fn find_worktree_path(&self, _tracker_issue_number: u64) -> Result<Option<PathBuf>> {
             panic!("PanickingIssueRepo::find_worktree_path must not be reached");
+        }
+
+        fn find_feature_name(&self, _tracker_issue_number: u64) -> Result<Option<String>> {
+            panic!("PanickingIssueRepo::find_feature_name must not be reached");
         }
 
         fn find_pr_numbers_for_issue(&self, _tracker_issue_number: u64) -> Result<Vec<u64>> {
@@ -889,6 +897,10 @@ mod tests {
             panic!("RecordingIssueRepo::find_worktree_path must not be reached");
         }
 
+        fn find_feature_name(&self, _tracker_issue_number: u64) -> Result<Option<String>> {
+            panic!("RecordingIssueRepo::find_feature_name must not be reached");
+        }
+
         fn find_pr_numbers_for_issue(&self, _tracker_issue_number: u64) -> Result<Vec<u64>> {
             panic!("RecordingIssueRepo::find_pr_numbers_for_issue must not be reached");
         }
@@ -925,6 +937,10 @@ mod tests {
         }
 
         fn cleanup_worktree(&self, _path: &Path) -> Result<()> {
+            Err(anyhow!("simulated git failure"))
+        }
+
+        fn delete_local_branch(&self, _branch: &str) -> Result<()> {
             Err(anyhow!("simulated git failure"))
         }
     }

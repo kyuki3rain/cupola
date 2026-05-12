@@ -10,7 +10,11 @@
 //! 2. Clear `process_runs.pr_number` and `issues.worktree_path` in one
 //!    transaction.
 //! 3. Best-effort remove the worktree directory from disk.
-//! 4. Run the same five-column state-reset transaction the soft path
+//! 4. Best-effort delete the local
+//!    `cupola/{feature_name}/{main,design}` branches via
+//!    `GitWorktree::delete_local_branch`. Errors per branch are logged
+//!    and skipped.
+//! 5. Run the same five-column state-reset transaction the soft path
 //!    uses.
 //!
 //! These tests pin the close_pr-precondition + DB-clear contract by
@@ -28,8 +32,9 @@ use std::sync::Mutex;
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use common::{TestResult, init_repo};
+use cupola::application::port::git_worktree::GitWorktree;
 use cupola::application::port::tracker::Tracker;
-use cupola::application::reset::{self, ResetError, WorktreeAction};
+use cupola::application::reset::{self, BranchAction, ResetError, WorktreeAction};
 use cupola::domain::state::State;
 use cupola::domain::tracker::{CreatePrRequest, LabelActorCtx, OpenIssueRecord, TrustOutcome};
 use rusqlite::{Connection, params};
@@ -220,6 +225,85 @@ impl RecordingTracker {
     }
 }
 
+/// `GitWorktree` mock that records every `delete_local_branch` call and
+/// can be configured to fail with either a benign "branch not found"
+/// error or an arbitrary other error per branch name. The non-branch
+/// methods panic so an accidental call from `run_hard` (which only
+/// uses `delete_local_branch`) surfaces as a test failure rather than
+/// a silent no-op.
+struct RecordingGit {
+    deleted: Mutex<Vec<String>>,
+    not_found: Vec<String>,
+    fail_other: Vec<String>,
+}
+
+impl RecordingGit {
+    fn new() -> Self {
+        Self {
+            deleted: Mutex::new(Vec::new()),
+            not_found: Vec::new(),
+            fail_other: Vec::new(),
+        }
+    }
+
+    fn with_not_found(mut self, branch: impl Into<String>) -> Self {
+        self.not_found.push(branch.into());
+        self
+    }
+
+    fn with_other_failure(mut self, branch: impl Into<String>) -> Self {
+        self.fail_other.push(branch.into());
+        self
+    }
+
+    fn deleted_branches(&self) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let guard = self
+            .deleted
+            .lock()
+            .map_err(|_| "RecordingGit mutex poisoned")?;
+        Ok(guard.clone())
+    }
+}
+
+impl GitWorktree for RecordingGit {
+    fn create_worktree(
+        &self,
+        _path: &Path,
+        _branch: &str,
+        _start_point: &str,
+    ) -> anyhow::Result<()> {
+        panic!("RecordingGit::create_worktree must not be called from reset --hard");
+    }
+    fn create_branch(&self, _worktree_path: &Path, _branch: &str) -> anyhow::Result<()> {
+        panic!("RecordingGit::create_branch must not be called from reset --hard");
+    }
+    fn push(&self, _worktree_path: &Path, _branch: &str) -> anyhow::Result<()> {
+        panic!("RecordingGit::push must not be called from reset --hard");
+    }
+    fn cleanup_worktree(&self, _path: &Path) -> anyhow::Result<()> {
+        panic!("RecordingGit::cleanup_worktree must not be called from reset --hard");
+    }
+    fn delete_local_branch(&self, branch_name: &str) -> anyhow::Result<()> {
+        if self.not_found.iter().any(|b| b == branch_name) {
+            // Mirrors `git`'s real "branch not found" wording so the
+            // use case's classifier collapses this to `NotPresent`.
+            return Err(anyhow!(
+                "git branch -D {branch_name} (in /tmp) exited with status 1: \
+                 error: branch '{branch_name}' not found."
+            ));
+        }
+        if self.fail_other.iter().any(|b| b == branch_name) {
+            return Err(anyhow!("simulated git branch -D failure for {branch_name}"));
+        }
+        let mut guard = self
+            .deleted
+            .lock()
+            .map_err(|_| anyhow!("RecordingGit mutex poisoned"))?;
+        guard.push(branch_name.to_string());
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl Tracker for RecordingTracker {
     async fn list_open_issues(&self) -> Result<Vec<OpenIssueRecord>> {
@@ -296,12 +380,32 @@ async fn reset_hard_closes_prs_clears_db_refs_and_resets_state() -> TestResult {
     seed_process_run(&db_path, 42, "Design", 1, 0, 10)?;
 
     let tracker = RecordingTracker::new();
-    let outcome = reset::run_hard(tmp.path(), 42, &tracker).await?;
+    let git = RecordingGit::new();
+    let outcome = reset::run_hard(tmp.path(), 42, &tracker, &git).await?;
 
     assert_eq!(
         tracker.closed_prs()?,
         vec![10, 11],
         "close_pr must be called once per distinct PR number, ascending",
+    );
+
+    assert_eq!(
+        git.deleted_branches()?,
+        vec![
+            "cupola/issue-42/main".to_string(),
+            "cupola/issue-42/design".to_string(),
+        ],
+        "delete_local_branch must be called once per `cupola/{{feature_name}}/{{role}}` branch",
+    );
+    assert_eq!(
+        outcome.main_branch,
+        BranchAction::Removed,
+        "main branch action must be Removed when delete_local_branch succeeded",
+    );
+    assert_eq!(
+        outcome.design_branch,
+        BranchAction::Removed,
+        "design branch action must be Removed when delete_local_branch succeeded",
     );
 
     assert_eq!(
@@ -381,7 +485,8 @@ async fn reset_hard_aborts_when_close_pr_fails_and_leaves_world_intact() -> Test
     seed_process_run(&db_path, 99, "Design", 1, 2, 21)?;
 
     let tracker = RecordingTracker::failing_on(21);
-    let result = reset::run_hard(tmp.path(), 99, &tracker).await;
+    let git = RecordingGit::new();
+    let result = reset::run_hard(tmp.path(), 99, &tracker, &git).await;
 
     match result {
         Ok(outcome) => panic!("expected close_pr failure to surface as Err, got Ok({outcome:?})",),
@@ -426,6 +531,11 @@ async fn reset_hard_aborts_when_close_pr_fails_and_leaves_world_intact() -> Test
         "worktree directory must survive when close_pr aborts the cleanup",
     );
 
+    assert!(
+        git.deleted_branches()?.is_empty(),
+        "delete_local_branch must not be called when close_pr aborts before the branch step",
+    );
+
     Ok(())
 }
 
@@ -450,7 +560,8 @@ async fn reset_hard_skips_filesystem_cleanup_for_path_outside_worktrees_dir() ->
     seed_issue_with_worktree(&db_path, 77, "Paused", 0, 0, 0, None, Some(&stray_dir))?;
 
     let tracker = RecordingTracker::new();
-    let outcome = reset::run_hard(tmp.path(), 77, &tracker).await?;
+    let git = RecordingGit::new();
+    let outcome = reset::run_hard(tmp.path(), 77, &tracker, &git).await?;
 
     assert_eq!(outcome.previous_state, State::Paused);
     assert_eq!(outcome.tracker_issue_number, 77);
@@ -482,6 +593,92 @@ async fn reset_hard_skips_filesystem_cleanup_for_path_outside_worktrees_dir() ->
     assert!(
         stray_dir.join("important.txt").exists(),
         "files inside the out-of-prefix directory must survive reset --hard",
+    );
+
+    Ok(())
+}
+
+/// A "branch not found"-shaped error from the adapter must collapse to
+/// [`BranchAction::NotPresent`] and the hard-reset path must still
+/// commit. Per `docs/commands/reset.md`'s "Branches" step, a missing
+/// branch is the benign case the use case is supposed to absorb so a
+/// partial-cleanup re-run lands on `Idle` rather than failing the
+/// command. The renderer treats `NotPresent` as part of the benign
+/// `branches: removed` line — the warn-level log captures the
+/// per-branch detail for anyone digging in.
+#[tokio::test]
+async fn reset_hard_classifies_branch_not_found_as_not_present_and_still_completes() -> TestResult {
+    let tmp = init_repo()?;
+    let db_path = tmp.path().join(".cupola/cupola.db");
+
+    seed_issue_with_worktree(&db_path, 55, "Paused", 0, 0, 0, None, None)?;
+
+    let tracker = RecordingTracker::new();
+    let git = RecordingGit::new().with_not_found("cupola/issue-55/design");
+    let outcome = reset::run_hard(tmp.path(), 55, &tracker, &git).await?;
+
+    assert_eq!(
+        outcome.main_branch,
+        BranchAction::Removed,
+        "main branch action must be Removed when the adapter returned success",
+    );
+    assert_eq!(
+        outcome.design_branch,
+        BranchAction::NotPresent,
+        "design branch action must collapse to NotPresent when the adapter's error matches \
+         git's \"branch not found\" wording",
+    );
+
+    // The state-reset transaction still ran — the whole point of
+    // absorbing the missing-branch case is that the cleanup makes
+    // forward progress instead of erroring out on a benign condition.
+    let row = read_issue_columns(&db_path, 55)?;
+    assert_eq!(
+        row.state, "Idle",
+        "state must still land back on Idle even when a branch was reported missing",
+    );
+
+    Ok(())
+}
+
+/// A non-"branch not found" adapter error must surface as
+/// [`BranchAction::Failed`] so the renderer can flip the `branches:`
+/// line to `failed (see logs)`. The rest of the hard-reset path still
+/// commits — branch deletion is best-effort per the spec, so the
+/// row's `Paused → Idle` transition does not unwind when the delete
+/// itself errored.
+#[tokio::test]
+async fn reset_hard_classifies_other_branch_errors_as_failed_and_still_completes() -> TestResult {
+    let tmp = init_repo()?;
+    let db_path = tmp.path().join(".cupola/cupola.db");
+
+    seed_issue_with_worktree(&db_path, 56, "Paused", 0, 0, 0, None, None)?;
+
+    let tracker = RecordingTracker::new();
+    // Fail on the main branch with an arbitrary error string that does
+    // *not* contain the "not found" / "which is not a branch" markers
+    // the classifier looks for. The use case must surface this as
+    // `Failed`, not `NotPresent`.
+    let git = RecordingGit::new().with_other_failure("cupola/issue-56/main");
+    let outcome = reset::run_hard(tmp.path(), 56, &tracker, &git).await?;
+
+    assert_eq!(
+        outcome.main_branch,
+        BranchAction::Failed,
+        "main branch action must be Failed when the adapter raised a non-\"not found\" error",
+    );
+    assert_eq!(
+        outcome.design_branch,
+        BranchAction::Removed,
+        "design branch action must still be Removed even when main delete failed — \
+         per-branch failures must not short-circuit the other branch",
+    );
+
+    let row = read_issue_columns(&db_path, 56)?;
+    assert_eq!(
+        row.state, "Idle",
+        "state must still land back on Idle even when a branch delete failed — \
+         branch deletion is best-effort per the spec",
     );
 
     Ok(())

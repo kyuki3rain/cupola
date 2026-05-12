@@ -77,4 +77,24 @@ pub trait GitWorktree: Send + Sync {
     /// the next action, leaving `Issue.worktree_path` populated so the
     /// next cycle re-emits `CleanupWorktree`.
     fn cleanup_worktree(&self, path: &Path) -> Result<()>;
+
+    /// Force-delete the local branch `branch_name` from the parent
+    /// repository. Mirrors `git branch -D {branch_name}` executed at
+    /// the repo root the adapter is configured against.
+    ///
+    /// Used by `cupola reset --hard` to remove the
+    /// `cupola/{feature_name}/{main,design}` branches that the workspace
+    /// init flow created. Per `docs/commands/reset.md`'s "What `--hard`
+    /// does" → "Branches" step, the call is best-effort: a non-existent
+    /// branch is *not* an error the caller needs to abort on. Adapters
+    /// surface the underlying `git` failure verbatim so the caller can
+    /// log it as a warning and continue.
+    ///
+    /// `-D` (force) rather than `-d` (safe) matches the documented
+    /// semantics — a hard reset is precisely the case where the
+    /// operator wants the branch gone regardless of whether its tip is
+    /// merged into an upstream. Leaving a stale branch around would
+    /// also defeat the purpose of the cleanup, because smart-routing on
+    /// the next `cupola init` for the same feature could pick it up.
+    fn delete_local_branch(&self, branch_name: &str) -> Result<()>;
 }
