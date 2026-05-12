@@ -37,7 +37,7 @@ use cupola::domain::state::State;
 
 #[path = "common/mod.rs"]
 mod common;
-use common::PanickingProcessRunRepo;
+use common::RecordingPrProcessRunRepo;
 use cupola::domain::tracker::{CreatePrRequest, LabelActorCtx, OpenIssueRecord, TrustOutcome};
 use tempfile::TempDir;
 
@@ -273,11 +273,12 @@ async fn impl_running_succeeded_emits_push_and_create_pr() -> TestResult {
     // `head` / `base` / `title` / `body`.
     let worktree = GitCli::new(&repo);
     let tracker = RecordingTracker::new(123);
+    let process_run_repo = RecordingPrProcessRunRepo::new();
 
     execute_post_processing(
         &worktree,
         &tracker,
-        &PanickingProcessRunRepo,
+        &process_run_repo,
         &worktree_path,
         &decision.post_processing,
     )
@@ -312,6 +313,19 @@ async fn impl_running_succeeded_emits_push_and_create_pr() -> TestResult {
             body: "closes #38\n\nImpl body.".into(),
             strip_close_keywords: false,
         },
+    );
+
+    // Persist side: `mark_pr_created` must run exactly once with the
+    // run_id from the CreatePr action and the PR number `create_or_find_pr`
+    // returned. Issue #154 wired this immediate persist into Execute so
+    // the next cycle's Collect → Decide can advance past
+    // `ImplementationRunning`.
+    let persisted = process_run_repo.mark_pr_created_calls();
+    assert_eq!(
+        persisted,
+        vec![(7777, 123)],
+        "mark_pr_created must fire once with (run_id, pr_number) right after \
+         a successful create_or_find_pr",
     );
 
     Ok(())
