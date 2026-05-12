@@ -454,11 +454,17 @@ fn build_tracker(config: &Config) -> Result<Arc<dyn Tracker>, StartError> {
     let client = builder
         .build()
         .map_err(|source| StartError::TrackerClient { source })?;
-    Ok(Arc::new(GithubTracker::new(
-        client,
-        config.tracker.owner.clone(),
-        config.tracker.repo.clone(),
-    )))
+    Ok(Arc::new(
+        GithubTracker::new(
+            client,
+            config.tracker.owner.clone(),
+            config.tracker.repo.clone(),
+        )
+        .with_trust_config(
+            config.tracker.trusted_associations.clone(),
+            config.tracker.trusted_reviewers.clone(),
+        ),
+    ))
 }
 
 /// Drive the foreground daemon: claim the PID file, run startup
