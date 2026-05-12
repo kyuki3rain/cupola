@@ -70,17 +70,23 @@ enum Cmd {
         #[arg(long)]
         all: bool,
     },
-    /// Reset a `Paused` or `Closed` issue back to `Idle` (R-CMD.7 / R-CMD.8).
-    /// Without `--hard`, only the state-reset transaction runs. With
-    /// `--hard`, Cupola first runs the cleanup primitive documented in
-    /// `docs/commands/reset.md` ("What `--hard` does (per issue)") —
-    /// closing every recorded Design / Impl PR, clearing the DB PR
-    /// references, and removing the worktree directory — before applying
-    /// the same state-reset transaction.
+    /// Reset one or more `Paused` or `Closed` issues back to `Idle`
+    /// (R-CMD.7 / R-CMD.8). Without `--hard`, only the state-reset
+    /// transaction runs per issue. With `--hard`, Cupola first runs the
+    /// cleanup primitive documented in `docs/commands/reset.md` ("What
+    /// `--hard` does (per issue)") — closing every recorded Design /
+    /// Impl PR, clearing the DB PR references, and removing the
+    /// worktree directory — before applying the same state-reset
+    /// transaction. Issues are processed in input order, and a
+    /// per-issue failure is reported and skipped without stopping
+    /// later issues.
     Reset {
-        /// Tracker issue number to reset. Multi-issue is scoped to a
-        /// later slice; only the single-issue form is modelled here.
-        tracker_issue_number: u64,
+        /// One or more tracker issue numbers to reset. Issues are
+        /// processed in argv order, and a per-issue failure (wrong
+        /// state, unknown issue, etc.) is reported without stopping
+        /// remaining ones.
+        #[arg(required = true)]
+        tracker_issue_numbers: Vec<u64>,
         /// Run the cleanup primitive before the state reset. Required to
         /// close still-open Design / Impl PRs and clear the worktree
         /// directory; safe to re-run after partial cleanup of
@@ -143,9 +149,9 @@ pub fn run() -> ExitCode {
         Cmd::Init { upgrade } => run_init_from_cwd(upgrade),
         Cmd::Status { all } => run_status_from_cwd(all),
         Cmd::Reset {
-            tracker_issue_number,
+            tracker_issue_numbers,
             hard,
-        } => run_reset_from_cwd(tracker_issue_number, hard),
+        } => run_reset_from_cwd(tracker_issue_numbers, hard),
         Cmd::Logs { follow, lines } => run_logs_from_cwd(follow, lines),
         Cmd::Doctor => run_doctor_from_cwd(),
         Cmd::Start {
@@ -571,46 +577,56 @@ fn process_line(state: &ProcessState) -> String {
     }
 }
 
-fn run_reset_from_cwd(tracker_issue_number: u64, hard: bool) -> ExitCode {
+fn run_reset_from_cwd(tracker_issue_numbers: Vec<u64>, hard: bool) -> ExitCode {
     let repo_root = match resolve_repo_root() {
         Ok(p) => p,
         Err(code) => return code,
     };
 
     if hard {
-        return run_reset_hard(&repo_root, tracker_issue_number);
+        return run_reset_hard(&repo_root, &tracker_issue_numbers);
     }
 
-    match reset::run(&repo_root, tracker_issue_number) {
-        Ok(outcome) => {
-            print_reset_outcome(&outcome);
-            ExitCode::SUCCESS
-        }
-        // The exit-code mapping mirrors `docs/commands/reset.md`'s
-        // "Errors" table: every documented soft-reset failure is exit 1
-        // except the daemon-running case, which is exit 3 so callers
-        // can distinguish "user input wrong" from "stop the daemon
-        // first" without parsing stderr. Both arms render the error via
-        // `{err}` so the user-visible wording is owned by `ResetError`'s
-        // `Display` impl alone — no risk of CLI text drifting from the
-        // application-layer message.
-        Err(err @ ResetError::DaemonRunning { .. }) => {
-            eprintln!("error: {err}");
-            ExitCode::from(3)
-        }
-        Err(err) => {
-            eprintln!("error: {err}");
-            ExitCode::from(1)
+    // Per-issue iteration so one wrong-state row does not stop the
+    // rest: `docs/commands/reset.md`'s "Multiple issues" example pins
+    // per-issue rendering and the issue body for R-CMD.7 (#131)
+    // requires per-issue error reporting. The aggregate code is
+    // accumulated as `u8` so the documented `DaemonRunning` priority
+    // (`3` outranks the generic `1`) survives mixed-failure runs even
+    // though `ExitCode` itself is opaque on stable Rust.
+    let mut aggregate: u8 = 0;
+    for issue in &tracker_issue_numbers {
+        match reset::run(&repo_root, *issue) {
+            Ok(outcome) => print_reset_outcome(&outcome),
+            // The exit-code mapping mirrors `docs/commands/reset.md`'s
+            // "Errors" table: every documented soft-reset failure is
+            // exit 1 except the daemon-running case, which is exit 3
+            // so callers can distinguish "user input wrong" from
+            // "stop the daemon first" without parsing stderr.
+            Err(err) => {
+                eprintln!("error: {err}");
+                aggregate = promote_reset_exit_code(aggregate, &err);
+                // Global-precondition failures (missing config / db,
+                // daemon running, …) apply to every later issue the
+                // same way, so abort the loop instead of printing the
+                // identical error once per remaining argument.
+                if is_global_precondition_error(&err) {
+                    return ExitCode::from(aggregate);
+                }
+            }
         }
     }
+    ExitCode::from(aggregate)
 }
 
-/// `cupola reset N --hard` — close every recorded PR via the configured
-/// tracker, clear the DB PR refs and worktree path, remove the worktree
-/// directory, then apply the same state-reset transaction the soft path
-/// uses. Output and exit codes follow `docs/commands/reset.md` ("Output"
-/// → "Hard reset" and the "Errors" table).
-fn run_reset_hard(repo_root: &Path, tracker_issue_number: u64) -> ExitCode {
+/// `cupola reset N... --hard` — for each issue, close every recorded
+/// PR via the configured tracker, clear the DB PR refs and worktree
+/// path, remove the worktree directory, then apply the same
+/// state-reset transaction the soft path uses. Output and exit codes
+/// follow `docs/commands/reset.md` ("Output" → "Hard reset" /
+/// "Multiple issues" and the "Errors" table). A per-issue failure is
+/// reported and the loop continues onto the next argument.
+fn run_reset_hard(repo_root: &Path, tracker_issue_numbers: &[u64]) -> ExitCode {
     // The hard path requires a tracker because step 1 of the cleanup
     // primitive is `close_pr` for every recorded Design / Impl PR.
     // Loading the config and instantiating the same GithubTracker the
@@ -655,24 +671,68 @@ fn run_reset_hard(repo_root: &Path, tracker_issue_number: u64) -> ExitCode {
         }
     };
 
-    match runtime.block_on(reset::run_hard(
-        repo_root,
-        tracker_issue_number,
-        tracker.as_ref(),
-    )) {
-        Ok(outcome) => {
-            print_reset_hard_outcome(&outcome);
-            ExitCode::SUCCESS
-        }
-        Err(err @ ResetError::DaemonRunning { .. }) => {
-            eprintln!("error: {err}");
-            ExitCode::from(3)
-        }
-        Err(err) => {
-            eprintln!("error: {err}");
-            ExitCode::from(1)
+    // The tracker, runtime, and config are built once and reused across
+    // every issue. Per-issue failures route through the same
+    // [`promote_reset_exit_code`] helper as the soft path so the
+    // documented exit-code precedence stays in one place.
+    let mut aggregate: u8 = 0;
+    for issue in tracker_issue_numbers {
+        match runtime.block_on(reset::run_hard(repo_root, *issue, tracker.as_ref())) {
+            Ok(outcome) => print_reset_hard_outcome(&outcome),
+            Err(err) => {
+                eprintln!("error: {err}");
+                aggregate = promote_reset_exit_code(aggregate, &err);
+                if is_global_precondition_error(&err) {
+                    return ExitCode::from(aggregate);
+                }
+            }
         }
     }
+    ExitCode::from(aggregate)
+}
+
+/// Combine the current aggregate exit code with one issue's failure.
+/// `DaemonRunning` outranks the generic exit 1 because the daemon-
+/// running guard is a global precondition: when it fires for any
+/// single issue it applies to every other issue in the same
+/// invocation, and the documented `cupola stop` hint is the
+/// operator's most useful next step. All other [`ResetError`]
+/// variants collapse to exit 1, matching the "Errors" table in
+/// `docs/commands/reset.md`.
+fn promote_reset_exit_code(current: u8, err: &ResetError) -> u8 {
+    match err {
+        ResetError::DaemonRunning { .. } => 3,
+        // Reachable arms collapse to exit 1; the exhaustive match keeps
+        // a future variant from silently inheriting the wrong code.
+        ResetError::ConfigMissing { .. }
+        | ResetError::DatabaseMissing { .. }
+        | ResetError::Inspect { .. }
+        | ResetError::Database { .. }
+        | ResetError::UnknownIssue { .. }
+        | ResetError::WrongState { .. }
+        | ResetError::ReadState { .. }
+        | ResetError::Persist { .. }
+        | ResetError::ReadPrNumbers { .. }
+        | ResetError::ReadWorktreePath { .. }
+        | ResetError::ClosePr { .. }
+        | ResetError::ClearArtifacts { .. } => current.max(1),
+    }
+}
+
+/// Whether a `ResetError` reflects a precondition shared by every
+/// argv issue (config / database file presence, daemon liveness)
+/// rather than per-row state. The multi-issue handlers use this to
+/// short-circuit the loop once such a failure surfaces, so the
+/// operator sees the diagnostic exactly once instead of N copies.
+fn is_global_precondition_error(err: &ResetError) -> bool {
+    matches!(
+        err,
+        ResetError::ConfigMissing { .. }
+            | ResetError::DatabaseMissing { .. }
+            | ResetError::Inspect { .. }
+            | ResetError::Database { .. }
+            | ResetError::DaemonRunning { .. }
+    )
 }
 
 /// Render a successful soft-reset outcome per `docs/commands/reset.md`.
