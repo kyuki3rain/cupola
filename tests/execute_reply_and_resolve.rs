@@ -131,6 +131,9 @@ impl cupola::application::port::git_worktree::GitWorktree for PanickingWorktree 
     fn cleanup_worktree(&self, _path: &Path) -> anyhow::Result<()> {
         panic!("PanickingWorktree::cleanup_worktree must not be called");
     }
+    fn delete_local_branch(&self, _branch: &str) -> anyhow::Result<()> {
+        panic!("PanickingWorktree::delete_local_branch must not be called");
+    }
 }
 
 fn ready_record() -> OpenIssueRecord {

@@ -15,6 +15,7 @@ use crate::adapter::outbound::child_process_registry::ChildProcessRegistry;
 use crate::adapter::outbound::claude_code_runner::{
     ClaudeCodeRunner, DEFAULT_CLAUDE_EXECUTABLE, RunnerConfig as ClaudeCodeRunnerConfig,
 };
+use crate::adapter::outbound::git_worktree::GitCli;
 use crate::adapter::outbound::github::GithubTracker;
 use crate::adapter::outbound::process_alive::NixProcessAlive;
 use crate::adapter::outbound::signal_sender::NixSignalSender;
@@ -26,7 +27,9 @@ use crate::application::init::{
 use crate::application::logs::{self, DEFAULT_TAIL_LINES, FOLLOW_POLL_INTERVAL, LogsError};
 use crate::application::port::agent_runner::AgentRunner;
 use crate::application::port::tracker::Tracker;
-use crate::application::reset::{self, HardResetOutcome, ResetError, ResetOutcome, WorktreeAction};
+use crate::application::reset::{
+    self, BranchAction, HardResetOutcome, ResetError, ResetOutcome, WorktreeAction,
+};
 use crate::application::start::{self, StartError, StartOptions};
 use crate::application::status::{
     self, ActiveIssueRow, FullStatusReport, ProcessState, RunnerSlots, StatusError, StatusReport,
@@ -671,13 +674,18 @@ fn run_reset_hard(repo_root: &Path, tracker_issue_numbers: &[u64]) -> ExitCode {
         }
     };
 
+    // The branch-deletion step calls `git branch -D` against the
+    // repo root, so a `GitCli` rooted there is the right adapter for
+    // the use case. Built once and reused across every issue.
+    let git = GitCli::new(repo_root);
+
     // The tracker, runtime, and config are built once and reused across
     // every issue. Per-issue failures route through the same
     // [`promote_reset_exit_code`] helper as the soft path so the
     // documented exit-code precedence stays in one place.
     let mut aggregate: u8 = 0;
     for issue in tracker_issue_numbers {
-        match runtime.block_on(reset::run_hard(repo_root, *issue, tracker.as_ref())) {
+        match runtime.block_on(reset::run_hard(repo_root, *issue, tracker.as_ref(), &git)) {
             Ok(outcome) => print_reset_hard_outcome(&outcome),
             Err(err) => {
                 eprintln!("error: {err}");
@@ -714,6 +722,7 @@ fn promote_reset_exit_code(current: u8, err: &ResetError) -> u8 {
         | ResetError::Persist { .. }
         | ResetError::ReadPrNumbers { .. }
         | ResetError::ReadWorktreePath { .. }
+        | ResetError::ReadFeatureName { .. }
         | ResetError::ClosePr { .. }
         | ResetError::ClearArtifacts { .. } => current.max(1),
     }
@@ -765,16 +774,18 @@ fn print_reset_outcome(outcome: &ResetOutcome) {
 /// follow-up apart from a transient IO retry without reading the
 /// warn-level log first.
 ///
-/// The `branches:` line says `skipped (deferred)` rather than the
-/// spec's example wording of `removed` because local branch deletion
-/// (`cupola/{feature}/{main,design}`) is explicitly deferred from this
-/// slice — see `application::reset::run_hard`. Reporting `removed` here
-/// would misrepresent what actually ran. A follow-up that wires branch
-/// deletion will switch this back.
+/// The `branches:` line summarizes the two
+/// `cupola/{feature_name}/{main,design}` deletes via [`branches_label`]:
+/// matching outcomes collapse to one phrase, and a mixed outcome renders
+/// the per-branch breakdown so a leftover branch is visible without
+/// parsing the warn-level log.
 fn print_reset_hard_outcome(outcome: &HardResetOutcome) {
     println!("issue #{}:", outcome.tracker_issue_number);
     println!("  worktree: {}", worktree_label(outcome.worktree));
-    println!("  branches: skipped (deferred)");
+    println!(
+        "  branches: {}",
+        branches_label(outcome.main_branch, outcome.design_branch),
+    );
     println!("  prs:      closed ({})", outcome.closed_pr_count);
     println!("  db:       cleared");
     println!("  state:    {} → Idle", outcome.previous_state);
@@ -786,6 +797,33 @@ fn worktree_label(action: WorktreeAction) -> &'static str {
         WorktreeAction::NotPresent => "not present",
         WorktreeAction::UnsafePath => "skipped (unsafe path)",
         WorktreeAction::RemoveFailed => "failed (see logs)",
+    }
+}
+
+/// Collapse the per-branch `main` / `design` outcomes into a single
+/// label for the `branches:` line.
+///
+/// Equal outcomes collapse to one phrase (`removed`, `not present`,
+/// `failed (see logs)`) because the operator does not need a per-branch
+/// breakdown when both branches landed the same way. Mixed outcomes
+/// render the per-branch breakdown explicitly so a leftover branch is
+/// visible without parsing the warn-level log.
+fn branches_label(main: BranchAction, design: BranchAction) -> String {
+    if main == design {
+        return branch_action_label(main).to_string();
+    }
+    format!(
+        "main: {}; design: {}",
+        branch_action_label(main),
+        branch_action_label(design),
+    )
+}
+
+fn branch_action_label(action: BranchAction) -> &'static str {
+    match action {
+        BranchAction::Removed => "removed",
+        BranchAction::NotPresent => "not present",
+        BranchAction::Failed => "failed (see logs)",
     }
 }
 

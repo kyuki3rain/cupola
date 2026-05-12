@@ -30,6 +30,7 @@ use thiserror::Error;
 
 use crate::adapter::outbound::sqlite::{self, SqliteBootstrapError, SqliteIssueRepository};
 use crate::application::init::{CONFIG_FILE, CUPOLA_DIR, DATABASE_FILE, PID_FILE};
+use crate::application::port::git_worktree::GitWorktree;
 use crate::application::port::issue_repository::IssueRepository;
 use crate::application::port::tracker::Tracker;
 use crate::application::workspace::WORKTREES_SUBDIR;
@@ -93,6 +94,12 @@ pub enum ResetError {
         #[source]
         source: anyhow::Error,
     },
+    #[error("failed to read feature name for issue #{tracker_issue_number}: {source}")]
+    ReadFeatureName {
+        tracker_issue_number: u64,
+        #[source]
+        source: anyhow::Error,
+    },
     #[error("failed to close PR #{pr_number} for issue #{tracker_issue_number}: {source}")]
     ClosePr {
         tracker_issue_number: u64,
@@ -151,19 +158,47 @@ pub enum WorktreeAction {
     RemoveFailed,
 }
 
+/// What the hard-reset branch-deletion step did with each of the two
+/// `cupola/{feature_name}/{main,design}` local branches. Surfaced so
+/// the CLI can render an accurate `branches:` per-step line per
+/// `docs/commands/reset.md` ("Output" → "Hard reset").
+///
+/// Branch deletion is best-effort per the spec: a non-existent branch
+/// is *not* an error the caller must abort on. Both non-success
+/// variants are kept distinct so the renderer can distinguish "there
+/// was nothing to delete because the branch was already gone"
+/// (`NotPresent`) from "the delete attempt itself raised an error"
+/// (`Failed`). Collapsing them would force the operator to read the
+/// warn-level log just to learn which class of outcome they are
+/// looking at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchAction {
+    /// `git branch -D {branch}` returned success.
+    Removed,
+    /// The branch did not exist when the delete was attempted. Treated
+    /// as benign per the spec.
+    NotPresent,
+    /// The delete attempt raised a non-"branch missing" error. The
+    /// rest of the hard-reset path still committed; the operator
+    /// should consult the warn-level log and remove the leftover
+    /// branch manually.
+    Failed,
+}
+
 /// Outcome for one successfully hard-reset issue. Layered on top of
 /// [`ResetOutcome`] with the per-step bookkeeping the CLI needs to
-/// render the documented `worktree:` / `prs:` lines from
-/// `docs/commands/reset.md` ("Output" → "Hard reset"). Branches and
-/// the `db` line carry no per-issue variability — branch deletion is
-/// deferred from this slice (see [`run_hard`]) and the DB clear runs
-/// unconditionally on the success path — so they live in the renderer
+/// render the documented `worktree:` / `branches:` / `prs:` lines
+/// from `docs/commands/reset.md` ("Output" → "Hard reset"). The `db`
+/// line carries no per-issue variability — the DB clear runs
+/// unconditionally on the success path — so it lives in the renderer
 /// rather than this struct.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HardResetOutcome {
     pub tracker_issue_number: u64,
     pub previous_state: State,
     pub worktree: WorktreeAction,
+    pub main_branch: BranchAction,
+    pub design_branch: BranchAction,
     pub closed_pr_count: usize,
 }
 
@@ -257,20 +292,22 @@ pub fn run(
 /// 5. Best-effort remove the worktree directory. Per the spec, a
 ///    missing path is a warning, not an error — the directory has
 ///    already been forgotten by the row.
-/// 6. Apply the same five-column state-reset transaction the soft
+/// 6. Best-effort delete the local
+///    `cupola/{feature_name}/{main,design}` branches via
+///    [`GitWorktree::delete_local_branch`]. A missing branch (the row's
+///    `cleanup_worktree` already ran in a prior cycle, an operator
+///    `git branch -D` ran out-of-band, …) collapses silently to
+///    `BranchAction::NotPresent`; only non-benign adapter errors are
+///    logged at warn level and surfaced as `BranchAction::Failed`. In
+///    both cases the cleanup continues so the row still lands on
+///    `Idle`.
+/// 7. Apply the same five-column state-reset transaction the soft
 ///    path uses.
-///
-/// Local branch deletion (`cupola/{feature}/{main,design}`) is
-/// listed in the spec as a best-effort cleanup step but is
-/// deliberately deferred from this slice — it is not load-bearing for
-/// the close_pr precondition + DB clear contract this task pins, and
-/// adding shell-out git plumbing to this use case would inflate the
-/// surface beyond the focused vertical slice. A follow-up issue layers
-/// it on once the worktree port grows the matching primitive.
 pub async fn run_hard(
     repo_root: impl AsRef<Path>,
     tracker_issue_number: u64,
     tracker: &dyn Tracker,
+    git: &dyn GitWorktree,
 ) -> Result<HardResetOutcome, ResetError> {
     let repo_root = repo_root.as_ref();
     let cupola_dir = repo_root.join(CUPOLA_DIR);
@@ -406,7 +443,42 @@ pub async fn run_hard(
         WorktreeAction::NotPresent
     };
 
-    // Step 5 — apply the same five-column state-reset transaction the
+    // Step 5 — best-effort delete the local
+    // `cupola/{feature_name}/{main,design}` branches. Per
+    // `docs/commands/reset.md`'s "Branches" step, the cleanup must not
+    // abort on a missing branch (e.g. a prior cycle's
+    // `cleanup_worktree` already pruned it, or the operator ran
+    // `git branch -D` out-of-band). `try_delete_branch` absorbs that
+    // case silently as `NotPresent`; only non-benign adapter errors
+    // are logged at warn level and surfaced as `Failed`.
+    //
+    // The feature name is read from the row rather than reconstructed
+    // from the issue number so the branch names stay tied to whatever
+    // the workspace-init flow actually persisted, even if a future
+    // change to `feature_name_for` regresses the convention. A missing
+    // row collapses both branch actions to `NotPresent` and skips the
+    // delete calls entirely — the wrong-state / unknown-issue
+    // preconditions handled earlier already gate that branch on the
+    // soft-reset side, so reaching it here would mean a concurrent
+    // delete between steps and the safest answer is "nothing to do".
+    let feature_name = repo
+        .find_feature_name(tracker_issue_number)
+        .map_err(|source| ResetError::ReadFeatureName {
+            tracker_issue_number,
+            source,
+        })?;
+    let (main_branch_action, design_branch_action) = if let Some(feature_name) = feature_name {
+        let main = format!("cupola/{feature_name}/main");
+        let design = format!("cupola/{feature_name}/design");
+        (
+            try_delete_branch(git, tracker_issue_number, &main),
+            try_delete_branch(git, tracker_issue_number, &design),
+        )
+    } else {
+        (BranchAction::NotPresent, BranchAction::NotPresent)
+    };
+
+    // Step 6 — apply the same five-column state-reset transaction the
     // soft path uses. Sharing `soft_reset_to_idle` keeps the documented
     // "State reset (always done, even without `--hard`)" invariant in
     // one place, so a future change to the column set lands in both
@@ -428,8 +500,75 @@ pub async fn run_hard(
         tracker_issue_number,
         previous_state: state,
         worktree: worktree_action,
+        main_branch: main_branch_action,
+        design_branch: design_branch_action,
         closed_pr_count: pr_numbers.len(),
     })
+}
+
+/// Best-effort wrapper around [`GitWorktree::delete_local_branch`]
+/// used by [`run_hard`].
+///
+/// Surfaces three outcomes the renderer can distinguish: `Removed`
+/// (success), `NotPresent` (the branch did not exist), and `Failed`
+/// (any other error from the adapter). The "not present" branch
+/// inspects the underlying error string for git's stable
+/// "not found"-style markers — `git` prints either `not found` or
+/// `Cannot delete branch ... not found` depending on the version, and
+/// both must collapse to the benign branch so a re-run of `cupola
+/// reset --hard` does not flip from `removed` to `failed` once the
+/// branch is gone. Any other error is logged at warn level so the
+/// operator sees the diagnostic without unwinding the DB writes that
+/// have already committed.
+fn try_delete_branch(
+    git: &dyn GitWorktree,
+    tracker_issue_number: u64,
+    branch: &str,
+) -> BranchAction {
+    match git.delete_local_branch(branch) {
+        Ok(()) => BranchAction::Removed,
+        Err(err) => {
+            // Render the full error chain so we can inspect both the
+            // adapter's `with_context` wrapper and the underlying git
+            // stderr in one string. `{err:#}` walks the chain in the
+            // same order `tracing` prints `error = %err` for an
+            // `anyhow::Error`, so the log and the classifier read the
+            // same text.
+            let rendered = format!("{err:#}");
+            if is_branch_not_found(&rendered) {
+                BranchAction::NotPresent
+            } else {
+                tracing::warn!(
+                    tracker_issue_number,
+                    branch,
+                    error = %rendered,
+                    "best-effort local branch deletion failed during reset --hard",
+                );
+                BranchAction::Failed
+            }
+        }
+    }
+}
+
+/// Whether `rendered` is a `git branch -D` failure that should be
+/// treated as benign by the hard-reset path.
+///
+/// Matches the substrings `git` is documented to emit when a branch
+/// argument does not resolve to a local ref:
+///
+/// - `branch '<name>' not found` (modern git, post-2.30)
+/// - `Cannot delete branch '<name>' which is not a branch` (rare
+///   diagnostic when the ref exists but is not under `refs/heads/`)
+///
+/// The check is case-insensitive on the substrings rather than
+/// anchored on the full error string so a future minor wording change
+/// in `git` does not silently flip the outcome from `NotPresent` to
+/// `Failed`. The cost of a false positive here is purely cosmetic — a
+/// real delete failure would still be observable via the empty repo
+/// state on the next run.
+fn is_branch_not_found(rendered: &str) -> bool {
+    let lower = rendered.to_ascii_lowercase();
+    lower.contains("not found") || lower.contains("which is not a branch")
 }
 
 /// Whether `state` qualifies for soft reset per

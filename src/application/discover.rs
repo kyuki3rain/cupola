@@ -185,6 +185,13 @@ mod tests {
             panic!("InMemoryRepo::find_worktree_path must not be called from discover unit tests");
         }
 
+        fn find_feature_name(&self, _tracker_issue_number: u64) -> Result<Option<String>> {
+            // Same rationale as `find_worktree_path` above: the feature-name
+            // read path belongs to the `cupola reset --hard` use case, not
+            // Discover.
+            panic!("InMemoryRepo::find_feature_name must not be called from discover unit tests");
+        }
+
         fn find_pr_numbers_for_issue(&self, _tracker_issue_number: u64) -> Result<Vec<u64>> {
             panic!(
                 "InMemoryRepo::find_pr_numbers_for_issue must not be called from discover unit tests"

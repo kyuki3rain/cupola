@@ -137,6 +137,10 @@ impl IssueRepository for RecordingIssueRepo {
         panic!("RecordingIssueRepo::find_worktree_path must not be reached");
     }
 
+    fn find_feature_name(&self, _tracker_issue_number: u64) -> Result<Option<String>> {
+        panic!("RecordingIssueRepo::find_feature_name must not be reached");
+    }
+
     fn find_pr_numbers_for_issue(&self, _tracker_issue_number: u64) -> Result<Vec<u64>> {
         panic!("RecordingIssueRepo::find_pr_numbers_for_issue must not be reached");
     }

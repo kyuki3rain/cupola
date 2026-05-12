@@ -532,6 +532,37 @@ impl IssueRepository for SqliteIssueRepository {
         Ok(raw.flatten().map(PathBuf::from))
     }
 
+    fn find_feature_name(&self, tracker_issue_number: u64) -> Result<Option<String>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
+
+        let issue_number = i64::try_from(tracker_issue_number).with_context(|| {
+            format!("tracker issue number {tracker_issue_number} does not fit in i64")
+        })?;
+
+        // `feature_name` is NOT NULL at the schema level, so the inner
+        // option only ever models the missing-row case rather than a
+        // genuine NULL column. Collapsing both branches into one
+        // `Ok(None)` matches `find_worktree_path`'s shape and keeps the
+        // caller from needing to distinguish them — the hard-reset use
+        // case treats a missing row as "no branches to delete", which
+        // is the documented best-effort behaviour for this step.
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT feature_name FROM issues WHERE tracker_issue_number = ?1",
+                params![issue_number],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .with_context(|| {
+                format!("looking up feature_name for tracker issue #{tracker_issue_number}")
+            })?;
+
+        Ok(raw)
+    }
+
     fn find_pr_numbers_for_issue(&self, tracker_issue_number: u64) -> Result<Vec<u64>> {
         let conn = self
             .conn

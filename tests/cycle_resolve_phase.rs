@@ -99,6 +99,9 @@ impl GitWorktree for PanickingGitWorktree {
     fn cleanup_worktree(&self, _path: &Path) -> Result<()> {
         unreachable!("cleanup_worktree must not be reached this cycle");
     }
+    fn delete_local_branch(&self, _branch: &str) -> Result<()> {
+        unreachable!("delete_local_branch must not be reached this cycle");
+    }
 }
 
 /// Fake runner that hands out instantly-exited handles whose `wait()`

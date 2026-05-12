@@ -386,6 +386,13 @@ mod tests {
             // CleanupWorktree action does not crash.
             Ok(())
         }
+
+        fn delete_local_branch(&self, _branch: &str) -> Result<()> {
+            // The workspace use case never calls `delete_local_branch`;
+            // only the `cupola reset --hard` use case does. Same
+            // dead-code rationale as `push` / `cleanup_worktree` above.
+            Ok(())
+        }
     }
 
     #[test]
