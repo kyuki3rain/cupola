@@ -28,7 +28,9 @@ use crate::application::port::agent_runner::AgentRunner;
 use crate::application::port::tracker::Tracker;
 use crate::application::reset::{self, ResetError, ResetOutcome};
 use crate::application::start::{self, StartError, StartOptions};
-use crate::application::status::{self, FullStatusReport, ProcessState, StatusError, StatusReport};
+use crate::application::status::{
+    self, ActiveIssueRow, FullStatusReport, ProcessState, RunnerSlots, StatusError, StatusReport,
+};
 use crate::application::stop::{self, DEFAULT_SIGTERM_TIMEOUT, StopError, StopOutcome};
 use crate::bootstrap::logger;
 use crate::domain::state::State;
@@ -252,11 +254,29 @@ fn run_status_from_cwd(all: bool) -> ExitCode {
         Err(code) => return code,
     };
 
+    // Pull `max_retries` and the runner-slot aggregate cap from the
+    // operator's `cupola.toml`. A *parseable-but-broken* config falls
+    // back to the documented defaults (3 retries, 0 total slots) so
+    // `status` still renders something useful — `Config::load` errors
+    // here collapse to `None`. A *missing* `.cupola/cupola.toml` is a
+    // different story: `application::status::run` /`run_all` still
+    // hard-error with `StatusError::ConfigMissing` upstream, since
+    // that case means the repo isn't initialised at all. The operator
+    // opens `doctor` for the canonical config diagnosis. This mirrors
+    // the same best-effort config read pattern `run_doctor_from_cwd`
+    // uses.
+    let cfg = Config::load(repo_root.join(CUPOLA_DIR).join(CONFIG_FILE)).ok();
+    let max_retries = cfg.as_ref().map(|c| c.max_retries).unwrap_or(3);
+    let runner_slots_total = cfg
+        .as_ref()
+        .map(|c| c.agent.runners.iter().map(|r| r.max_concurrent).sum())
+        .unwrap_or(0);
+
     let alive = NixProcessAlive::new();
     let result = if all {
-        status::run_all(&repo_root, &alive).map(StatusOutput::All)
+        status::run_all(&repo_root, &alive, max_retries, runner_slots_total).map(StatusOutput::All)
     } else {
-        status::run(&repo_root, &alive).map(StatusOutput::Active)
+        status::run(&repo_root, &alive, max_retries, runner_slots_total).map(StatusOutput::Active)
     };
     match result {
         Ok(StatusOutput::Active(report)) => {
@@ -277,7 +297,8 @@ fn run_status_from_cwd(all: bool) -> ExitCode {
                 | StatusError::NotARegularFile { .. }
                 | StatusError::Inspect { .. }
                 | StatusError::Database { .. }
-                | StatusError::ReadIssues { .. } => {
+                | StatusError::ReadIssues { .. }
+                | StatusError::ReadProcessRuns { .. } => {
                     eprintln!("error: {err}");
                     ExitCode::from(1)
                 }
@@ -318,82 +339,206 @@ fn resolve_repo_root() -> Result<std::path::PathBuf, ExitCode> {
 }
 
 /// Render a [`StatusReport`] in the format documented in
-/// `docs/commands/status.md`. T2.5 wires the active-issue table to
-/// `Issue` rows persisted by Discover; per-issue field expansion (PR refs,
-/// retry counts, worktree paths) lands as the corresponding columns become
-/// populated in later slices.
+/// `docs/commands/status.md`. Issue #129 expanded the per-issue line
+/// to surface design / impl PR references, retry counters, worktree
+/// paths, pid + liveness, and error messages — every column the
+/// "Per-issue line fields" table calls out. The aggregate runner-slot
+/// line precedes the listing whenever runners are configured.
 fn print_status(report: &StatusReport) {
     println!("{}", process_line(&report.process));
     println!();
+    print_runner_slots(&report.runner_slots);
     if report.active_issues.is_empty() {
         println!("No active issues.");
     } else {
         for issue in &report.active_issues {
-            println!("  #{}  {}", issue.tracker_issue_number, issue.state);
+            println!("{}", format_issue_line(issue));
         }
     }
 }
 
 /// Render a [`FullStatusReport`] for `cupola status --all`. Same
-/// `Process:` line / empty-listing wording as [`print_status`]; the
-/// difference is the wider row set, with a recovery hint suffix
-/// appended to `Paused` / `Closed` rows per
-/// `docs/commands/status.md`. The terminal-row format intentionally
-/// stays minimal — later slices flesh it out (worktree paths, PR
-/// references, retry counters) as the corresponding columns become
-/// renderable.
-///
-/// The persisted `state` column is parsed through [`State::from_persisted`]
-/// so the renderer matches on typed variants rather than re-typing the
-/// string vocabulary defined in `src/domain/state.rs`. An unknown string
-/// — only possible if a future schema diverges from [`State::as_str`] —
-/// renders without any suffix, which is the conservative fall-through
-/// that matches the active-listing renderer's behaviour for the same case.
+/// `Process:` / runner-slot lines as [`print_status`]; terminal-state
+/// rows render with the same per-issue field format plus the
+/// documented `hint: cupola reset …` suffix for `Paused` / `Closed`.
 fn print_status_all(report: &FullStatusReport) {
     println!("{}", process_line(&report.process));
     println!();
+    print_runner_slots(&report.runner_slots);
     if report.all_issues.is_empty() {
         println!("No issues.");
     } else {
         for issue in &report.all_issues {
-            print!("  #{}  {}", issue.tracker_issue_number, issue.state);
-            let parsed_state = State::from_persisted(&issue.state);
-            // `err:"…"` is the documented Paused-row label for
-            // `last_init_error`. Idle init failures render via a separate
-            // `init_error:` label per `docs/commands/status.md`, so gating
-            // here prevents non-Paused rows from being mislabeled while the
-            // wider terminal-row format is still being filled in.
-            if parsed_state == Some(State::Paused)
-                && let Some(err) = &issue.last_init_error
-                && !err.is_empty()
-            {
-                print!("  err:{}", quoted(err));
-            }
-            if let Some(hint) =
-                parsed_state.and_then(|s| terminal_state_hint(s, issue.tracker_issue_number))
-            {
-                print!("  {hint}");
-            }
-            println!();
+            println!("{}", format_issue_line(issue));
         }
     }
 }
 
-/// Recovery-hint suffix for the documented `Paused` / `Closed` rows,
-/// or `None` for any other state (including `Completed`, which the doc
-/// shows without a hint). Returning `None` for non-terminal states
-/// keeps the renderer's branching narrow at the call site.
-fn terminal_state_hint(state: State, tracker_issue_number: u64) -> Option<String> {
-    match state {
-        State::Paused => Some(format!("hint: cupola reset {tracker_issue_number}")),
-        State::Closed => Some(format!(
-            "hint: reopen on tracker, then cupola reset {tracker_issue_number}"
-        )),
-        _ => None,
+/// Emit `Runner slots (aggregate): {used}/{total}` followed by a
+/// blank line, per `docs/commands/status.md`. Suppressed when
+/// `total == 0` — that means the operator has not configured any
+/// runners, and a `0/0` line would be noise rather than diagnostic.
+fn print_runner_slots(slots: &RunnerSlots) {
+    if slots.total == 0 {
+        return;
+    }
+    println!(
+        "Runner slots (aggregate): {used}/{total}",
+        used = slots.used,
+        total = slots.total,
+    );
+    println!();
+}
+
+/// Render one [`ActiveIssueRow`] as a per-issue table line. The
+/// branching here mirrors the per-state examples in
+/// `docs/commands/status.md`:
+///
+/// - `Idle` rows render minimally (`  #N  Idle`) unless
+///   initialization is currently failing, in which case the doc's
+///   `retry:-  init_retry:N/M  init_error:"…"` suffix appears.
+/// - Active non-Idle workflow states render PR slots, the per-kind
+///   retry counter, the worktree path, the pid + liveness label, and
+///   any latest-Failed `error_message`.
+/// - `Paused` rows render retry / worktree / `err:"…"` plus the
+///   `hint: cupola reset N` recovery suffix.
+/// - `Closed` rows render only the documented reopen-and-reset hint.
+/// - `Completed` rows render their worktree path if any survives the
+///   cleanup actions Decide may have queued.
+///
+/// Fields are joined with two-space separators so the result reads
+/// like the doc's spacing examples while keeping the implementation
+/// independent of the visual column alignment those examples imply.
+fn format_issue_line(row: &ActiveIssueRow) -> String {
+    let mut parts: Vec<String> = vec![
+        format!("#{}", row.tracker_issue_number),
+        row.state.to_string(),
+    ];
+    match row.state {
+        State::Idle => render_idle_fields(row, &mut parts),
+        State::DesignRunning
+        | State::DesignReviewWaiting
+        | State::DesignFixing
+        | State::ImplementationRunning
+        | State::ImplementationReviewWaiting
+        | State::ImplementationFixing => render_active_workflow_fields(row, &mut parts),
+        State::Paused => render_paused_fields(row, &mut parts),
+        State::Closed => {
+            // `Closed` rows have no per-issue fields to surface beyond
+            // the recovery hint, so the doc's example carries a `-`
+            // placeholder column between the state name and the hint
+            // (see `docs/commands/status.md`). Emitting it keeps the
+            // documented shape stable for downstream consumers that
+            // visually align on the placeholder column.
+            parts.push("-".to_string());
+            parts.push(format!(
+                "hint: reopen on tracker, then cupola reset {}",
+                row.tracker_issue_number
+            ));
+        }
+        State::Completed => {
+            if let Some(path) = &row.worktree_path {
+                parts.push(path.clone());
+            }
+        }
+    }
+    format!("  {}", parts.join("  "))
+}
+
+fn render_idle_fields(row: &ActiveIssueRow, parts: &mut Vec<String>) {
+    let init_failing = row.init_failure_count > 0 || row.last_init_error.is_some();
+    if !init_failing {
+        // Fresh `Idle` rows render minimally so the default listing
+        // stays readable — the per-row format only fills in when
+        // there is real diagnostic content to surface.
+        return;
+    }
+    // `retry:-` mirrors the doc's "no active kind" placeholder for
+    // Idle: there is no in-flight ProcessRun to count, but we still
+    // emit the column so the renderer agrees with the documented
+    // example shape.
+    parts.push("retry:-".to_string());
+    parts.push(format!(
+        "init_retry:{}/{}",
+        row.init_failure_count, row.max_retries
+    ));
+    if let Some(err) = &row.last_init_error
+        && !err.is_empty()
+    {
+        parts.push(format!("init_error:{}", quoted(err)));
     }
 }
 
-/// Wrap `s` in double quotes for the `err:"…"` rendering documented in
+fn render_active_workflow_fields(row: &ActiveIssueRow, parts: &mut Vec<String>) {
+    parts.push(format_design_pr(row.design_pr));
+    if let Some(impl_pr) = row.impl_pr {
+        parts.push(format!("impl_pr:#{impl_pr}"));
+    }
+    parts.push(format!("retry:{}", row.consecutive_failures));
+    if row.init_failure_count > 0 {
+        parts.push(format!(
+            "init_retry:{}/{}",
+            row.init_failure_count, row.max_retries
+        ));
+    }
+    if let Some(path) = &row.worktree_path {
+        parts.push(path.clone());
+    }
+    parts.push(format_pid(row.pid, row.pid_alive));
+    if let Some(err) = &row.error_message
+        && !err.is_empty()
+    {
+        parts.push(format!("error_message:{}", quoted(err)));
+    }
+}
+
+fn render_paused_fields(row: &ActiveIssueRow, parts: &mut Vec<String>) {
+    // `Paused` has no still-active ProcessRunKind once the budget has
+    // been spent, so `consecutive_failures` is not derivable from
+    // `State` alone — the renderer emits the `retry:-` placeholder per
+    // `docs/commands/status.md`'s "no active kind" semantics rather
+    // than the misleading `retry:0` a literal lookup would produce.
+    parts.push("retry:-".to_string());
+    if let Some(path) = &row.worktree_path {
+        parts.push(path.clone());
+    }
+    if let Some(err) = &row.last_init_error
+        && !err.is_empty()
+    {
+        // `err:"…"` is the documented Paused-row label per
+        // `docs/commands/status.md` — distinct from the Idle
+        // `init_error:` label even though both sources are
+        // `Issue.last_init_error`.
+        parts.push(format!("err:{}", quoted(err)));
+    }
+    parts.push(format!("hint: cupola reset {}", row.tracker_issue_number));
+}
+
+fn format_design_pr(design_pr: Option<u64>) -> String {
+    match design_pr {
+        Some(n) => format!("design_pr:#{n}"),
+        None => "design_pr:-".to_string(),
+    }
+}
+
+/// Render the documented `pid:N (alive|dead)` / `pid:- (n/a)`
+/// suffix. `(n/a)` covers both branches the doc calls out: no
+/// `Running` ProcessRun carries a pid right now (`None`), and the
+/// pid was present but `is_alive` is unset because the renderer
+/// skipped the probe — neither path currently arises in production,
+/// but the conservative fall-through means a future regression that
+/// loses the probe result still renders something readable.
+fn format_pid(pid: Option<u32>, pid_alive: Option<bool>) -> String {
+    match (pid, pid_alive) {
+        (Some(p), Some(true)) => format!("pid:{p} (alive)"),
+        (Some(p), Some(false)) => format!("pid:{p} (dead)"),
+        (Some(p), None) => format!("pid:{p} (n/a)"),
+        (None, _) => "pid:- (n/a)".to_string(),
+    }
+}
+
+/// Wrap `s` in double quotes for the `err:"…"` /
+/// `error_message:"…"` / `init_error:"…"` renderings documented in
 /// `docs/commands/status.md`. Internal quotes are kept verbatim — the
 /// output is informational, not parsed downstream.
 fn quoted(s: &str) -> String {

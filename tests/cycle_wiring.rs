@@ -46,7 +46,7 @@ use cupola::adapter::outbound::sqlite::{
 use cupola::application::config::{AgentConfig, Config, LogConfig, RunnerConfig, TrackerConfig};
 use cupola::application::cycle::{CycleDeps, cycle};
 use cupola::application::port::git_worktree::GitWorktree;
-use cupola::application::port::issue_repository::{ActiveIssueRow, AllIssueRow, IssueRepository};
+use cupola::application::port::issue_repository::{IssueListingRow, IssueRepository};
 use cupola::application::port::process_run_repository::ProcessRunRepository;
 use cupola::application::port::tracker::Tracker;
 use cupola::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository;
@@ -115,11 +115,11 @@ impl IssueRepository for CountingIssueRepository {
         self.inner.insert_idle_if_absent(record)
     }
 
-    fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>> {
+    fn list_active_issues(&self) -> Result<Vec<IssueListingRow>> {
         self.inner.list_active_issues()
     }
 
-    fn list_all_issue_rows(&self) -> Result<Vec<AllIssueRow>> {
+    fn list_all_issue_rows(&self) -> Result<Vec<IssueListingRow>> {
         self.inner.list_all_issue_rows()
     }
 
@@ -951,11 +951,11 @@ impl IssueRepository for PersistFailingIssueRepository {
         self.inner.insert_idle_if_absent(record)
     }
 
-    fn list_active_issues(&self) -> Result<Vec<ActiveIssueRow>> {
+    fn list_active_issues(&self) -> Result<Vec<IssueListingRow>> {
         self.inner.list_active_issues()
     }
 
-    fn list_all_issue_rows(&self) -> Result<Vec<AllIssueRow>> {
+    fn list_all_issue_rows(&self) -> Result<Vec<IssueListingRow>> {
         self.inner.list_all_issue_rows()
     }
 
