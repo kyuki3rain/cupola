@@ -456,8 +456,8 @@ async fn reset_hard_skips_filesystem_cleanup_for_path_outside_worktrees_dir() ->
     assert_eq!(outcome.tracker_issue_number, 77);
     assert_eq!(
         outcome.worktree,
-        WorktreeAction::Skipped,
-        "worktree action must be Skipped when the path is outside the worktrees dir",
+        WorktreeAction::UnsafePath,
+        "worktree action must be UnsafePath when the recorded path escapes the worktrees dir",
     );
     assert_eq!(outcome.closed_pr_count, 0);
 

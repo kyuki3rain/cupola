@@ -120,6 +120,14 @@ pub struct ResetOutcome {
 /// What the hard-reset filesystem step did with the worktree directory.
 /// Surfaced so the CLI can render the documented `worktree:` per-step
 /// line accurately rather than always claiming `removed`.
+///
+/// The two non-success branches (`UnsafePath`, `RemoveFailed`) are kept
+/// distinct rather than collapsed into a single `Skipped` so the CLI
+/// can render an actionable per-step line: an `UnsafePath` row points
+/// at a DB-corruption follow-up, while `RemoveFailed` points at a
+/// transient IO problem to retry. Conflating them would force the
+/// operator to read the warn-level log just to learn which class of
+/// failure they are looking at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorktreeAction {
     /// `Issue.worktree_path` was non-NULL, the path lay inside
@@ -134,7 +142,13 @@ pub enum WorktreeAction {
     /// Defense-in-depth refused to recursively delete an unrelated
     /// directory. Surfacing this lets the operator notice the row was
     /// corrupted and follow up manually.
-    Skipped,
+    UnsafePath,
+    /// The path lay inside the worktrees dir but `remove_dir_all`
+    /// failed with a non-`NotFound` IO error (permissions, busy
+    /// handle, EIO, etc.). The DB-clear and state-reset steps still
+    /// committed; the operator should consult the warn-level log and
+    /// remove the leftover directory manually.
+    RemoveFailed,
 }
 
 /// Outcome for one successfully hard-reset issue. Layered on top of
@@ -370,13 +384,13 @@ pub async fn run_hard(
                         error = %err,
                         "best-effort worktree directory removal failed during reset --hard",
                     );
-                    // A non-NotFound failure is rare enough that we
-                    // surface it as `Skipped` rather than carrying a
-                    // dedicated `Failed` variant — the operator gets
-                    // both the warn-level log and a non-`removed`
-                    // CLI line, which together communicate that
-                    // manual cleanup may be required.
-                    WorktreeAction::Skipped
+                    // Distinct from `UnsafePath`: the path was
+                    // in-bounds but the recursive delete itself
+                    // failed (permissions, busy handle, EIO, etc.).
+                    // The operator gets both the warn-level log and
+                    // a `failed` CLI line so they can retry rather
+                    // than chase a phantom DB-corruption follow-up.
+                    WorktreeAction::RemoveFailed
                 }
             }
         } else {
@@ -386,7 +400,7 @@ pub async fn run_hard(
                 worktrees_root = %worktrees_root.display(),
                 "stored worktree_path is outside the expected worktrees directory; skipping filesystem cleanup to avoid recursively deleting unrelated files",
             );
-            WorktreeAction::Skipped
+            WorktreeAction::UnsafePath
         }
     } else {
         WorktreeAction::NotPresent

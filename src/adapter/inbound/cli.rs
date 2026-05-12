@@ -698,6 +698,13 @@ fn print_reset_outcome(outcome: &ResetOutcome) {
 ///   state:    Paused → Idle
 /// ```
 ///
+/// The `worktree:` line reports the actual filesystem outcome via
+/// [`worktree_label`] — `removed`, `not present`,
+/// `skipped (unsafe path)`, or `failed (see logs)`. The two non-success
+/// branches stay distinct so an operator can tell DB-corruption
+/// follow-up apart from a transient IO retry without reading the
+/// warn-level log first.
+///
 /// The `branches:` line says `skipped (deferred)` rather than the
 /// spec's example wording of `removed` because local branch deletion
 /// (`cupola/{feature}/{main,design}`) is explicitly deferred from this
@@ -717,7 +724,8 @@ fn worktree_label(action: WorktreeAction) -> &'static str {
     match action {
         WorktreeAction::Removed => "removed",
         WorktreeAction::NotPresent => "not present",
-        WorktreeAction::Skipped => "skipped (unsafe path)",
+        WorktreeAction::UnsafePath => "skipped (unsafe path)",
+        WorktreeAction::RemoveFailed => "failed (see logs)",
     }
 }
 
