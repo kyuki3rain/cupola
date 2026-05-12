@@ -14,12 +14,13 @@ use tempfile::TempDir;
 
 /// Pick a PID that the OS will not have allocated. The kernel never
 /// returns PIDs above `pid_max`; on Linux that defaults to 2^22 and on
-/// macOS to 99999. `i32::MAX` is comfortably above both, and the
-/// `daemon_gate` helper rejects PIDs > `i32::MAX` outright (matching the
-/// validity bounds `cupola status` already enforces), so this value is
-/// guaranteed to be classified as stale rather than triggering a real
-/// `kill(pid, 0)` against an unrelated process.
-const DEFINITELY_DEAD_PID: u32 = i32::MAX as u32;
+/// macOS to 99999. `i32::MAX as u32 + 1` is comfortably above both, and
+/// the `daemon_gate` helper rejects any PID strictly greater than
+/// `i32::MAX` outright (matching the validity bounds `cupola stop`
+/// enforces), so this value is guaranteed to be classified as stale
+/// pre-probe rather than ever triggering a real `kill(pid, 0)` against
+/// an unrelated process.
+const DEFINITELY_DEAD_PID: u32 = i32::MAX as u32 + 1;
 
 #[test]
 fn init_treats_definitely_dead_pid_file_as_stale_and_proceeds() -> TestResult {
@@ -69,8 +70,12 @@ fn init_cleans_up_unparseable_pid_file_and_proceeds() -> TestResult {
     git_init(tmp.path())?;
 
     // An empty or corrupted PID file is what a crashed
-    // `write_pid_file_atomic` can leave behind. `cupola status` already
-    // treats it as stale; init now agrees.
+    // `write_pid_file_atomic` can leave behind. `cupola stop` already
+    // unlinks such files (see `application::stop::parse_pid` returning
+    // `None` then `unlink_pid_file_if_matches(.., None)`); init now
+    // agrees so the operator does not have to hand-delete the file.
+    // (`cupola status`, being read-only, leaves it on disk — this is a
+    // deliberate asymmetry between read-only and write-side commands.)
     let cupola = tmp.path().join(".cupola");
     std::fs::create_dir_all(&cupola)?;
     let pid_path = cupola.join("cupola.pid");

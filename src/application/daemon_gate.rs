@@ -2,9 +2,9 @@
 //!
 //! Replaces the previous `pid_path.exists()` check that left stale PID
 //! files blocking both commands indefinitely. Mirrors the stale-cleanup
-//! contract `cupola status` (and `cupola stop`) already enforce so that
-//! every operator-facing command treats a dead PID file the same way:
-//! best-effort delete and proceed.
+//! contract `cupola stop` already enforces (parse the PID, probe
+//! liveness, unlink on a dead or unparseable file) so the write-side
+//! commands agree on what counts as a live daemon.
 //!
 //! Contract:
 //!
@@ -13,9 +13,15 @@
 //!   reports the PID alive → `Ok(Some(pid))`.
 //! - PID file present but the first line cannot be parsed as a valid
 //!   `u32` PID, OR the parsed PID is no longer alive → unlink the
-//!   file, return `Ok(None)`. The cleanup matches what `cupola status`
-//!   does in the same case, so the next `init`/`reset`/`status` sees a
-//!   clean `.cupola/` directory.
+//!   file, return `Ok(None)` so the next `init`/`reset` sees a clean
+//!   `.cupola/` directory.
+//!
+//! Note that `cupola status` is intentionally not symmetric here:
+//! being a read-only command, it cleans up dead-PID files but leaves
+//! unparseable files on disk for the operator to inspect. The
+//! write-side commands (`init`, `reset`, `stop`) treat unparseable
+//! files as stale and clean them up because they are about to mutate
+//! `.cupola/` anyway.
 //!
 //! IO errors during read or unlink surface as [`DaemonGateError`]; the
 //! caller decides whether to abort or proceed (today both `init` and
@@ -87,9 +93,12 @@ where
 }
 
 /// Parse the PID off the first line of the PID-file content. Mirrors
-/// the validity bounds `cupola status` enforces (PID 0 and overflow
-/// past `i32::MAX` are rejected so the liveness probe cannot signal an
-/// unintended target).
+/// the validity bounds `cupola stop::parse_pid` enforces: PID 0 and any
+/// value strictly greater than `i32::MAX` are rejected so the liveness
+/// probe (`NixProcessAlive::is_alive` does an `i32::try_from` before
+/// `kill(pid, 0)`) cannot signal an unintended target. `cupola status`
+/// only rejects PID 0 — the upper bound is a write-side hardening that
+/// has no functional cost on the read-side, hence the asymmetry.
 fn parse_pid(content: &str) -> Option<u32> {
     let first = content.lines().next()?.trim();
     let pid = first.parse::<u32>().ok()?;

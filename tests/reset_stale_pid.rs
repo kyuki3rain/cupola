@@ -14,11 +14,11 @@ use common::{TestResult, init_repo, run_cmd};
 use rusqlite::{Connection, params};
 
 /// Out-of-range PID that the kernel will never return; rejected by the
-/// daemon gate's validity bounds (PID > i32::MAX) before any liveness
-/// probe, so this is guaranteed-stale without risking a `kill(pid, 0)`
-/// against an unrelated process. Mirrors the constant in
-/// `tests/init_stale_pid.rs`.
-const DEFINITELY_DEAD_PID: u32 = i32::MAX as u32;
+/// daemon gate's validity bounds (any value strictly greater than
+/// `i32::MAX` is refused pre-probe) so this is guaranteed-stale without
+/// risking a `kill(pid, 0)` against an unrelated process. Mirrors the
+/// constant in `tests/init_stale_pid.rs`.
+const DEFINITELY_DEAD_PID: u32 = i32::MAX as u32 + 1;
 
 fn seed_paused_issue(db_path: &Path, issue_number: u64) -> TestResult {
     let issue_number_i64 = i64::try_from(issue_number)
