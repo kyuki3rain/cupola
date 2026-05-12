@@ -865,6 +865,62 @@ impl Tracker for GithubTracker {
         Ok(())
     }
 
+    /// Idempotent close of a pull request via
+    /// `PATCH /repos/{owner}/{repo}/pulls/{pr_number}` with
+    /// `state=closed`.
+    ///
+    /// Per `docs/architecture/tracker.md`, this is the precondition
+    /// `cupola reset --hard` (T7.8) builds on: a hard reset must close
+    /// every recorded Design / Impl PR before clearing local PR
+    /// references, so the next attempt sees a clean tracker slate. The
+    /// trait docstring at `src/application/port/tracker.rs` documents
+    /// the idempotency contract:
+    ///
+    /// - open PR  -> close it.
+    /// - already closed PR -> success (GitHub returns 200 with the PR
+    ///   unchanged on `state: closed`).
+    /// - already merged PR -> success (GitHub returns 200; the merged
+    ///   flag stays true while `state` is already `closed`).
+    /// - PR not found (404) -> success with a `tracing::warn!`. Hard
+    ///   reset is fundamentally a cleanup operation and a PR that does
+    ///   not exist *is* the desired end state; surfacing 404 as `Err`
+    ///   would permanently wedge `reset --hard` for any issue whose
+    ///   `process_runs.pr_number` references a deleted PR.
+    ///
+    /// Every other backend failure (including 5xx) surfaces as `Err`
+    /// with adapter-flavoured context so the strict-ordering rule in
+    /// `reset.md` aborts the hard-reset for that issue before any
+    /// DB-clear writes, and the operator reading `cupola logs` can
+    /// localise the failing PR number.
+    async fn close_pr(&self, pr_number: u64) -> Result<()> {
+        match self
+            .client
+            .pulls(&self.owner, &self.repo)
+            .update(pr_number)
+            .state(octocrab::params::pulls::State::Closed)
+            .send()
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(octocrab::Error::GitHub { source, .. }) if source.status_code.as_u16() == 404 => {
+                tracing::warn!(
+                    pr_number,
+                    owner = %self.owner,
+                    repo = %self.repo,
+                    "close_pr: GitHub returned 404; the PR is already gone, treating as the \
+                     cleanup-completed end state",
+                );
+                Ok(())
+            }
+            Err(err) => Err(err).with_context(|| {
+                format!(
+                    "PATCH /repos/{}/{}/pulls/{} state=closed failed",
+                    self.owner, self.repo, pr_number,
+                )
+            }),
+        }
+    }
+
     /// Not implemented in T3.6: this slice only wires the
     /// `RejectUntrustedReadyIssue` emit + execute path through a mock
     /// tracker integration test. The real GitHub `DELETE
