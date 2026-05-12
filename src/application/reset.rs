@@ -117,6 +117,42 @@ pub struct ResetOutcome {
     pub previous_state: State,
 }
 
+/// What the hard-reset filesystem step did with the worktree directory.
+/// Surfaced so the CLI can render the documented `worktree:` per-step
+/// line accurately rather than always claiming `removed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorktreeAction {
+    /// `Issue.worktree_path` was non-NULL, the path lay inside
+    /// `{repo_root}/.cupola/worktrees/`, and `remove_dir_all` succeeded.
+    Removed,
+    /// Either `Issue.worktree_path` was NULL or the path existed in the
+    /// row but no longer existed on disk by the time cleanup ran. Per
+    /// `docs/commands/reset.md`, both branches are benign — the row
+    /// already forgot the path in the DB-clear step.
+    NotPresent,
+    /// `Issue.worktree_path` pointed outside `{repo_root}/.cupola/worktrees/`.
+    /// Defense-in-depth refused to recursively delete an unrelated
+    /// directory. Surfacing this lets the operator notice the row was
+    /// corrupted and follow up manually.
+    Skipped,
+}
+
+/// Outcome for one successfully hard-reset issue. Layered on top of
+/// [`ResetOutcome`] with the per-step bookkeeping the CLI needs to
+/// render the documented `worktree:` / `prs:` lines from
+/// `docs/commands/reset.md` ("Output" → "Hard reset"). Branches and
+/// the `db` line carry no per-issue variability — branch deletion is
+/// deferred from this slice (see [`run_hard`]) and the DB clear runs
+/// unconditionally on the success path — so they live in the renderer
+/// rather than this struct.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HardResetOutcome {
+    pub tracker_issue_number: u64,
+    pub previous_state: State,
+    pub worktree: WorktreeAction,
+    pub closed_pr_count: usize,
+}
+
 /// Soft-reset one issue back to `Idle`.
 ///
 /// `repo_root` must be the directory that owns `.git/`; the CLI adapter
@@ -221,7 +257,7 @@ pub async fn run_hard(
     repo_root: impl AsRef<Path>,
     tracker_issue_number: u64,
     tracker: &dyn Tracker,
-) -> Result<ResetOutcome, ResetError> {
+) -> Result<HardResetOutcome, ResetError> {
     let repo_root = repo_root.as_ref();
     let cupola_dir = repo_root.join(CUPOLA_DIR);
 
@@ -313,16 +349,19 @@ pub async fn run_hard(
     // `remove_dir_all` itself surfaces `NotFound` for the benign
     // already-missing case, which removes a TOCTOU window between the
     // probe and the delete.
-    if let Some(path) = worktree_path {
+    let worktree_action = if let Some(path) = worktree_path {
         let worktrees_root = repo_root.join(CUPOLA_DIR).join(WORKTREES_SUBDIR);
         if is_safe_worktree_path(&path, &worktrees_root) {
             match std::fs::remove_dir_all(&path) {
-                Ok(()) => {}
+                Ok(()) => WorktreeAction::Removed,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
                     // Spec: a missing directory is benign. The row
                     // already forgot the path in step 3, so leaving
                     // disk untouched here is exactly the documented
-                    // behaviour.
+                    // behaviour. The renderer treats this the same as
+                    // "no worktree was recorded" since both mean
+                    // there is nothing on disk to clean up.
+                    WorktreeAction::NotPresent
                 }
                 Err(err) => {
                     tracing::warn!(
@@ -331,6 +370,13 @@ pub async fn run_hard(
                         error = %err,
                         "best-effort worktree directory removal failed during reset --hard",
                     );
+                    // A non-NotFound failure is rare enough that we
+                    // surface it as `Skipped` rather than carrying a
+                    // dedicated `Failed` variant — the operator gets
+                    // both the warn-level log and a non-`removed`
+                    // CLI line, which together communicate that
+                    // manual cleanup may be required.
+                    WorktreeAction::Skipped
                 }
             }
         } else {
@@ -340,8 +386,11 @@ pub async fn run_hard(
                 worktrees_root = %worktrees_root.display(),
                 "stored worktree_path is outside the expected worktrees directory; skipping filesystem cleanup to avoid recursively deleting unrelated files",
             );
+            WorktreeAction::Skipped
         }
-    }
+    } else {
+        WorktreeAction::NotPresent
+    };
 
     // Step 5 — apply the same five-column state-reset transaction the
     // soft path uses. Sharing `soft_reset_to_idle` keeps the documented
@@ -361,9 +410,11 @@ pub async fn run_hard(
         });
     }
 
-    Ok(ResetOutcome {
+    Ok(HardResetOutcome {
         tracker_issue_number,
         previous_state: state,
+        worktree: worktree_action,
+        closed_pr_count: pr_numbers.len(),
     })
 }
 

@@ -26,7 +26,7 @@ use crate::application::init::{
 use crate::application::logs::{self, DEFAULT_TAIL_LINES, FOLLOW_POLL_INTERVAL, LogsError};
 use crate::application::port::agent_runner::AgentRunner;
 use crate::application::port::tracker::Tracker;
-use crate::application::reset::{self, ResetError, ResetOutcome};
+use crate::application::reset::{self, HardResetOutcome, ResetError, ResetOutcome, WorktreeAction};
 use crate::application::start::{self, StartError, StartOptions};
 use crate::application::status::{
     self, ActiveIssueRow, FullStatusReport, ProcessState, RunnerSlots, StatusError, StatusReport,
@@ -70,11 +70,23 @@ enum Cmd {
         #[arg(long)]
         all: bool,
     },
-    /// Soft-reset a `Paused` or `Closed` issue back to `Idle` (R-CMD.7 soft half).
+    /// Reset a `Paused` or `Closed` issue back to `Idle` (R-CMD.7 / R-CMD.8).
+    /// Without `--hard`, only the state-reset transaction runs. With
+    /// `--hard`, Cupola first runs the cleanup primitive documented in
+    /// `docs/commands/reset.md` ("What `--hard` does (per issue)") —
+    /// closing every recorded Design / Impl PR, clearing the DB PR
+    /// references, and removing the worktree directory — before applying
+    /// the same state-reset transaction.
     Reset {
-        /// Tracker issue number to reset. T7.7 only models the
-        /// single-issue path; multi-issue / `--hard` are scoped to T7.8.
+        /// Tracker issue number to reset. Multi-issue is scoped to a
+        /// later slice; only the single-issue form is modelled here.
         tracker_issue_number: u64,
+        /// Run the cleanup primitive before the state reset. Required to
+        /// close still-open Design / Impl PRs and clear the worktree
+        /// directory; safe to re-run after partial cleanup of
+        /// non-authoritative artifacts.
+        #[arg(long)]
+        hard: bool,
     },
     /// Tail the daemon's daily log file under `.cupola/logs/` (R-CMD.6).
     Logs {
@@ -132,7 +144,8 @@ pub fn run() -> ExitCode {
         Cmd::Status { all } => run_status_from_cwd(all),
         Cmd::Reset {
             tracker_issue_number,
-        } => run_reset_from_cwd(tracker_issue_number),
+            hard,
+        } => run_reset_from_cwd(tracker_issue_number, hard),
         Cmd::Logs { follow, lines } => run_logs_from_cwd(follow, lines),
         Cmd::Doctor => run_doctor_from_cwd(),
         Cmd::Start {
@@ -558,11 +571,15 @@ fn process_line(state: &ProcessState) -> String {
     }
 }
 
-fn run_reset_from_cwd(tracker_issue_number: u64) -> ExitCode {
+fn run_reset_from_cwd(tracker_issue_number: u64, hard: bool) -> ExitCode {
     let repo_root = match resolve_repo_root() {
         Ok(p) => p,
         Err(code) => return code,
     };
+
+    if hard {
+        return run_reset_hard(&repo_root, tracker_issue_number);
+    }
 
     match reset::run(&repo_root, tracker_issue_number) {
         Ok(outcome) => {
@@ -588,16 +605,120 @@ fn run_reset_from_cwd(tracker_issue_number: u64) -> ExitCode {
     }
 }
 
+/// `cupola reset N --hard` — close every recorded PR via the configured
+/// tracker, clear the DB PR refs and worktree path, remove the worktree
+/// directory, then apply the same state-reset transaction the soft path
+/// uses. Output and exit codes follow `docs/commands/reset.md` ("Output"
+/// → "Hard reset" and the "Errors" table).
+fn run_reset_hard(repo_root: &Path, tracker_issue_number: u64) -> ExitCode {
+    // The hard path requires a tracker because step 1 of the cleanup
+    // primitive is `close_pr` for every recorded Design / Impl PR.
+    // Loading the config and instantiating the same GithubTracker the
+    // daemon uses keeps the call site honest: a misconfigured backend
+    // surfaces here, before any DB write or filesystem cleanup runs.
+    let cfg = match Config::load(repo_root.join(CUPOLA_DIR).join(CONFIG_FILE)) {
+        Ok(c) => c,
+        Err(err) => {
+            eprintln!("error: failed to load config: {err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    // `Tracker::close_pr` is async, so a tokio runtime is required even
+    // though every other step in this command is sync. Current-thread is
+    // sufficient — there is no concurrent work to schedule.
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("error: failed to start tokio runtime for reset --hard: {err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    // The Octocrab client constructs a tower buffer that registers a
+    // task on the current runtime, so the tracker must be built *inside*
+    // `block_on` rather than alongside the runtime handle. Doctor's
+    // out-of-runtime build works because its runtime is created before
+    // the client's first use; here the client is used immediately, so
+    // the construction must happen with the runtime active.
+    let tracker = match runtime.block_on(async { build_tracker(&cfg) }) {
+        Some(t) => t,
+        None => {
+            eprintln!(
+                "error: tracker backend `{}` is not supported by this build",
+                cfg.tracker.kind,
+            );
+            return ExitCode::from(1);
+        }
+    };
+
+    match runtime.block_on(reset::run_hard(
+        repo_root,
+        tracker_issue_number,
+        tracker.as_ref(),
+    )) {
+        Ok(outcome) => {
+            print_reset_hard_outcome(&outcome);
+            ExitCode::SUCCESS
+        }
+        Err(err @ ResetError::DaemonRunning { .. }) => {
+            eprintln!("error: {err}");
+            ExitCode::from(3)
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 /// Render a successful soft-reset outcome per `docs/commands/reset.md`.
 ///
-/// Multi-issue and `--hard` output formats are scoped to T7.8; the
-/// single-issue soft form is the line documented as
+/// The single-issue soft form is the line documented as
 /// `reset issue #N: <prev> → Idle`.
 fn print_reset_outcome(outcome: &ResetOutcome) {
     println!(
         "reset issue #{}: {} → Idle",
         outcome.tracker_issue_number, outcome.previous_state,
     );
+}
+
+/// Render a successful hard-reset outcome per `docs/commands/reset.md`'s
+/// "Output" → "Hard reset" example:
+///
+/// ```text
+/// issue #42:
+///   worktree: removed
+///   branches: skipped (deferred)
+///   prs:      closed (1)
+///   db:       cleared
+///   state:    Paused → Idle
+/// ```
+///
+/// The `branches:` line says `skipped (deferred)` rather than the
+/// spec's example wording of `removed` because local branch deletion
+/// (`cupola/{feature}/{main,design}`) is explicitly deferred from this
+/// slice — see `application::reset::run_hard`. Reporting `removed` here
+/// would misrepresent what actually ran. A follow-up that wires branch
+/// deletion will switch this back.
+fn print_reset_hard_outcome(outcome: &HardResetOutcome) {
+    println!("issue #{}:", outcome.tracker_issue_number);
+    println!("  worktree: {}", worktree_label(outcome.worktree));
+    println!("  branches: skipped (deferred)");
+    println!("  prs:      closed ({})", outcome.closed_pr_count);
+    println!("  db:       cleared");
+    println!("  state:    {} → Idle", outcome.previous_state);
+}
+
+fn worktree_label(action: WorktreeAction) -> &'static str {
+    match action {
+        WorktreeAction::Removed => "removed",
+        WorktreeAction::NotPresent => "not present",
+        WorktreeAction::Skipped => "skipped (unsafe path)",
+    }
 }
 
 /// Subdirectory under `.cupola/` that holds the daemon's daily-rotated

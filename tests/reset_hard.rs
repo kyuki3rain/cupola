@@ -29,7 +29,7 @@ use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use common::{TestResult, init_repo};
 use cupola::application::port::tracker::Tracker;
-use cupola::application::reset::{self, ResetError};
+use cupola::application::reset::{self, ResetError, WorktreeAction};
 use cupola::domain::state::State;
 use cupola::domain::tracker::{CreatePrRequest, LabelActorCtx, OpenIssueRecord, TrustOutcome};
 use rusqlite::{Connection, params};
@@ -310,6 +310,15 @@ async fn reset_hard_closes_prs_clears_db_refs_and_resets_state() -> TestResult {
         "previous_state must be the row's state before reset",
     );
     assert_eq!(outcome.tracker_issue_number, 42);
+    assert_eq!(
+        outcome.worktree,
+        WorktreeAction::Removed,
+        "worktree action must be Removed when the on-disk path was cleaned up",
+    );
+    assert_eq!(
+        outcome.closed_pr_count, 2,
+        "closed_pr_count must equal the number of distinct PRs the tracker closed",
+    );
 
     let row = read_issue_columns(&db_path, 42)?;
     assert_eq!(row.state, "Idle", "state must land back on Idle");
@@ -445,6 +454,12 @@ async fn reset_hard_skips_filesystem_cleanup_for_path_outside_worktrees_dir() ->
 
     assert_eq!(outcome.previous_state, State::Paused);
     assert_eq!(outcome.tracker_issue_number, 77);
+    assert_eq!(
+        outcome.worktree,
+        WorktreeAction::Skipped,
+        "worktree action must be Skipped when the path is outside the worktrees dir",
+    );
+    assert_eq!(outcome.closed_pr_count, 0);
 
     // The DB-clear and state-reset steps still run — the safety guard
     // only blocks the filesystem step. The row must be reusable on the
