@@ -89,11 +89,26 @@ Hard reset:
 $ cupola reset 42 --hard
 issue #42:
   worktree: removed
-  branches: removed
+  branches: skipped (deferred)
   prs:      closed (1)
   db:       cleared
   state:    Paused → Idle
 ```
+
+The `worktree:` line reports the actual filesystem outcome — one of
+`removed`, `not present`, `skipped (unsafe path)` (the recorded path
+escaped `.cupola/worktrees/` and was refused for safety), or
+`failed (see logs)` (the recursive delete itself raised a non-`NotFound`
+IO error). The DB-clear and state-reset steps still commit in the last
+two cases; the operator should consult the warn-level log and clean up
+the leftover directory manually.
+
+The `branches:` line currently reads `skipped (deferred)`. Local branch
+deletion (`cupola/{feature_name}/{main,design}`) is listed in the spec
+above as a best-effort cleanup step but is intentionally left out of
+this slice — wiring it on requires a worktree port primitive that does
+not yet exist. A follow-up issue layers it on and switches this line
+back to `removed`.
 
 Multiple issues:
 
