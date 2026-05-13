@@ -88,6 +88,7 @@ use anyhow::Result;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
+use crate::application::ci_errors_input;
 use crate::application::collect;
 use crate::application::config::Config;
 use crate::application::discover;
@@ -105,7 +106,7 @@ use crate::application::spawn_pool::{AdmissionContext, RunnerPool};
 use crate::domain::decide::{DecideConfig, decide};
 use crate::domain::decision::SpawnAction;
 use crate::domain::issue::Issue;
-use crate::domain::process_run::ProcessRunKind;
+use crate::domain::process_run::{FixingCause, ProcessRunKind};
 use crate::domain::review_snapshot::PrKind;
 use crate::domain::snapshot::WorldSnapshot;
 use crate::domain::state::State;
@@ -366,7 +367,7 @@ async fn decide_persist_execute_one(
     )
     .await?;
     if let Some(spawn) = &decision.spawn {
-        let inputs = build_inputs_for_spawn(deps, prev, spawn).await?;
+        let inputs = build_inputs_for_spawn(deps, prev, snap, spawn).await?;
         let ctx = build_admission_context(prev, deps.config.as_ref(), inputs)?;
         let outcome = execute::execute_spawn(
             deps.pool.as_ref(),
@@ -425,14 +426,17 @@ async fn decide_persist_execute_one(
 /// - `Design` requires `issue.md` (frozen issue title/body).
 /// - `Impl` needs no copied input — design output already lives in
 ///   committed `.cupola/specs/`.
-/// - `*Fix` requires `review_threads.json` materialised from persisted
-///   trusted review snapshots, not live tracker text.
+/// - `*Fix` requires `review_threads.json` and/or `ci_errors.txt`:
+///   review threads come from persisted trusted review snapshots (not
+///   live tracker text); CI errors are fetched live from the tracker
+///   when the spawn carries `FixingCause::CiFailure` (A-AR.2).
 async fn build_inputs_for_spawn(
     deps: &CycleDeps,
     prev: &Issue,
+    snap: &WorldSnapshot,
     spawn: &SpawnAction,
 ) -> Result<InputBundle> {
-    let SpawnAction::Process { kind, .. } = spawn;
+    let SpawnAction::Process { kind, causes, .. } = spawn;
     let mut files: std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> =
         std::collections::BTreeMap::new();
     match kind {
@@ -459,13 +463,43 @@ async fn build_inputs_for_spawn(
             let snapshots = deps
                 .snapshot_repo
                 .list_by_issue_and_pr_kind(prev.id, pr_kind)?;
-            // The per-skill contract says at least one of
-            // `review_threads.json` / `ci_errors.txt` must exist. We
-            // only materialise `review_threads.json` here; the
-            // `ci_errors.txt` half lands with a future slice that
-            // collects CI logs.
+            // Per `docs/architecture/agent-runner.md` the `*Fix`
+            // skill's input contract requires at least one of
+            // `review_threads.json` / `ci_errors.txt`. Always emit
+            // `review_threads.json` (it may be `[]` when there are
+            // no persisted snapshots; that's the stable shape the
+            // writer commits to). Emit `ci_errors.txt` only when the
+            // spawn was triggered for a CI failure — non-CI fix runs
+            // skip the extra tracker REST call entirely. See
+            // `crate::application::ci_errors_input` for the format
+            // contract.
             let review_json = fix_input::materialize_review_threads_json(&snapshots)?;
             files.insert(std::path::PathBuf::from("review_threads.json"), review_json);
+
+            if causes.iter().any(|c| matches!(c, FixingCause::CiFailure)) {
+                // The spawn carries `CiFailure`, so Decide saw a
+                // matching `PrSnapshot::ci_status == Failure` on the
+                // per-kind PR. The PR number is therefore present on
+                // the same snapshot — surface a clear Err if it is
+                // not (Decide invariant violation) rather than
+                // silently materialising an empty `ci_errors.txt`.
+                let pr_snapshot = match kind {
+                    ProcessRunKind::ImplFix => snap.impl_pr.as_ref(),
+                    ProcessRunKind::DesignFix => snap.design_pr.as_ref(),
+                    _ => unreachable!("guarded by outer match"),
+                };
+                let pr_number = pr_snapshot.and_then(|p| p.pr_number).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "cycle: tracker issue #{} has fix spawn with CiFailure cause but \
+                             the matching PrSnapshot carries no pr_number — Decide should not \
+                             emit CiFailure without an observed PR",
+                        prev.tracker_issue_number,
+                    )
+                })?;
+                let entries = deps.tracker.fetch_ci_failure_details(pr_number).await?;
+                let bytes = ci_errors_input::materialize_ci_errors_txt(&entries);
+                files.insert(std::path::PathBuf::from("ci_errors.txt"), bytes);
+            }
         }
     }
     Ok(InputBundle { files })
