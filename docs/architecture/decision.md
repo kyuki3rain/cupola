@@ -41,8 +41,11 @@ struct MetadataUpdates {
 
 Execute-owned writes outside Persist are separate:
 
-- `ProcessRun.pr_number`
-- `ProcessRun.acted_on_output`
+- `ProcessRun.pr_number` and `ProcessRun.acted_on_output` — flipped
+  together via `mark_pr_created` on `CreatePr` success. Fix runs never
+  write `acted_on_output`; their equivalent gate is
+  `delivered_thread_ids` completeness (see "Deferred persist updates"
+  below).
 - `Issue.worktree_path = NULL` after cleanup
 - immediate per-thread `delivered_thread_ids` appends after successful review replies
 
@@ -218,8 +221,17 @@ For one issue:
 Deferred persist updates:
 
 - on `CreatePr` success: `(run_id, pr_number)` and `acted_on_output=true`
-- when all replies for the run are delivered: `acted_on_output=true`
+  written as one atomic UPDATE via `mark_pr_created`
 - on `CleanupWorktree` success: `Issue.worktree_path=NULL`
+
+Fix-run reply chains do **not** write `acted_on_output`. Each
+successful `ReplyAndResolveThread` appends its `thread_id` to
+`delivered_thread_ids` immediately (step 3 above). Decide then treats
+the run as fully acted-on by computing
+`pending = thread_ids \ delivered_thread_ids` in
+`build_push_and_reply_chain` / `has_pending_thread_replies`; when that
+set is empty the issue advances to `*ReviewWaiting` without an explicit
+boolean flip.
 
 ## Why reply/resolve stays in MVP
 

@@ -158,7 +158,15 @@ There is no `Init` `ProcessRun`.
 | Operation | Owner | When |
 |-----------|-------|------|
 | INSERT as `false` | Execute | default at INSERT |
-| SET `true` | Execute (deferred) | all post-processing for the run completed |
+| SET `true` | Execute (deferred) | `CreatePr` succeeded — written atomically with `pr_number` via `mark_pr_created` |
+
+Only PR-producing runs (`Design` / `Impl`) flip this field. Fix runs
+(`DesignFix` / `ImplFix`) never write `acted_on_output`: Decide computes
+pending work as `pending = thread_ids \ delivered_thread_ids` (see
+`build_push_and_reply_chain` and `has_pending_thread_replies` in
+`src/domain/decide.rs`), so the "all post-processing complete" gate
+for fix runs is supplied by `delivered_thread_ids` completeness rather
+than an explicit boolean flip.
 
 ### `delivered_thread_ids`
 
@@ -232,8 +240,10 @@ With `--hard`, internal cleanup runs first:
    - `Issue.last_init_error`
    - `ProcessRun.delivered_thread_ids` after each successful review-thread reply
 3. **Deferred persist at end of Execute**
-   - `ProcessRun.pr_number`
-   - `ProcessRun.acted_on_output`
+   - `ProcessRun.pr_number` and `ProcessRun.acted_on_output` — flipped
+     together via `mark_pr_created` on `CreatePr` success. Only
+     PR-producing runs touch this pair; fix runs never write
+     `acted_on_output`.
    - `Issue.worktree_path = NULL` after cleanup
 
 ## Failure semantics

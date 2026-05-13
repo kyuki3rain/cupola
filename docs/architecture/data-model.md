@@ -49,7 +49,7 @@ One row per agent spawn attempt. Created by Execute, updated by Resolve.
 | `pr_number` | `Option<u64>` | yes | PR number created from this run's output (`Design` / `Impl` only) |
 | `causes` | `Vec<FixingCause>` | no | Reasons that triggered this run (`*Fix` only); empty for non-fix kinds |
 | `parsed_output` | `Option<ParsedOutput>` | yes | Strongly-typed agent output |
-| `acted_on_output` | `bool` | no | True once all post-processing for this run is complete |
+| `acted_on_output` | `bool` | no | For PR-producing runs (`Design` / `Impl`), set true atomically with `pr_number` after `CreatePr` succeeds; never written for fix runs (`DesignFix` / `ImplFix`) — see "acted_on_output and delivered_thread_ids" below |
 | `delivered_thread_ids` | `Vec<String>` | no | For `*Fix` runs, the subset of reply `thread_id`s already posted/resolved successfully |
 | `error_message` | `Option<String>` | yes | Failure detail |
 | `started_at` | `DateTime<Utc>` | no | INSERT time |
@@ -102,14 +102,14 @@ For PR-producing runs:
 
 1. Resolve stores `state=Succeeded`, `parsed_output=Some(PrDraft)`, `acted_on_output=false`.
 2. Decide emits `Push + CreatePr`.
-3. Execute performs them and, on success, writes `pr_number` and `acted_on_output=true`.
+3. Execute performs them and, on success, writes `pr_number` and `acted_on_output=true` in one atomic UPDATE via `mark_pr_created`.
 
 For fix runs:
 
 1. Resolve stores `ThreadReplies(...)` and `delivered_thread_ids=[]`.
 2. Execute attempts each pending thread.
-3. Each success appends that `thread_id`.
-4. Once every reply has been delivered, `acted_on_output=true`.
+3. Each success appends that `thread_id` to `delivered_thread_ids` immediately.
+4. Once every reply has been delivered, `pending = thread_ids \ delivered_thread_ids` is empty and Decide advances the issue to `*ReviewWaiting`. `acted_on_output` is **not** written for fix runs; the empty-pending set is the equivalent gate.
 
 ## consecutive_failures derivation
 
