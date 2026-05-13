@@ -234,19 +234,27 @@ With `--hard`, internal cleanup runs first:
    - `Issue.state`
    - `Issue.ci_fix_count`
    - trusted review snapshots
-2. **Immediate Execute-owned writes**
+2. **Execute admission INSERT**
+   - `ProcessRun` row with admission defaults: `state='Running'`,
+     `is_stale=0`, `acted_on_output=0`, `delivered_thread_ids='[]'`
+3. **Eager Execute-owned writes after action success**
    - `Issue.worktree_path` after successful `InitializeWorkspace`
    - `Issue.init_failure_count`
    - `Issue.last_init_error`
-   - `ProcessRun.delivered_thread_ids` after each successful review-thread reply
-3. **Deferred persist at end of Execute**
+   - `ProcessRun.delivered_thread_ids` appended after each successful
+     review-thread reply, before the next thread is attempted
    - `ProcessRun.pr_number` and `ProcessRun.acted_on_output` — flipped
-     together via `mark_pr_created` on `CreatePr` success. Only
-     PR-producing runs touch this pair; fix runs never write
-     `acted_on_output`.
-   - `Issue.worktree_path = NULL` after cleanup
+     together via `mark_pr_created` immediately after a `CreatePr`
+     succeeds. Only PR-producing runs touch this pair; fix runs never
+     write `acted_on_output`.
+   - `Issue.worktree_path = NULL` immediately after a successful
+     `CleanupWorktree`
+
+Every Execute-owned write lands inside the same per-issue Execute pass
+that produced the triggering action; there is no end-of-cycle batch
+flush.
 
 ## Failure semantics
 
 - If Persist fails for one issue, skip Execute for that issue this cycle.
-- If deferred persist fails, log it. The next cycle re-emits the same work because DB state still shows it incomplete.
+- If an eager Execute-owned write fails after its action succeeded, log it. The next cycle re-emits the same work because DB state still shows it incomplete, and each action is idempotent on retry (tracker-side PR creation by head branch, `delivered_thread_ids` set semantics, `worktree_path` clear keyed by issue id).
