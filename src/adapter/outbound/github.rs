@@ -1179,7 +1179,31 @@ impl Tracker for GithubTracker {
                 if !FAILING_CONCLUSIONS.contains(&conclusion) {
                     continue;
                 }
-                let name = run["name"].as_str().unwrap_or_default().to_string();
+                // A missing or empty `name` on a failing check run is
+                // a backend anomaly: rendering it would produce a
+                // malformed `## ` markdown header in `ci_errors.txt`
+                // that hides the underlying problem. Skip the run
+                // with a WARN that carries PR + route + page + the
+                // run's `id` so an operator can find the offending
+                // response in the tracker; sibling runs on the same
+                // page still surface, so this does not cycle-skip
+                // the whole fix.
+                let name = match run["name"].as_str() {
+                    Some(s) if !s.is_empty() => s.to_string(),
+                    _ => {
+                        tracing::warn!(
+                            pr_number,
+                            owner = %self.owner,
+                            repo = %self.repo,
+                            route = %route,
+                            page,
+                            run_id = ?run["id"],
+                            "fetch_ci_failure_details: failing check run has missing or empty \
+                             `name`; skipping to avoid emitting a malformed markdown header",
+                        );
+                        continue;
+                    }
+                };
                 let output_summary = run["output"]["summary"]
                     .as_str()
                     .map(|s| s.to_string())

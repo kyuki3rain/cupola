@@ -307,3 +307,73 @@ async fn fetch_ci_failure_details_returns_err_on_check_runs_5xx() -> TestResult 
 
     Ok(())
 }
+
+/// Per-run resilience: a failing check run whose `name` is missing or
+/// empty must be skipped rather than rendered as a malformed `## `
+/// markdown header. Sibling failing runs on the same page MUST still
+/// surface so a single anomalous response does not cycle-skip the
+/// whole fix path. The unwrap-or-default fallback this guards against
+/// would have produced `CiErrorEntry { check_run_name: "" }` and a
+/// `## \nConclusion: ...` framing the agent cannot localise.
+#[tokio::test]
+async fn fetch_ci_failure_details_skips_failing_check_run_with_missing_name() -> TestResult {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path(format!("/repos/{OWNER}/{REPO}/pulls/{PR_NUMBER}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(pr_get_body()))
+        .mount(&server)
+        .await;
+
+    // One failing run with a real name + one with an empty name.
+    // The empty-name row must be skipped; the named row must still
+    // surface, demonstrating per-run isolation.
+    let body = serde_json::json!({
+        "total_count": 2,
+        "check_runs": [
+            {
+                "id": 1,
+                "name": "ci/lint",
+                "status": "completed",
+                "conclusion": "failure",
+                "head_sha": HEAD_SHA,
+                "output": { "title": null, "summary": null, "text": null }
+            },
+            {
+                "id": 2,
+                "name": "",
+                "status": "completed",
+                "conclusion": "failure",
+                "head_sha": HEAD_SHA,
+                "output": { "title": null, "summary": null, "text": null }
+            }
+        ]
+    });
+
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/repos/{OWNER}/{REPO}/commits/{HEAD_SHA}/check-runs"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&server)
+        .await;
+
+    let tracker = GithubTracker::new(octocrab_for(&server)?, OWNER, REPO);
+
+    let entries = tracker.fetch_ci_failure_details(PR_NUMBER).await?;
+
+    assert_eq!(
+        entries.len(),
+        1,
+        "exactly one entry must surface: the empty-name failing run must be \
+         skipped, but the named sibling must still be returned (got: {entries:?})",
+    );
+    assert_eq!(entries[0].check_run_name, "ci/lint");
+    assert!(
+        !entries.iter().any(|e| e.check_run_name.is_empty()),
+        "no entry may carry an empty check_run_name; rendering one would produce a \
+         malformed `## ` markdown header in ci_errors.txt",
+    );
+
+    Ok(())
+}
