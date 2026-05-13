@@ -182,6 +182,19 @@ impl ProcessRunRepository for PanickingProcessRunRepository {
     ) -> Result<u32> {
         panic!("PanickingProcessRunRepository::consecutive_failures must not be reached");
     }
+
+    fn latest_per_kind_in_generation(
+        &self,
+        _issue_id: i64,
+        _run_generation: u32,
+    ) -> Result<Vec<cupola::application::port::process_run_repository::RawProcessRow>> {
+        // Collect's per-issue read calls into this surface even for
+        // Completed / non-spawning cycles; returning empty matches the
+        // SQLite adapter's behaviour for a never-admitted issue, so
+        // the snapshot still surfaces every persisted issue without
+        // forcing this stub to model spawn state it does not exercise.
+        Ok(Vec::new())
+    }
 }
 
 fn ready_record(number: u64) -> OpenIssueRecord {

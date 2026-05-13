@@ -85,6 +85,30 @@ CREATE INDEX IF NOT EXISTS idx_process_runs_consecutive_failures
     ON process_runs (issue_id, kind, run_generation, idx, state)
     WHERE is_stale = 0;
 
+-- Issue #172 adds `latest_per_kind_in_generation(issue_id,
+-- run_generation)`, the Collect-side read that Decide's
+-- `decide_*_running` / `decide_*_fixing` rows all sit on top of.
+-- The query picks the row with the largest `idx` per `kind` for the
+-- `(issue_id, run_generation)` pair and intentionally INCLUDES stale
+-- rows so a future fix-state decide row can branch on the stale-guard
+-- flag instead of falling back to a guessed "no prior run" path.
+--
+-- The pre-existing `idx_process_runs_consecutive_failures` index
+-- cannot serve this read because its `WHERE is_stale = 0` partial
+-- predicate filters away exactly the rows this lookup needs to see.
+-- Without a dedicated index the correlated `MAX(idx)` subquery
+-- degrades into a full-table scan per persisted issue per cycle —
+-- O(issues × rows) once history grows, which is the regression the
+-- Copilot review on PR #182 flagged.
+--
+-- The column order `(issue_id, run_generation, kind, idx)` matches the
+-- query's equality predicates first, then the kind grouping, with
+-- `idx` trailing so SQLite can both filter and satisfy the
+-- `MAX(idx)` aggregate directly off the index. No partial predicate
+-- here — every row of `process_runs` is eligible, by design.
+CREATE INDEX IF NOT EXISTS idx_process_runs_latest_per_kind
+    ON process_runs (issue_id, run_generation, kind, idx);
+
 -- T7.1 lays down the trusted review-comment snapshot table per
 -- `docs/architecture/data-model.md`'s "Trusted review snapshots"
 -- section. Persist owns the only write surface (`INSERT OR IGNORE` on

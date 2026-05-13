@@ -255,6 +255,7 @@ pub async fn cycle(deps: &CycleDeps) -> Result<()> {
     let collect_output = collect::build_world_snapshots(
         deps.issue_repo.as_ref(),
         deps.tracker.as_ref(),
+        deps.process_run_repo.as_ref(),
         &open_set,
         trust,
     )

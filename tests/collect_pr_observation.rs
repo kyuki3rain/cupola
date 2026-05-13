@@ -30,7 +30,9 @@ use std::sync::Mutex;
 
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
-use cupola::adapter::outbound::sqlite::{SqliteIssueRepository, bootstrap};
+use cupola::adapter::outbound::sqlite::{
+    SqliteIssueRepository, SqliteProcessRunRepository, bootstrap,
+};
 use cupola::application::collect;
 use cupola::application::discover;
 use cupola::application::port::tracker::Tracker;
@@ -236,6 +238,7 @@ async fn collect_marks_has_review_comments_when_trusted_comment_exists() -> Test
     let db_path = tmp.path().join(".cupola/cupola.db");
     let conn = bootstrap(&db_path)?;
     let repo = SqliteIssueRepository::new(conn);
+    let process_run_repo = SqliteProcessRunRepository::new(bootstrap(&db_path)?);
 
     discover::insert_new_ready_issues(&repo, &[ready_record(ISSUE_NUMBER)])?;
     // Look up the row's surrogate id so we can attach a process_runs
@@ -271,9 +274,10 @@ async fn collect_marks_has_review_comments_when_trusted_comment_exists() -> Test
         trusted_reviewers: &trusted_reviewers,
     };
 
-    let snapshots = collect::build_world_snapshots(&repo, &tracker, &open_set, trust)
-        .await?
-        .snapshots;
+    let snapshots =
+        collect::build_world_snapshots(&repo, &tracker, &process_run_repo, &open_set, trust)
+            .await?
+            .snapshots;
     assert_eq!(
         snapshots.len(),
         1,
@@ -323,6 +327,7 @@ async fn collect_drops_resolved_threads_from_has_review_comments() -> TestResult
     let db_path = tmp.path().join(".cupola/cupola.db");
     let conn = bootstrap(&db_path)?;
     let repo = SqliteIssueRepository::new(conn);
+    let process_run_repo = SqliteProcessRunRepository::new(bootstrap(&db_path)?);
 
     discover::insert_new_ready_issues(&repo, &[ready_record(ISSUE_NUMBER)])?;
     let conn = Connection::open(&db_path)?;
@@ -347,6 +352,7 @@ async fn collect_drops_resolved_threads_from_has_review_comments() -> TestResult
     let snapshots = collect::build_world_snapshots(
         &repo,
         &tracker,
+        &process_run_repo,
         &[unready_open_record(ISSUE_NUMBER)],
         trust,
     )
@@ -375,6 +381,7 @@ async fn collect_marks_has_review_comments_via_trusted_reviewer_login() -> TestR
     let db_path = tmp.path().join(".cupola/cupola.db");
     let conn = bootstrap(&db_path)?;
     let repo = SqliteIssueRepository::new(conn);
+    let process_run_repo = SqliteProcessRunRepository::new(bootstrap(&db_path)?);
 
     discover::insert_new_ready_issues(&repo, &[ready_record(ISSUE_NUMBER)])?;
     let conn = Connection::open(&db_path)?;
@@ -403,6 +410,7 @@ async fn collect_marks_has_review_comments_via_trusted_reviewer_login() -> TestR
     let snapshots = collect::build_world_snapshots(
         &repo,
         &tracker,
+        &process_run_repo,
         &[unready_open_record(ISSUE_NUMBER)],
         trust,
     )
@@ -430,6 +438,7 @@ async fn collect_skips_issue_when_observe_pr_errors() -> TestResult {
     let db_path = tmp.path().join(".cupola/cupola.db");
     let conn = bootstrap(&db_path)?;
     let repo = SqliteIssueRepository::new(conn);
+    let process_run_repo = SqliteProcessRunRepository::new(bootstrap(&db_path)?);
 
     discover::insert_new_ready_issues(&repo, &[ready_record(ISSUE_NUMBER), ready_record(8)])?;
     let conn = Connection::open(&db_path)?;
@@ -462,6 +471,7 @@ async fn collect_skips_issue_when_observe_pr_errors() -> TestResult {
     let snapshots = collect::build_world_snapshots(
         &repo,
         &tracker,
+        &process_run_repo,
         &[unready_open_record(ISSUE_NUMBER), unready_open_record(8)],
         trust,
     )
@@ -489,6 +499,7 @@ async fn collect_emits_none_when_pr_observation_returns_not_found() -> TestResul
     let db_path = tmp.path().join(".cupola/cupola.db");
     let conn = bootstrap(&db_path)?;
     let repo = SqliteIssueRepository::new(conn);
+    let process_run_repo = SqliteProcessRunRepository::new(bootstrap(&db_path)?);
 
     discover::insert_new_ready_issues(&repo, &[ready_record(ISSUE_NUMBER)])?;
     let conn = Connection::open(&db_path)?;
@@ -510,6 +521,7 @@ async fn collect_emits_none_when_pr_observation_returns_not_found() -> TestResul
     let snapshots = collect::build_world_snapshots(
         &repo,
         &tracker,
+        &process_run_repo,
         &[unready_open_record(ISSUE_NUMBER)],
         trust,
     )
@@ -537,6 +549,7 @@ async fn collect_marks_has_review_comments_regardless_of_pr_state() -> TestResul
     let db_path = tmp.path().join(".cupola/cupola.db");
     let conn = bootstrap(&db_path)?;
     let repo = SqliteIssueRepository::new(conn);
+    let process_run_repo = SqliteProcessRunRepository::new(bootstrap(&db_path)?);
 
     discover::insert_new_ready_issues(&repo, &[ready_record(ISSUE_NUMBER)])?;
     let conn = Connection::open(&db_path)?;
@@ -562,6 +575,7 @@ async fn collect_marks_has_review_comments_regardless_of_pr_state() -> TestResul
     let snapshots = collect::build_world_snapshots(
         &repo,
         &tracker,
+        &process_run_repo,
         &[unready_open_record(ISSUE_NUMBER)],
         trust,
     )
@@ -596,6 +610,7 @@ async fn collect_passes_through_ci_status_and_conflict_from_observation() -> Tes
     let db_path = tmp.path().join(".cupola/cupola.db");
     let conn = bootstrap(&db_path)?;
     let repo = SqliteIssueRepository::new(conn);
+    let process_run_repo = SqliteProcessRunRepository::new(bootstrap(&db_path)?);
 
     discover::insert_new_ready_issues(&repo, &[ready_record(ISSUE_NUMBER)])?;
     let conn = Connection::open(&db_path)?;
@@ -622,6 +637,7 @@ async fn collect_passes_through_ci_status_and_conflict_from_observation() -> Tes
     let snapshots = collect::build_world_snapshots(
         &repo,
         &tracker,
+        &process_run_repo,
         &[unready_open_record(ISSUE_NUMBER)],
         trust,
     )

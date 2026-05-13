@@ -77,7 +77,9 @@ use common::TestResult;
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-use cupola::adapter::outbound::sqlite::{SqliteIssueRepository, bootstrap};
+use cupola::adapter::outbound::sqlite::{
+    SqliteIssueRepository, SqliteProcessRunRepository, bootstrap,
+};
 use cupola::application::port::tracker::Tracker;
 // `IssueRepository` must be in scope at the call site so trait methods
 // (`record_init_failure`, `update_state`) resolve on the concrete
@@ -228,6 +230,7 @@ async fn idle_transitions_to_paused_after_max_retries_init_failures() -> TestRes
     let db_path = tmp.path().join(".cupola").join("cupola.db");
     let conn = bootstrap(&db_path)?;
     let repo = SqliteIssueRepository::new(conn);
+    let process_run_repo = SqliteProcessRunRepository::new(bootstrap(&db_path)?);
     let tracker = AlwaysTrustedTracker;
 
     // Seed exactly one ready-labelled `Idle` row through the production
@@ -266,6 +269,7 @@ async fn idle_transitions_to_paused_after_max_retries_init_failures() -> TestRes
         let snapshots = collect::build_world_snapshots(
             &repo,
             &tracker,
+            &process_run_repo,
             &open_set,
             collect::TrustFilter {
                 trusted_associations: &[],
