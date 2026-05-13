@@ -151,11 +151,11 @@ pub struct ClaudeCodeRunner {
     in_flight: Arc<AtomicUsize>,
     /// Local cooldown state. `None` means the runner is not in
     /// cooldown; `Some` is the `(until, kind)` pair `try_acquire_slot`
-    /// surfaces as `RunnerUnavailable::RateLimited`. Mutated on the
-    /// post-spawn rate-limit handoff (currently scaffolded — the
-    /// adapter does not yet detect rate-limit *during* spawn, only
-    /// after; that handoff lands when the spawn-pool consumes
-    /// `AgentExit.rate_limit`).
+    /// surfaces as `RunnerUnavailable::RateLimited`. Mutated through
+    /// the `AgentRunner::record_rate_limit` trait method, which the
+    /// Resolve phase calls on the entry's runner when
+    /// `AgentExit.rate_limit` surfaces (option B / path 3 of
+    /// `docs/architecture/agent-runner.md` "Three paths, one outcome").
     cooldown: Arc<Mutex<Option<Cooldown>>>,
 }
 

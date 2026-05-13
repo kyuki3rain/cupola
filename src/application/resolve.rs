@@ -40,10 +40,15 @@
 //! fall-through:
 //!
 //! - **Post-spawn rate-limit handling.** `AgentExit.rate_limit =
-//!   Some(_)` flips the row `Failed + is_stale = true` via
-//!   `mark_stale` so retry counters do not move and the run is
-//!   excluded from `consecutive_failures` accounting. Rate-limit is a
-//!   per-runner cooldown signal, not a workflow failure.
+//!   Some(_)` triggers two writes in order: first
+//!   [`crate::application::port::agent_runner::AgentRunner::record_rate_limit`]
+//!   updates the runner-local cooldown so the next cycle's admission
+//!   defers (option B per `docs/architecture/agent-runner.md` "Three
+//!   paths, one outcome"); then `mark_stale` flips the row
+//!   `Failed + is_stale = true` so retry counters do not move and the
+//!   run is excluded from `consecutive_failures` accounting.
+//!   Rate-limit is a per-runner cooldown signal, not a workflow
+//!   failure.
 //! - **Non-zero exit handling.** Exit codes outside `Code(0)` flow
 //!   into the same `mark_failed` write T5.6 wires up, with an
 //!   error-message that names the observed status (`code=N` or
@@ -144,11 +149,15 @@ pub async fn resolve_exited_run(
         return Ok(());
     }
 
-    // Post-spawn rate-limit detection. The runner adapter has already
-    // recorded its cooldown by the time `AgentExit.rate_limit` is
-    // surfaced; Resolve's job is only to flip the row terminal so the
-    // Running set drains. Per `docs/architecture/polling-loop.md` the
-    // write is `Failed + is_stale = true` so the row is excluded from
+    // Post-spawn rate-limit detection. Per option B of
+    // `docs/architecture/agent-runner.md` "Three paths, one outcome"
+    // path 3, the pool reap is what wires `AgentExit.rate_limit` back
+    // into the runner-local cooldown — Resolve calls
+    // `AgentRunner::record_rate_limit` via the `SpawnEntry`'s runner
+    // reference *before* persisting the terminal row, so the cooldown
+    // is in place even if the mark_stale write fails. The matching DB
+    // write per `docs/architecture/polling-loop.md` is
+    // `Failed + is_stale = true` so the row is excluded from
     // `consecutive_failures` accounting and retry counters do not move.
     //
     // The error-message phrasing is intentionally substring-stable
@@ -162,13 +171,12 @@ pub async fn resolve_exited_run(
     // early `return` here should not have to revisit ownership.
     if let Some(hit) = exit.rate_limit.as_ref() {
         // Record the runner-local cooldown BEFORE persisting the row
-        // so the next cycle's admission sees the cooldown even if the
-        // mark_stale write fails. Path 3 of the rate-limit contract in
-        // `docs/architecture/agent-runner.md`: the pool reap is what
-        // wires `AgentExit.rate_limit` back into
-        // `AgentRunner::record_rate_limit`. Without this call the
-        // runner-local cooldown stays `None` and a same-cycle defer
-        // would still happily re-admit against the same backend.
+        // so the next cycle's admission sees the cooldown even if
+        // `mark_stale` returns an error and the row stays Running
+        // until shutdown reaps it. Without this call the
+        // runner-local cooldown stays `None` and the next admission
+        // would happily re-admit against the same backend and
+        // immediately hit the same 429.
         runner.record_rate_limit(hit.kind.clone(), hit.until);
         let error_message = format!("rate limited: {}", rate_limit_label(&hit.kind));
         repo.mark_stale(run_id, &error_message, exit.final_session_id.as_deref())
