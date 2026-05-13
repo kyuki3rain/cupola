@@ -2,6 +2,7 @@ use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use thiserror::Error;
 
+use crate::application::ci_errors_input::CiErrorEntry;
 use crate::domain::tracker::{
     CreatePrRequest, LabelActorCtx, OpenIssueRecord, PrObservation, TrustOutcome,
 };
@@ -231,6 +232,54 @@ pub trait Tracker: Send + Sync {
         Err(anyhow!(
             "Tracker::close_pr not implemented for this Tracker (pr_number={pr_number})"
         ))
+    }
+
+    /// Fetch the failing check runs on the PR's current head commit
+    /// with their full `output.summary` / `output.text` markdown so
+    /// `application::cycle::build_inputs_for_spawn` can materialise
+    /// `ci_errors.txt` for the agent.
+    ///
+    /// Per `docs/architecture/agent-runner.md` the `*Fix` skill's
+    /// input contract requires at least one of `review_threads.json`
+    /// and `ci_errors.txt`. The slice that lands #160 (A-AR.2)
+    /// implements the `ci_errors.txt` half: `cycle` invokes this
+    /// method only when the matching `SpawnAction` carries
+    /// `FixingCause::CiFailure`, so non-CI fix runs do not pay the
+    /// per-PR check-run REST call.
+    ///
+    /// ## Filtering contract
+    ///
+    /// Adapters MUST return entries only for check runs whose
+    /// `conclusion` is one of the failing states the agent can act
+    /// on — typically `failure`, `timed_out`, `cancelled`,
+    /// `action_required`. Successful runs and runs still in progress
+    /// MUST be filtered out before the result reaches the writer so
+    /// `ci_errors.txt` reflects only what the agent needs to fix.
+    /// Conclusion strings are propagated as-is into the rendered
+    /// markdown so an operator reading the file by hand can localise
+    /// which check failed and why.
+    ///
+    /// ## Failure semantics
+    ///
+    /// An `Err` here is the cycle-skip signal the
+    /// `docs/architecture/tracker.md` failure table prescribes for
+    /// any observation-side fetch: the cycle dispatcher logs the
+    /// per-issue failure and moves on, and the next cycle re-fires
+    /// the same path. This matches `observe_pr`'s semantics — both
+    /// methods feed Execute's input assembly off a single per-cycle
+    /// tracker call surface, so a transient backend failure cannot
+    /// burn fix retries.
+    ///
+    /// A default implementation is provided so test mocks that do
+    /// not exercise CI-failure fix runs keep compiling without
+    /// per-suite stub edits. The default returns the empty vector
+    /// (not `Err`), which represents the "no failing check runs to
+    /// surface" steady state — consistent with the test fakes that
+    /// only exercise the review-threads half of the fix-input
+    /// contract.
+    async fn fetch_ci_failure_details(&self, pr_number: u64) -> Result<Vec<CiErrorEntry>> {
+        let _ = pr_number;
+        Ok(Vec::new())
     }
 
     /// Authenticate against the backend and report what identity the

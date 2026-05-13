@@ -65,8 +65,11 @@
 //!   work outside T7.3.
 //! - **`InputBundle` assembly.** The output here is the bytes for
 //!   exactly `review_threads.json`. Combining it with `ci_errors.txt`
-//!   and writing the bundle to disk belongs to the fix-input phase of
-//!   Execute that lands with its own slice.
+//!   (materialised by [`ci_errors_input::materialize_ci_errors_txt`][ci])
+//!   and handing the merged bundle to the agent runner is owned by
+//!   `application::cycle::build_inputs_for_spawn`.
+//!
+//! [ci]: crate::application::ci_errors_input::materialize_ci_errors_txt
 //!
 //! [port]: crate::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository::list_by_issue_and_pr_kind
 

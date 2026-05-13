@@ -137,8 +137,8 @@ Before spawn, Cupola materializes the bundle to `{worktree}/.cupola/inputs/` and
 |-------|----------------|-------|
 | `design` | `issue.md` | Frozen issue title/body/labels |
 | `impl` | none required | Design output already lives in committed `.cupola/specs/`; this is normal worktree input, not copied into `inputs/` |
-| `design-fix` | `review_threads.json` and/or `ci_errors.txt` | At least one must exist. `review_threads.json` is materialized from persisted trusted review snapshots, not live tracker text. |
-| `impl-fix` | `review_threads.json` and/or `ci_errors.txt` | At least one must exist. `review_threads.json` is materialized from persisted trusted review snapshots, not live tracker text. |
+| `design-fix` | `review_threads.json` and/or `ci_errors.txt` | At least one must exist. `review_threads.json` is materialized from persisted trusted review snapshots, not live tracker text. `ci_errors.txt` is materialized live from the tracker (via `Tracker::fetch_ci_failure_details`) only when the matching `SpawnAction` carries `FixingCause::CiFailure`. |
+| `impl-fix` | `review_threads.json` and/or `ci_errors.txt` | At least one must exist. `review_threads.json` is materialized from persisted trusted review snapshots, not live tracker text. `ci_errors.txt` is materialized live from the tracker (via `Tracker::fetch_ci_failure_details`) only when the matching `SpawnAction` carries `FixingCause::CiFailure`. |
 | `steering` | none | Not part of MVP autospawn |
 
 ## Skill installation

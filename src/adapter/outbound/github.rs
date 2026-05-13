@@ -12,6 +12,7 @@ use octocrab::models::issues::Issue;
 use octocrab::params::State;
 use serde_json::{Value, json};
 
+use crate::application::ci_errors_input::CiErrorEntry;
 use crate::application::port::tracker::{Tracker, TrackerProbe};
 use crate::domain::snapshot::{CiStatus, PrState};
 use crate::domain::task_weight::TaskWeight;
@@ -25,6 +26,20 @@ const WEIGHT_LIGHT: &str = "weight:light";
 const WEIGHT_MEDIUM: &str = "weight:medium";
 const WEIGHT_HEAVY: &str = "weight:heavy";
 const PER_PAGE: u8 = 100;
+/// Defensive ceiling on the check-runs pagination loop in
+/// [`GithubTracker::fetch_ci_failure_details`]. GitHub's REST
+/// `total_count` field is authoritative under normal conditions, so the
+/// cap exists only to keep a stuck or malformed paging response from
+/// wedging a CI-failure fix spawn. 50 pages × 100 check runs/page =
+/// 5000 check runs on a single head commit, far above any realistic
+/// workflow matrix.
+const CHECK_RUNS_PAGE_CAP: u32 = 50;
+/// Check-run `conclusion` values that surface as a failing entry in
+/// `ci_errors.txt`. Per the GitHub REST checks API, `conclusion` is
+/// only meaningful when `status == "completed"`; runs still in
+/// progress carry `conclusion: null` and are filtered out by virtue
+/// of not matching any element here.
+const FAILING_CONCLUSIONS: &[&str] = &["failure", "timed_out", "cancelled", "action_required"];
 /// Defensive ceiling on the review-thread pagination loop. GitHub's
 /// `pageInfo.hasNextPage` is authoritative, so under normal conditions
 /// the loop terminates well before this bound; the cap exists only so a
@@ -1057,6 +1072,144 @@ impl Tracker for GithubTracker {
         Ok(TrackerProbe {
             identity: Some(user.login),
         })
+    }
+
+    /// Fetch failing check runs on the PR's current head commit and
+    /// project them into [`CiErrorEntry`] rows the writer can
+    /// materialise into `ci_errors.txt`. Implements A-AR.2 (gap
+    /// analysis 2026-05-12).
+    ///
+    /// Two REST calls per invocation:
+    ///
+    /// 1. `GET /repos/{owner}/{repo}/pulls/{pr_number}` — resolve the
+    ///    PR's head SHA. The cycle dispatcher already has a
+    ///    `PrSnapshot` in hand, but `pr_observation.head_sha` is not
+    ///    plumbed through to `build_inputs_for_spawn` yet (it lands
+    ///    with the slice that needs it for branch-state checks). A
+    ///    second REST hop is cheap and keeps this method
+    ///    self-contained.
+    /// 2. `GET /repos/{owner}/{repo}/commits/{sha}/check-runs` —
+    ///    paginated, filtered server-side by `filter=latest` so
+    ///    re-runs surface only the most recent attempt per check
+    ///    name. `failing` would be ideal, but `filter=latest` plus
+    ///    a client-side conclusion filter is the contract the GitHub
+    ///    REST API guarantees across check-run providers (some
+    ///    third-party apps do not honour `status=failure`-style
+    ///    filters even when documented).
+    ///
+    /// Conclusion filter:
+    ///
+    /// Only check runs whose `conclusion` is in
+    /// [`FAILING_CONCLUSIONS`] flow into the returned vector. Runs
+    /// still in progress (`conclusion: null`) and successful runs
+    /// (`conclusion: "success"` / `"neutral"` / `"skipped"`) are
+    /// dropped so `ci_errors.txt` only surfaces what the agent can
+    /// act on, matching the trait docstring's filtering contract.
+    ///
+    /// Failure semantics:
+    ///
+    /// Per `docs/architecture/tracker.md` and the trait docstring,
+    /// an `Err` here is a cycle-skip signal. Backend errors at
+    /// either REST hop, and a stuck-cursor pagination response,
+    /// surface as `Err`; the next cycle re-fires the fix-spawn
+    /// path. A 404 on the PR head fetch is propagated as `Err` as
+    /// well — a fix spawn against a non-existent PR is a precondition
+    /// violation Decide should never produce, but if it does the
+    /// cycle dispatcher logging the cause is more useful than
+    /// silently materialising an empty `ci_errors.txt`.
+    async fn fetch_ci_failure_details(&self, pr_number: u64) -> Result<Vec<CiErrorEntry>> {
+        let pr = self
+            .client
+            .pulls(&self.owner, &self.repo)
+            .get(pr_number)
+            .await
+            .with_context(|| {
+                format!(
+                    "GET /repos/{}/{}/pulls/{} failed while resolving head SHA for \
+                     fetch_ci_failure_details",
+                    self.owner, self.repo, pr_number,
+                )
+            })?;
+        let head_sha = pr.head.sha;
+
+        let mut entries: Vec<CiErrorEntry> = Vec::new();
+        let mut page: u32 = 1;
+        loop {
+            if page > CHECK_RUNS_PAGE_CAP {
+                return Err(anyhow!(
+                    "fetch_ci_failure_details(pr={}) on {}/{}: check-runs pagination exceeded {} \
+                     pages; refusing to loop further on a likely stuck cursor",
+                    pr_number,
+                    self.owner,
+                    self.repo,
+                    CHECK_RUNS_PAGE_CAP,
+                ));
+            }
+            let route = format!(
+                "/repos/{}/{}/commits/{}/check-runs?per_page={}&page={}&filter=latest",
+                self.owner, self.repo, head_sha, PER_PAGE, page,
+            );
+            let body: Value = self
+                .client
+                .get(&route, None::<&()>)
+                .await
+                .with_context(|| {
+                    format!(
+                        "GET {} failed while fetching CI failure details for PR #{} on {}/{}",
+                        route, pr_number, self.owner, self.repo,
+                    )
+                })?;
+
+            let runs = body["check_runs"].as_array().ok_or_else(|| {
+                anyhow!(
+                    "fetch_ci_failure_details(pr={}) on {}/{}: response is missing or has \
+                     non-array check_runs; refusing to fall back to an empty result that would \
+                     hide a backend anomaly",
+                    pr_number,
+                    self.owner,
+                    self.repo,
+                )
+            })?;
+            let page_len = runs.len();
+            for run in runs {
+                let conclusion = match run["conclusion"].as_str() {
+                    Some(c) => c,
+                    None => continue,
+                };
+                if !FAILING_CONCLUSIONS.contains(&conclusion) {
+                    continue;
+                }
+                let name = run["name"].as_str().unwrap_or_default().to_string();
+                let output_summary = run["output"]["summary"]
+                    .as_str()
+                    .map(|s| s.to_string())
+                    .filter(|s| !s.is_empty());
+                let output_text = run["output"]["text"]
+                    .as_str()
+                    .map(|s| s.to_string())
+                    .filter(|s| !s.is_empty());
+                entries.push(CiErrorEntry {
+                    check_run_name: name,
+                    conclusion: conclusion.to_string(),
+                    output_summary,
+                    output_text,
+                });
+            }
+
+            // GitHub's check-runs API returns the total in `total_count`
+            // but does not expose a `Link` header through octocrab's
+            // generic `get`. Drive pagination by page size: a short
+            // page (or an empty one) terminates the loop. Both forms
+            // are valid GitHub responses for "no more results"; the
+            // `total_count` cross-check would just duplicate the
+            // termination condition we already get for free here.
+            if page_len < usize::from(PER_PAGE) {
+                break;
+            }
+            page += 1;
+        }
+
+        Ok(entries)
     }
 
     /// Drive the `cupola doctor` operational-readiness label rows by
