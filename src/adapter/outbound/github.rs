@@ -921,20 +921,72 @@ impl Tracker for GithubTracker {
         }
     }
 
-    /// Not implemented in T3.6: this slice only wires the
-    /// `RejectUntrustedReadyIssue` emit + execute path through a mock
-    /// tracker integration test. The real GitHub `DELETE
-    /// /repos/:owner/:repo/issues/:n/labels/:label` call (with 404 → Ok
-    /// idempotency) lands in the adapter slice that takes `Tracker`
-    /// adapters live; returning `Err` here keeps the polling loop's
-    /// best-effort warning path honest if any caller wires the real
-    /// adapter in before that.
+    /// Remove `label` from issue `issue_number` via GitHub REST
+    /// `DELETE /repos/:owner/:repo/issues/:issue_number/labels/:label`.
+    ///
+    /// Per the trait docstring at `src/application/port/tracker.rs`,
+    /// `remove_label` is the write half of
+    /// [`crate::domain::decision::TrackerAction::RejectUntrustedReadyIssue`]:
+    /// once an untrusted actor's `agent:ready` is detected (H1
+    /// `check_label_actor`, #155), Execute peels the label off so the
+    /// next cycle does not re-fire the same reject action. The H2 stub
+    /// previously returned `Err` here so the action's best-effort
+    /// warning path stayed honest while the real adapter was pending;
+    /// this implementation closes that gap (H2 / A-T.2 / P-T.2 in the
+    /// 2026-05-12 gap analysis).
+    ///
+    /// Failure semantics from `docs/architecture/tracker.md` and the
+    /// trait docstring:
+    ///
+    /// - 200 -> `Ok(())`. GitHub returns the issue's remaining labels;
+    ///   the adapter discards the body because the caller only needs
+    ///   the success signal.
+    /// - 404 -> `Ok(())`. Per the trait docstring, "Adapters should
+    ///   treat 'label not present' as success (idempotent removal) so
+    ///   a redundant cycle does not error." The 404 covers two
+    ///   harmless cases: the label was already removed in a prior
+    ///   cycle, and the issue itself has no labels of that name.
+    ///   Returning `Err` here would re-fire the reject action's
+    ///   warning every cycle for a label that is already absent.
+    /// - other -> `Err` with adapter-flavoured context (issue number
+    ///   + label + repo coords) so an operator reading `cupola logs`
+    ///   can localise the failing call. `tracker_actions` are
+    ///   best-effort per `docs/architecture/decision.md`, so the
+    ///   caller (Execute) logs the failure and keeps going on other
+    ///   actions for the same issue; the next cycle re-tries.
+    ///
+    /// Label percent-encoding for the URL path is delegated to
+    /// `octocrab::issues::IssueHandler::remove_label`, which uses
+    /// `utf8_percent_encode(label, NON_ALPHANUMERIC)` — so labels
+    /// containing `:` (the production `agent:ready` separator) reach
+    /// GitHub as `agent%3Aready` without the adapter having to encode
+    /// them itself.
     async fn remove_label(&self, issue_number: u64, label: &str) -> Result<()> {
-        Err(anyhow!(
-            "GithubTracker::remove_label is not yet implemented (issue #{}, label {:?})",
-            issue_number,
-            label,
-        ))
+        match self
+            .client
+            .issues(&self.owner, &self.repo)
+            .remove_label(issue_number, label)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(octocrab::Error::GitHub { source, .. }) if source.status_code.as_u16() == 404 => {
+                tracing::debug!(
+                    issue_number,
+                    label,
+                    owner = %self.owner,
+                    repo = %self.repo,
+                    "remove_label: GitHub returned 404; label already absent on the issue, \
+                     treating as idempotent success per the trait docstring",
+                );
+                Ok(())
+            }
+            Err(err) => Err(err).with_context(|| {
+                format!(
+                    "DELETE /repos/{}/{}/issues/{}/labels/{} failed",
+                    self.owner, self.repo, issue_number, label,
+                )
+            }),
+        }
     }
 
     /// Reply to one review thread and optionally resolve it via two
@@ -1513,27 +1565,5 @@ mod tests {
                 "NONE",
             );
         }
-    }
-
-    /// Pin the T3.6 stub contract: `remove_label` must return `Err` until
-    /// the real GitHub `DELETE /repos/:owner/:repo/issues/:n/labels/:label`
-    /// implementation lands. `tracker_actions` are best-effort, so a stub
-    /// that silently returned `Ok(())` would let
-    /// `RejectUntrustedReadyIssue` look like a successful label removal and
-    /// allow the same untrusted ready-label cycle to be reported as
-    /// completed. Returning `Err` keeps the warning path honest.
-    #[tokio::test]
-    async fn remove_label_stub_returns_err_until_real_impl_lands() {
-        let tracker = GithubTracker::new(
-            Octocrab::default(),
-            "example-org".to_string(),
-            "example-repo".to_string(),
-        );
-        let outcome = tracker.remove_label(7, READY_LABEL).await;
-        assert!(
-            outcome.is_err(),
-            "stub must surface Err so Execute logs the failure rather than \
-             reporting a forged successful label removal",
-        );
     }
 }
