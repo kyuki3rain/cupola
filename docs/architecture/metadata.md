@@ -158,7 +158,15 @@ There is no `Init` `ProcessRun`.
 | Operation | Owner | When |
 |-----------|-------|------|
 | INSERT as `false` | Execute | default at INSERT |
-| SET `true` | Execute (deferred) | all post-processing for the run completed |
+| SET `true` | Execute (deferred) | `CreatePr` succeeded — written atomically with `pr_number` via `mark_pr_created` |
+
+Only PR-producing runs (`Design` / `Impl`) flip this field. Fix runs
+(`DesignFix` / `ImplFix`) never write `acted_on_output`: Decide computes
+pending work as `pending = thread_ids \ delivered_thread_ids` (see
+`build_push_and_reply_chain` and `has_pending_thread_replies` in
+`src/domain/decide.rs`), so the "all post-processing complete" gate
+for fix runs is supplied by `delivered_thread_ids` completeness rather
+than an explicit boolean flip.
 
 ### `delivered_thread_ids`
 
@@ -226,17 +234,27 @@ With `--hard`, internal cleanup runs first:
    - `Issue.state`
    - `Issue.ci_fix_count`
    - trusted review snapshots
-2. **Immediate Execute-owned writes**
+2. **Execute admission INSERT**
+   - `ProcessRun` row with admission defaults: `state='Running'`,
+     `is_stale=0`, `acted_on_output=0`, `delivered_thread_ids='[]'`
+3. **Eager Execute-owned writes after action success**
    - `Issue.worktree_path` after successful `InitializeWorkspace`
    - `Issue.init_failure_count`
    - `Issue.last_init_error`
-   - `ProcessRun.delivered_thread_ids` after each successful review-thread reply
-3. **Deferred persist at end of Execute**
-   - `ProcessRun.pr_number`
-   - `ProcessRun.acted_on_output`
-   - `Issue.worktree_path = NULL` after cleanup
+   - `ProcessRun.delivered_thread_ids` appended after each successful
+     review-thread reply, before the next thread is attempted
+   - `ProcessRun.pr_number` and `ProcessRun.acted_on_output` — flipped
+     together via `mark_pr_created` immediately after a `CreatePr`
+     succeeds. Only PR-producing runs touch this pair; fix runs never
+     write `acted_on_output`.
+   - `Issue.worktree_path = NULL` immediately after a successful
+     `CleanupWorktree`
+
+Every Execute-owned write lands inside the same per-issue Execute pass
+that produced the triggering action; there is no end-of-cycle batch
+flush.
 
 ## Failure semantics
 
 - If Persist fails for one issue, skip Execute for that issue this cycle.
-- If deferred persist fails, log it. The next cycle re-emits the same work because DB state still shows it incomplete.
+- If an eager Execute-owned write fails after its action succeeded, log it. The next cycle re-emits the same work because DB state still shows it incomplete, and each action is idempotent on retry (tracker-side PR creation by head branch, `delivered_thread_ids` set semantics, `worktree_path` clear keyed by issue id).

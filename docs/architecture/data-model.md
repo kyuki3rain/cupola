@@ -49,7 +49,7 @@ One row per agent spawn attempt. Created by Execute, updated by Resolve.
 | `pr_number` | `Option<u64>` | yes | PR number created from this run's output (`Design` / `Impl` only) |
 | `causes` | `Vec<FixingCause>` | no | Reasons that triggered this run (`*Fix` only); empty for non-fix kinds |
 | `parsed_output` | `Option<ParsedOutput>` | yes | Strongly-typed agent output |
-| `acted_on_output` | `bool` | no | True once all post-processing for this run is complete |
+| `acted_on_output` | `bool` | no | For PR-producing runs (`Design` / `Impl`), set true atomically with `pr_number` after `CreatePr` succeeds; never written for fix runs (`DesignFix` / `ImplFix`) — see "acted_on_output and delivered_thread_ids" below |
 | `delivered_thread_ids` | `Vec<String>` | no | For `*Fix` runs, the subset of reply `thread_id`s already posted/resolved successfully |
 | `error_message` | `Option<String>` | yes | Failure detail |
 | `started_at` | `DateTime<Utc>` | no | INSERT time |
@@ -100,16 +100,17 @@ Stored as JSON.
 
 For PR-producing runs:
 
-1. Resolve stores `state=Succeeded`, `parsed_output=Some(PrDraft)`, `acted_on_output=false`.
-2. Decide emits `Push + CreatePr`.
-3. Execute performs them and, on success, writes `pr_number` and `acted_on_output=true`.
+1. Execute's admission INSERT (`insert_running`) seeds the row with `acted_on_output=0`.
+2. Resolve flips `state=Succeeded` and writes `parsed_output=Some(PrDraft)`; `acted_on_output` stays at its admission default.
+3. Decide emits `Push + CreatePr`.
+4. Execute performs them and, on `CreatePr` success, writes `pr_number` and `acted_on_output=true` in one atomic UPDATE via `mark_pr_created`.
 
 For fix runs:
 
-1. Resolve stores `ThreadReplies(...)` and `delivered_thread_ids=[]`.
-2. Execute attempts each pending thread.
-3. Each success appends that `thread_id`.
-4. Once every reply has been delivered, `acted_on_output=true`.
+1. Execute's admission INSERT seeds the row with `delivered_thread_ids='[]'` (and `acted_on_output=0`).
+2. Resolve flips `state=Succeeded` and writes `parsed_output=ThreadReplies(...)`.
+3. Execute attempts each pending thread; each success appends that `thread_id` to `delivered_thread_ids` immediately (before attempting the next thread).
+4. Once every reply has been delivered, `pending = thread_ids \ delivered_thread_ids` is empty and Decide advances the issue to `*ReviewWaiting`. `acted_on_output` is **not** written for fix runs; the empty-pending set is the equivalent gate.
 
 ## consecutive_failures derivation
 
@@ -162,7 +163,7 @@ At runtime:
 - configure a non-zero `busy_timeout`
 - serialize writes through a single writer path / connection
 
-In the MVP, Execute is also per-issue sequential inside a cycle; this keeps Resolve, Persist, and deferred Execute writes from contending unpredictably.
+In the MVP, Execute is also per-issue sequential inside a cycle; this keeps Resolve, Persist, and the eager Execute-owned writes from contending unpredictably.
 
 ## Configuration (`cupola.toml`)
 

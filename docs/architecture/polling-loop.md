@@ -142,13 +142,24 @@ On failure:
 
 `InitializeWorkspace` is local-only. It does not create a `ProcessRun` and does not consume runner slots.
 
-### Deferred persist
+### Action-triggered persistence
 
-After all issues are processed, Execute flushes the deferred-persist batch:
+Execute persists action bookkeeping eagerly inside each per-issue pass:
+every successful action writes its DB state before Execute moves on to
+the next action. There is no end-of-cycle batch flush.
 
-- `ProcessRun.pr_number`
-- `ProcessRun.acted_on_output`
-- `Issue.worktree_path = NULL` for successful cleanup
+- `ProcessRun.pr_number` and `ProcessRun.acted_on_output` — flipped
+  together via `mark_pr_created` immediately after a `CreatePr`
+  succeeds inside `execute_post_processing`. PR-producing runs only;
+  fix runs never write `acted_on_output` (their completion gate is
+  `delivered_thread_ids` completeness — see `decision.md`'s "Pending
+  reply definition").
+- `ProcessRun.delivered_thread_ids` — appended via
+  `append_delivered_thread_id` immediately after each successful
+  `ReplyAndResolveThread`, before the next thread is attempted.
+- `Issue.worktree_path = NULL` — via `clear_worktree_path`
+  immediately after a successful `CleanupWorktree` inside
+  `execute_git_actions`.
 
 ## Runner pool
 
@@ -225,10 +236,10 @@ When a run is stale, its output must not affect workflow retry logic or post-pro
 | Decide fails for one issue | Log and skip that issue |
 | Execute `InitializeWorkspace` fails | Record `init_failure_count` / `last_init_error`; later issues continue |
 | Execute `spawn` fails synchronously | Mark that `ProcessRun` failed; retry next cycle |
-| Execute fail-fast post-processing fails | Stop that chain; `acted_on_output` stays false; retry next cycle |
+| Execute fail-fast post-processing fails | Stop that chain; CreatePr leaves `acted_on_output=false`, fix runs leave `delivered_thread_ids` partial; retry next cycle |
 | Execute best-effort action fails | Log and continue |
 
-If Cupola crashes after a successful `CreatePr` or partial thread replies but before deferred persist, the next cycle may re-emit the same actions. This is safe because PR creation is idempotent on head branch and review replies persist completion per `thread_id`.
+If Cupola crashes between a successful `CreatePr` (or per-thread reply) and the matching eager persist call, the next cycle may re-emit the same actions. This is safe because PR creation is idempotent on head branch and review replies persist completion per `thread_id` before the next thread is attempted.
 
 ## Startup recovery
 

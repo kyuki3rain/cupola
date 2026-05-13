@@ -39,14 +39,20 @@ struct MetadataUpdates {
 
 `next_state` is persisted separately from `MetadataUpdates`. `MetadataUpdates` holds only non-state Issue fields that Decide/Persist own.
 
-Execute-owned writes outside Persist are separate:
+Execute-owned writes outside Persist are eager per-action — each lands
+inside the per-issue Execute pass as soon as its triggering action
+succeeds:
 
-- `ProcessRun.pr_number`
-- `ProcessRun.acted_on_output`
-- `Issue.worktree_path = NULL` after cleanup
-- immediate per-thread `delivered_thread_ids` appends after successful review replies
+- `ProcessRun.pr_number` and `ProcessRun.acted_on_output` — flipped
+  together via `mark_pr_created` on `CreatePr` success. Fix runs never
+  write `acted_on_output`; their equivalent gate is
+  `delivered_thread_ids` completeness (see "Execute responsibilities"
+  below).
+- per-thread `delivered_thread_ids` appends after each successful
+  review reply, before the next thread is attempted
+- `Issue.worktree_path = NULL` after a successful `CleanupWorktree`
 
-Fields such as `Issue.worktree_path`, `Issue.init_failure_count`, `Issue.last_init_error`, and `Issue.run_generation` are intentionally outside `MetadataUpdates`. They belong to local-action execution, reset, or deferred Execute ownership rather than Decide/Persist.
+Fields such as `Issue.worktree_path`, `Issue.init_failure_count`, `Issue.last_init_error`, and `Issue.run_generation` are intentionally outside `MetadataUpdates`. They belong to local-action execution, reset, or Execute-owned action-triggered persistence rather than Decide/Persist.
 
 ## LocalAction and SpawnAction
 
@@ -195,7 +201,7 @@ Stale runs are ignored when evaluating both "pending un-acted-on output" and `pe
 
 Crash recovery relies on explicit idempotency at this layer:
 
-- `CreatePr` may re-fire after a crash before deferred persist; this is safe because tracker-side PR creation is idempotent on head branch.
+- `CreatePr` may re-fire after a crash before `mark_pr_created` lands; this is safe because tracker-side PR creation is idempotent on head branch.
 - `ReplyAndResolveThread` is **not** backend-idempotent on its own. Execute must persist each successful `thread_id` immediately after that single reply succeeds, so a crash can only duplicate work that was not yet acknowledged in the DB.
 
 ## Execute responsibilities
@@ -208,18 +214,36 @@ For one issue:
 2. spawn (if any)
 3. post_processing
    - Push/CreatePr chain is fail-fast
+   - on CreatePr success: `mark_pr_created` writes `(pr_number, acted_on_output=true)` immediately, before continuing the chain
    - ReplyAndResolveThread is attempted per remaining thread_id
    - each successful reply immediately persists its `thread_id` before moving to the next thread
 4. tracker_actions
 5. git_actions
-6. deferred persist flush
+   - on CleanupWorktree success: `clear_worktree_path` clears `Issue.worktree_path` immediately
 ```
 
-Deferred persist updates:
+Execute-owned DB writes are **eager per-action**: each successful
+action persists its bookkeeping before Execute moves on. There is no
+end-of-cycle batch flush.
 
-- on `CreatePr` success: `(run_id, pr_number)` and `acted_on_output=true`
-- when all replies for the run are delivered: `acted_on_output=true`
-- on `CleanupWorktree` success: `Issue.worktree_path=NULL`
+Action-triggered persistence (each fires immediately when its action
+succeeds):
+
+- `CreatePr` success — `(run_id, pr_number)` and `acted_on_output=true`
+  in one atomic UPDATE via `mark_pr_created`
+- `ReplyAndResolveThread` success — append the delivered `thread_id`
+  to `ProcessRun.delivered_thread_ids` before attempting the next
+  thread
+- `CleanupWorktree` success — `Issue.worktree_path = NULL` via
+  `clear_worktree_path`
+
+Fix-run reply chains do **not** write `acted_on_output`. The
+per-thread `delivered_thread_ids` appends above are the only DB write
+they emit on success. Decide then treats the run as fully acted-on by
+computing `pending = thread_ids \ delivered_thread_ids` in
+`build_push_and_reply_chain` / `has_pending_thread_replies`; when that
+set is empty the issue advances to `*ReviewWaiting` without an explicit
+boolean flip.
 
 ## Why reply/resolve stays in MVP
 
