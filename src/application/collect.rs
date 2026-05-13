@@ -165,6 +165,7 @@ pub async fn build_world_snapshots<R, T, P>(
     process_run_repo: &P,
     open_set: &[OpenIssueRecord],
     trust: TrustFilter<'_>,
+    max_ci_fix_cycles: u32,
 ) -> Result<CollectOutput>
 where
     R: IssueRepository + ?Sized,
@@ -235,10 +236,18 @@ where
         // mapped to `None` so Decide treats the slot as "no PR yet"
         // — the same fall-through it took before #119.
         //
-        // `ci_fix_exhausted` stays at its inert default here on the
-        // same per-slice growth schedule documented before #119: the
-        // read-side adapters that populate it land with the slice
-        // that consumes it.
+        // Issue #173 wires `ci_fix_exhausted` to the same per-issue
+        // projection as `Issue.ci_fix_count`: Decide's
+        // `decide_impl_review_waiting` rows 7-8 (R-SM.12) stay in
+        // `ImplementationReviewWaiting` once the operator-configured
+        // fix-cycle budget is spent, so the threshold must be evaluated
+        // here rather than left hard-coded `false`. The comparison is
+        // `>=` so the budget is "spent" at the configured count exactly:
+        // a cycle that has already incremented `ci_fix_count` to
+        // `max_ci_fix_cycles` must not get one more `ImplementationFixing`
+        // turn out of `decide_impl_review_waiting`.
+        let ci_fix_exhausted = prev.ci_fix_count >= max_ci_fix_cycles;
+
         let pr_numbers = repo.find_latest_pr_numbers(issue_number)?;
         let design_pr = match pr_numbers.design {
             Some(n) => match observe_pr_for_collect(tracker, n, trust, "design").await {
@@ -294,7 +303,7 @@ where
                 design_pr,
                 impl_pr,
                 processes,
-                ci_fix_exhausted: false,
+                ci_fix_exhausted,
             },
         ));
     }

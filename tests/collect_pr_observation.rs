@@ -275,7 +275,7 @@ async fn collect_marks_has_review_comments_when_trusted_comment_exists() -> Test
     };
 
     let snapshots =
-        collect::build_world_snapshots(&repo, &tracker, &process_run_repo, &open_set, trust)
+        collect::build_world_snapshots(&repo, &tracker, &process_run_repo, &open_set, trust, 3)
             .await?
             .snapshots;
     assert_eq!(
@@ -355,6 +355,7 @@ async fn collect_drops_resolved_threads_from_has_review_comments() -> TestResult
         &process_run_repo,
         &[unready_open_record(ISSUE_NUMBER)],
         trust,
+        3,
     )
     .await?
     .snapshots;
@@ -413,6 +414,7 @@ async fn collect_marks_has_review_comments_via_trusted_reviewer_login() -> TestR
         &process_run_repo,
         &[unready_open_record(ISSUE_NUMBER)],
         trust,
+        3,
     )
     .await?
     .snapshots;
@@ -474,6 +476,7 @@ async fn collect_skips_issue_when_observe_pr_errors() -> TestResult {
         &process_run_repo,
         &[unready_open_record(ISSUE_NUMBER), unready_open_record(8)],
         trust,
+        3,
     )
     .await?
     .snapshots;
@@ -524,6 +527,7 @@ async fn collect_emits_none_when_pr_observation_returns_not_found() -> TestResul
         &process_run_repo,
         &[unready_open_record(ISSUE_NUMBER)],
         trust,
+        3,
     )
     .await?
     .snapshots;
@@ -578,6 +582,7 @@ async fn collect_marks_has_review_comments_regardless_of_pr_state() -> TestResul
         &process_run_repo,
         &[unready_open_record(ISSUE_NUMBER)],
         trust,
+        3,
     )
     .await?
     .snapshots;
@@ -640,6 +645,7 @@ async fn collect_passes_through_ci_status_and_conflict_from_observation() -> Tes
         &process_run_repo,
         &[unready_open_record(ISSUE_NUMBER)],
         trust,
+        3,
     )
     .await?
     .snapshots;

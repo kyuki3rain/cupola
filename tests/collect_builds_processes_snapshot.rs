@@ -327,6 +327,7 @@ async fn build_world_snapshots_populates_processes_per_kind() -> TestResult {
         &process_run_repo,
         &open_set,
         trust,
+        3,
     )
     .await?;
 
@@ -440,6 +441,7 @@ async fn build_world_snapshots_leaves_processes_empty_for_unseeded_issue() -> Te
         &process_run_repo,
         &open_set,
         trust,
+        3,
     )
     .await?;
 
