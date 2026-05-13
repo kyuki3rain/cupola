@@ -108,6 +108,10 @@ impl ProcessRunRepository for PanickingProcessRunRepository {
         panic!("PanickingProcessRunRepository::insert_running must not be reached");
     }
 
+    fn set_pid(&self, _run_id: i64, _pid: u32) -> Result<()> {
+        panic!("PanickingProcessRunRepository::set_pid must not be reached");
+    }
+
     fn list_running(&self) -> Result<Vec<ProcessRun>> {
         panic!("PanickingProcessRunRepository::list_running must not be reached");
     }

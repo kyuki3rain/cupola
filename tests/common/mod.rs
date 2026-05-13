@@ -89,6 +89,10 @@ impl cupola::application::port::process_run_repository::ProcessRunRepository
         panic!("PanickingProcessRunRepo::insert_running must not be reached from this test");
     }
 
+    fn set_pid(&self, _run_id: i64, _pid: u32) -> anyhow::Result<()> {
+        panic!("PanickingProcessRunRepo::set_pid must not be reached from this test");
+    }
+
     fn list_running(&self) -> anyhow::Result<Vec<cupola::domain::process_run::ProcessRun>> {
         panic!("PanickingProcessRunRepo::list_running must not be reached from this test");
     }
@@ -176,6 +180,10 @@ impl cupola::application::port::process_run_repository::ProcessRunRepository
         _new: &cupola::domain::process_run::NewProcessRun,
     ) -> anyhow::Result<i64> {
         panic!("RecordingPrProcessRunRepo::insert_running must not be reached from this test");
+    }
+
+    fn set_pid(&self, _run_id: i64, _pid: u32) -> anyhow::Result<()> {
+        panic!("RecordingPrProcessRunRepo::set_pid must not be reached from this test");
     }
 
     fn list_running(&self) -> anyhow::Result<Vec<cupola::domain::process_run::ProcessRun>> {

@@ -257,6 +257,23 @@ pub async fn admit_spawn(
                             runner.id(),
                         )
                     })?;
+                // Immediate `pid` write per `docs/architecture/metadata.md`
+                // (`pid SET / Execute / after successful spawn`). Failure
+                // is logged but not propagated: `set_pid` is pure
+                // observability and a missed write only degrades the
+                // `cupola status` per-issue `pid:` cell to `-`. Failing
+                // admission here would orphan the live `handle` we have
+                // already returned in the success branch below and turn
+                // a status-rendering glitch into a cycle-fatal error.
+                let pid = handle.pid();
+                if let Err(e) = repo.set_pid(run_id, pid) {
+                    tracing::warn!(
+                        run_id,
+                        pid,
+                        error = %e,
+                        "set_pid failed; status display will be degraded for this run",
+                    );
+                }
                 return Ok(AdmissionOutcome::Admitted(AdmittedSpawn {
                     run_id,
                     handle,

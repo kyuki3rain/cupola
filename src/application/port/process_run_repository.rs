@@ -47,6 +47,40 @@ pub trait ProcessRunRepository: Send + Sync {
     /// target the correct row.
     fn insert_running(&self, new: &NewProcessRun) -> Result<i64>;
 
+    /// Persist the OS PID for a freshly spawned run. Called by Execute
+    /// immediately after the `AgentRunner::spawn` call returns the
+    /// handle per the `pid SET / Execute / after successful spawn` row
+    /// in `docs/architecture/metadata.md`.
+    ///
+    /// `insert_running` cannot accept the pid because admission happens
+    /// *before* the spawn syscall — at INSERT time no handle exists yet
+    /// — so the pid lands as a separate, immediate write surface owned
+    /// by Execute. The status renderer's per-issue
+    /// `(SELECT pid FROM process_runs ...)` projection (see
+    /// `SqliteIssueRepository::list_active_issues`) is the only consumer
+    /// today; future debugging surfaces will pick it up automatically.
+    ///
+    /// Behaviour:
+    ///
+    /// - Sets `pid = ?2` on the row identified by `?1`.
+    /// - Gated by `state = 'Running'` so a row already flipped terminal
+    ///   (the stale guard, startup recovery, a concurrent reap) cannot
+    ///   have its `pid` clobbered after the reap path cleared it. Every
+    ///   terminal write surface in this trait clears `pid` to `NULL`;
+    ///   re-populating it post-reap would surface a "still-running" pid
+    ///   in `cupola status` for a row Resolve has already finalised.
+    /// - A no-op match (row missing or already terminal) is **not** an
+    ///   error here. Unlike `mark_succeeded` / `mark_failed` /
+    ///   `mark_stale` / `mark_pr_created` / `append_delivered_thread_id`
+    ///   — every other surface that gates on a row state — `set_pid` is
+    ///   pure observability. A row reaped between the spawn return and
+    ///   this write is genuinely no longer interesting to display; the
+    ///   `status` command degrades to a `pid:-` cell rather than failing
+    ///   the cycle. The caller (`spawn_pool::admit_spawn`) logs the
+    ///   anomaly at `warn` and continues so a spawn-handle leak cannot
+    ///   masquerade as a terminal cycle error.
+    fn set_pid(&self, run_id: i64, pid: u32) -> Result<()>;
+
     /// Return every `process_runs` row whose `state` is currently
     /// `Running`, in ascending `id` order so observation is stable across
     /// Resolve passes and tests.
