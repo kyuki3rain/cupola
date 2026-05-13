@@ -162,17 +162,31 @@ pub struct InitOutcome {
 }
 
 /// Result of installing the bundled Claude Code skill files plus the
-/// `.cupola/settings/` directory and its `.version` marker. Threaded
-/// out of `run` so the CLI can render per-file status and tests can
-/// assert what was created without re-stat'ing the filesystem.
+/// `.cupola/settings/` directory tree (its `.version` marker, the
+/// `rules/` rule markdown, and the `templates/` template scaffolds).
+/// Threaded out of `run` so the CLI can render per-file status and
+/// tests can assert what was created without re-stat'ing the
+/// filesystem.
 #[derive(Debug, Clone)]
 pub struct AssetReport {
     pub skills_dir: PathBuf,
-    pub skills: Vec<SkillStatus>,
+    pub skills: Vec<BundledFileStatus>,
     pub settings_dir: PathBuf,
     pub settings_status: ItemStatus,
     pub version_path: PathBuf,
     pub version_status: ItemStatus,
+    /// Per-file outcome under `.cupola/settings/rules/`. Mirrors the
+    /// `--upgrade` table in `docs/commands/init.md`: every entry is
+    /// Cupola-managed, so on `--upgrade` runs a drifted file moves
+    /// from `Existed` to `Upgraded`.
+    pub rules_dir: PathBuf,
+    pub rules: Vec<BundledFileStatus>,
+    /// Per-file outcome under `.cupola/settings/templates/`. Paths
+    /// inside the `BundledFileStatus` include the nested subdirectory
+    /// (`specs/...`, `steering/...`, `steering-custom/...`) so callers
+    /// rendering the report don't need to know the layout.
+    pub templates_dir: PathBuf,
+    pub templates: Vec<BundledFileStatus>,
     /// Literal-string version recorded in `.cupola/settings/.version`
     /// when the file is freshly written. A pre-existing `.version`
     /// (status `Existed`) may legitimately disagree with this value —
@@ -181,12 +195,19 @@ pub struct AssetReport {
     pub bundled_version: &'static str,
 }
 
-/// Per-skill installation outcome inside an [`AssetReport`].
+/// Per-file installation outcome for a bundled asset inside an
+/// [`AssetReport`]. Used for skill files, rules, and templates — they
+/// share the "absolute path + how the write went" shape.
 #[derive(Debug, Clone)]
-pub struct SkillStatus {
+pub struct BundledFileStatus {
     pub path: PathBuf,
     pub status: ItemStatus,
 }
+
+/// Backwards-compatible alias for the per-skill status type. Existing
+/// callers that imported `SkillStatus` by name keep compiling against
+/// the renamed [`BundledFileStatus`] shape.
+pub type SkillStatus = BundledFileStatus;
 
 /// Execute the init flow against a known repository root.
 ///
@@ -281,12 +302,7 @@ pub fn install_assets(
     // skill bytes outside `repo_root`.
     let skills_dir = repo_root.join(assets::SKILLS_RELATIVE_DIR);
     create_dir_chain_no_symlinks(repo_root, Path::new(assets::SKILLS_RELATIVE_DIR))?;
-    let mut skills = Vec::with_capacity(assets::SKILLS.len());
-    for skill in assets::SKILLS {
-        let path = skills_dir.join(skill.relative_path);
-        let status = create_or_upgrade_file(&path, skill.contents, upgrade)?;
-        skills.push(SkillStatus { path, status });
-    }
+    let skills = install_bundled_files(&skills_dir, assets::SKILLS, upgrade)?;
 
     // Same hardening for `.cupola/settings`. `.cupola` itself was just
     // created above by `run`, but checking the chain again is cheap and
@@ -308,6 +324,23 @@ pub fn install_assets(
     let version_path = settings_dir.join(assets::VERSION_FILE);
     let version_status = create_or_upgrade_file(&version_path, assets::BUNDLED_VERSION, upgrade)?;
 
+    // `.cupola/settings/rules/` and `.cupola/settings/templates/` are
+    // both Cupola-managed per `docs/commands/init.md`'s `--upgrade`
+    // table. We materialise each bundled file under the corresponding
+    // subdir; `create_or_upgrade_file` itself creates any missing
+    // intermediate template subdirs (`specs/`, `steering/`,
+    // `steering-custom/`) so the writer side of the rules/templates
+    // contract is fully handled here.
+    let rules_relative = settings_relative.join(assets::SETTINGS_RULES_SUBDIR);
+    let rules_dir = repo_root.join(&rules_relative);
+    create_dir_chain_no_symlinks(repo_root, &rules_relative)?;
+    let rules = install_bundled_files(&rules_dir, assets::SETTINGS_RULES, upgrade)?;
+
+    let templates_relative = settings_relative.join(assets::SETTINGS_TEMPLATES_SUBDIR);
+    let templates_dir = repo_root.join(&templates_relative);
+    create_dir_chain_no_symlinks(repo_root, &templates_relative)?;
+    let templates = install_bundled_files(&templates_dir, assets::SETTINGS_TEMPLATES, upgrade)?;
+
     Ok(AssetReport {
         skills_dir,
         skills,
@@ -315,8 +348,32 @@ pub fn install_assets(
         settings_status,
         version_path,
         version_status,
+        rules_dir,
+        rules,
+        templates_dir,
+        templates,
         bundled_version: assets::BUNDLED_VERSION,
     })
+}
+
+/// Materialise a list of bundled files under `parent_dir`. Each entry's
+/// `relative_path` is appended to `parent_dir` (so nested template
+/// paths like `specs/design.md` work without the caller having to
+/// pre-create the intermediate `specs/` directory — that lands as a
+/// side effect of [`create_or_upgrade_file`]'s `parent().create_dir_all`
+/// step).
+fn install_bundled_files(
+    parent_dir: &Path,
+    files: &[assets::BundledFile],
+    upgrade: bool,
+) -> Result<Vec<BundledFileStatus>, InitError> {
+    let mut out = Vec::with_capacity(files.len());
+    for file in files {
+        let path = parent_dir.join(file.relative_path);
+        let status = create_or_upgrade_file(&path, file.contents, upgrade)?;
+        out.push(BundledFileStatus { path, status });
+    }
+    Ok(out)
 }
 
 /// Walk up from `start` looking for the directory that contains `.git`.
