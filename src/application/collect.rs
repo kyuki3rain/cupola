@@ -28,13 +28,17 @@
 
 use std::collections::HashMap;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::application::port::issue_repository::IssueRepository;
+use crate::application::port::process_run_repository::{ProcessRunRepository, RawProcessRow};
 use crate::application::port::tracker::Tracker;
 use crate::domain::issue::Issue;
+use crate::domain::process_run::ProcessRunKind;
 use crate::domain::review_snapshot::{NewTrustedReviewSnapshot, PrKind};
-use crate::domain::snapshot::{IssueSnapshot, PrSnapshot, ProcessesSnapshot, WorldSnapshot};
+use crate::domain::snapshot::{
+    IssueSnapshot, PrSnapshot, ProcessSnapshot, ProcessesSnapshot, WorldSnapshot,
+};
 use crate::domain::state::State;
 use crate::domain::tracker::{
     LabelActorCtx, OpenIssueRecord, PrObservation, READY_LABEL, ReviewThread, TrustOutcome,
@@ -155,15 +159,17 @@ pub struct CollectOutput {
 /// `Issue` directly rather than calling `read_issue_for_decide` again,
 /// collapsing what was previously `1 + N` SQL reads against the `issues`
 /// table into one bulk read per cycle.
-pub async fn build_world_snapshots<R, T>(
+pub async fn build_world_snapshots<R, T, P>(
     repo: &R,
     tracker: &T,
+    process_run_repo: &P,
     open_set: &[OpenIssueRecord],
     trust: TrustFilter<'_>,
 ) -> Result<CollectOutput>
 where
     R: IssueRepository + ?Sized,
     T: Tracker + ?Sized,
+    P: ProcessRunRepository + ?Sized,
 {
     let known = repo.list_issues_for_decide()?;
     let open_by_number: HashMap<u64, &OpenIssueRecord> = open_set
@@ -229,10 +235,10 @@ where
         // mapped to `None` so Decide treats the slot as "no PR yet"
         // — the same fall-through it took before #119.
         //
-        // `processes` and `ci_fix_exhausted` stay at their inert
-        // defaults here on the same per-slice growth schedule
-        // documented before #119: the read-side adapters that
-        // populate them land with the slices that consume them.
+        // `ci_fix_exhausted` stays at its inert default here on the
+        // same per-slice growth schedule documented before #119: the
+        // read-side adapters that populate it land with the slice
+        // that consumes it.
         let pr_numbers = repo.find_latest_pr_numbers(issue_number)?;
         let design_pr = match pr_numbers.design {
             Some(n) => match observe_pr_for_collect(tracker, n, trust, "design").await {
@@ -269,13 +275,25 @@ where
             None => None,
         };
 
+        // Issue #172 wires the per-issue `ProcessesSnapshot` read
+        // through `ProcessRunRepository::latest_per_kind_in_generation`,
+        // replacing the prior C-01 `ProcessesSnapshot::default()` that
+        // hard-coded every slot to `None`. `consecutive_failures` is
+        // not carried on the latest-per-kind projection (its scan
+        // requires every row in `idx DESC` order); the read is folded
+        // back in here via the existing `consecutive_failures` query,
+        // once per kind actually present in the snapshot. That keeps
+        // the cost flat at at most one + four SQL calls per issue per
+        // cycle.
+        let processes = build_processes_snapshot(process_run_repo, prev.id, prev.run_generation)?;
+
         out.push((
             prev,
             WorldSnapshot {
                 issue,
                 design_pr,
                 impl_pr,
-                processes: ProcessesSnapshot::default(),
+                processes,
                 ci_fix_exhausted: false,
             },
         ));
@@ -284,6 +302,109 @@ where
         snapshots: out,
         trusted_review_snapshot_candidates,
     })
+}
+
+/// Assemble one issue's [`ProcessesSnapshot`] from the latest-per-kind
+/// projection plus the per-kind `consecutive_failures` scan.
+///
+/// `ProcessRunRepository::latest_per_kind_in_generation` returns the
+/// latest [`RawProcessRow`] per [`ProcessRunKind`] for the
+/// `(issue_id, run_generation)` pair. The trailing-failure count is
+/// not carried on the row (its scan walks every row in `idx DESC`
+/// order — see `RawProcessRow`'s docs), so this helper calls
+/// [`ProcessRunRepository::consecutive_failures`] once per kind it
+/// actually surfaces. A kind absent from the latest-per-kind result
+/// is also absent from the failures call; the spec's
+/// "no failures observed yet" answer (`0`) is the same default the
+/// adapter returns for a never-admitted triple, so dropping the call
+/// for absent kinds does not change the snapshot shape.
+///
+/// The mapping from [`ProcessRunKind`] to slot mirrors
+/// `docs/architecture/world-snapshot.md`'s `ProcessesSnapshot` shape:
+///
+/// - `Design` → `processes.design`
+/// - `DesignFix` → `processes.design_fix`
+/// - `Impl` → `processes.impl_`
+/// - `ImplFix` → `processes.impl_fix`
+///
+/// `causes` rides through verbatim because the fix-state decide rows
+/// that re-spawn after a failed run read it to preserve the original
+/// cause set on the freshly emitted `SpawnAction::Process`.
+fn build_processes_snapshot<P>(
+    process_run_repo: &P,
+    issue_id: i64,
+    run_generation: u32,
+) -> Result<ProcessesSnapshot>
+where
+    P: ProcessRunRepository + ?Sized,
+{
+    let rows = process_run_repo
+        .latest_per_kind_in_generation(issue_id, run_generation)
+        .with_context(|| {
+            format!(
+                "reading latest_per_kind_in_generation for issue_id={issue_id} \
+                 run_generation={run_generation}"
+            )
+        })?;
+
+    let mut processes = ProcessesSnapshot::default();
+    for row in rows {
+        let consecutive_failures = process_run_repo
+            .consecutive_failures(issue_id, row.kind, run_generation)
+            .with_context(|| {
+                format!(
+                    "reading consecutive_failures for issue_id={issue_id} \
+                     kind={} run_generation={run_generation}",
+                    row.kind,
+                )
+            })?;
+        let snap = into_process_snapshot(row, consecutive_failures);
+        match snap_kind(&snap) {
+            ProcessRunKind::Design => processes.design = Some(snap.snapshot),
+            ProcessRunKind::DesignFix => processes.design_fix = Some(snap.snapshot),
+            ProcessRunKind::Impl => processes.impl_ = Some(snap.snapshot),
+            ProcessRunKind::ImplFix => processes.impl_fix = Some(snap.snapshot),
+        }
+    }
+    Ok(processes)
+}
+
+/// Bundles a [`ProcessSnapshot`] with the [`ProcessRunKind`] it came
+/// from so the dispatch in [`build_processes_snapshot`] does not have
+/// to thread the kind separately through the snapshot type (which
+/// deliberately does not carry it — Decide reads kind-keyed slots on
+/// [`ProcessesSnapshot`], not a per-row kind field).
+struct KindedProcessSnapshot {
+    kind: ProcessRunKind,
+    snapshot: ProcessSnapshot,
+}
+
+fn snap_kind(s: &KindedProcessSnapshot) -> ProcessRunKind {
+    s.kind
+}
+
+/// Project a [`RawProcessRow`] (+ trailing-failure count) into a
+/// [`ProcessSnapshot`]. The kind is carried alongside so the caller
+/// can dispatch into the matching [`ProcessesSnapshot`] slot.
+fn into_process_snapshot(row: RawProcessRow, consecutive_failures: u32) -> KindedProcessSnapshot {
+    let mut snapshot = ProcessSnapshot::new(
+        row.run_id,
+        row.state,
+        row.is_stale,
+        row.acted_on_output,
+        row.parsed_output,
+        consecutive_failures,
+    )
+    .with_index(row.index)
+    .with_delivered_thread_ids(row.delivered_thread_ids)
+    .with_causes(row.causes);
+    if let Some(session_id) = row.session_id {
+        snapshot = snapshot.with_session_id(session_id);
+    }
+    KindedProcessSnapshot {
+        kind: row.kind,
+        snapshot,
+    }
 }
 
 /// Fetch the per-kind PR observation through `Tracker::observe_pr`

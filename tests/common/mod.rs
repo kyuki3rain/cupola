@@ -143,6 +143,17 @@ impl cupola::application::port::process_run_repository::ProcessRunRepository
     ) -> anyhow::Result<u32> {
         panic!("PanickingProcessRunRepo::consecutive_failures must not be reached from this test");
     }
+
+    fn latest_per_kind_in_generation(
+        &self,
+        _issue_id: i64,
+        _run_generation: u32,
+    ) -> anyhow::Result<Vec<cupola::application::port::process_run_repository::RawProcessRow>> {
+        panic!(
+            "PanickingProcessRunRepo::latest_per_kind_in_generation must not be reached \
+             from this test"
+        );
+    }
 }
 
 /// `ProcessRunRepository` stub that records `mark_pr_created` calls and
@@ -240,5 +251,101 @@ impl cupola::application::port::process_run_repository::ProcessRunRepository
         panic!(
             "RecordingPrProcessRunRepo::consecutive_failures must not be reached from this test"
         );
+    }
+
+    fn latest_per_kind_in_generation(
+        &self,
+        _issue_id: i64,
+        _run_generation: u32,
+    ) -> anyhow::Result<Vec<cupola::application::port::process_run_repository::RawProcessRow>> {
+        panic!(
+            "RecordingPrProcessRunRepo::latest_per_kind_in_generation must not be reached \
+             from this test"
+        );
+    }
+}
+
+/// `ProcessRunRepository` stub for tests that exercise Collect without
+/// seeding any `process_runs` rows. `latest_per_kind_in_generation`
+/// returns an empty `Vec` (matching the SQLite adapter's behaviour for
+/// a never-admitted `(issue_id, run_generation)` pair), and
+/// `consecutive_failures` returns `0` (the same "no failures observed"
+/// answer the SQLite adapter returns for the same case). Every other
+/// surface panics so a regression that drove a write through this stub
+/// surfaces immediately rather than as a silent no-op.
+#[allow(dead_code)]
+pub struct EmptyProcessRunRepo;
+
+#[allow(dead_code)]
+impl cupola::application::port::process_run_repository::ProcessRunRepository
+    for EmptyProcessRunRepo
+{
+    fn insert_running(
+        &self,
+        _new: &cupola::domain::process_run::NewProcessRun,
+    ) -> anyhow::Result<i64> {
+        panic!("EmptyProcessRunRepo::insert_running must not be reached from this test");
+    }
+
+    fn set_pid(&self, _run_id: i64, _pid: u32) -> anyhow::Result<()> {
+        panic!("EmptyProcessRunRepo::set_pid must not be reached from this test");
+    }
+
+    fn list_running(&self) -> anyhow::Result<Vec<cupola::domain::process_run::ProcessRun>> {
+        panic!("EmptyProcessRunRepo::list_running must not be reached from this test");
+    }
+
+    fn mark_succeeded(
+        &self,
+        _run_id: i64,
+        _parsed_output: &cupola::domain::process_run::ParsedOutput,
+        _final_session_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        panic!("EmptyProcessRunRepo::mark_succeeded must not be reached from this test");
+    }
+
+    fn mark_failed(
+        &self,
+        _run_id: i64,
+        _error_message: &str,
+        _final_session_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        panic!("EmptyProcessRunRepo::mark_failed must not be reached from this test");
+    }
+
+    fn mark_stale(
+        &self,
+        _run_id: i64,
+        _error_message: &str,
+        _final_session_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        panic!("EmptyProcessRunRepo::mark_stale must not be reached from this test");
+    }
+
+    fn mark_pr_created(&self, _run_id: i64, _pr_number: u64) -> anyhow::Result<()> {
+        panic!("EmptyProcessRunRepo::mark_pr_created must not be reached from this test");
+    }
+
+    fn append_delivered_thread_id(&self, _run_id: i64, _thread_id: &str) -> anyhow::Result<()> {
+        panic!(
+            "EmptyProcessRunRepo::append_delivered_thread_id must not be reached from this test"
+        );
+    }
+
+    fn consecutive_failures(
+        &self,
+        _issue_id: i64,
+        _kind: cupola::domain::process_run::ProcessRunKind,
+        _run_generation: u32,
+    ) -> anyhow::Result<u32> {
+        Ok(0)
+    }
+
+    fn latest_per_kind_in_generation(
+        &self,
+        _issue_id: i64,
+        _run_generation: u32,
+    ) -> anyhow::Result<Vec<cupola::application::port::process_run_repository::RawProcessRow>> {
+        Ok(Vec::new())
     }
 }

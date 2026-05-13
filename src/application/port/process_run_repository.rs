@@ -28,7 +28,58 @@
 
 use anyhow::Result;
 
-use crate::domain::process_run::{NewProcessRun, ParsedOutput, ProcessRun, ProcessRunKind};
+use crate::domain::process_run::{
+    FixingCause, NewProcessRun, ParsedOutput, ProcessRun, ProcessRunKind, ProcessRunState,
+};
+
+/// Intermediate per-row projection of `process_runs` used by Collect to
+/// build the per-issue [`crate::domain::snapshot::ProcessesSnapshot`].
+///
+/// This is the C-01 read-side seam: it carries every column
+/// [`crate::domain::snapshot::ProcessSnapshot`] needs to populate, with
+/// the deliberate exception of `consecutive_failures`. The trailing-fail
+/// count requires a separate scan that walks every row for a
+/// `(issue_id, kind, run_generation)` triple in `idx DESC` order — the
+/// "latest per kind" projection this struct rides on cannot answer it.
+/// Callers therefore call [`ProcessRunRepository::consecutive_failures`]
+/// once per kind they actually intend to surface and merge the result on
+/// the application side.
+///
+/// Field semantics mirror their `ProcessRun` counterparts so the
+/// adapter's decode path can reuse the existing JSON helpers without
+/// reshaping the data on the way out:
+///
+/// - `run_id` is `process_runs.id`; Decide threads it through to
+///   `PostProcessingAction::Push` / `CreatePr` so Execute's deferred
+///   `mark_pr_created` write targets the right row.
+/// - `index` is the per-`(issue_id, kind)` sequence number copied from
+///   `process_runs.idx`. Future fix-state Decide rows that re-number a
+///   retry chain key off this.
+/// - `parsed_output` is the typed enum (`PrDraft` / `ThreadReplies` /
+///   `Empty`), not the raw JSON. The adapter is the only seam where the
+///   `serde_json::from_str` runs so Decide can branch on the variant
+///   directly per `docs/architecture/world-snapshot.md`'s pending-reply
+///   computation.
+/// - `delivered_thread_ids` rides through verbatim (order preserved) so
+///   the `pending = parsed_output.ThreadReplies.thread_ids \\
+///   delivered_thread_ids` set difference stays computable inside
+///   Decide.
+/// - `session_id` carries the agent-runtime identifier through to
+///   post-processing so executors can correlate downstream effects with
+///   the originating run (and a future `Continue` retry can resume it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawProcessRow {
+    pub run_id: i64,
+    pub kind: ProcessRunKind,
+    pub index: u32,
+    pub state: ProcessRunState,
+    pub is_stale: bool,
+    pub acted_on_output: bool,
+    pub parsed_output: Option<ParsedOutput>,
+    pub session_id: Option<String>,
+    pub delivered_thread_ids: Vec<String>,
+    pub causes: Vec<FixingCause>,
+}
 
 /// Outbound port for the `process_runs` table.
 ///
@@ -360,4 +411,36 @@ pub trait ProcessRunRepository: Send + Sync {
         kind: ProcessRunKind,
         run_generation: u32,
     ) -> Result<u32>;
+
+    /// Return the latest [`RawProcessRow`] per [`ProcessRunKind`] for
+    /// one `(issue_id, run_generation)` pair, in `kind ASC` order.
+    ///
+    /// Used by Collect to build the per-issue
+    /// [`crate::domain::snapshot::ProcessesSnapshot`] without exposing
+    /// the SQLite-side `MAX(idx)` projection through the port. At most
+    /// four rows are returned — one per [`ProcessRunKind`] variant —
+    /// and the kind set is whatever the underlying table currently
+    /// holds for the triple (a kind that has never been admitted is
+    /// simply absent from the result).
+    ///
+    /// Rows from a different `run_generation` are excluded: a `cupola
+    /// reset` that bumps `Issue.run_generation` partitions the prior
+    /// generation's runs cleanly off the snapshot view, matching the
+    /// same partitioning [`Self::consecutive_failures`] applies. This
+    /// keeps the post-reset Decide phase from observing stale
+    /// `Succeeded` / `Failed` rows that would otherwise force
+    /// post-processing on a discarded chain.
+    ///
+    /// The `kind ASC` ordering is a stability guarantee for log lines
+    /// and tests rather than a Decide-side requirement: Collect
+    /// dispatches each row into its matching
+    /// [`crate::domain::snapshot::ProcessesSnapshot`] slot by `kind`,
+    /// so the iteration order is not semantically observable. Pinning
+    /// it in the contract avoids flaky test diffs across SQLite plan
+    /// changes.
+    fn latest_per_kind_in_generation(
+        &self,
+        issue_id: i64,
+        run_generation: u32,
+    ) -> Result<Vec<RawProcessRow>>;
 }

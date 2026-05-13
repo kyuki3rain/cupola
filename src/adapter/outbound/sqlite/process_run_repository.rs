@@ -14,7 +14,7 @@ use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, Row, params};
 
-use crate::application::port::process_run_repository::ProcessRunRepository;
+use crate::application::port::process_run_repository::{ProcessRunRepository, RawProcessRow};
 use crate::domain::process_run::{
     FixingCause, NewProcessRun, ParsedOutput, ProcessRun, ProcessRunKind, ProcessRunState,
 };
@@ -435,6 +435,76 @@ impl ProcessRunRepository for SqliteProcessRunRepository {
         Ok(count)
     }
 
+    fn latest_per_kind_in_generation(
+        &self,
+        issue_id: i64,
+        run_generation: u32,
+    ) -> Result<Vec<RawProcessRow>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("process_run repository mutex poisoned"))?;
+
+        let run_generation_i64 = i64::from(run_generation);
+
+        // One pass: pick the row with the largest `idx` per `kind` for
+        // the `(issue_id, run_generation)` pair. The correlated subquery
+        // form is cheap because every column it touches lives in the
+        // `idx_process_runs_consecutive_failures` partial index (it
+        // already covers `(issue_id, kind, run_generation, idx)`); the
+        // outer query's `idx = (SELECT MAX(idx)...)` predicate keeps
+        // exactly one row per kind without a GROUP BY + JOIN dance.
+        //
+        // The `is_stale = 0` predicate is intentionally absent: Decide's
+        // pending-reply / acted_on_output gates already key off
+        // `is_stale`, and stripping the row before it reaches the
+        // snapshot would force a future fix-state Decide row to fall
+        // back to a guessed "no prior run" path. The doc's "skip stale"
+        // rule belongs to `consecutive_failures`'s scan, not to the
+        // latest-per-kind projection.
+        //
+        // ORDER BY `kind ASC` matches the port-level stability guarantee
+        // so log lines and test assertions stay consistent across
+        // SQLite plan changes.
+        // The projection is intentionally narrower than `SELECT_COLUMNS`:
+        // `RawProcessRow` does not carry `started_at` / `finished_at` /
+        // `pid` / `pr_number` / `error_message` / `issue_id` /
+        // `run_generation`, so the dedicated decoder below avoids the
+        // RFC3339 parse and the `u32` / `u64` conversions for columns the
+        // application layer never reads through this surface. Keeping the
+        // decoder local also means a future widening of `ProcessRun` (e.g.
+        // telemetry columns) does not ripple through the latest-per-kind
+        // read path until `RawProcessRow` itself is widened.
+        let sql = "SELECT id, kind, idx, state, is_stale, session_id, causes, parsed_output, \
+                          acted_on_output, delivered_thread_ids \
+                   FROM process_runs \
+                   WHERE issue_id = ?1 \
+                     AND run_generation = ?2 \
+                     AND idx = ( \
+                         SELECT MAX(inner_pr.idx) FROM process_runs AS inner_pr \
+                         WHERE inner_pr.issue_id = process_runs.issue_id \
+                           AND inner_pr.kind = process_runs.kind \
+                           AND inner_pr.run_generation = process_runs.run_generation \
+                     ) \
+                   ORDER BY kind ASC";
+        let mut stmt = conn
+            .prepare(sql)
+            .context("preparing latest_per_kind_in_generation query")?;
+
+        let mapped = stmt
+            .query_map(
+                params![issue_id, run_generation_i64],
+                row_to_raw_process_row,
+            )
+            .context("executing latest_per_kind_in_generation query")?;
+
+        let mut out = Vec::new();
+        for row in mapped {
+            out.push(row.context("decoding row for latest_per_kind_in_generation")?);
+        }
+        Ok(out)
+    }
+
     fn mark_stale(
         &self,
         run_id: i64,
@@ -601,6 +671,67 @@ fn row_to_process_run(row: &Row<'_>) -> rusqlite::Result<ProcessRun> {
         error_message,
         started_at,
         finished_at,
+    })
+}
+
+/// Decode one `process_runs` row into a [`RawProcessRow`].
+///
+/// The projection mirrors the narrow SELECT used by
+/// [`SqliteProcessRunRepository::latest_per_kind_in_generation`]:
+///
+/// `id, kind, idx, state, is_stale, session_id, causes, parsed_output,
+/// acted_on_output, delivered_thread_ids`
+///
+/// in that order. Keeping the column list local to this decoder means
+/// the latest-per-kind read path does not parse `started_at` /
+/// `finished_at` / `pid` / `pr_number` / `error_message` — none of which
+/// `RawProcessRow` carries.
+fn row_to_raw_process_row(row: &Row<'_>) -> rusqlite::Result<RawProcessRow> {
+    let id: i64 = row.get(0)?;
+    let kind_str: String = row.get(1)?;
+    let idx: i64 = row.get(2)?;
+    let state_str: String = row.get(3)?;
+    let is_stale_int: i64 = row.get(4)?;
+    let session_id: Option<String> = row.get(5)?;
+    let causes_json: String = row.get(6)?;
+    let parsed_output_json: Option<String> = row.get(7)?;
+    let acted_on_output_int: i64 = row.get(8)?;
+    let delivered_thread_ids_json: String = row.get(9)?;
+
+    let kind =
+        parse_kind(&kind_str).map_err(|e| from_sql_conv_err(1, rusqlite::types::Type::Text, e))?;
+    let state = parse_state(&state_str)
+        .map_err(|e| from_sql_conv_err(3, rusqlite::types::Type::Text, e))?;
+    let causes: Vec<FixingCause> = serde_json::from_str(&causes_json)
+        .map_err(|e| from_sql_conv_err(6, rusqlite::types::Type::Text, e.to_string()))?;
+    let parsed_output: Option<ParsedOutput> = match parsed_output_json {
+        Some(s) => Some(
+            serde_json::from_str(&s)
+                .map_err(|e| from_sql_conv_err(7, rusqlite::types::Type::Text, e.to_string()))?,
+        ),
+        None => None,
+    };
+    let delivered_thread_ids: Vec<String> = serde_json::from_str(&delivered_thread_ids_json)
+        .map_err(|e| from_sql_conv_err(9, rusqlite::types::Type::Text, e.to_string()))?;
+    let index = u32::try_from(idx).map_err(|e| {
+        from_sql_conv_err(
+            2,
+            rusqlite::types::Type::Integer,
+            format!("idx out of u32 range: {e}"),
+        )
+    })?;
+
+    Ok(RawProcessRow {
+        run_id: id,
+        kind,
+        index,
+        state,
+        is_stale: is_stale_int != 0,
+        acted_on_output: acted_on_output_int != 0,
+        parsed_output,
+        session_id,
+        delivered_thread_ids,
+        causes,
     })
 }
 

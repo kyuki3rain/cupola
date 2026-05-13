@@ -29,7 +29,9 @@ use std::sync::Mutex;
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use common::TestResult;
-use cupola::adapter::outbound::sqlite::{SqliteIssueRepository, bootstrap};
+use cupola::adapter::outbound::sqlite::{
+    SqliteIssueRepository, SqliteProcessRunRepository, bootstrap,
+};
 use cupola::application::port::git_worktree::GitWorktree;
 use cupola::application::port::tracker::Tracker;
 use cupola::application::{collect, discover, execute};
@@ -212,6 +214,7 @@ async fn untrusted_ready_idle_issue_emits_and_executes_label_removal() -> TestRe
     let db_path = tmp.path().join(".cupola/cupola.db");
     let conn = bootstrap(&db_path)?;
     let repo = SqliteIssueRepository::new(conn);
+    let process_run_repo = SqliteProcessRunRepository::new(bootstrap(&db_path)?);
 
     let inserted = discover::insert_new_ready_issues(&repo, &[ready_record(7)])?;
     assert_eq!(inserted, 1, "test setup must seed exactly one Idle row");
@@ -224,6 +227,7 @@ async fn untrusted_ready_idle_issue_emits_and_executes_label_removal() -> TestRe
     let snapshots = collect::build_world_snapshots(
         &repo,
         &tracker,
+        &process_run_repo,
         &open_set,
         collect::TrustFilter {
             trusted_associations: &[],
@@ -314,6 +318,7 @@ async fn trusted_ready_idle_issue_does_not_remove_label() -> TestResult {
     let db_path = tmp.path().join(".cupola/cupola.db");
     let conn = bootstrap(&db_path)?;
     let repo = SqliteIssueRepository::new(conn);
+    let process_run_repo = SqliteProcessRunRepository::new(bootstrap(&db_path)?);
 
     discover::insert_new_ready_issues(&repo, &[ready_record(42)])?;
 
@@ -323,6 +328,7 @@ async fn trusted_ready_idle_issue_does_not_remove_label() -> TestResult {
     let snapshots = collect::build_world_snapshots(
         &repo,
         &tracker,
+        &process_run_repo,
         &open_set,
         collect::TrustFilter {
             trusted_associations: &[],
@@ -376,6 +382,7 @@ async fn open_idle_without_ready_label_does_not_remove_label() -> TestResult {
     let db_path = tmp.path().join(".cupola/cupola.db");
     let conn = bootstrap(&db_path)?;
     let repo = SqliteIssueRepository::new(conn);
+    let process_run_repo = SqliteProcessRunRepository::new(bootstrap(&db_path)?);
 
     // Discover only persists rows that carry agent:ready, so the Idle row
     // must come from a tracker view that *did* have the label at first
@@ -389,6 +396,7 @@ async fn open_idle_without_ready_label_does_not_remove_label() -> TestResult {
     let snapshots = collect::build_world_snapshots(
         &repo,
         &tracker,
+        &process_run_repo,
         &open_set,
         collect::TrustFilter {
             trusted_associations: &[],

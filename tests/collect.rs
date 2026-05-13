@@ -221,6 +221,7 @@ async fn collect_builds_open_or_closed_issue_snapshot_per_persisted_row() -> Tes
     let snapshots = collect::build_world_snapshots(
         &repo,
         &tracker,
+        &common::EmptyProcessRunRepo,
         &open_set,
         collect::TrustFilter {
             trusted_associations: &[],
@@ -325,6 +326,7 @@ async fn collect_includes_terminal_state_rows() -> TestResult {
     let snapshots = collect::build_world_snapshots(
         &repo,
         &NoTrustCheckTracker,
+        &common::EmptyProcessRunRepo,
         &open_set,
         collect::TrustFilter {
             trusted_associations: &[],
@@ -416,6 +418,7 @@ async fn collect_propagates_ready_label_trust_outcome_for_idle_rows() -> TestRes
     let snapshots = collect::build_world_snapshots(
         &repo,
         &tracker,
+        &common::EmptyProcessRunRepo,
         &open_set,
         collect::TrustFilter {
             trusted_associations: &[],
@@ -522,6 +525,7 @@ async fn collect_skips_issue_when_trust_check_errors() -> TestResult {
     let snapshots = collect::build_world_snapshots(
         &repo,
         &tracker,
+        &common::EmptyProcessRunRepo,
         &open_set,
         collect::TrustFilter {
             trusted_associations: &[],
