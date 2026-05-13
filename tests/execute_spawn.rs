@@ -248,7 +248,7 @@ async fn execute_spawn_admits_design_fix_through_pool() -> TestResult {
     let process_repo = SqliteProcessRunRepository::new(conn);
 
     let runner = FakeRunner::new("claude-code", 1, fixed_started_at());
-    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(runner.clone())];
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner.clone())];
     let pool = AsyncMutex::new(RunnerPool::new(runners));
     assert_eq!(pool.lock().await.len(), 0, "pool starts empty");
 
@@ -333,7 +333,7 @@ async fn execute_spawn_defers_when_pool_at_capacity() -> TestResult {
     let _saturating = runner
         .try_acquire_slot()
         .map_err(|u| anyhow::anyhow!("pre-saturation acquire failed: {u}"))?;
-    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(runner.clone())];
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner.clone())];
     let pool = AsyncMutex::new(RunnerPool::new(runners));
 
     let action = SpawnAction::Process {

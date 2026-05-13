@@ -17,6 +17,10 @@ trait AgentRunner: Send + Sync {
     async fn spawn(&self, slot: Slot, req: AgentRequest) -> Result<Box<dyn AgentHandle>, SpawnError>;
 
     async fn probe(&self) -> Result<ProbeReport>;
+
+    // Pool reap calls this on post-spawn rate-limit detection (path 3
+    // below). Default no-op so non-Claude fakes opt out.
+    fn record_rate_limit(&self, _kind: RateLimitKind, _until: Option<DateTime<Utc>>) {}
 }
 
 struct Slot { /* opaque, runner-owned lease */ }
@@ -176,7 +180,7 @@ Adapters should detect these signals without unbounded buffering. A small rollin
 
 3. **Post-spawn detection**
    - `wait()` returns `AgentExit.rate_limit = Some(...)`
-   - runner has already recorded cooldown internally before returning
+   - runner cooldown is recorded by the pool reap before Resolve writes the DB row (Resolve calls `AgentRunner::record_rate_limit` via the `SpawnEntry`'s runner reference)
    - Resolve marks the run `Failed + is_stale=true`
 
 In all three cases:

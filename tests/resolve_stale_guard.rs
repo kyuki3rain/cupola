@@ -340,7 +340,7 @@ async fn resolve_drops_output_when_registered_state_differs_from_current_state()
         parsed_output: Some(parsed.clone()),
     };
     let runner = FakeRunner::new("claude-code", 1, fixed_started_at(), exit_program);
-    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(runner.clone())];
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner.clone())];
 
     let action = SpawnAction::Process {
         kind: ProcessRunKind::Design,
@@ -373,6 +373,7 @@ async fn resolve_drops_output_when_registered_state_differs_from_current_state()
     // polling loop will hand it once T5.7's wiring lands.
     resolve_exited_run(
         &process_repo,
+        admitted.runner.as_ref(),
         admitted.run_id,
         State::Idle,
         State::Paused,

@@ -151,11 +151,11 @@ pub struct ClaudeCodeRunner {
     in_flight: Arc<AtomicUsize>,
     /// Local cooldown state. `None` means the runner is not in
     /// cooldown; `Some` is the `(until, kind)` pair `try_acquire_slot`
-    /// surfaces as `RunnerUnavailable::RateLimited`. Mutated on the
-    /// post-spawn rate-limit handoff (currently scaffolded — the
-    /// adapter does not yet detect rate-limit *during* spawn, only
-    /// after; that handoff lands when the spawn-pool consumes
-    /// `AgentExit.rate_limit`).
+    /// surfaces as `RunnerUnavailable::RateLimited`. Mutated through
+    /// the `AgentRunner::record_rate_limit` trait method, which the
+    /// Resolve phase calls on the entry's runner when
+    /// `AgentExit.rate_limit` surfaces (option B / path 3 of
+    /// `docs/architecture/agent-runner.md` "Three paths, one outcome").
     cooldown: Arc<Mutex<Option<Cooldown>>>,
 }
 
@@ -165,39 +165,6 @@ impl ClaudeCodeRunner {
             cfg,
             in_flight: Arc::new(AtomicUsize::new(0)),
             cooldown: Arc::new(Mutex::new(None)),
-        }
-    }
-
-    /// Record an observed rate-limit hit so subsequent
-    /// `try_acquire_slot` calls refuse with the documented kind /
-    /// until pair. Public so the spawn pool / Resolve wiring can call
-    /// it after seeing `AgentExit.rate_limit = Some(_)`; the runner
-    /// itself does not bridge the post-spawn handoff yet (the bridge
-    /// lands in the slice that owns the `RunnerPool` struct around
-    /// `entries`).
-    pub fn record_rate_limit(&self, kind: RateLimitKind, until: Option<DateTime<Utc>>) {
-        // Conservative 1-hour fallback per
-        // `docs/architecture/agent-runner.md` §"Detection responsibility".
-        // `Duration::from_std` cannot fail for a one-hour `std::time::Duration`,
-        // so the saturating fallback below is purely defensive.
-        let until = until.unwrap_or_else(|| {
-            Utc::now()
-                + chrono::Duration::from_std(FALLBACK_COOLDOWN).unwrap_or_else(|_| {
-                    chrono::Duration::seconds(
-                        i64::try_from(FALLBACK_COOLDOWN.as_secs()).unwrap_or(3600),
-                    )
-                })
-        });
-        let Ok(mut g) = self.cooldown.lock() else {
-            tracing::warn!("ClaudeCodeRunner cooldown mutex poisoned; rate-limit hit dropped",);
-            return;
-        };
-        // Take the later of the two cooldown windows so a transient
-        // lower-precedence hit (e.g. token quota) does not clobber a
-        // longer-precedence outstanding cooldown (e.g. weekly).
-        match g.as_ref() {
-            Some(existing) if existing.until >= until => {}
-            _ => *g = Some(Cooldown { until, kind }),
         }
     }
 
@@ -390,6 +357,36 @@ impl AgentRunner for ClaudeCodeRunner {
         .map_err(SpawnError::Other)?;
 
         Ok(Box::new(handle))
+    }
+
+    /// Record an observed rate-limit hit so subsequent
+    /// `try_acquire_slot` calls refuse with the documented kind /
+    /// until pair. Overrides the trait's default no-op so the pool
+    /// reap path persists cooldown for the Claude Code backend.
+    fn record_rate_limit(&self, kind: RateLimitKind, until: Option<DateTime<Utc>>) {
+        // Conservative 1-hour fallback per
+        // `docs/architecture/agent-runner.md` §"Detection responsibility".
+        // `Duration::from_std` cannot fail for a one-hour `std::time::Duration`,
+        // so the saturating fallback below is purely defensive.
+        let until = until.unwrap_or_else(|| {
+            Utc::now()
+                + chrono::Duration::from_std(FALLBACK_COOLDOWN).unwrap_or_else(|_| {
+                    chrono::Duration::seconds(
+                        i64::try_from(FALLBACK_COOLDOWN.as_secs()).unwrap_or(3600),
+                    )
+                })
+        });
+        let Ok(mut g) = self.cooldown.lock() else {
+            tracing::warn!("ClaudeCodeRunner cooldown mutex poisoned; rate-limit hit dropped",);
+            return;
+        };
+        // Take the later of the two cooldown windows so a transient
+        // lower-precedence hit (e.g. token quota) does not clobber a
+        // longer-precedence outstanding cooldown (e.g. weekly).
+        match g.as_ref() {
+            Some(existing) if existing.until >= until => {}
+            _ => *g = Some(Cooldown { until, kind }),
+        }
     }
 
     async fn probe(&self) -> Result<ProbeReport> {

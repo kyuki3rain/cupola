@@ -101,7 +101,7 @@ async fn doctor_reports_one_of_one_healthy_for_a_passing_probe() -> TestResult {
     cfg.executable = script;
     cfg.child_registry = Some(Arc::new(ChildProcessRegistry::new()));
     let runner = ClaudeCodeRunner::new(cfg);
-    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(runner)];
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner)];
 
     let report = doctor::run(
         repo_root.path(),
@@ -147,7 +147,7 @@ async fn doctor_reports_fail_when_only_runner_probe_fails() -> TestResult {
     let mut cfg = RunnerConfig::new("primary", 1, logs_dir.path().to_path_buf());
     cfg.executable = broken;
     let runner = ClaudeCodeRunner::new(cfg);
-    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(runner)];
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner)];
 
     let report = doctor::run(
         repo_root.path(),

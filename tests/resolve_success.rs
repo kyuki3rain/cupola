@@ -321,7 +321,7 @@ async fn resolve_persists_succeeded_with_parsed_output_and_session_id() -> TestR
         parsed_output: Some(parsed.clone()),
     };
     let runner = FakeRunner::new("claude-code", 1, fixed_started_at(), exit_program);
-    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(runner.clone())];
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner.clone())];
 
     let action = SpawnAction::Process {
         kind: ProcessRunKind::Design,
@@ -346,6 +346,7 @@ async fn resolve_persists_succeeded_with_parsed_output_and_session_id() -> TestR
     // test on the success branch.
     resolve_exited_run(
         &process_repo,
+        admitted.runner.as_ref(),
         admitted.run_id,
         State::Idle,
         State::Idle,
@@ -437,7 +438,7 @@ async fn resolve_leaves_session_id_untouched_when_exit_carries_none() -> TestRes
         parsed_output: Some(parsed.clone()),
     };
     let runner = FakeRunner::new("claude-code", 1, fixed_started_at(), exit_program);
-    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(runner.clone())];
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner.clone())];
 
     let action = SpawnAction::Process {
         kind: ProcessRunKind::Impl,
@@ -468,6 +469,7 @@ async fn resolve_leaves_session_id_untouched_when_exit_carries_none() -> TestRes
 
     resolve_exited_run(
         &process_repo,
+        admitted.runner.as_ref(),
         admitted.run_id,
         State::Idle,
         State::Idle,

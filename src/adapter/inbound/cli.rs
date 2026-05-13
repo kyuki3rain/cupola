@@ -909,7 +909,7 @@ pub(crate) fn build_runners(
     runners: &[RunnerConfig],
     logs_dir: PathBuf,
     child_registry: Option<Arc<ChildProcessRegistry>>,
-) -> Vec<Box<dyn AgentRunner>> {
+) -> Vec<Arc<dyn AgentRunner>> {
     runners
         .iter()
         .filter_map(|r| match r.kind.as_str() {
@@ -934,7 +934,7 @@ pub(crate) fn build_runners(
                     ClaudeCodeRunnerConfig::new(r.id.clone(), max_concurrent, logs_dir.clone());
                 cfg.executable = PathBuf::from(DEFAULT_CLAUDE_EXECUTABLE);
                 cfg.child_registry = child_registry.clone();
-                Some(Box::new(ClaudeCodeRunner::new(cfg)) as Box<dyn AgentRunner>)
+                Some(Arc::new(ClaudeCodeRunner::new(cfg)) as Arc<dyn AgentRunner>)
             }
             other => {
                 tracing::warn!(
@@ -988,7 +988,7 @@ fn run_doctor_from_cwd() -> ExitCode {
     let logs_dir = repo_root.join(CUPOLA_DIR).join("logs").join("process-runs");
     let child_registry = Arc::new(ChildProcessRegistry::new());
     let configured_runner_count = cfg.as_ref().map(|c| c.agent.runners.len()).unwrap_or(0);
-    let runners: Vec<Box<dyn AgentRunner>> = cfg
+    let runners: Vec<Arc<dyn AgentRunner>> = cfg
         .as_ref()
         .map(|c| {
             build_runners(

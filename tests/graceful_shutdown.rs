@@ -261,7 +261,7 @@ async fn shutdown_sigterms_all_then_sigkills_only_stragglers() -> TestResult {
 
     let kill_log: KillLog = Arc::new(Mutex::new(Vec::new()));
     let runner = FakeRunner::new("claude-code", Arc::clone(&kill_log));
-    let mut pool = RunnerPool::new(vec![Box::new(runner.clone())]);
+    let mut pool = RunnerPool::new(vec![Arc::new(runner.clone())]);
 
     runner.set_next_behaviour(HandleBehaviour::Honourable);
     let honourable_run_id = match pool

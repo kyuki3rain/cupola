@@ -80,7 +80,7 @@ type TestResult = Result<()>;
 /// Inner state is owned through `Arc<FakeRunnerInner>` so a single
 /// shared backing can be observed from the test (for `last_request`
 /// inspection) and consumed by `admit_spawn` (which moves the
-/// `Box<dyn AgentRunner>` into its `Vec`). `Clone` on the wrapper hands
+/// `Arc<dyn AgentRunner>` into its `Vec`). `Clone` on the wrapper hands
 /// out a second view of the same backing without splitting the slot
 /// counters.
 struct FakeRunnerInner {
@@ -303,7 +303,7 @@ async fn admit_spawn_inserts_running_row_and_returns_live_handle() -> TestResult
     let process_repo = SqliteProcessRunRepository::new(conn);
 
     let runner = FakeRunner::new("claude-code", 1, fixed_started_at());
-    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(runner.clone())];
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner.clone())];
 
     let action = SpawnAction::Process {
         kind: ProcessRunKind::Design,
@@ -375,7 +375,7 @@ async fn admit_spawn_defers_when_every_runner_is_at_concurrency_limit() -> TestR
         .try_acquire_slot()
         .map_err(|u| anyhow::anyhow!("pre-saturation acquire failed: {u}"))?;
 
-    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(runner.clone())];
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner.clone())];
 
     let action = SpawnAction::Process {
         kind: ProcessRunKind::Impl,
@@ -426,7 +426,7 @@ async fn admit_spawn_propagates_causes_and_skill_for_design_fix() -> TestResult 
     let process_repo = SqliteProcessRunRepository::new(conn);
 
     let runner = FakeRunner::new("claude-code", 1, fixed_started_at());
-    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(runner.clone())];
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner.clone())];
 
     let causes = vec![FixingCause::ReviewComments, FixingCause::CiFailure];
     let action = SpawnAction::Process {

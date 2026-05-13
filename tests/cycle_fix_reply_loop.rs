@@ -387,7 +387,7 @@ async fn cycle_admits_design_fix_spawn_for_design_fixing_state() -> TestResult {
         dyn cupola::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository,
     > = Arc::new(SqliteTrustedReviewSnapshotRepository::new(snapshot_conn));
 
-    let pool_inner = RunnerPool::new(vec![Box::new(FakeRunner::new())]);
+    let pool_inner = RunnerPool::new(vec![Arc::new(FakeRunner::new())]);
     let pool = Arc::new(tokio::sync::Mutex::new(pool_inner));
 
     let tracker = Arc::new(CycleTracker::new());

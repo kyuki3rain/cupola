@@ -332,7 +332,7 @@ async fn resolve_persists_failed_with_error_message_when_parse_fails() -> TestRe
         parsed_output: None,
     };
     let runner = FakeRunner::new("claude-code", 1, fixed_started_at(), exit_program);
-    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(runner.clone())];
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner.clone())];
 
     let action = SpawnAction::Process {
         kind: ProcessRunKind::Design,
@@ -356,6 +356,7 @@ async fn resolve_persists_failed_with_error_message_when_parse_fails() -> TestRe
     // the parse-failure branch.
     resolve_exited_run(
         &process_repo,
+        admitted.runner.as_ref(),
         admitted.run_id,
         State::Idle,
         State::Idle,

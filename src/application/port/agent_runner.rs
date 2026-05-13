@@ -407,6 +407,17 @@ pub trait AgentRunner: Send + Sync {
     /// `cupola doctor` / `cupola start` probe. The minimal Claude Code
     /// implementation runs `claude --version`.
     async fn probe(&self) -> Result<ProbeReport>;
+
+    /// Record a post-spawn rate-limit hit so subsequent
+    /// [`AgentRunner::try_acquire_slot`] calls refuse with
+    /// [`RunnerUnavailable::RateLimited`] until the cooldown elapses.
+    ///
+    /// Called by the pool reap path when an [`AgentExit::rate_limit`] is
+    /// surfaced (path 3 of the rate-limit contract in
+    /// `docs/architecture/agent-runner.md`). The default no-op keeps
+    /// non-Claude fakes opted out — only adapters that track a real
+    /// cooldown need to override.
+    fn record_rate_limit(&self, _kind: RateLimitKind, _until: Option<DateTime<Utc>>) {}
 }
 
 #[cfg(test)]

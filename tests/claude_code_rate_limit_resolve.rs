@@ -303,7 +303,7 @@ async fn five_hour_window_rate_limit_lands_failed_is_stale_true() -> TestResult 
         }),
     };
     let runner = FakeRunner::new("claude-code", 1, fixed_started_at(), exit_program);
-    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(runner.clone())];
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner.clone())];
 
     let action = SpawnAction::Process {
         kind: ProcessRunKind::Design,
@@ -324,6 +324,7 @@ async fn five_hour_window_rate_limit_lands_failed_is_stale_true() -> TestResult 
     // not the path under test — the rate-limit branch is.
     resolve_exited_run(
         &process_repo,
+        admitted.runner.as_ref(),
         admitted.run_id,
         State::Idle,
         State::Idle,
@@ -412,7 +413,7 @@ async fn other_rate_limit_kind_label_round_trips_into_error_message() -> TestRes
         }),
     };
     let runner = FakeRunner::new("claude-code", 1, fixed_started_at(), exit_program);
-    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(runner)];
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner)];
     let outcome = admit_spawn(
         &process_repo,
         &runners,
@@ -433,6 +434,7 @@ async fn other_rate_limit_kind_label_round_trips_into_error_message() -> TestRes
 
     resolve_exited_run(
         &process_repo,
+        admitted.runner.as_ref(),
         admitted.run_id,
         State::Idle,
         State::Idle,

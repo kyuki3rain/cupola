@@ -20,7 +20,7 @@
 mod common;
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
@@ -238,8 +238,8 @@ async fn doctor_all_probes_succeeding_exits_zero_with_ok_rows() -> TestResult {
         "kyuki3rain",
         vec!["agent:ready", "weight:light", "weight:heavy"],
     );
-    let runners: Vec<Box<dyn AgentRunner>> =
-        vec![Box::new(FakeAgentRunner::healthy("claude-code-primary"))];
+    let runners: Vec<Arc<dyn AgentRunner>> =
+        vec![Arc::new(FakeAgentRunner::healthy("claude-code-primary"))];
 
     let report = doctor::run(
         tmp.path(),
@@ -277,8 +277,8 @@ async fn doctor_tracker_probe_failure_marks_start_failure() -> TestResult {
     stage_repo(tmp.path())?;
 
     let tracker = FakeTracker::probe_failing("not authenticated");
-    let runners: Vec<Box<dyn AgentRunner>> =
-        vec![Box::new(FakeAgentRunner::healthy("claude-code-primary"))];
+    let runners: Vec<Arc<dyn AgentRunner>> =
+        vec![Arc::new(FakeAgentRunner::healthy("claude-code-primary"))];
 
     let report = doctor::run(
         tmp.path(),
@@ -318,9 +318,9 @@ async fn doctor_partial_runner_failure_is_non_fatal() -> TestResult {
         "kyuki3rain",
         vec!["agent:ready", "weight:light", "weight:heavy"],
     );
-    let runners: Vec<Box<dyn AgentRunner>> = vec![
-        Box::new(FakeAgentRunner::healthy("claude-code-primary")),
-        Box::new(FakeAgentRunner::unhealthy(
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![
+        Arc::new(FakeAgentRunner::healthy("claude-code-primary")),
+        Arc::new(FakeAgentRunner::unhealthy(
             "claude-code-secondary",
             "claude --version returned non-zero",
         )),
@@ -363,9 +363,9 @@ async fn doctor_all_runners_failing_marks_start_failure() -> TestResult {
         "kyuki3rain",
         vec!["agent:ready", "weight:light", "weight:heavy"],
     );
-    let runners: Vec<Box<dyn AgentRunner>> = vec![
-        Box::new(FakeAgentRunner::unhealthy("a", "down")),
-        Box::new(FakeAgentRunner::probe_errors("b", "boom")),
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![
+        Arc::new(FakeAgentRunner::unhealthy("a", "down")),
+        Arc::new(FakeAgentRunner::probe_errors("b", "boom")),
     ];
 
     let report = doctor::run(
@@ -402,7 +402,7 @@ async fn doctor_missing_optional_label_is_warn_not_fail() -> TestResult {
         // weight row stays Ok.
         vec!["weight:light", "weight:heavy"],
     );
-    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(FakeAgentRunner::healthy("primary"))];
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(FakeAgentRunner::healthy("primary"))];
 
     let report = doctor::run(
         tmp.path(),
@@ -441,7 +441,7 @@ async fn doctor_render_uses_documented_section_headers_and_symbols() -> TestResu
         "kyuki3rain",
         vec!["agent:ready", "weight:light", "weight:heavy"],
     );
-    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(FakeAgentRunner::healthy("primary"))];
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(FakeAgentRunner::healthy("primary"))];
 
     let report = doctor::run(
         tmp.path(),

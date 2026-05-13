@@ -25,6 +25,7 @@ use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 
 use crate::application::init::assets::{
     SETTINGS_SUBDIR, SKILLS_RELATIVE_DIR as SKILLS_SUBDIR, VERSION_FILE as SETTINGS_VERSION_FILE,
@@ -317,7 +318,7 @@ where
 // ---- check_agent_runners ------------------------------------------------
 
 async fn check_agent_runners(
-    runners: &[Box<dyn AgentRunner>],
+    runners: &[Arc<dyn AgentRunner>],
     configured_count: usize,
 ) -> DoctorRow {
     if runners.is_empty() {
@@ -569,7 +570,7 @@ pub async fn run<T>(
     repo_root: &Path,
     tracker: Option<&T>,
     tracker_unavailable: Option<&TrackerUnavailable>,
-    runners: &[Box<dyn AgentRunner>],
+    runners: &[Arc<dyn AgentRunner>],
     configured_runner_count: usize,
     bundled_assets_version: &str,
 ) -> DoctorReport
@@ -711,7 +712,7 @@ mod tests {
     /// wired adapters yet" so the operator's fix hint is actionable.
     #[tokio::test]
     async fn check_agent_runners_zero_configured_says_no_runners_configured() {
-        let runners: Vec<Box<dyn AgentRunner>> = Vec::new();
+        let runners: Vec<Arc<dyn AgentRunner>> = Vec::new();
         let row = check_agent_runners(&runners, 0).await;
         assert!(matches!(row.status, CheckStatus::Fail));
         assert!(row.detail.unwrap().contains("no runners configured"));
@@ -720,7 +721,7 @@ mod tests {
 
     #[tokio::test]
     async fn check_agent_runners_configured_but_no_probes_points_at_upgrade() {
-        let runners: Vec<Box<dyn AgentRunner>> = Vec::new();
+        let runners: Vec<Arc<dyn AgentRunner>> = Vec::new();
         let row = check_agent_runners(&runners, 2).await;
         assert!(matches!(row.status, CheckStatus::Fail));
         assert!(row.detail.unwrap().contains("2 configured"));
