@@ -103,6 +103,39 @@ impl ProcessRunRepository for SqliteProcessRunRepository {
         Ok(conn.last_insert_rowid())
     }
 
+    fn set_pid(&self, run_id: i64, pid: u32) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("process_run repository mutex poisoned"))?;
+
+        // `WHERE state = 'Running'` is the contract gate: every
+        // terminal write surface in this adapter (`mark_succeeded`,
+        // `mark_failed`, `mark_stale`) clears `pid` to NULL as part of
+        // the same UPDATE. A `set_pid` that landed after one of those
+        // had run would re-populate `pid` on an already-terminal row
+        // and surface a "still-running" pid in `cupola status` for a
+        // ProcessRun that has been reaped. Gating the write closes that
+        // door.
+        //
+        // Unlike the terminal write surfaces this method **does not**
+        // treat a 0-row update as `Err`. `set_pid` is pure
+        // observability per the port comment: a row reaped between the
+        // spawn return and this UPDATE (the stale guard, startup
+        // recovery, a synchronous-exit fake runner in tests) is no
+        // longer interesting to display, and a `pid:-` status cell is
+        // the correct degraded view. The caller logs the anomaly so a
+        // spawn-handle leak cannot masquerade as a terminal cycle
+        // error.
+        conn.execute(
+            "UPDATE process_runs SET pid = ?1 WHERE id = ?2 AND state = 'Running'",
+            params![pid, run_id],
+        )
+        .with_context(|| format!("setting pid on ProcessRun id={run_id}"))?;
+
+        Ok(())
+    }
+
     fn list_running(&self) -> Result<Vec<ProcessRun>> {
         let conn = self
             .conn

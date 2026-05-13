@@ -47,6 +47,60 @@ pub trait ProcessRunRepository: Send + Sync {
     /// target the correct row.
     fn insert_running(&self, new: &NewProcessRun) -> Result<i64>;
 
+    /// Persist the OS PID for a freshly spawned run. Called by Execute
+    /// immediately after the `AgentRunner::spawn` call returns the
+    /// handle per the `pid SET / Execute / after successful spawn` row
+    /// in `docs/architecture/metadata.md`.
+    ///
+    /// The Execute-owned admission sequence per
+    /// `docs/architecture/polling-loop.md`'s "Runner pool admission"
+    /// pseudocode is:
+    ///
+    /// ```text
+    /// runner.try_acquire_slot();
+    /// let handle = runner.spawn(slot, request).await?;
+    /// let run_id = repo.insert_running(NewProcessRun { ... })?;
+    /// repo.set_pid(run_id, handle.pid())?;
+    /// ```
+    ///
+    /// `insert_running` runs *after* the spawn syscall (so a
+    /// synchronous spawn failure cannot leave a never-reaped `Running`
+    /// row), but its `NewProcessRun` argument is deliberately free of
+    /// runtime metadata: it carries only the admission-time fields
+    /// (`issue_id`, `kind`, `causes`) and lets the adapter derive `idx`
+    /// / `run_generation` atomically inside the INSERT. The handle's
+    /// `pid` lives outside that admission contract, so it lands as a
+    /// separate, immediate write surface owned by Execute. This also
+    /// keeps the `pid` column under exactly one writer (this method
+    /// SET, every terminal surface CLEAR) — folding the SET into
+    /// `insert_running` would split that ownership across two methods.
+    ///
+    /// The status renderer's per-issue
+    /// `(SELECT pid FROM process_runs ...)` projection (see
+    /// `SqliteIssueRepository::list_active_issues`) is the only consumer
+    /// today; future debugging surfaces will pick it up automatically.
+    ///
+    /// Behaviour:
+    ///
+    /// - Sets `pid = ?2` on the row identified by `?1`.
+    /// - Gated by `state = 'Running'` so a row already flipped terminal
+    ///   (the stale guard, startup recovery, a concurrent reap) cannot
+    ///   have its `pid` clobbered after the reap path cleared it. Every
+    ///   terminal write surface in this trait clears `pid` to `NULL`;
+    ///   re-populating it post-reap would surface a "still-running" pid
+    ///   in `cupola status` for a row Resolve has already finalised.
+    /// - A no-op match (row missing or already terminal) is **not** an
+    ///   error here. Unlike `mark_succeeded` / `mark_failed` /
+    ///   `mark_stale` / `mark_pr_created` / `append_delivered_thread_id`
+    ///   — every other surface that gates on a row state — `set_pid` is
+    ///   pure observability. A row reaped between the spawn return and
+    ///   this write is genuinely no longer interesting to display; the
+    ///   `status` command degrades to a `pid:-` cell rather than failing
+    ///   the cycle. The caller (`spawn_pool::admit_spawn`) logs the
+    ///   anomaly at `warn` and continues so a spawn-handle leak cannot
+    ///   masquerade as a terminal cycle error.
+    fn set_pid(&self, run_id: i64, pid: u32) -> Result<()>;
+
     /// Return every `process_runs` row whose `state` is currently
     /// `Running`, in ascending `id` order so observation is stable across
     /// Resolve passes and tests.
