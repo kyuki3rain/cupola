@@ -449,10 +449,11 @@ impl ProcessRunRepository for SqliteProcessRunRepository {
 
         // One pass: pick the row with the largest `idx` per `kind` for
         // the `(issue_id, run_generation)` pair. The correlated subquery
-        // form is cheap because every column it touches lives in the
-        // `idx_process_runs_consecutive_failures` partial index (it
-        // already covers `(issue_id, kind, run_generation, idx)`); the
-        // outer query's `idx = (SELECT MAX(idx)...)` predicate keeps
+        // is backed by the dedicated `idx_process_runs_latest_per_kind`
+        // index on `(issue_id, run_generation, kind, idx)`, which lets
+        // SQLite satisfy both the outer equality predicates and the
+        // inner `MAX(idx)` aggregate without touching the row body.
+        // The outer `idx = (SELECT MAX(idx)...)` predicate keeps
         // exactly one row per kind without a GROUP BY + JOIN dance.
         //
         // The `is_stale = 0` predicate is intentionally absent: Decide's
@@ -461,7 +462,10 @@ impl ProcessRunRepository for SqliteProcessRunRepository {
         // snapshot would force a future fix-state Decide row to fall
         // back to a guessed "no prior run" path. The doc's "skip stale"
         // rule belongs to `consecutive_failures`'s scan, not to the
-        // latest-per-kind projection.
+        // latest-per-kind projection. This is also why the existing
+        // `idx_process_runs_consecutive_failures` partial index (which
+        // is keyed on `WHERE is_stale = 0`) cannot serve this read and
+        // the dedicated non-partial index above is required.
         //
         // ORDER BY `kind ASC` matches the port-level stability guarantee
         // so log lines and test assertions stay consistent across
