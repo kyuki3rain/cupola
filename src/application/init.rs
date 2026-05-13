@@ -300,9 +300,10 @@ pub fn install_assets(
     // intermediate as a symlink is rejected up front. Plain
     // `create_dir_all` would happily traverse such a symlink and write
     // skill bytes outside `repo_root`.
-    let skills_dir = repo_root.join(assets::SKILLS_RELATIVE_DIR);
-    create_dir_chain_no_symlinks(repo_root, Path::new(assets::SKILLS_RELATIVE_DIR))?;
-    let skills = install_bundled_files(&skills_dir, assets::SKILLS, upgrade)?;
+    let skills_relative = Path::new(assets::SKILLS_RELATIVE_DIR);
+    let skills_dir = repo_root.join(skills_relative);
+    create_dir_chain_no_symlinks(repo_root, skills_relative)?;
+    let skills = install_bundled_files(repo_root, skills_relative, assets::SKILLS, upgrade)?;
 
     // Same hardening for `.cupola/settings`. `.cupola` itself was just
     // created above by `run`, but checking the chain again is cheap and
@@ -327,19 +328,24 @@ pub fn install_assets(
     // `.cupola/settings/rules/` and `.cupola/settings/templates/` are
     // both Cupola-managed per `docs/commands/init.md`'s `--upgrade`
     // table. We materialise each bundled file under the corresponding
-    // subdir; `create_or_upgrade_file` itself creates any missing
-    // intermediate template subdirs (`specs/`, `steering/`,
-    // `steering-custom/`) so the writer side of the rules/templates
-    // contract is fully handled here.
+    // subdir; `install_bundled_files` re-walks each file's parent
+    // chain through the symlink-hardened walker so nested template
+    // subdirs (`specs/`, `steering/`, `steering-custom/`) cannot be
+    // pre-seeded as symlinks that escape `repo_root`.
     let rules_relative = settings_relative.join(assets::SETTINGS_RULES_SUBDIR);
     let rules_dir = repo_root.join(&rules_relative);
     create_dir_chain_no_symlinks(repo_root, &rules_relative)?;
-    let rules = install_bundled_files(&rules_dir, assets::SETTINGS_RULES, upgrade)?;
+    let rules = install_bundled_files(repo_root, &rules_relative, assets::SETTINGS_RULES, upgrade)?;
 
     let templates_relative = settings_relative.join(assets::SETTINGS_TEMPLATES_SUBDIR);
     let templates_dir = repo_root.join(&templates_relative);
     create_dir_chain_no_symlinks(repo_root, &templates_relative)?;
-    let templates = install_bundled_files(&templates_dir, assets::SETTINGS_TEMPLATES, upgrade)?;
+    let templates = install_bundled_files(
+        repo_root,
+        &templates_relative,
+        assets::SETTINGS_TEMPLATES,
+        upgrade,
+    )?;
 
     Ok(AssetReport {
         skills_dir,
@@ -356,20 +362,37 @@ pub fn install_assets(
     })
 }
 
-/// Materialise a list of bundled files under `parent_dir`. Each entry's
-/// `relative_path` is appended to `parent_dir` (so nested template
-/// paths like `specs/design.md` work without the caller having to
-/// pre-create the intermediate `specs/` directory — that lands as a
-/// side effect of [`create_or_upgrade_file`]'s `parent().create_dir_all`
-/// step).
+/// Materialise a list of bundled files under `base/parent_relative/`.
+/// Each entry's `relative_path` is appended to `parent_relative` (so
+/// nested template paths like `specs/design.md` resolve to
+/// `base/parent_relative/specs/design.md`).
+///
+/// The per-file parent chain (every component below `base`) is walked
+/// with [`create_dir_chain_no_symlinks`] before the write. For flat
+/// asset sets (skills, rules) the immediate parent matches
+/// `parent_relative` and the walk is a no-op revisit; for templates it
+/// forces the nested subdirs (`specs/`, `steering/`,
+/// `steering-custom/`) to be created via the symlink-hardened walker
+/// instead of relying on `fs::create_dir_all`, which would happily
+/// traverse a hostile symlink at an intermediate component and write
+/// outside `base`.
 fn install_bundled_files(
-    parent_dir: &Path,
+    base: &Path,
+    parent_relative: &Path,
     files: &[assets::BundledFile],
     upgrade: bool,
 ) -> Result<Vec<BundledFileStatus>, InitError> {
     let mut out = Vec::with_capacity(files.len());
     for file in files {
-        let path = parent_dir.join(file.relative_path);
+        let file_relative = parent_relative.join(file.relative_path);
+        // `parent_relative.join(...)` always produces a path with a
+        // parent (at minimum, `parent_relative` itself). `unwrap_or` on
+        // `parent_relative` is a defensive fallback for the impossible
+        // empty-string case so this stays clippy-clean without an
+        // `expect`.
+        let parent_rel = file_relative.parent().unwrap_or(parent_relative);
+        create_dir_chain_no_symlinks(base, parent_rel)?;
+        let path = base.join(&file_relative);
         let status = create_or_upgrade_file(&path, file.contents, upgrade)?;
         out.push(BundledFileStatus { path, status });
     }

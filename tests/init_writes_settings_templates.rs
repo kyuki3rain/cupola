@@ -84,3 +84,58 @@ fn init_creates_nested_template_subdirectories() -> TestResult {
 
     Ok(())
 }
+
+/// A hostile checkout that pre-seeds `.cupola/settings/templates/specs`
+/// as a symlink pointing outside the repository must not coax `cupola
+/// init` into writing template bytes through the symlink target. The
+/// flat `init_rejects_symlinked_dot_claude_and_does_not_write_through_target`
+/// case in `tests/init_assets.rs` already covers the top-level
+/// `.claude` symlink; this case covers the nested-subdir variant the
+/// templates layout introduces — a regression that fell back to
+/// `fs::create_dir_all` on intermediate template components would
+/// silently materialise `specs/design.md` etc. inside the symlink
+/// target.
+#[cfg(unix)]
+#[test]
+fn init_rejects_symlinked_templates_subdir_and_does_not_write_through_target() -> TestResult {
+    use std::os::unix::fs::symlink;
+
+    let repo = TempDir::new()?;
+    let target = TempDir::new()?;
+    git_init(repo.path())?;
+
+    // Pre-seed `.cupola/settings/templates/specs` as a symlink. We have
+    // to create the parent chain by hand because `cupola init` would
+    // otherwise create `.cupola/settings/templates` itself and the
+    // symlink would land inside that fresh directory.
+    let templates_dir = repo
+        .path()
+        .join(CUPOLA_DIR)
+        .join(SETTINGS_SUBDIR)
+        .join(SETTINGS_TEMPLATES_SUBDIR);
+    std::fs::create_dir_all(&templates_dir)?;
+    symlink(target.path(), templates_dir.join("specs"))?;
+
+    let output = run_cmd(repo.path(), &["init"])?;
+    assert!(
+        !output.status.success(),
+        "init must fail when a nested template subdir is a symlink; \
+         stdout=`{}` stderr=`{}`",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    // The symlink target must be untouched. A regression that re-introduced
+    // `fs::create_dir_all` on the nested chain would silently create
+    // `design.md` and the other `specs/*` template files inside `target`.
+    for leaked in ["design.md", "init.json", "requirements.md", "tasks.md"] {
+        let path = target.path().join(leaked);
+        assert!(
+            !path.exists(),
+            "template bytes were written through the templates/specs symlink to {}",
+            path.display(),
+        );
+    }
+
+    Ok(())
+}
