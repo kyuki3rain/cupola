@@ -271,7 +271,7 @@ async fn drive_resolve(
     let process_repo = SqliteProcessRunRepository::new(conn);
 
     let runner = FakeRunner::new("claude-code", 1, fixed_started_at(), exit_program);
-    let runners: Vec<Box<dyn AgentRunner>> = vec![Box::new(runner)];
+    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner)];
     let outcome = admit_spawn(
         &process_repo,
         &runners,
@@ -291,6 +291,7 @@ async fn drive_resolve(
     };
     resolve_exited_run(
         &process_repo,
+        admitted.runner.as_ref(),
         admitted.run_id,
         State::Idle,
         State::Idle,

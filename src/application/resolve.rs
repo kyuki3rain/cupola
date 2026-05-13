@@ -73,7 +73,9 @@
 
 use anyhow::{Context, Result};
 
-use crate::application::port::agent_runner::{AgentExitStatus, AgentHandle, RateLimitKind};
+use crate::application::port::agent_runner::{
+    AgentExitStatus, AgentHandle, AgentRunner, RateLimitKind,
+};
 use crate::application::port::process_run_repository::ProcessRunRepository;
 use crate::domain::state::State;
 
@@ -108,6 +110,7 @@ use crate::domain::state::State;
 /// [`AgentExit`]: crate::application::port::agent_runner::AgentExit
 pub async fn resolve_exited_run(
     repo: &dyn ProcessRunRepository,
+    runner: &dyn AgentRunner,
     run_id: i64,
     registered_state: State,
     current_state: State,
@@ -158,6 +161,15 @@ pub async fn resolve_exited_run(
     // parse-failure branches below — a future refactor that drops the
     // early `return` here should not have to revisit ownership.
     if let Some(hit) = exit.rate_limit.as_ref() {
+        // Record the runner-local cooldown BEFORE persisting the row
+        // so the next cycle's admission sees the cooldown even if the
+        // mark_stale write fails. Path 3 of the rate-limit contract in
+        // `docs/architecture/agent-runner.md`: the pool reap is what
+        // wires `AgentExit.rate_limit` back into
+        // `AgentRunner::record_rate_limit`. Without this call the
+        // runner-local cooldown stays `None` and a same-cycle defer
+        // would still happily re-admit against the same backend.
+        runner.record_rate_limit(hit.kind.clone(), hit.until);
         let error_message = format!("rate limited: {}", rate_limit_label(&hit.kind));
         repo.mark_stale(run_id, &error_message, exit.final_session_id.as_deref())
             .with_context(|| {

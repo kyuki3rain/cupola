@@ -244,7 +244,7 @@ async fn scan_stalls_terminates_only_handles_past_the_stall_window() -> TestResu
     };
     runner.set_next_started_at(two_hours_ago);
 
-    let mut pool = RunnerPool::new(vec![Box::new(runner.clone())]);
+    let mut pool = RunnerPool::new(vec![Arc::new(runner.clone())]);
     let stalled_run_id = match pool
         .admit(
             &process_repo,

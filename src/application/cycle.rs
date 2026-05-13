@@ -209,6 +209,7 @@ pub async fn cycle(deps: &CycleDeps) -> Result<()> {
         };
         if let Err(error) = resolve::resolve_exited_run(
             deps.process_run_repo.as_ref(),
+            entry.runner.as_ref(),
             run_id,
             registered_state,
             current_state,

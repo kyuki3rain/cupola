@@ -61,6 +61,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -112,9 +113,16 @@ pub struct AdmissionContext {
 /// Successful admission. The DB row is in `state = Running` and the
 /// caller now owns the live [`AgentHandle`] for the rest of the lease
 /// lifetime (until reap by Resolve or forced kill on shutdown).
+///
+/// `runner` carries the admitting runner forward so the pool reap path
+/// can call [`AgentRunner::record_rate_limit`] when
+/// [`crate::application::port::agent_runner::AgentExit::rate_limit`]
+/// surfaces a post-spawn rate-limit hit (path 3 of the rate-limit
+/// contract per `docs/architecture/agent-runner.md`).
 pub struct AdmittedSpawn {
     pub run_id: i64,
     pub handle: Box<dyn AgentHandle>,
+    pub runner: Arc<dyn AgentRunner>,
 }
 
 impl std::fmt::Debug for AdmittedSpawn {
@@ -123,6 +131,7 @@ impl std::fmt::Debug for AdmittedSpawn {
             .field("run_id", &self.run_id)
             .field("handle.pid", &self.handle.pid())
             .field("handle.started_at", &self.handle.started_at())
+            .field("runner.id", &self.runner.id())
             .finish()
     }
 }
@@ -181,7 +190,7 @@ pub enum AdmissionOutcome {
 ///   before we move on.
 pub async fn admit_spawn(
     repo: &dyn ProcessRunRepository,
-    runners: &[Box<dyn AgentRunner>],
+    runners: &[Arc<dyn AgentRunner>],
     ctx: AdmissionContext,
     action: SpawnAction,
 ) -> Result<AdmissionOutcome> {
@@ -206,6 +215,7 @@ pub async fn admit_spawn(
     };
 
     for runner in runners {
+        let runner: &Arc<dyn AgentRunner> = runner;
         let slot = match runner.try_acquire_slot() {
             Ok(slot) => slot,
             // None of these refusal kinds consume retry budget — they
@@ -247,7 +257,11 @@ pub async fn admit_spawn(
                             runner.id(),
                         )
                     })?;
-                return Ok(AdmissionOutcome::Admitted(AdmittedSpawn { run_id, handle }));
+                return Ok(AdmissionOutcome::Admitted(AdmittedSpawn {
+                    run_id,
+                    handle,
+                    runner: Arc::clone(runner),
+                }));
             }
             // Spawn-time rate limit: the adapter has already updated
             // its own cooldown state. Same handling as the pre-spawn
@@ -293,6 +307,12 @@ pub struct SpawnEntry {
     pub handle: Box<dyn AgentHandle>,
     pub registered_state: State,
     pub issue_id: i64,
+    /// Runner that admitted this entry. Carried through the reap path
+    /// so Resolve can call [`AgentRunner::record_rate_limit`] when
+    /// [`crate::application::port::agent_runner::AgentExit::rate_limit`]
+    /// surfaces a post-spawn rate-limit hit, per path 3 of the
+    /// rate-limit contract in `docs/architecture/agent-runner.md`.
+    pub runner: Arc<dyn AgentRunner>,
 }
 
 impl std::fmt::Debug for SpawnEntry {
@@ -302,6 +322,7 @@ impl std::fmt::Debug for SpawnEntry {
             .field("handle.started_at", &self.handle.started_at())
             .field("registered_state", &self.registered_state)
             .field("issue_id", &self.issue_id)
+            .field("runner.id", &self.runner.id())
             .finish()
     }
 }
@@ -331,7 +352,7 @@ impl std::fmt::Debug for SpawnEntry {
 /// without per-entry SQL lookups. All methods take `&mut self`
 /// because the entries map is mutated on every drain.
 pub struct RunnerPool {
-    runners: Vec<Box<dyn AgentRunner>>,
+    runners: Vec<Arc<dyn AgentRunner>>,
     entries: HashMap<i64, SpawnEntry>,
 }
 
@@ -341,7 +362,7 @@ impl RunnerPool {
     ///
     /// Runners are expected in priority order; [`admit_spawn`] iterates
     /// them slice-first so the caller's order is the policy.
-    pub fn new(runners: Vec<Box<dyn AgentRunner>>) -> Self {
+    pub fn new(runners: Vec<Arc<dyn AgentRunner>>) -> Self {
         Self {
             runners,
             entries: HashMap::new(),
@@ -376,11 +397,16 @@ impl RunnerPool {
     ) -> Result<PoolAdmissionOutcome> {
         let issue_id = ctx.issue_id;
         match admit_spawn(repo, &self.runners, ctx, action).await? {
-            AdmissionOutcome::Admitted(AdmittedSpawn { run_id, handle }) => {
+            AdmissionOutcome::Admitted(AdmittedSpawn {
+                run_id,
+                handle,
+                runner,
+            }) => {
                 let entry = SpawnEntry {
                     handle,
                     registered_state,
                     issue_id,
+                    runner,
                 };
                 let prior = self.entries.insert(run_id, entry);
                 debug_assert!(

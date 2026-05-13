@@ -291,7 +291,7 @@ async fn cycle_drives_resolve_phase_for_pre_admitted_pool_entry() -> TestResult 
 
     // Pool with the fake runner; admit one spawn so the entry is
     // present when cycle() runs Phase 1.
-    let pool_inner = RunnerPool::new(vec![Box::new(FakeRunner::new())]);
+    let pool_inner = RunnerPool::new(vec![Arc::new(FakeRunner::new())]);
     let pool = Arc::new(tokio::sync::Mutex::new(pool_inner));
 
     let admitted_run_id = {

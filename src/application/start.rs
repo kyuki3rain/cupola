@@ -397,6 +397,7 @@ where
         };
         if let Err(error) = resolve::resolve_exited_run(
             process_run_repo_for_shutdown.as_ref(),
+            entry.runner.as_ref(),
             run_id,
             registered_state,
             current_state,
