@@ -970,13 +970,21 @@ impl Tracker for GithubTracker {
         {
             Ok(_) => Ok(()),
             Err(octocrab::Error::GitHub { source, .. }) if source.status_code.as_u16() == 404 => {
+                // GitHub returns 404 for both "label is not currently
+                // applied to this issue" and "the issue itself does
+                // not exist". The trait docstring's idempotency
+                // contract covers both: a missing-issue 404 surfacing
+                // as Err would re-fire the reject action's warning
+                // every cycle for an issue that already cannot be
+                // reached, which is the same hot-loop the
+                // missing-label case guards against.
                 tracing::debug!(
                     issue_number,
                     label,
                     owner = %self.owner,
                     repo = %self.repo,
-                    "remove_label: GitHub returned 404; label already absent on the issue, \
-                     treating as idempotent success per the trait docstring",
+                    "remove_label: GitHub returned 404 (issue or label not found); treating as \
+                     idempotent success per the trait docstring",
                 );
                 Ok(())
             }

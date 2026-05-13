@@ -29,12 +29,19 @@
 //!    request stack's retry-on-5xx behaviour stays pinned.
 //!
 //! The label fixture is `agent:ready` because that is the
-//! production label `RejectUntrustedReadyIssue` operates on, and its
-//! `:` separator exercises the percent-encoding `octocrab`'s
-//! `IssueHandler::remove_label` applies (`utf8_percent_encode(label,
-//! NON_ALPHANUMERIC)` -> `agent%3Aready`). A regression that
-//! dropped or double-encoded the colon would fail to match the
-//! mocked path and surface as `Err`.
+//! production label `RejectUntrustedReadyIssue` operates on. The
+//! path matcher accepts either the percent-encoded form
+//! (`agent%3Aready`, produced by `octocrab`'s current
+//! `utf8_percent_encode(label, NON_ALPHANUMERIC)`) or the decoded
+//! form (`agent:ready`, valid in a URL path segment per RFC 3986
+//! and accepted by GitHub) — `:` is not a reserved character in
+//! path segments, so a refactor that switches `octocrab` to a
+//! looser encoding (e.g. `PATH_SEGMENT`) is harmless and must not
+//! flag here. What the tests do pin is that the call lands on the
+//! right `issues/{n}/labels/{label}` path with the production
+//! label name in some valid form; an encoding regression that
+//! dropped the `agent` prefix or hit the wrong issue would still
+//! fail to match and surface as `Err`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -43,7 +50,7 @@ use cupola::adapter::outbound::github::GithubTracker;
 use cupola::application::port::tracker::Tracker;
 
 use octocrab::Octocrab;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -51,12 +58,19 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const OWNER: &str = "example-org";
 const REPO: &str = "example-repo";
 const LABEL: &str = "agent:ready";
-/// Percent-encoded form of [`LABEL`] under `NON_ALPHANUMERIC`, which
-/// matches what `octocrab`'s `IssueHandler::remove_label` puts on the
-/// URL. A regression that changed the encoding (e.g. switched to
-/// `PATH_SEGMENT`, which leaves `:` untouched) would fail the
-/// `path()` match below and surface as `Err`.
-const LABEL_ENCODED: &str = "agent%3Aready";
+
+/// Build a `path_regex` matcher that accepts both percent-encoded
+/// (`agent%3Aready`) and decoded (`agent:ready`) forms of [`LABEL`]
+/// in the URL path. `:` is allowed unencoded in a URL path segment
+/// (RFC 3986), so pinning one form would make the test brittle to
+/// harmless `octocrab` URL-encoding changes without buying any real
+/// regression coverage. What stays load-bearing is the rest of the
+/// path: a regression that hit the wrong issue, dropped the `labels/`
+/// segment, or mangled the `agent` prefix would still fail to match
+/// and surface as `Err`.
+fn delete_label_path_regex(issue_number: u64) -> String {
+    format!(r"^/repos/{OWNER}/{REPO}/issues/{issue_number}/labels/agent(:|%3A)ready$")
+}
 
 fn octocrab_for(server: &MockServer) -> Result<Octocrab, octocrab::Error> {
     Octocrab::builder().base_uri(server.uri())?.build()
@@ -103,14 +117,16 @@ fn remaining_labels_body() -> serde_json::Value {
 }
 
 /// Primary verification: removing a present label DELETEs the
-/// GitHub labels endpoint at the percent-encoded path and returns
-/// `Ok(())` on a 200.
+/// GitHub labels endpoint at the right path and returns `Ok(())` on
+/// a 200.
 ///
-/// The `path()` match is the load-bearing assertion: a regression
-/// that dropped or double-encoded the `:` in `agent:ready` would
-/// not match and surface as `Err`. The success body is a real-shape
-/// `Vec<Label>` JSON so `octocrab`'s deserialiser does not produce
-/// a deserialisation `Err` and mask the success path.
+/// The `path_regex` match is the load-bearing assertion: it accepts
+/// `agent:ready` in either encoded or decoded form (see
+/// [`delete_label_path_regex`]'s doc) but pins the rest of the
+/// path, so a regression that hit the wrong issue or dropped the
+/// `labels/` segment would still fail. The success body is a
+/// real-shape `Vec<Label>` JSON so `octocrab`'s deserialiser does
+/// not produce a deserialisation `Err` and mask the success path.
 #[tokio::test]
 async fn remove_label_deletes_label_and_returns_ok_on_200() -> TestResult {
     let server = MockServer::start().await;
@@ -118,9 +134,7 @@ async fn remove_label_deletes_label_and_returns_ok_on_200() -> TestResult {
 
     let delete_calls = Arc::new(AtomicUsize::new(0));
     Mock::given(method("DELETE"))
-        .and(path(format!(
-            "/repos/{OWNER}/{REPO}/issues/{issue_number}/labels/{LABEL_ENCODED}",
-        )))
+        .and(path_regex(delete_label_path_regex(issue_number)))
         .respond_with(CountingResponse {
             count: delete_calls.clone(),
             template: ResponseTemplate::new(200).set_body_json(remaining_labels_body()),
@@ -135,7 +149,7 @@ async fn remove_label_deletes_label_and_returns_ok_on_200() -> TestResult {
     assert_eq!(
         delete_calls.load(Ordering::SeqCst),
         1,
-        "exactly one DELETE on the percent-encoded label path is expected on success",
+        "exactly one DELETE on the issue's label path is expected on success",
     );
 
     Ok(())
@@ -160,9 +174,7 @@ async fn remove_label_is_idempotent_when_label_is_already_absent() -> TestResult
 
     let delete_calls = Arc::new(AtomicUsize::new(0));
     Mock::given(method("DELETE"))
-        .and(path(format!(
-            "/repos/{OWNER}/{REPO}/issues/{issue_number}/labels/{LABEL_ENCODED}",
-        )))
+        .and(path_regex(delete_label_path_regex(issue_number)))
         .respond_with(CountingResponse {
             count: delete_calls.clone(),
             template: ResponseTemplate::new(404).set_body_json(serde_json::json!({
@@ -214,9 +226,7 @@ async fn remove_label_propagates_5xx_from_github_with_context() -> TestResult {
 
     let delete_calls = Arc::new(AtomicUsize::new(0));
     Mock::given(method("DELETE"))
-        .and(path(format!(
-            "/repos/{OWNER}/{REPO}/issues/{issue_number}/labels/{LABEL_ENCODED}",
-        )))
+        .and(path_regex(delete_label_path_regex(issue_number)))
         .respond_with(CountingResponse {
             count: delete_calls.clone(),
             template: ResponseTemplate::new(503).set_body_json(serde_json::json!({
