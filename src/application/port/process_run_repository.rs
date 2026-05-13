@@ -52,10 +52,30 @@ pub trait ProcessRunRepository: Send + Sync {
     /// handle per the `pid SET / Execute / after successful spawn` row
     /// in `docs/architecture/metadata.md`.
     ///
-    /// `insert_running` cannot accept the pid because admission happens
-    /// *before* the spawn syscall — at INSERT time no handle exists yet
-    /// — so the pid lands as a separate, immediate write surface owned
-    /// by Execute. The status renderer's per-issue
+    /// The Execute-owned admission sequence per
+    /// `docs/architecture/polling-loop.md`'s "Runner pool admission"
+    /// pseudocode is:
+    ///
+    /// ```text
+    /// runner.try_acquire_slot();
+    /// let handle = runner.spawn(slot, request).await?;
+    /// let run_id = repo.insert_running(NewProcessRun { ... })?;
+    /// repo.set_pid(run_id, handle.pid())?;
+    /// ```
+    ///
+    /// `insert_running` runs *after* the spawn syscall (so a
+    /// synchronous spawn failure cannot leave a never-reaped `Running`
+    /// row), but its `NewProcessRun` argument is deliberately free of
+    /// runtime metadata: it carries only the admission-time fields
+    /// (`issue_id`, `kind`, `causes`) and lets the adapter derive `idx`
+    /// / `run_generation` atomically inside the INSERT. The handle's
+    /// `pid` lives outside that admission contract, so it lands as a
+    /// separate, immediate write surface owned by Execute. This also
+    /// keeps the `pid` column under exactly one writer (this method
+    /// SET, every terminal surface CLEAR) — folding the SET into
+    /// `insert_running` would split that ownership across two methods.
+    ///
+    /// The status renderer's per-issue
     /// `(SELECT pid FROM process_runs ...)` projection (see
     /// `SqliteIssueRepository::list_active_issues`) is the only consumer
     /// today; future debugging surfaces will pick it up automatically.
