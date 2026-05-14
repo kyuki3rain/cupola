@@ -50,7 +50,9 @@ use cupola::application::port::git_worktree::GitWorktree;
 use cupola::application::port::issue_repository::IssueRepository;
 use cupola::application::port::process_run_repository::ProcessRunRepository;
 use cupola::application::port::tracker::Tracker;
-use cupola::application::spawn_pool::{AdmissionContext, PoolAdmissionOutcome, RunnerPool};
+use cupola::application::spawn_pool::{
+    AdmissionContext, ConfiguredRunner, PoolAdmissionOutcome, RunnerPool,
+};
 use cupola::domain::decision::SpawnAction;
 use cupola::domain::process_run::{ProcessRunKind, ProcessRunState};
 use cupola::domain::session::SessionMode;
@@ -291,7 +293,10 @@ async fn cycle_drives_resolve_phase_for_pre_admitted_pool_entry() -> TestResult 
 
     // Pool with the fake runner; admit one spawn so the entry is
     // present when cycle() runs Phase 1.
-    let pool_inner = RunnerPool::new(vec![Arc::new(FakeRunner::new())]);
+    let pool_inner = RunnerPool::new(vec![ConfiguredRunner::new(
+        Arc::new(FakeRunner::new()),
+        100,
+    )]);
     let pool = Arc::new(tokio::sync::Mutex::new(pool_inner));
 
     let admitted_run_id = {

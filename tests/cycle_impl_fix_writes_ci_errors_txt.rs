@@ -47,7 +47,7 @@ use cupola::application::port::agent_runner::{
 use cupola::application::port::git_worktree::GitWorktree;
 use cupola::application::port::issue_repository::IssueRepository;
 use cupola::application::port::process_run_repository::ProcessRunRepository;
-use cupola::application::spawn_pool::RunnerPool;
+use cupola::application::spawn_pool::{ConfiguredRunner, RunnerPool};
 use cupola::domain::process_run::ProcessRunKind;
 use cupola::domain::snapshot::CiStatus;
 use cupola::domain::task_weight::TaskWeight;
@@ -391,7 +391,10 @@ async fn cycle_impl_fix_with_ci_failure_writes_ci_errors_txt_into_input_bundle()
     > = Arc::new(SqliteTrustedReviewSnapshotRepository::new(snapshot_conn));
 
     let captured = Arc::new(Mutex::new(None));
-    let pool_inner = RunnerPool::new(vec![Arc::new(CapturingRunner::new(Arc::clone(&captured)))]);
+    let pool_inner = RunnerPool::new(vec![ConfiguredRunner::new(
+        Arc::new(CapturingRunner::new(Arc::clone(&captured))),
+        100,
+    )]);
     let pool = Arc::new(tokio::sync::Mutex::new(pool_inner));
 
     let tracker = Arc::new(CycleTracker::new(true, false, vec![canned_entry()]));
@@ -505,7 +508,10 @@ async fn cycle_impl_fix_review_comments_only_omits_ci_errors_txt() -> TestResult
     > = Arc::new(SqliteTrustedReviewSnapshotRepository::new(snapshot_conn));
 
     let captured = Arc::new(Mutex::new(None));
-    let pool_inner = RunnerPool::new(vec![Arc::new(CapturingRunner::new(Arc::clone(&captured)))]);
+    let pool_inner = RunnerPool::new(vec![ConfiguredRunner::new(
+        Arc::new(CapturingRunner::new(Arc::clone(&captured))),
+        100,
+    )]);
     let pool = Arc::new(tokio::sync::Mutex::new(pool_inner));
 
     // ReviewComments-only: emit the trusted review thread but no CI

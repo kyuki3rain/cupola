@@ -189,6 +189,12 @@ In all three cases:
 - issue state does not become `Paused`
 - future `try_acquire_slot()` calls see the runner-local cooldown
 
+## Pool admission order
+
+Runners are sorted by `priority` (descending, higher number = higher priority) by the pool itself. Within the same priority, runners retain their `cupola.toml` declaration order (stable sort). `admit_spawn` walks this sorted slice and picks the first runner whose `try_acquire_slot()` succeeds.
+
+The runner trait stays priority-agnostic — there is no `priority()` method. The application layer pairs each runner with its declared `priority` (from `[[agent.runners]]`) when constructing the pool, so adding a new runner kind never has to teach the trait about ordering.
+
 ## Stall detection ownership
 
 Stall detection is pool-owned, not runner-owned.

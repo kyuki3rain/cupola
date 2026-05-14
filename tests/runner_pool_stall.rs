@@ -37,7 +37,9 @@ use cupola::application::port::agent_runner::{
     ProbeReport, RunnerUnavailable, Slot, SlotRelease, SpawnError,
 };
 use cupola::application::port::issue_repository::IssueRepository;
-use cupola::application::spawn_pool::{AdmissionContext, PoolAdmissionOutcome, RunnerPool};
+use cupola::application::spawn_pool::{
+    AdmissionContext, ConfiguredRunner, PoolAdmissionOutcome, RunnerPool,
+};
 use cupola::domain::decision::SpawnAction;
 use cupola::domain::process_run::ProcessRunKind;
 use cupola::domain::session::SessionMode;
@@ -244,7 +246,7 @@ async fn scan_stalls_terminates_only_handles_past_the_stall_window() -> TestResu
     };
     runner.set_next_started_at(two_hours_ago);
 
-    let mut pool = RunnerPool::new(vec![Arc::new(runner.clone())]);
+    let mut pool = RunnerPool::new(vec![ConfiguredRunner::new(Arc::new(runner.clone()), 100)]);
     let stalled_run_id = match pool
         .admit(
             &process_repo,

@@ -47,7 +47,9 @@ use cupola::application::port::git_worktree::GitWorktree;
 use cupola::application::port::issue_repository::IssueRepository;
 use cupola::application::port::process_run_repository::ProcessRunRepository;
 use cupola::application::port::tracker::Tracker;
-use cupola::application::spawn_pool::{AdmissionContext, PoolAdmissionOutcome, RunnerPool};
+use cupola::application::spawn_pool::{
+    AdmissionContext, ConfiguredRunner, PoolAdmissionOutcome, RunnerPool,
+};
 use cupola::domain::decision::SpawnAction;
 use cupola::domain::process_run::ProcessRunKind;
 use cupola::domain::session::SessionMode;
@@ -331,7 +333,7 @@ async fn cycle_resolve_persists_rate_limit_as_failed_plus_is_stale() -> TestResu
         Arc::new(SqliteTrustedReviewSnapshotRepository::new(snapshot_conn));
 
     let runner = RateLimitedRunner::new("rate-limited-runner", 2, rate_limit_until());
-    let pool_inner = RunnerPool::new(vec![Arc::new(runner)]);
+    let pool_inner = RunnerPool::new(vec![ConfiguredRunner::new(Arc::new(runner), 100)]);
     let pool = Arc::new(tokio::sync::Mutex::new(pool_inner));
 
     let admitted_run_id = {

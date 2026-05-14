@@ -42,7 +42,9 @@ use cupola::application::port::git_worktree::GitWorktree;
 use cupola::application::port::issue_repository::IssueRepository;
 use cupola::application::port::process_run_repository::ProcessRunRepository;
 use cupola::application::port::tracker::Tracker;
-use cupola::application::spawn_pool::{AdmissionContext, PoolAdmissionOutcome, RunnerPool};
+use cupola::application::spawn_pool::{
+    AdmissionContext, ConfiguredRunner, PoolAdmissionOutcome, RunnerPool,
+};
 use cupola::domain::decision::SpawnAction;
 use cupola::domain::process_run::{ProcessRunKind, ProcessRunState};
 use cupola::domain::session::SessionMode;
@@ -330,7 +332,7 @@ async fn rate_limit_in_cycle_n_defers_admit_in_cycle_n_plus_one() -> TestResult 
         Arc::new(SqliteTrustedReviewSnapshotRepository::new(snapshot_conn));
 
     let runner = RateLimitedRunner::new("rate-limited-runner", 2, rate_limit_until());
-    let pool_inner = RunnerPool::new(vec![Arc::new(runner.clone())]);
+    let pool_inner = RunnerPool::new(vec![ConfiguredRunner::new(Arc::new(runner.clone()), 100)]);
     let pool = Arc::new(tokio::sync::Mutex::new(pool_inner));
 
     // Pre-admit one spawn so Cycle N's Phase 1 (Resolve) reaps it.

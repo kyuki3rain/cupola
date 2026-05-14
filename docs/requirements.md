@@ -113,7 +113,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 
 ### 3.3 Multi-runner pool and rate-limit handling
 
-- **R-AR.13** **New:** the runner abstraction supports zero-or-more configured runners. `try_acquire_slot()` is the single admission method, encoding concurrency cap, rate-limit cooldown, and health into one decision. The pool iterates runners in priority order and admits to the first that grants a slot.
+- **R-AR.13** **New:** the runner abstraction supports zero-or-more configured runners. `try_acquire_slot()` is the single admission method, encoding concurrency cap, rate-limit cooldown, and health into one decision. The pool iterates runners in descending `priority` order (higher value = higher priority, stable tie-break on declaration order) and admits to the first that grants a slot.
 - **R-AR.13a** Slot admission must be lease-based. A successful `try_acquire_slot()` reserves capacity until spawn fails synchronously or the spawned process is reaped / forcibly terminated. This reservation prevents over-admission under concurrent Execute work.
 - **R-AR.14** **New:** rate-limit detection is per-adapter. Adapters parse backend-specific signals (e.g. Claude Code `--print` exit patterns for 5-hour-window or weekly-quota errors) and update the runner's internal cooldown. Unknown failures must remain ordinary failures; only positively-identified quota signals are treated as rate limits. Where a precise reset hint cannot be extracted for a known rate-limit signal, the adapter sets a conservative 1-hour fallback cooldown and logs the imprecision.
 - **R-AR.15** **New:** rate-limit hits do **not** consume `consecutive_failures`. For post-spawn detection, the corresponding `ProcessRun` is marked `is_stale = true` and excluded from retry accounting. For pre-spawn cooldown hits and spawn-time refusals, no `ProcessRun` row is created at all. Issues are not pushed to `Paused` because of backend capacity. Runner-local cooldown state is owned and updated by the runner adapter itself.
@@ -227,7 +227,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 
 ### 6.2 Process management
 
-- **R-PL.7** A unified spawn pool composes one or more `AgentRunner`s (priority-ordered). The pool's admission iterates runners and picks the first one whose `try_acquire_slot()` succeeds.
+- **R-PL.7** A unified spawn pool composes one or more `AgentRunner`s. The pool sorts its runners by `priority` descending (higher value = higher priority, stable tie-break on declaration order) and admits to the first one whose `try_acquire_slot()` succeeds.
 - **R-PL.8** When every runner refuses (concurrency-cap, rate-limit cooldown, or unhealthy), a `SpawnAction` is silently deferred to a later cycle. No DB record is created, `consecutive_failures` is unchanged, and the Issue remains in the same state until a later cycle can admit the spawn.
 - **R-PL.9** Each spawn entry remembers `registered_state` at spawn time. On reap, if `registered_state != current_state`, the run is marked `is_stale=true` and post-processing data is discarded.
 - **R-PL.10** `is_stale` is the persisted "excluded from retry accounting" flag on `ProcessRun`. It is set for rows whose outputs must not affect workflow retry logic, including state-mismatch reaps, known post-spawn rate-limit exits, and orphan recovery. `state` remains `Running | Succeeded | Failed`.

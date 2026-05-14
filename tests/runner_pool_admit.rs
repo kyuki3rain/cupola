@@ -43,7 +43,9 @@ use cupola::application::port::agent_runner::{
 };
 use cupola::application::port::issue_repository::IssueRepository;
 use cupola::application::port::process_run_repository::ProcessRunRepository;
-use cupola::application::spawn_pool::{AdmissionContext, PoolAdmissionOutcome, RunnerPool};
+use cupola::application::spawn_pool::{
+    AdmissionContext, ConfiguredRunner, PoolAdmissionOutcome, RunnerPool,
+};
 use cupola::domain::decision::SpawnAction;
 use cupola::domain::process_run::{ProcessRunKind, ProcessRunState};
 use cupola::domain::session::SessionMode;
@@ -238,7 +240,7 @@ async fn admit_records_entry_and_collect_exited_drains_it() -> TestResult {
     let process_repo = SqliteProcessRunRepository::new(conn);
 
     let runner = FakeRunner::new("claude-code", fixed_started_at());
-    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner)];
+    let runners: Vec<ConfiguredRunner> = vec![ConfiguredRunner::new(Arc::new(runner), 100)];
     let mut pool = RunnerPool::new(runners);
 
     let action = SpawnAction::Process {
@@ -358,7 +360,7 @@ async fn admit_does_not_record_entry_when_deferred() -> TestResult {
         }
     }
 
-    let mut pool = RunnerPool::new(vec![Arc::new(AlwaysFullRunner)]);
+    let mut pool = RunnerPool::new(vec![ConfiguredRunner::new(Arc::new(AlwaysFullRunner), 100)]);
     let action = SpawnAction::Process {
         kind: ProcessRunKind::Impl,
         causes: vec![],
@@ -408,7 +410,7 @@ async fn collect_exited_keeps_entry_when_try_wait_errors() -> TestResult {
 
     let runner = FakeRunner::new("claude-code", fixed_started_at());
     runner.make_handles_err_on_try_wait();
-    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner)];
+    let runners: Vec<ConfiguredRunner> = vec![ConfiguredRunner::new(Arc::new(runner), 100)];
     let mut pool = RunnerPool::new(runners);
 
     let action = SpawnAction::Process {

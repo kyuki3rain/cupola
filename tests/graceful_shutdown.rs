@@ -41,7 +41,9 @@ use cupola::application::port::agent_runner::{
     ProbeReport, RunnerUnavailable, Slot, SlotRelease, SpawnError,
 };
 use cupola::application::port::issue_repository::IssueRepository;
-use cupola::application::spawn_pool::{AdmissionContext, PoolAdmissionOutcome, RunnerPool};
+use cupola::application::spawn_pool::{
+    AdmissionContext, ConfiguredRunner, PoolAdmissionOutcome, RunnerPool,
+};
 use cupola::domain::decision::SpawnAction;
 use cupola::domain::process_run::ProcessRunKind;
 use cupola::domain::session::SessionMode;
@@ -261,7 +263,7 @@ async fn shutdown_sigterms_all_then_sigkills_only_stragglers() -> TestResult {
 
     let kill_log: KillLog = Arc::new(Mutex::new(Vec::new()));
     let runner = FakeRunner::new("claude-code", Arc::clone(&kill_log));
-    let mut pool = RunnerPool::new(vec![Arc::new(runner.clone())]);
+    let mut pool = RunnerPool::new(vec![ConfiguredRunner::new(Arc::new(runner.clone()), 100)]);
 
     runner.set_next_behaviour(HandleBehaviour::Honourable);
     let honourable_run_id = match pool

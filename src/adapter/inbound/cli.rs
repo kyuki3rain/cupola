@@ -30,6 +30,7 @@ use crate::application::port::tracker::Tracker;
 use crate::application::reset::{
     self, BranchAction, HardResetOutcome, ResetError, ResetOutcome, WorktreeAction,
 };
+use crate::application::spawn_pool::ConfiguredRunner;
 use crate::application::start::{self, StartError, StartOptions};
 use crate::application::status::{
     self, ActiveIssueRow, FullStatusReport, ProcessState, RunnerSlots, StatusError, StatusReport,
@@ -897,19 +898,21 @@ const BUNDLED_ASSETS_VERSION: &str = assets::BUNDLED_VERSION;
 /// "configured but no adapters wired" branch that points the operator
 /// at upgrading cupola.
 ///
+/// Each adapter is returned alongside its declared `priority` so the
+/// spawn pool can sort by priority descending (higher value = higher
+/// priority) per R-PL.7 / R-AR.13. Sorting is the pool's job, not
+/// `build_runners`'s: this function preserves the caller's declaration
+/// order so the pool's stable sort can use it as the tie-break.
+///
 /// The runner inherits the user's `id` and `max_concurrent` straight
 /// through; the executable defaults to `claude` (PATH lookup) and the
 /// log directory is the daemon-wide
 /// `{repo_root}/.cupola/logs/process-runs/`.
-///
-/// Public so the start-command wiring slice can reuse the same
-/// mapping when the spawn-pool entrypoint lands; until that slice
-/// arrives, the doctor command is the sole caller.
-pub(crate) fn build_runners(
+pub fn build_runners(
     runners: &[RunnerConfig],
     logs_dir: PathBuf,
     child_registry: Option<Arc<ChildProcessRegistry>>,
-) -> Vec<Arc<dyn AgentRunner>> {
+) -> Vec<ConfiguredRunner> {
     runners
         .iter()
         .filter_map(|r| match r.kind.as_str() {
@@ -934,7 +937,10 @@ pub(crate) fn build_runners(
                     ClaudeCodeRunnerConfig::new(r.id.clone(), max_concurrent, logs_dir.clone());
                 cfg.executable = PathBuf::from(DEFAULT_CLAUDE_EXECUTABLE);
                 cfg.child_registry = child_registry.clone();
-                Some(Arc::new(ClaudeCodeRunner::new(cfg)) as Arc<dyn AgentRunner>)
+                Some(ConfiguredRunner {
+                    runner: Arc::new(ClaudeCodeRunner::new(cfg)) as Arc<dyn AgentRunner>,
+                    priority: r.priority,
+                })
             }
             other => {
                 tracing::warn!(
@@ -988,6 +994,10 @@ fn run_doctor_from_cwd() -> ExitCode {
     let logs_dir = repo_root.join(CUPOLA_DIR).join("logs").join("process-runs");
     let child_registry = Arc::new(ChildProcessRegistry::new());
     let configured_runner_count = cfg.as_ref().map(|c| c.agent.runners.len()).unwrap_or(0);
+    // Doctor only probes each runner (priority does not matter for the
+    // health row), so flatten the configured-runner list into plain
+    // `Arc<dyn AgentRunner>`s here. The pool path (in `start`) keeps
+    // the priority so `RunnerPool::new` can sort.
     let runners: Vec<Arc<dyn AgentRunner>> = cfg
         .as_ref()
         .map(|c| {
@@ -996,6 +1006,9 @@ fn run_doctor_from_cwd() -> ExitCode {
                 logs_dir.clone(),
                 Some(Arc::clone(&child_registry)),
             )
+            .into_iter()
+            .map(|c| c.runner)
+            .collect()
         })
         .unwrap_or_default();
 
