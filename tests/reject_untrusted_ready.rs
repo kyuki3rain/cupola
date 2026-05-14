@@ -233,6 +233,7 @@ async fn untrusted_ready_idle_issue_emits_and_executes_label_removal() -> TestRe
             trusted_associations: &[],
             trusted_reviewers: &[],
         },
+        3,
     )
     .await?
     .snapshots;
@@ -334,6 +335,7 @@ async fn trusted_ready_idle_issue_does_not_remove_label() -> TestResult {
             trusted_associations: &[],
             trusted_reviewers: &[],
         },
+        3,
     )
     .await?
     .snapshots;
@@ -402,6 +404,7 @@ async fn open_idle_without_ready_label_does_not_remove_label() -> TestResult {
             trusted_associations: &[],
             trusted_reviewers: &[],
         },
+        3,
     )
     .await?
     .snapshots;

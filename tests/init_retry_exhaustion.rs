@@ -275,6 +275,7 @@ async fn idle_transitions_to_paused_after_max_retries_init_failures() -> TestRes
                 trusted_associations: &[],
                 trusted_reviewers: &[],
             },
+            3,
         )
         .await?
         .snapshots;

@@ -258,6 +258,7 @@ pub async fn cycle(deps: &CycleDeps) -> Result<()> {
         deps.process_run_repo.as_ref(),
         &open_set,
         trust,
+        deps.config.max_ci_fix_cycles,
     )
     .await?;
 
