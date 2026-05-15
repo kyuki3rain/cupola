@@ -363,19 +363,45 @@ impl AgentRunner for ClaudeCodeRunner {
     /// `try_acquire_slot` calls refuse with the documented kind /
     /// until pair. Overrides the trait's default no-op so the pool
     /// reap path persists cooldown for the Claude Code backend.
+    ///
+    /// **R-AR.14 fallback policy is owned here.** When `until` is
+    /// `None` — the matcher in
+    /// [`crate::adapter::outbound::claude_code_rate_limit::detect_rate_limit`]
+    /// returns `None` for informal phrasings like `"resets 12pm"` that
+    /// it deliberately does not parse — this method substitutes
+    /// [`FALLBACK_COOLDOWN`] (1 hour) and emits a `tracing::warn!` so
+    /// operators can correlate the imprecision with the originating
+    /// rate-limit signal. The warn is the audit trail required by
+    /// `docs/requirements.md` R-AR.14 ("the adapter sets a conservative
+    /// 1-hour fallback cooldown and logs the imprecision").
     fn record_rate_limit(&self, kind: RateLimitKind, until: Option<DateTime<Utc>>) {
         // Conservative 1-hour fallback per
         // `docs/architecture/agent-runner.md` §"Detection responsibility".
         // `Duration::from_std` cannot fail for a one-hour `std::time::Duration`,
         // so the saturating fallback below is purely defensive.
-        let until = until.unwrap_or_else(|| {
-            Utc::now()
-                + chrono::Duration::from_std(FALLBACK_COOLDOWN).unwrap_or_else(|_| {
-                    chrono::Duration::seconds(
-                        i64::try_from(FALLBACK_COOLDOWN.as_secs()).unwrap_or(3600),
-                    )
-                })
-        });
+        let until = match until {
+            Some(u) => u,
+            None => {
+                // R-AR.14: log the imprecision so operators can audit
+                // which rate-limit signals are landing without a
+                // precise reset hint. `kind` and `runner_id` are
+                // attached so multi-runner pools can correlate the
+                // entry back to the originating runner config block.
+                tracing::warn!(
+                    target: "agent-runner",
+                    runner_id = %self.cfg.id,
+                    kind = ?kind,
+                    "rate limit detected but reset hint missing; applying {}s fallback cooldown",
+                    FALLBACK_COOLDOWN.as_secs(),
+                );
+                Utc::now()
+                    + chrono::Duration::from_std(FALLBACK_COOLDOWN).unwrap_or_else(|_| {
+                        chrono::Duration::seconds(
+                            i64::try_from(FALLBACK_COOLDOWN.as_secs()).unwrap_or(3600),
+                        )
+                    })
+            }
+        };
         let Ok(mut g) = self.cooldown.lock() else {
             tracing::warn!("ClaudeCodeRunner cooldown mutex poisoned; rate-limit hit dropped",);
             return;
