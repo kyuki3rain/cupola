@@ -113,6 +113,7 @@ fn read_issue_for_decide_returns_full_projection() -> TestResult {
     assert_eq!(issue.ci_fix_count, 2);
     assert_eq!(issue.frozen_issue_title, "frozen title");
     assert_eq!(issue.frozen_issue_body, "frozen body");
+    assert_eq!(issue.frozen_issue_labels, vec!["ready".to_string()]);
 
     Ok(())
 }
@@ -184,6 +185,7 @@ fn read_issue_for_decide_decodes_discover_defaults() -> TestResult {
     assert_eq!(issue.ci_fix_count, 0);
     assert_eq!(issue.frozen_issue_title, "discover title");
     assert_eq!(issue.frozen_issue_body, "discover body");
+    assert_eq!(issue.frozen_issue_labels, vec![READY_LABEL.to_string()]);
 
     Ok(())
 }

@@ -135,11 +135,29 @@ Before spawn, Cupola materializes the bundle to `{worktree}/.cupola/inputs/` and
 
 | Skill | Required files | Notes |
 |-------|----------------|-------|
-| `design` | `issue.md` | Frozen issue title/body/labels |
+| `design` | `issue.md` | Frozen issue title/body/labels (see `issue.md` format below) |
 | `impl` | none required | Design output already lives in committed `.cupola/specs/`; this is normal worktree input, not copied into `inputs/` |
 | `design-fix` | `review_threads.json` and/or `ci_errors.txt` | At least one must exist. `review_threads.json` is materialized from persisted trusted review snapshots, not live tracker text. `ci_errors.txt` is materialized live from the tracker (via `Tracker::fetch_ci_failure_details`) only when the matching `SpawnAction` carries `FixingCause::CiFailure`. |
 | `impl-fix` | `review_threads.json` and/or `ci_errors.txt` | At least one must exist. `review_threads.json` is materialized from persisted trusted review snapshots, not live tracker text. `ci_errors.txt` is materialized live from the tracker (via `Tracker::fetch_ci_failure_details`) only when the matching `SpawnAction` carries `FixingCause::CiFailure`. |
 | `steering` | none | Not part of MVP autospawn |
+
+#### `design` skill — `issue.md` format
+
+```
+# {frozen_issue_title}
+
+Labels:
+- bug
+- design-needed
+- weight:medium
+
+{frozen_issue_body}
+```
+
+- Title comes from `Issue.frozen_issue_title` (frozen at discovery).
+- The `Labels:` section emits one label per line as `- {label}`. GitHub allows commas inside label names (up to 50 chars, arbitrary characters), so a `", "` join would make `foo,bar` (single label) indistinguishable from `foo` + `bar` (two labels). One-per-line removes the ambiguity entirely.
+- When `Issue.frozen_issue_labels` is empty, the entire `Labels:` block (header line + bullets + trailing blank line) is omitted; `issue.md` collapses to `# {title}\n\n{body}\n`.
+- Body comes verbatim from `Issue.frozen_issue_body`. An empty body is allowed — the skill expects the file to exist but tolerates an empty body section.
 
 ## Skill installation
 

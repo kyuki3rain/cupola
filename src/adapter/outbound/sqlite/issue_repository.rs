@@ -989,7 +989,8 @@ const ISSUE_FOR_DECIDE_COLUMNS: &str = "id, \
     feature_name, \
     ci_fix_count, \
     frozen_issue_title, \
-    frozen_issue_body";
+    frozen_issue_body, \
+    frozen_issue_labels_json";
 
 /// Raw projection of one `issues` row, in the column order
 /// [`ISSUE_FOR_DECIDE_COLUMNS`] declares.
@@ -1005,6 +1006,7 @@ type IssueRowRaw = (
     i64,            // ci_fix_count
     String,         // frozen_issue_title
     String,         // frozen_issue_body
+    String,         // frozen_issue_labels_json
 );
 
 /// Positional rusqlite row reader matching [`ISSUE_FOR_DECIDE_COLUMNS`].
@@ -1021,6 +1023,7 @@ fn read_issue_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IssueRowRaw> {
         row.get(8)?,
         row.get(9)?,
         row.get(10)?,
+        row.get(11)?,
     ))
 }
 
@@ -1041,6 +1044,7 @@ fn decode_issue_row(raw: IssueRowRaw) -> Result<Issue> {
         ci_fix_count,
         frozen_issue_title,
         frozen_issue_body,
+        frozen_issue_labels_json,
     ) = raw;
 
     let tracker_issue_number = u64::try_from(tracker_issue_number_i64).with_context(|| {
@@ -1077,6 +1081,19 @@ fn decode_issue_row(raw: IssueRowRaw) -> Result<Issue> {
         )
     })?;
 
+    // Malformed JSON is fail-closed: every writer routes through
+    // `serde_json::to_string(&Vec<String>)` at insert time, so a row
+    // that fails to deserialize is a schema-invariant violation rather
+    // than something the caller should paper over with an empty label
+    // list.
+    let frozen_issue_labels: Vec<String> = serde_json::from_str(&frozen_issue_labels_json)
+        .with_context(|| {
+            format!(
+                "deserializing frozen_issue_labels_json for tracker issue \
+                 #{tracker_issue_number}: {frozen_issue_labels_json:?}"
+            )
+        })?;
+
     Ok(
         Issue::new(state, worktree_path, init_failure_count, feature_name)
             .with_id(id)
@@ -1085,6 +1102,7 @@ fn decode_issue_row(raw: IssueRowRaw) -> Result<Issue> {
             .with_last_init_error(last_init_error)
             .with_ci_fix_count(ci_fix_count)
             .with_frozen_issue_title(frozen_issue_title)
-            .with_frozen_issue_body(frozen_issue_body),
+            .with_frozen_issue_body(frozen_issue_body)
+            .with_frozen_issue_labels(frozen_issue_labels),
     )
 }
