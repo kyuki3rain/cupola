@@ -422,6 +422,33 @@ async fn decide_persist_execute_one(
     Ok(())
 }
 
+/// Render the `design` skill's `issue.md` body from the frozen Issue
+/// projection.
+///
+/// Format is fixed by `docs/architecture/agent-runner.md`'s `design`
+/// input contract: `# {title}\n\nLabels:\n- foo\n- bar\n\n{body}\n`,
+/// with the entire `Labels:` block (header + bullets + trailing blank
+/// line) omitted when `labels` is empty. Labels are emitted one-per-line
+/// rather than joined on `", "` because GitHub allows commas inside
+/// label names — a `", "` join would make `foo,bar` (single label)
+/// indistinguishable from `foo` + `bar` (two labels). An empty `body`
+/// is allowed: the skill tolerates an empty body section.
+pub fn build_design_issue_md(title: &str, body: &str, labels: &[String]) -> String {
+    let mut out = format!("# {title}\n\n");
+    if !labels.is_empty() {
+        out.push_str("Labels:\n");
+        for label in labels {
+            out.push_str("- ");
+            out.push_str(label);
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    out.push_str(body);
+    out.push('\n');
+    out
+}
+
 /// Materialise the per-skill `InputBundle` Decide does not see.
 ///
 /// Per `docs/architecture/agent-runner.md`'s per-skill input contract:
@@ -443,12 +470,10 @@ async fn build_inputs_for_spawn(
         std::collections::BTreeMap::new();
     match kind {
         ProcessRunKind::Design => {
-            // Frozen text per `agent-runner.md`'s design row. Empty
-            // body is allowed: the agent skill expects the file to
-            // exist but tolerates an empty body section.
-            let issue_md = format!(
-                "# {}\n\n{}\n",
-                prev.frozen_issue_title, prev.frozen_issue_body
+            let issue_md = build_design_issue_md(
+                &prev.frozen_issue_title,
+                &prev.frozen_issue_body,
+                &prev.frozen_issue_labels,
             );
             files.insert(std::path::PathBuf::from("issue.md"), issue_md.into_bytes());
         }

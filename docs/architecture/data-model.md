@@ -22,7 +22,7 @@ One row per tracker issue Cupola has discovered.
 | `ci_fix_count` | `u32` | no | Number of CI/conflict fix cycles consumed in the current flow |
 | `frozen_issue_title` | `String` | no | Discovery-time issue title snapshot used for agent input |
 | `frozen_issue_body` | `String` | no | Discovery-time issue body snapshot used for agent input |
-| `frozen_issue_labels_json` | `String` | no | Discovery-time label snapshot used for agent input |
+| `frozen_issue_labels_json` | `String` | no | Discovery-time label snapshot (JSON-encoded `Vec<String>`); rendered as the `Labels:` section in `issue.md` for the `design` skill |
 | `created_at` | `DateTime<Utc>` | no | First time this issue was discovered |
 | `updated_at` | `DateTime<Utc>` | no | Last time any field changed |
 

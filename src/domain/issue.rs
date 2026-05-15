@@ -24,12 +24,12 @@
 //! consumes (`state`, `tracker_issue_number`, `worktree_path`,
 //! `init_failure_count`, `last_init_error`, `run_generation`,
 //! `feature_name`, `ci_fix_count`, `frozen_issue_title`,
-//! `frozen_issue_body`); the matching single-row
-//! `IssueRepository::read_issue_for_decide` reuses the same projection
-//! for callers that only need one issue. Schema columns the Decide
-//! phase does not yet read (e.g. `weight`, `frozen_issue_labels_json`,
-//! `created_at`, `updated_at`) stay out of the projection until a
-//! slice that needs them widens it.
+//! `frozen_issue_body`, `frozen_issue_labels_json`); the matching
+//! single-row `IssueRepository::read_issue_for_decide` reuses the same
+//! projection for callers that only need one issue. Schema columns the
+//! Decide phase does not yet read (e.g. `weight`, `created_at`,
+//! `updated_at`) stay out of the projection until a slice that needs
+//! them widens it.
 
 use crate::domain::state::State;
 
@@ -60,6 +60,10 @@ use crate::domain::state::State;
 /// - `ci_fix_count` — the persisted CI/conflict fix budget consumed.
 /// - `frozen_issue_title` / `frozen_issue_body` — Discovery-time
 ///   snapshots used as agent input by Design / Impl spawn rows.
+/// - `frozen_issue_labels` — Discovery-time tracker labels snapshot
+///   (deserialized from the `frozen_issue_labels_json` column).
+///   Threaded through to the `Labels:` section in `issue.md` per
+///   `docs/architecture/agent-runner.md`'s Design input contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Issue {
@@ -74,6 +78,7 @@ pub struct Issue {
     pub ci_fix_count: u32,
     pub frozen_issue_title: String,
     pub frozen_issue_body: String,
+    pub frozen_issue_labels: Vec<String>,
 }
 
 impl Issue {
@@ -84,8 +89,9 @@ impl Issue {
     /// Existing tests that built an `Issue` via this constructor get the
     /// new columns at safe defaults: `tracker_issue_number = 0`,
     /// `run_generation = 0`, `last_init_error = None`,
-    /// `frozen_issue_title = ""`, `frozen_issue_body = ""`. Tests that
-    /// exercise the new columns reach for builder methods (e.g.
+    /// `frozen_issue_title = ""`, `frozen_issue_body = ""`,
+    /// `frozen_issue_labels = vec![]`. Tests that exercise the new
+    /// columns reach for builder methods (e.g.
     /// [`Self::with_tracker_issue_number`], [`Self::with_run_generation`])
     /// rather than threading every field through this `new`.
     pub fn new(
@@ -106,6 +112,7 @@ impl Issue {
             ci_fix_count: 0,
             frozen_issue_title: String::new(),
             frozen_issue_body: String::new(),
+            frozen_issue_labels: Vec::new(),
         }
     }
 
@@ -171,6 +178,17 @@ impl Issue {
     /// surface keep the empty default.
     pub fn with_frozen_issue_body(mut self, frozen_issue_body: impl Into<String>) -> Self {
         self.frozen_issue_body = frozen_issue_body.into();
+        self
+    }
+
+    /// Override `frozen_issue_labels` on an `Issue` built via
+    /// [`Self::new`]. Design spawn rows render this snapshot into the
+    /// `Labels:` section of `issue.md` per
+    /// `docs/architecture/agent-runner.md`'s Design input contract; row
+    /// tests that do not exercise that input surface keep the empty
+    /// default.
+    pub fn with_frozen_issue_labels(mut self, frozen_issue_labels: Vec<String>) -> Self {
+        self.frozen_issue_labels = frozen_issue_labels;
         self
     }
 }
