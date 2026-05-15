@@ -275,7 +275,7 @@ pub async fn cycle(deps: &CycleDeps) -> Result<()> {
     // A failure here propagates as a phase-level `Err`: the cycle
     // aborts, the polling-loop driver above logs the failure, and the
     // next tick will retry from a clean slate. This is stronger than
-    // the per-issue "skip Execute" rule for `update_state` —
+    // the per-issue "skip Execute" rule for `apply_persist_writes` —
     // `polling-loop.md` calls snapshot persistence "security-critical
     // fail-closed" by name.
     persist::persist_trusted_snapshots(

@@ -50,7 +50,7 @@ use cupola::application::port::agent_runner::{
 };
 use cupola::application::port::issue_repository::IssueRepository;
 use cupola::application::spawn_pool::{AdmissionContext, AdmissionOutcome, admit_spawn};
-use cupola::domain::decision::SpawnAction;
+use cupola::domain::decision::{MetadataUpdates, SpawnAction};
 use cupola::domain::process_run::ProcessRunKind;
 use cupola::domain::session::SessionMode;
 use cupola::domain::state::State;
@@ -245,7 +245,8 @@ async fn status_renders_pid_alive_after_admit_spawn_seeds_running_row() -> TestR
     // Decide selects `SpawnAction::Process { Design, ... }`; the
     // unit-of-behaviour under test here is the `pid` write itself, so
     // we shortcut the state transition through the production
-    // `update_state` surface rather than building out the surrounding
+    // `apply_persist_writes` surface (with default metadata, the
+    // setup-time shape) rather than building out the surrounding
     // cycle plumbing.
     {
         let conn = bootstrap(&db_path)?;
@@ -254,7 +255,7 @@ async fn status_renders_pid_alive_after_admit_spawn_seeds_running_row() -> TestR
             issue_repo.insert_idle_if_absent(&ready_record(159))?,
             "test setup precondition: Discover must seed a fresh Idle row",
         );
-        issue_repo.update_state(159, State::DesignRunning)?;
+        issue_repo.apply_persist_writes(159, State::DesignRunning, &MetadataUpdates::default())?;
     }
     let issue_id = issue_id_for(&db_path, 159)?;
 

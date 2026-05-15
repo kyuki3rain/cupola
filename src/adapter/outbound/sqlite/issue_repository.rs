@@ -3,11 +3,12 @@
 //! T2.3 added the Discover insert path; T2.5 adds the read path for the
 //! `cupola status` active-issue table. T4.4 added the Execute-owned
 //! init-success write; T4.5 adds its symmetric failure-side counterpart.
-//! T4.6 adds `update_state`, the Persist-owned write that applies
-//! `Decision.next_state` to a row and is what makes the retry-exhausted
-//! `Idle -> Paused` transition observably persisted. Further state updates
-//! and metadata writes will be layered in by later slices as the
-//! corresponding use cases land.
+//! `apply_persist_writes` is the Persist-owned write that applies
+//! `Decision.next_state` plus `Decision.metadata_updates` in a single
+//! atomic UPDATE; setup paths that need to flip state without a
+//! `Decision` call it with [`MetadataUpdates::default()`]. Further
+//! state updates and metadata writes will be layered in by later
+//! slices as the corresponding use cases land.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -289,46 +290,6 @@ impl IssueRepository for SqliteIssueRepository {
         Ok(())
     }
 
-    fn update_state(&self, tracker_issue_number: u64, state: State) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow!("issue repository mutex poisoned"))?;
-
-        let issue_number = i64::try_from(tracker_issue_number).with_context(|| {
-            format!("tracker issue number {tracker_issue_number} does not fit in i64")
-        })?;
-        let now = Utc::now().to_rfc3339();
-
-        // The persisted vocabulary comes from `State::as_str` so this
-        // write agrees with Discover's INSERT (which writes the same
-        // textual variant tag) and so SQLite never sees a string that
-        // could not round-trip back through the typed enum. A future
-        // `serde`-based read path on top of the same `state` column will
-        // therefore not need a translation table.
-        let updated = conn
-            .execute(
-                "UPDATE issues SET state = ?1, updated_at = ?2 \
-                 WHERE tracker_issue_number = ?3",
-                params![state.as_str(), now, issue_number],
-            )
-            .with_context(|| format!("updating state for tracker issue #{tracker_issue_number}"))?;
-
-        if updated == 0 {
-            // Same rationale as `record_init_success` / `record_init_failure`:
-            // an empty UPDATE here means Persist fired against an issue
-            // number with no persisted row. Surface it loudly so the
-            // regression is caught at the integration boundary, not weeks
-            // later when a smart-route row mis-classifies an unknown
-            // issue.
-            return Err(anyhow!(
-                "no issues row found for tracker issue #{tracker_issue_number}; \
-                 cannot update state",
-            ));
-        }
-        Ok(())
-    }
-
     fn apply_persist_writes(
         &self,
         tracker_issue_number: u64,
@@ -375,9 +336,9 @@ impl IssueRepository for SqliteIssueRepository {
             })?;
 
         if updated == 0 {
-            // Same loud-failure rationale as `update_state`: an empty
-            // UPDATE here means Persist fired against an issue number
-            // with no persisted row.
+            // Same loud-failure rationale as `record_init_success` /
+            // `record_init_failure`: an empty UPDATE here means Persist
+            // fired against an issue number with no persisted row.
             return Err(anyhow!(
                 "no issues row found for tracker issue #{tracker_issue_number}; \
                  cannot apply persist writes",
@@ -677,11 +638,11 @@ impl IssueRepository for SqliteIssueRepository {
             })?;
 
         if updated == 0 {
-            // Same loud-failure rationale as `record_init_success`,
-            // `update_state`, and `clear_hard_reset_artifacts`: an empty
-            // UPDATE means the row disappeared between Decide reading it
-            // and Execute writing it. Surface the regression at the
-            // boundary rather than silently swallowing.
+            // Same loud-failure rationale as `record_init_success` and
+            // `clear_hard_reset_artifacts`: an empty UPDATE means the
+            // row disappeared between Decide reading it and Execute
+            // writing it. Surface the regression at the boundary rather
+            // than silently swallowing.
             return Err(anyhow!(
                 "no issues row found for tracker issue #{tracker_issue_number}; \
                  cannot clear worktree_path"
@@ -759,12 +720,11 @@ impl IssueRepository for SqliteIssueRepository {
             })?;
 
         if updated == 0 {
-            // Same loud-failure rationale as `record_init_success` /
-            // `update_state`: an empty UPDATE here means the issue row
-            // disappeared between the use case's precondition read
-            // and this write. Surface it rather than silently swallowing
-            // so the regression is observable at the integration
-            // boundary.
+            // Same loud-failure rationale as `record_init_success`: an
+            // empty UPDATE here means the issue row disappeared between
+            // the use case's precondition read and this write. Surface
+            // it rather than silently swallowing so the regression is
+            // observable at the integration boundary.
             return Err(anyhow!(
                 "no issues row found for tracker issue #{tracker_issue_number}; \
                  cannot clear hard-reset artifacts"

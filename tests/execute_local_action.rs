@@ -40,8 +40,8 @@ type TestResult = Result<()>;
 /// Recording `IssueRepository` over the surfaces
 /// `execute_local_actions` reaches today (`record_init_success` on the
 /// happy path). Every other method panics so a future regression that
-/// re-routed Execute through, say, `apply_persist_writes` or
-/// `update_state` would surface here rather than be silently observed.
+/// re-routed Execute through, say, `apply_persist_writes` would surface
+/// here rather than be silently observed.
 struct RecordingIssueRepo {
     record_init_success_calls: Mutex<Vec<(u64, PathBuf)>>,
     record_init_failure_calls: Mutex<Vec<(u64, String)>>,
@@ -103,10 +103,6 @@ impl IssueRepository for RecordingIssueRepo {
             guard.push((tracker_issue_number, error_message.to_string()));
         }
         Ok(())
-    }
-
-    fn update_state(&self, _tracker_issue_number: u64, _state: State) -> Result<()> {
-        panic!("RecordingIssueRepo::update_state must not be reached");
     }
 
     fn apply_persist_writes(
