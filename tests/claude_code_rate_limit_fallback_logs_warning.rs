@@ -157,3 +157,43 @@ fn record_rate_limit_stays_silent_when_until_is_precise() {
         "no fallback warn should fire for a precise until (got {captured:?})",
     );
 }
+
+/// Edge case (Copilot review on PR #186): if a later precise cooldown
+/// is already in place, the runner's later-window guard keeps the
+/// existing entry and the fallback `until` is **not** persisted. The
+/// "applying fallback cooldown" warn must not fire in this case —
+/// firing it would tell operators the cooldown was applied when in
+/// fact the runner state is unchanged.
+#[test]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+fn record_rate_limit_skips_warn_when_existing_longer_cooldown_kept() {
+    let runner = ClaudeCodeRunner::new(RunnerConfig::new("primary", 1, fake_logs_dir()));
+    // Pre-seed a longer cooldown: 2h precise > 1h fallback.
+    let longer = Utc::now() + chrono::Duration::seconds(7200);
+    runner.record_rate_limit(RateLimitKind::WeeklyQuota, Some(longer));
+
+    let (sub, events) = CapturingSubscriber::new();
+    tracing::subscriber::with_default(sub, || {
+        // Imprecise hit arrives: fallback computes 1h, but the
+        // existing 2h cooldown wins the later-window guard.
+        runner.record_rate_limit(RateLimitKind::TokenQuota, None);
+    });
+
+    let captured = events.lock().expect("events mutex").clone();
+    let fallback_warns: Vec<&String> = captured.iter().filter(|s| s.contains("applying")).collect();
+    assert!(
+        fallback_warns.is_empty(),
+        "no `applying` warn should fire when existing longer cooldown is kept (got {captured:?})",
+    );
+
+    // Sanity check: the existing longer cooldown survived.
+    let snap = runner
+        .cooldown_snapshot()
+        .expect("cooldown should still be recorded");
+    assert_eq!(snap.1, RateLimitKind::WeeklyQuota);
+    let delta = (snap.0 - longer).num_seconds().abs();
+    assert!(
+        delta < 5,
+        "existing cooldown should be unchanged (drift {delta}s)",
+    );
+}

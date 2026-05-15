@@ -373,35 +373,27 @@ impl AgentRunner for ClaudeCodeRunner {
     /// operators can correlate the imprecision with the originating
     /// rate-limit signal. The warn is the audit trail required by
     /// `docs/requirements.md` R-AR.14 ("the adapter sets a conservative
-    /// 1-hour fallback cooldown and logs the imprecision").
+    /// 1-hour fallback cooldown and logs the imprecision"). The warn
+    /// is emitted **only when the fallback cooldown is actually
+    /// persisted** — if the later-window guard keeps an existing longer
+    /// cooldown, or the mutex is poisoned and the hit is dropped, no
+    /// "applying" warn fires (the message would otherwise misrepresent
+    /// the runner state). The poisoned-mutex case has its own
+    /// dedicated warn.
     fn record_rate_limit(&self, kind: RateLimitKind, until: Option<DateTime<Utc>>) {
         // Conservative 1-hour fallback per
         // `docs/architecture/agent-runner.md` §"Detection responsibility".
         // `Duration::from_std` cannot fail for a one-hour `std::time::Duration`,
         // so the saturating fallback below is purely defensive.
-        let until = match until {
-            Some(u) => u,
-            None => {
-                // R-AR.14: log the imprecision so operators can audit
-                // which rate-limit signals are landing without a
-                // precise reset hint. `kind` and `runner_id` are
-                // attached so multi-runner pools can correlate the
-                // entry back to the originating runner config block.
-                tracing::warn!(
-                    target: "agent-runner",
-                    runner_id = %self.cfg.id,
-                    kind = ?kind,
-                    "rate limit detected but reset hint missing; applying {}s fallback cooldown",
-                    FALLBACK_COOLDOWN.as_secs(),
-                );
-                Utc::now()
-                    + chrono::Duration::from_std(FALLBACK_COOLDOWN).unwrap_or_else(|_| {
-                        chrono::Duration::seconds(
-                            i64::try_from(FALLBACK_COOLDOWN.as_secs()).unwrap_or(3600),
-                        )
-                    })
-            }
-        };
+        let fell_back = until.is_none();
+        let until = until.unwrap_or_else(|| {
+            Utc::now()
+                + chrono::Duration::from_std(FALLBACK_COOLDOWN).unwrap_or_else(|_| {
+                    chrono::Duration::seconds(
+                        i64::try_from(FALLBACK_COOLDOWN.as_secs()).unwrap_or(3600),
+                    )
+                })
+        });
         let Ok(mut g) = self.cooldown.lock() else {
             tracing::warn!("ClaudeCodeRunner cooldown mutex poisoned; rate-limit hit dropped",);
             return;
@@ -409,9 +401,29 @@ impl AgentRunner for ClaudeCodeRunner {
         // Take the later of the two cooldown windows so a transient
         // lower-precedence hit (e.g. token quota) does not clobber a
         // longer-precedence outstanding cooldown (e.g. weekly).
-        match g.as_ref() {
-            Some(existing) if existing.until >= until => {}
-            _ => *g = Some(Cooldown { until, kind }),
+        let persisted = match g.as_ref() {
+            Some(existing) if existing.until >= until => false,
+            _ => {
+                *g = Some(Cooldown {
+                    until,
+                    kind: kind.clone(),
+                });
+                true
+            }
+        };
+        drop(g);
+        if fell_back && persisted {
+            // R-AR.14: log the imprecision only after the fallback
+            // cooldown is actually persisted. `kind` and `runner_id`
+            // are attached so multi-runner pools can correlate the
+            // entry back to the originating runner config block.
+            tracing::warn!(
+                target: "agent-runner",
+                runner_id = %self.cfg.id,
+                kind = ?kind,
+                "rate limit detected but reset hint missing; applying {}s fallback cooldown",
+                FALLBACK_COOLDOWN.as_secs(),
+            );
         }
     }
 
