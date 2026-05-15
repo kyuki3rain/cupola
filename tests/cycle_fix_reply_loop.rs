@@ -54,7 +54,7 @@ use cupola::application::port::agent_runner::{
 use cupola::application::port::git_worktree::GitWorktree;
 use cupola::application::port::issue_repository::IssueRepository;
 use cupola::application::port::process_run_repository::ProcessRunRepository;
-use cupola::application::spawn_pool::RunnerPool;
+use cupola::application::spawn_pool::{ConfiguredRunner, RunnerPool};
 use cupola::domain::decision::PostProcessingAction;
 use cupola::domain::process_run::{NewProcessRun, ParsedOutput, ProcessRunKind};
 use cupola::domain::task_weight::TaskWeight;
@@ -387,7 +387,10 @@ async fn cycle_admits_design_fix_spawn_for_design_fixing_state() -> TestResult {
         dyn cupola::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository,
     > = Arc::new(SqliteTrustedReviewSnapshotRepository::new(snapshot_conn));
 
-    let pool_inner = RunnerPool::new(vec![Arc::new(FakeRunner::new())]);
+    let pool_inner = RunnerPool::new(vec![ConfiguredRunner::new(
+        Arc::new(FakeRunner::new()),
+        100,
+    )]);
     let pool = Arc::new(tokio::sync::Mutex::new(pool_inner));
 
     let tracker = Arc::new(CycleTracker::new());

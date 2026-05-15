@@ -59,6 +59,7 @@
 //!   every still-live entry, then drained for a final Resolve pass per
 //!   `docs/architecture/polling-loop.md` "Graceful shutdown".
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -163,10 +164,13 @@ pub enum AdmissionOutcome {
 
 /// Convert a [`SpawnAction::Process`] into a live `ProcessRun`.
 ///
-/// Iterates `runners` in slice order. The first runner whose
-/// `try_acquire_slot` succeeds and whose `spawn` returns `Ok` claims
-/// the action: a `Running` `ProcessRun` row is inserted via `repo` and
-/// the live `AgentHandle` is returned in [`AdmittedSpawn`].
+/// Iterates `runners` in slice order. [`RunnerPool::new`] sorts its
+/// runners by `priority` descending (higher value = higher priority,
+/// stable tie-break) before handing the slice down, so slice order
+/// here *is* priority order — admission picks the first runner whose
+/// `try_acquire_slot` succeeds and whose `spawn` returns `Ok`. A
+/// `Running` `ProcessRun` row is inserted via `repo` and the live
+/// `AgentHandle` is returned in [`AdmittedSpawn`].
 ///
 /// If every runner refuses with a non-retry-consuming reason
 /// (`AtConcurrencyLimit`, `RateLimited`, `Unhealthy`,
@@ -373,13 +377,40 @@ pub struct RunnerPool {
     entries: HashMap<i64, SpawnEntry>,
 }
 
+/// A runner paired with its configured `priority` per `cupola.toml`.
+///
+/// Per R-PL.7 / R-AR.13 the pool admits to runners in descending
+/// priority order (higher value = higher priority). The application
+/// layer hands the pool runners alongside their declared priority via
+/// this struct so [`RunnerPool::new`] can sort once at construction;
+/// the runner trait itself stays priority-agnostic.
+///
+/// Tie-break is the caller's declaration order (stable sort), so a
+/// `cupola.toml` listing two runners at `priority = 100` admits to the
+/// first-declared one first.
+pub struct ConfiguredRunner {
+    pub runner: Arc<dyn AgentRunner>,
+    pub priority: u32,
+}
+
+impl ConfiguredRunner {
+    pub fn new(runner: Arc<dyn AgentRunner>, priority: u32) -> Self {
+        Self { runner, priority }
+    }
+}
+
 impl RunnerPool {
     /// Construct a pool over the given runners. The pool starts empty
     /// — entries arrive through [`Self::admit`].
     ///
-    /// Runners are expected in priority order; [`admit_spawn`] iterates
-    /// them slice-first so the caller's order is the policy.
-    pub fn new(runners: Vec<Arc<dyn AgentRunner>>) -> Self {
+    /// Runners are sorted by `priority` descending (higher value =
+    /// higher priority) with a stable sort, so runners at the same
+    /// priority preserve the caller's declaration order. [`admit_spawn`]
+    /// walks the sorted slice and picks the first runner whose
+    /// `try_acquire_slot()` succeeds, satisfying R-PL.7 / R-AR.13.
+    pub fn new(mut configured: Vec<ConfiguredRunner>) -> Self {
+        configured.sort_by_key(|c| Reverse(c.priority));
+        let runners = configured.into_iter().map(|c| c.runner).collect();
         Self {
             runners,
             entries: HashMap::new(),

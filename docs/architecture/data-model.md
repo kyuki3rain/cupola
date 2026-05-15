@@ -195,6 +195,8 @@ max_concurrent = 2
 level = "info"
 ```
 
+`priority` is a 32-bit unsigned integer; **higher value = higher priority**. The spawn pool walks runners in descending priority order and admits to the first one whose `try_acquire_slot()` succeeds. Runners at the same priority are admitted in `cupola.toml` declaration order (stable sort).
+
 All agent autospawns use `claude-sonnet-4-6` in the MVP. The runner port still accepts a `model` argument so later policy changes do not require a trait change.
 
 ## Filesystem layout

@@ -320,12 +320,15 @@ where
         .join("logs")
         .join("process-runs");
     let child_registry = Arc::new(ChildProcessRegistry::new());
-    let runners = cli::build_runners(
+    // `build_runners` returns each adapter paired with its declared
+    // `priority`; `RunnerPool::new` sorts that list descending so
+    // admission walks higher-priority runners first per R-PL.7.
+    let configured_runners = cli::build_runners(
         &config.agent.runners,
         logs_dir,
         Some(Arc::clone(&child_registry)),
     );
-    let pool = Arc::new(Mutex::new(RunnerPool::new(runners)));
+    let pool = Arc::new(Mutex::new(RunnerPool::new(configured_runners)));
 
     let process_run_repo_for_shutdown = Arc::clone(&process_run_repo);
     let issue_repo_for_shutdown = Arc::clone(&issue_repo);

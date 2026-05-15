@@ -53,7 +53,9 @@ use cupola::application::port::agent_runner::{
 };
 use cupola::application::port::issue_repository::IssueRepository;
 use cupola::application::resolve::resolve_exited_run;
-use cupola::application::spawn_pool::{AdmissionContext, PoolAdmissionOutcome, RunnerPool};
+use cupola::application::spawn_pool::{
+    AdmissionContext, ConfiguredRunner, PoolAdmissionOutcome, RunnerPool,
+};
 use cupola::domain::decision::SpawnAction;
 use cupola::domain::process_run::ProcessRunKind;
 use cupola::domain::session::SessionMode;
@@ -311,7 +313,7 @@ async fn reap_records_cooldown_so_next_acquire_refuses() -> TestResult {
         drop(probe_slot);
     }
 
-    let runners: Vec<Arc<dyn AgentRunner>> = vec![Arc::new(runner.clone())];
+    let runners: Vec<ConfiguredRunner> = vec![ConfiguredRunner::new(Arc::new(runner.clone()), 100)];
     let mut pool = RunnerPool::new(runners);
 
     let action = SpawnAction::Process {

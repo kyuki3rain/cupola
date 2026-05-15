@@ -52,7 +52,7 @@ use cupola::application::port::agent_runner::{
 use cupola::application::port::git_worktree::GitWorktree;
 use cupola::application::port::issue_repository::IssueRepository;
 use cupola::application::port::process_run_repository::ProcessRunRepository;
-use cupola::application::spawn_pool::RunnerPool;
+use cupola::application::spawn_pool::{ConfiguredRunner, RunnerPool};
 use cupola::domain::process_run::ProcessRunKind;
 use cupola::domain::snapshot::CiStatus;
 use cupola::domain::task_weight::TaskWeight;
@@ -329,7 +329,10 @@ fn build_deps(
         dyn cupola::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository,
     > = Arc::new(SqliteTrustedReviewSnapshotRepository::new(snapshot_conn));
 
-    let pool_inner = RunnerPool::new(vec![Arc::new(FakeRunner::new())]);
+    let pool_inner = RunnerPool::new(vec![ConfiguredRunner::new(
+        Arc::new(FakeRunner::new()),
+        100,
+    )]);
     let pool = Arc::new(tokio::sync::Mutex::new(pool_inner));
 
     Ok(CycleDeps {
