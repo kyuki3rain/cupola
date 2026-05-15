@@ -908,7 +908,7 @@ const BUNDLED_ASSETS_VERSION: &str = assets::BUNDLED_VERSION;
 /// through; the executable defaults to `claude` (PATH lookup) and the
 /// log directory is the daemon-wide
 /// `{repo_root}/.cupola/logs/process-runs/`.
-pub fn build_runners(
+pub(crate) fn build_runners(
     runners: &[RunnerConfig],
     logs_dir: PathBuf,
     child_registry: Option<Arc<ChildProcessRegistry>>,
@@ -1285,4 +1285,80 @@ fn build_tracker(cfg: &Config) -> Option<Box<dyn Tracker>> {
                 cfg.tracker.trusted_reviewers.clone(),
             ),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    //! Unit coverage for the cli-internal wiring helpers that don't
+    //! warrant a `pub` API surface for integration tests. The pool's
+    //! observable admission behaviour (priority-desc walk, stable
+    //! tie-break) is pinned by `tests/spawn_pool_priority_admission.rs`;
+    //! this module covers the *wiring* between `cupola.toml` and the
+    //! pool's input — which would otherwise force `build_runners` to be
+    //! `pub` for a single integration test.
+
+    use super::*;
+    use tempfile::TempDir;
+
+    /// Pin the propagation `[[agent.runners]].priority` →
+    /// `ConfiguredRunner.priority` through a real `Config::load`.
+    /// Without this, a future rename of the TOML field or a missed
+    /// pass-through inside `build_runners` would let the pool fall
+    /// back to slice-order admission — the exact #174 regression.
+    #[test]
+    fn build_runners_forwards_priority_from_config() -> anyhow::Result<()> {
+        let tmp = TempDir::new()?;
+        let config_path = tmp.path().join("cupola.toml");
+        std::fs::write(
+            &config_path,
+            r#"
+language = "en"
+
+[tracker]
+kind = "github"
+owner = "your-org"
+repo = "your-repo"
+default_branch = "main"
+trusted_associations = ["Owner"]
+trusted_reviewers = []
+
+[[agent.runners]]
+id = "low-priority-runner"
+kind = "claude-code"
+priority = 50
+max_concurrent = 1
+
+[[agent.runners]]
+id = "high-priority-runner"
+kind = "claude-code"
+priority = 200
+max_concurrent = 1
+"#,
+        )?;
+
+        let cfg = Config::load(&config_path)?;
+        let configured = build_runners(&cfg.agent.runners, PathBuf::from("/tmp/cupola-logs"), None);
+
+        assert_eq!(
+            configured.len(),
+            2,
+            "both claude-code runners must round-trip through build_runners",
+        );
+        // `build_runners` preserves slice order; sorting is the pool's
+        // job. What matters here is that each runner's `priority`
+        // matches the declared value — that's the propagation #174
+        // fixes.
+        assert_eq!(configured[0].runner.id(), "low-priority-runner");
+        assert_eq!(
+            configured[0].priority, 50,
+            "priority=50 in cupola.toml must reach ConfiguredRunner unchanged",
+        );
+        assert_eq!(configured[1].runner.id(), "high-priority-runner");
+        assert_eq!(
+            configured[1].priority, 200,
+            "priority=200 in cupola.toml must reach ConfiguredRunner unchanged",
+        );
+
+        Ok(())
+    }
 }
