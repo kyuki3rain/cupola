@@ -57,6 +57,18 @@
 //!   precise `until`, so this matcher returns `until: None` for the
 //!   informal `"resets 12pm"` form and only sets `until` when the
 //!   payload carries an unambiguous RFC3339 timestamp.
+//!
+//! # R-AR.14 fallback policy ownership
+//!
+//! The matcher only **detects** a rate-limit hit; it does not own the
+//! cooldown duration. When this matcher returns `until: None`, the
+//! runner-side method
+//! [`crate::adapter::outbound::claude_code_runner::ClaudeCodeRunner::record_rate_limit`]
+//! substitutes the conservative 1-hour fallback and emits a
+//! `tracing::warn!` so the imprecision is auditable per
+//! `docs/requirements.md` R-AR.14. Keep the split intentional: the
+//! matcher stays pure (input → classification), and policy lives in
+//! the runner where it can be tested against the cooldown state.
 
 // Issue #121 wires this matcher into `claude_code::ClaudeCodeHandle::wait`.
 // The previous `#![allow(dead_code)]` lives in git history; the function
