@@ -22,9 +22,17 @@ trait Tracker: Send + Sync {
         body: &str,
         resolved: bool,
     ) -> Result<()>;
-    async fn probe(&self) -> Result<ProbeReport>;
+    async fn fetch_ci_failure_details(&self, pr_number: u64) -> Result<Vec<CiErrorEntry>>;
+    async fn probe(&self) -> Result<TrackerProbe>;
+    async fn list_labels(&self) -> Result<Vec<String>>;
 }
 ```
+
+`fetch_ci_failure_details` returns the failing check runs on the PR's current head with their full `output.summary` / `output.text` markdown so the cycle can materialize `ci_errors.txt` for the `*Fix` skills (see `agent-runner.md`'s per-skill input contract). Adapters MUST filter out check runs whose `conclusion` is not a failing state (`failure`, `timed_out`, `cancelled`, `action_required`, ...) so the file reflects only what the agent needs to fix. Conclusion strings are propagated as-is into the rendered markdown.
+
+`list_labels` returns the flat list of label names defined on the repository / project. Used by `cupola doctor` operational-readiness checks for the `agent:ready` and `weight:*` rows. The intentionally-flat shape (`Vec<String>` rather than a richer label model) reflects the only consumer needing `contains` checks against literal names; future callers that need colours, descriptions, or counts will widen the surface in the slice that reads them.
+
+Both `probe` and `list_labels` are doctor-only probe surfaces. Adapters that do not implement them surface `TrackerCapabilityNotImplemented { method }`, which the doctor downcasts on so it can render a "tracker adapter does not support this check" detail with a non-`gh auth login` fix hint — otherwise an unimplemented method on a non-GitHub adapter would always read like an authentication failure to the operator. Adapters that *do* implement the method must NOT wrap their real errors in this sentinel type.
 
 `close_pr` is required so `reset --hard` can truly restore a clean slate. It is idempotent:
 
@@ -59,7 +67,29 @@ struct CreatePrRequest {
     body: String,
     strip_close_keywords: bool,
 }
+
+struct CiErrorEntry {
+    check_run_name: String,
+    conclusion: String,
+    output_summary: Option<String>,
+    output_text: Option<String>,
+}
+
+struct TrackerProbe {
+    identity: Option<String>,
+}
 ```
+
+`CiErrorEntry` fields:
+
+| Field | Notes |
+|-------|-------|
+| `check_run_name` | Backend-reported display name of the failing check run. Rendered as the `## {name}` header in `ci_errors.txt`. |
+| `conclusion` | Failing-state conclusion string (`failure`, `timed_out`, `cancelled`, `action_required`, ...), propagated as-is so an operator reading the file by hand can localise which check failed. |
+| `output_summary` | GitHub's short markdown summary. `Option` because the backend's check-run output object is itself optional; emitted untruncated. |
+| `output_text` | The failing job's full log tail. `Option` for the same reason as `output_summary`; the writer truncates oversized values on a UTF-8 char boundary so the agent prompt stays bounded. |
+
+`TrackerProbe.identity` is the authenticated principal as the backend reports it (for GitHub: the login from `gh api user`). `cupola doctor` renders it as `authenticated as {identity}` in the `tracker token` row. `None` when the backend cannot or does not expose an identity for the authenticated session — the probe still represents a successful authentication in that case.
 
 Other supporting structs remain tracker-neutral as well.
 
@@ -112,6 +142,9 @@ The architecture requirement is semantic, not protocol-specific: unchanged PRs s
 | `close_pr` | Err | hard-reset cleanup for that issue fails |
 | `create_or_find_pr` | Err | fail-fast inside post-processing chain |
 | `reply_and_resolve_thread` | Err | only that thread remains pending |
+| `fetch_ci_failure_details` | Err | skip that issue this cycle; next cycle re-fires the same path |
+| `probe` | Err | `cupola doctor` renders `❌ tracker token` and exits 1 |
+| `list_labels` | Err | `cupola doctor` renders a `⚠️` operational-readiness row; non-fatal |
 
 The important security rule is: trust-check failure never degrades to "untrusted". It degrades to "skip this issue this cycle".
 
