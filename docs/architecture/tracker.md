@@ -9,12 +9,10 @@ The Tracker is the abstraction over an issue tracker (GitHub, GitLab, ...). All 
 ```rust
 trait Tracker: Send + Sync {
     async fn list_open_issues(&self) -> Result<Vec<OpenIssueRecord>>;
-    async fn observe_pr(&self, pr_number: u64) -> Result<Option<PrObservation>>;
     async fn check_label_actor(&self, ctx: LabelActorCtx) -> Result<TrustOutcome>;
-    async fn remove_label(&self, issue_number: u64, label: &str) -> Result<()>;
-    async fn close_issue(&self, issue_number: u64) -> Result<()>;
-    async fn close_pr(&self, pr_number: u64) -> Result<()>;
     async fn create_or_find_pr(&self, req: CreatePrRequest) -> Result<u64>;
+    async fn observe_pr(&self, pr_number: u64) -> Result<Option<PrObservation>>;
+    async fn remove_label(&self, issue_number: u64, label: &str) -> Result<()>;
     async fn reply_and_resolve_thread(
         &self,
         pr_number: u64,
@@ -22,6 +20,8 @@ trait Tracker: Send + Sync {
         body: &str,
         resolved: bool,
     ) -> Result<()>;
+    async fn close_issue(&self, issue_number: u64) -> Result<()>;
+    async fn close_pr(&self, pr_number: u64) -> Result<()>;
     async fn fetch_ci_failure_details(&self, pr_number: u64) -> Result<Vec<CiErrorEntry>>;
     async fn probe(&self) -> Result<TrackerProbe>;
     async fn list_labels(&self) -> Result<Vec<String>>;
