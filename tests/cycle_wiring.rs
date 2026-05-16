@@ -17,7 +17,7 @@
 //!    specific row from the cycle proves the issue #118 dispatcher is
 //!    wired into Phase 4 (only `decide_idle` produces this output for
 //!    this snapshot shape).
-//! 3. **Persist** — `update_state` is called with the issue's
+//! 3. **Persist** — `apply_persist_writes` is called with the issue's
 //!    `next_state = Idle` (verified via call count on the repository
 //!    fake's spy).
 //! 4. **Execute** — `execute_decision` walks the `tracker_actions` list
@@ -138,15 +138,6 @@ impl IssueRepository for CountingIssueRepository {
     fn record_init_failure(&self, tracker_issue_number: u64, error_message: &str) -> Result<()> {
         self.inner
             .record_init_failure(tracker_issue_number, error_message)
-    }
-
-    fn update_state(&self, tracker_issue_number: u64, state: State) -> Result<()> {
-        // The cycle drives Persist via `apply_persist_writes` (see the
-        // dedicated spy below). `update_state` stays as the narrow
-        // setup-only entry point and is not counted here so a regression
-        // that re-routed cycle Persist back through this method would
-        // surface as an empty `apply_persist_writes_calls()` assertion.
-        self.inner.update_state(tracker_issue_number, state)
     }
 
     fn apply_persist_writes(
@@ -649,7 +640,7 @@ async fn cycle_dispatcher_routes_paused_issue_to_decide_paused() -> TestResult {
     // discovered earlier and a previous cycle's `decide_idle` retry
     // exhaustion already moved it to `Paused`.
     issue_repo_inner.insert_idle_if_absent(&ready_record(77))?;
-    issue_repo_inner.update_state(77, State::Paused)?;
+    issue_repo_inner.apply_persist_writes(77, State::Paused, &MetadataUpdates::default())?;
 
     let issue_repo = Arc::new(CountingIssueRepository::new(issue_repo_inner));
 
@@ -679,10 +670,10 @@ async fn cycle_dispatcher_routes_paused_issue_to_decide_paused() -> TestResult {
     // === Decide + Persist === — the dispatcher routed `Paused` to
     // `decide_paused`, which emits `Decision::stay(Paused)` regardless
     // of snapshot, and Persist applied that via `apply_persist_writes`.
-    // Note: the seeded `update_state(77, Paused)` call from the test
-    // setup is on `issue_repo_inner`, before `CountingIssueRepository`
+    // Note: the seeded setup-time `apply_persist_writes(77, Paused, ..)`
+    // call is on `issue_repo_inner`, before `CountingIssueRepository`
     // wrapped it, so it never lands in the persist spy — only the
-    // cycle's `apply_persist_writes` call does.
+    // cycle's own `apply_persist_writes` call does.
     let persist_calls = issue_repo.apply_persist_writes_calls()?;
     assert_eq!(
         persist_calls,
@@ -794,8 +785,8 @@ impl Tracker for ObservingTracker {
 ///    carries one trusted comment, so the cycle must persist
 ///    `next_state = DesignFixing`.
 /// 3. **Persist applies that next_state.** Asserted via the spy on
-///    `update_state`, the same way the existing cycle tests pin
-///    Persist behaviour.
+///    `apply_persist_writes`, the same way the existing cycle tests
+///    pin Persist behaviour.
 ///
 /// A regression that left `design_pr` as `None`, dropped trust
 /// filtering, or misrouted the snapshot would persist a different
@@ -814,7 +805,11 @@ async fn cycle_threads_pr_snapshot_from_observe_pr_into_decide() -> TestResult {
     // promotion is the only way to reach this state in a test —
     // matches the pattern in `tests/collect.rs` for non-Idle rows.
     issue_repo_inner.insert_idle_if_absent(&ready_record(99))?;
-    issue_repo_inner.update_state(99, State::DesignReviewWaiting)?;
+    issue_repo_inner.apply_persist_writes(
+        99,
+        State::DesignReviewWaiting,
+        &MetadataUpdates::default(),
+    )?;
 
     // Attach a design PR reference via the production write paths
     // (`insert_running` → `mark_succeeded` with a `PrDraft` →
@@ -1011,10 +1006,6 @@ impl IssueRepository for PersistFailingIssueRepository {
     fn record_init_failure(&self, tracker_issue_number: u64, error_message: &str) -> Result<()> {
         self.inner
             .record_init_failure(tracker_issue_number, error_message)
-    }
-
-    fn update_state(&self, tracker_issue_number: u64, state: State) -> Result<()> {
-        self.inner.update_state(tracker_issue_number, state)
     }
 
     fn apply_persist_writes(

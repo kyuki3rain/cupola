@@ -56,16 +56,17 @@
 //! 4. Feed `(prev, snap, max_retries)` into `decide_idle` and assert the
 //!    transition matches the spec's `>=` boundary: under cap → `Idle`,
 //!    at-or-above cap → `Paused`.
-//! 5. Apply `decision.next_state` through the new
-//!    `IssueRepository::update_state` write that this slice introduces,
-//!    so the next cycle (and the post-loop assertion below) observes the
-//!    flipped `state` column instead of a stale `Idle`.
+//! 5. Apply `decision.next_state` through `IssueRepository::apply_persist_writes`
+//!    (the production Persist write surface, called here with default
+//!    metadata to mirror Persist's setup-time shape) so the next cycle
+//!    (and the post-loop assertion below) observes the flipped `state`
+//!    column instead of a stale `Idle`.
 //!
 //! After `MAX_RETRIES` cycles the persisted `state` column must read
 //! `"Paused"`. Reading it back through the same SQL projection as the
 //! per-cycle reads (rather than only relying on the in-loop `assert_eq!`)
-//! catches a regression where `update_state` returns `Ok` but writes the
-//! wrong column or no row at all.
+//! catches a regression where `apply_persist_writes` returns `Ok` but
+//! writes the wrong column or no row at all.
 
 mod common;
 
@@ -82,11 +83,12 @@ use cupola::adapter::outbound::sqlite::{
 };
 use cupola::application::port::tracker::Tracker;
 // `IssueRepository` must be in scope at the call site so trait methods
-// (`record_init_failure`, `update_state`) resolve on the concrete
+// (`record_init_failure`, `apply_persist_writes`) resolve on the concrete
 // `SqliteIssueRepository`.
 use cupola::application::port::issue_repository::IssueRepository;
 use cupola::application::{collect, discover};
 use cupola::domain::decide::decide_idle;
+use cupola::domain::decision::MetadataUpdates;
 use cupola::domain::issue::Issue;
 use cupola::domain::state::State;
 use cupola::domain::task_weight::TaskWeight;
@@ -334,17 +336,25 @@ async fn idle_transitions_to_paused_after_max_retries_init_failures() -> TestRes
         );
 
         // (5) Persist: apply the decided next state. The cycles that stay
-        //     `Idle` are intentionally also routed through `update_state`
-        //     even though the value does not change — that mirrors what
-        //     the future Persist phase will do (apply `next_state`
-        //     unconditionally) and guards against a regression that only
-        //     accepts strictly-different transitions.
-        repo.update_state(ISSUE_NUMBER, decision.next_state)?;
+        //     `Idle` are intentionally also routed through
+        //     `apply_persist_writes` even though the value does not
+        //     change — that mirrors what the production Persist phase
+        //     does (apply `next_state` unconditionally) and guards
+        //     against a regression that only accepts strictly-different
+        //     transitions. `MetadataUpdates::default()` is the
+        //     setup-time shape: leave every metadata column alone so
+        //     the per-cycle `init_failure_count` increments from
+        //     `record_init_failure` round-trip untouched.
+        repo.apply_persist_writes(
+            ISSUE_NUMBER,
+            decision.next_state,
+            &MetadataUpdates::default(),
+        )?;
     }
 
     // The loop's last iteration applied `Paused`; a fresh read must agree.
     // Done as a final assertion (rather than only the per-cycle one) so a
-    // regression where `update_state` returns Ok without persisting
+    // regression where `apply_persist_writes` returns Ok without persisting
     // anything still fails the test.
     assert_eq!(
         read_state(&db_path)?,

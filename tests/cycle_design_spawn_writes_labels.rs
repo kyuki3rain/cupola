@@ -4,9 +4,9 @@
 //! The test seeds one `Idle` row through `IssueRepository::insert_idle_if_absent`
 //! (production write path — labels round-trip through
 //! `frozen_issue_labels_json`) and promotes it to `DesignRunning` via
-//! `update_state` so the next `cycle()` admits a fresh `Design` spawn
-//! (Row 8 of the DesignRunning table: no design `process_runs` row yet
-//! → emit `SpawnAction::Process { Design, [], New }`).
+//! `apply_persist_writes` so the next `cycle()` admits a fresh `Design`
+//! spawn (Row 8 of the DesignRunning table: no design `process_runs`
+//! row yet → emit `SpawnAction::Process { Design, [], New }`).
 //!
 //! The `cycle` wiring then builds the `InputBundle`. A
 //! `CapturingRunner` records that bundle so the test can assert

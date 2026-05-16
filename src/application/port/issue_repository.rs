@@ -9,10 +9,10 @@
 //! the immediate Execute write that successful `InitializeWorkspace` owns
 //! per `docs/architecture/metadata.md`; T4.5 adds the symmetric failure-side
 //! write so a failed init can be recorded without losing the row's history.
-//! T4.6 adds `update_state` so Persist can apply `Decision.next_state` to a
-//! row, which is what flips the retry-exhausted `Idle -> Paused` transition
-//! observably persisted. Later slices will grow it further as
-//! state/metadata updates land.
+//! [`IssueRepository::apply_persist_writes`] is the Persist-owned write
+//! that applies `Decision.next_state` plus `Decision.metadata_updates` for
+//! one issue in a single atomic SQL UPDATE. Later slices will grow the
+//! port further as state/metadata updates land.
 
 use std::path::{Path, PathBuf};
 
@@ -157,43 +157,22 @@ pub trait IssueRepository: Send + Sync {
     /// `updated_at` so the row's last-write timestamp tracks the failure.
     fn record_init_failure(&self, tracker_issue_number: u64, error_message: &str) -> Result<()>;
 
-    /// Apply `Decision.next_state` for one issue per `docs/architecture/metadata.md`'s
-    /// `Issue.state` ownership row (Persist owns the UPDATE). The textual
-    /// variant tag persisted by [`State::as_str`] is what every other write
-    /// site (Discover's INSERT, the future `cupola reset` use case)
-    /// already uses, so this method must round-trip the same vocabulary.
-    ///
-    /// T4.6 introduces this method to make the retry-exhausted
-    /// `Idle -> Paused` transition observably persisted: Decide picks the
-    /// new state, this write commits it, and the next cycle's Collect
-    /// reads `state = "Paused"` so `decide_paused` (not `decide_idle`)
-    /// drives the row from there on. The same surface will carry every
-    /// future state transition Persist owns; no specialised
-    /// "transition `Foo -> Bar`" methods are planned.
-    ///
-    /// `state` arrives as a typed [`State`] rather than a string so the
-    /// adapter cannot accidentally persist an unknown variant — the only
-    /// strings that reach SQLite are the ones [`State::as_str`] emits.
-    /// Implementations also bump `updated_at` so the row's last-write
-    /// timestamp tracks the transition.
-    fn update_state(&self, tracker_issue_number: u64, state: State) -> Result<()>;
-
     /// Apply `Decision.next_state` and `Decision.metadata_updates` for
     /// one issue in a single atomic write per
     /// `docs/architecture/polling-loop.md`'s Phase 5 / Persist contract.
     ///
-    /// This is the Persist-from-Decide write surface. `update_state`
-    /// stays as a separate, narrower entry point for setup paths that
-    /// flip state without a `Decision` (test seeding, the future
-    /// `cupola reset` use case): the cycle's Persist phase calls
-    /// `apply_persist_writes` so `Decision.metadata_updates` rides
-    /// along inside the same statement, never as a follow-on UPDATE
-    /// the next cycle could observe half-applied.
+    /// This is the Persist-from-Decide write surface, and the only
+    /// state-write entry point on the port. Setup paths that flip
+    /// state without a `Decision` (test seeding, the future
+    /// `cupola reset` use case) call this with
+    /// [`MetadataUpdates::default()`] so they share one atomic write
+    /// shape with production Persist — no second UPDATE the next
+    /// cycle could observe half-applied.
     ///
     /// Implementations:
     ///
-    /// - Persist `state` via [`State::as_str`], same vocabulary as
-    ///   [`Self::update_state`] / Discover's INSERT.
+    /// - Persist `state` via [`State::as_str`], same vocabulary
+    ///   Discover's INSERT uses.
     /// - Apply each `Some(_)` field of `metadata_updates` to its
     ///   matching column (e.g. `ci_fix_count`); `None` columns are
     ///   left untouched.
@@ -202,8 +181,9 @@ pub trait IssueRepository: Send + Sync {
     /// - Both the `state` write and the metadata writes happen in the
     ///   same UPDATE statement so a partial success cannot be
     ///   observed by the next cycle's Decide.
-    /// - Return `Err` when no row matches `tracker_issue_number` —
-    ///   same loud-failure rationale as [`Self::update_state`].
+    /// - Return `Err` when no row matches `tracker_issue_number` so
+    ///   the missing-row regression surfaces at the integration
+    ///   boundary rather than as a silent skip downstream.
     fn apply_persist_writes(
         &self,
         tracker_issue_number: u64,

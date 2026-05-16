@@ -714,10 +714,6 @@ mod tests {
             panic!("PanickingIssueRepo::record_init_failure must not be reached");
         }
 
-        fn update_state(&self, _tracker_issue_number: u64, _state: State) -> Result<()> {
-            panic!("PanickingIssueRepo::update_state must not be reached");
-        }
-
         fn apply_persist_writes(
             &self,
             _tracker_issue_number: u64,
@@ -882,10 +878,6 @@ mod tests {
                 guard.push((tracker_issue_number, error_message.to_string()));
             }
             Ok(())
-        }
-
-        fn update_state(&self, _tracker_issue_number: u64, _state: State) -> Result<()> {
-            panic!("RecordingIssueRepo::update_state must not be reached");
         }
 
         fn apply_persist_writes(

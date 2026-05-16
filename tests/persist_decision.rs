@@ -108,7 +108,7 @@ async fn persist_decision_with_default_metadata_writes_only_state() -> TestResul
 
 #[tokio::test]
 async fn persist_decision_writes_state_and_metadata_in_one_transaction() -> TestResult {
-    // Primary acceptance criterion from the issue body: `update_state`
+    // Primary acceptance criterion from the issue body: `next_state`
     // + `metadata_updates` land in one transaction. This test seeds a
     // non-zero `ci_fix_count` so a regression that split the apply
     // (state first, metadata later) would surface as a non-monotonic
@@ -119,7 +119,7 @@ async fn persist_decision_writes_state_and_metadata_in_one_transaction() -> Test
 
     let repo = SqliteIssueRepository::new(bootstrap(&db_path)?);
     repo.insert_idle_if_absent(&ready_record(202))?;
-    repo.update_state(202, State::DesignReviewWaiting)?;
+    repo.apply_persist_writes(202, State::DesignReviewWaiting, &MetadataUpdates::default())?;
 
     // Pre-seed `ci_fix_count = 7` so a regression that emitted only
     // the `state` UPDATE (and skipped the metadata column) leaves the
@@ -166,7 +166,11 @@ async fn persist_decision_increments_ci_fix_count_atomically_with_state() -> Tes
 
     let repo = SqliteIssueRepository::new(bootstrap(&db_path)?);
     repo.insert_idle_if_absent(&ready_record(303))?;
-    repo.update_state(303, State::ImplementationReviewWaiting)?;
+    repo.apply_persist_writes(
+        303,
+        State::ImplementationReviewWaiting,
+        &MetadataUpdates::default(),
+    )?;
 
     // Seed `ci_fix_count = 1`; the post-state-machine value is 2.
     let setup_conn = Connection::open(&db_path)?;
@@ -196,10 +200,10 @@ async fn persist_decision_increments_ci_fix_count_atomically_with_state() -> Tes
 
 #[tokio::test]
 async fn persist_decision_returns_err_for_unknown_issue() -> TestResult {
-    // The `update_state` / `apply_persist_writes` invariant: an empty
-    // UPDATE for an unknown tracker issue surfaces as `Err`. Pinning
-    // it through `persist_decision` proves the application-layer
-    // wrapper does not swallow the missing-row signal.
+    // The `apply_persist_writes` invariant: an empty UPDATE for an
+    // unknown tracker issue surfaces as `Err`. Pinning it through
+    // `persist_decision` proves the application-layer wrapper does not
+    // swallow the missing-row signal.
     let tmp = TempDir::new()?;
     let db_path = tmp.path().join("cupola.db");
 
