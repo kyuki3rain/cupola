@@ -38,8 +38,8 @@ Optional / best-practice. `Warn` does not fail the command.
 |-------|----------------|---------|
 | `assets version` | Bundled-asset version == `.cupola/settings/.version` | Warn with `fix: cupola init --upgrade` |
 | `assets` | Agent skill directory and `.cupola/settings/` populated | Warn |
-| `agent:ready label` | Tracker has `agent:ready` label | Warn with `fix:` hint |
-| `weight labels` | Tracker has `weight:light` and `weight:heavy` (note: `weight:medium` is optional, equivalent to no label) | Warn |
+| `agent:ready label` | Tracker has `agent:ready` label (info source: `Tracker::list_labels`) | Warn with `fix:` hint |
+| `weight labels` | Tracker has `weight:light` and `weight:heavy` (note: `weight:medium` is optional, equivalent to no label; info source: `Tracker::list_labels`) | Warn |
 
 ## Output format
 
