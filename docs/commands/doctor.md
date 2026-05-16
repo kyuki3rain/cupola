@@ -53,11 +53,16 @@ Start Readiness
   ✅ database       .cupola/cupola.db exists
 
 Operational Readiness
-  ✅ assets version  v1.2.0
+  ✅ assets version  <version>
   ✅ assets          commands and settings found
   ✅ agent:ready label   found
   ✅ weight labels       light, heavy found
 ```
+
+`<version>` is rendered literally as the value of `BUNDLED_VERSION`
+(`src/application/init/assets.rs`), which is the source of truth — the
+example uses a placeholder so the doc does not need to be touched on
+every bundle bump.
 
 Symbols:
 
@@ -68,7 +73,7 @@ Symbols:
 ## Examples of fix hints
 
 ```
-⚠️ assets version  v1.0.0 → v1.2.0 available
+⚠️ assets version  <installed> → <bundled> available
    fix: cupola init --upgrade
 
 ❌ tracker token  not authenticated

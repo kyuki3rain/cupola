@@ -39,14 +39,9 @@ Runner slots (aggregate): 1/2
   #43  ImplementationReviewWaiting  design_pr:#85 impl_pr:#86  retry:0  .cupola/worktrees/issue-43  pid:- (n/a)
 ```
 
-The first lines show runner state, summed across configured runners:
-
-```
-Runners:
-  claude-code-primary  available                                              0/2 slots
-```
-
-When only one runner is configured, the `Runners:` block collapses to a single line.
+The aggregate `Runner slots` line is the MVP shape. Per-runner breakdown
+will be introduced alongside codex / opencode runner adapters in a future
+release.
 
 If no active issues:
 
@@ -66,8 +61,8 @@ No active issues.
 | `init_retry:1/3` | `Issue.init_failure_count / max_retries`, only while initialization has not yet succeeded |
 | `.cupola/worktrees/...` | `Issue.worktree_path` |
 | `pid:23456 (alive)` | latest running ProcessRun's `pid`, plus liveness probe |
-| `error_message: …` | latest failed ProcessRun's `error_message`, if relevant |
-| `init_error: …` | `Issue.last_init_error`, only while initialization has not yet succeeded |
+| `error_message:"…"` | latest failed ProcessRun's `error_message`, if relevant |
+| `init_error:"…"` | `Issue.last_init_error`, only while initialization has not yet succeeded |
 
 For `Paused` and `Closed` rows (only with `--all`), an extra hint suffix indicates the recovery path:
 
