@@ -190,7 +190,7 @@ close_issue_on_completed = true
 strip_close_keywords_from_design_pr = true
 
 [[agent.runners]]
-id = "claude-code-primary"
+id = "primary"
 kind = "claude-code"
 priority = 100
 max_concurrent = 2

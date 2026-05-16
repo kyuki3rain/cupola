@@ -97,6 +97,8 @@ $ cupola init
   assets:     installed (claude-code)
 ```
 
+The per-file verb reflects what the run actually did to that artifact. See [Idempotency](#idempotency) below.
+
 ## Errors
 
 | Condition | Behaviour |
@@ -107,6 +109,16 @@ $ cupola init
 ## Idempotency
 
 Running `cupola init` again without `--upgrade` is a no-op for existing files: missing files are created, present files are left alone. The DB schema migration is always idempotent.
+
+Each per-file line in the [Output](#output) renders one of three verbs:
+
+| Verb | Meaning | When |
+|------|---------|------|
+| `created` | The file did not exist and was just written from the bundled template. | First-run `init`, or any later run that finds the artifact missing. |
+| `exists` | The file was already present and was left untouched. | Re-running `init` without `--upgrade` against an already-initialized tree. |
+| `upgraded` | The file was present but its on-disk contents had drifted from the embedded bundle, and `--upgrade` rewrote it. | Only on `cupola init --upgrade`, and only for Cupola-managed files (user-owned files like `.cupola/cupola.toml` never report `upgraded`). |
+
+Directories use a single verb, `ensured`, that covers both fresh-creation and already-present cases — the post-condition is just "this directory exists".
 
 ## See also
 
