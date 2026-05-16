@@ -31,6 +31,8 @@ One row per tracker issue Cupola has discovered.
 - `frozen_issue_labels_json` is immutable agent input
 - `weight` is control-plane metadata. In the MVP it is initialized at discovery time and not refreshed later.
 
+The MVP `Issue` domain projection (`src/domain/issue.rs`) intentionally omits `weight` because Decide does not consume it. The `weight` column on the `issues` row is a frozen discovery-time snapshot; the `IssueSnapshot::Open.weight` field in `docs/architecture/world-snapshot.md` is a separate **live observation from the tracker** surfaced by adapters during Collect and does not flow back into this row.
+
 ## ProcessRun
 
 One row per agent spawn attempt. Created by Execute, updated by Resolve.
@@ -157,6 +159,8 @@ The snapshot table should enforce uniqueness on at least `(issue_id, pr_kind, co
 
 Cupola v1 assumes a fresh SQLite DB created by `cupola init`; `cupola-old` DBs are not upgraded in place.
 
+Schema bootstrap (`sqlite::bootstrap`) is applied idempotently by every write-capable command — `cupola init`, `cupola start`, and `cupola reset` (both soft and `--hard`) — not only by `start`. R-DM.14's "every `start`" wording is the inherited `cupola-old` baseline; v1 widens it so any write-capable entrypoint can run against a freshly initialized or recovered DB without a separate migration step.
+
 At runtime:
 
 - enable WAL mode
@@ -235,3 +239,8 @@ All agent autospawns use `claude-sonnet-4-6` in the MVP. The runner port still a
   fix.md
   steering.md
 ```
+
+Two clarifications on the layout above:
+
+- **Per-feature spec directory appears only after a design PR is merged.** `cupola init` only ensures the parent `.cupola/specs/` directory exists. Each `{feature_name}/` subtree (`spec.json`, `requirements.md`, `design.md`, `tasks.md`) is created by `scaffold_specs` (`src/application/workspace.rs`) inside the design worktree on the `cupola/{feature_name}/design` branch, and only appears at the repository root checkout of `main` after the design PR is merged.
+- **Bundled templates vs per-feature scaffold files.** The files under `.cupola/settings/templates/specs/` (`init.json`, `research.md`, `requirements-init.md`, plus the other bundled defaults) are **templates installed once by `cupola init`** from `src/application/init/assets/`. They are distinct from the per-feature scaffold files listed above (`spec.json`, `requirements.md`, `design.md`, `tasks.md`) that `scaffold_specs` writes under `.cupola/specs/{feature_name}/`. The two sets do not overlap and are not regenerated from each other.
