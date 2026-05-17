@@ -97,8 +97,10 @@ $ cupola init
   assets:     installed (claude-code; 31 files)
 ```
 
-Re-running `init` against an already-bootstrapped tree collapses to
-`unchanged` on every row whose artifact was already present:
+Re-running `init` against an already-bootstrapped tree leaves each
+file row reporting `exists` (the file was found and untouched), each
+directory row reporting `ensured`, and the aggregated `assets:` row
+collapsing to `unchanged`:
 
 ```text
 $ cupola init

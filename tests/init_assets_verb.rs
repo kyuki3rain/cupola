@@ -1,11 +1,11 @@
 //! Integration coverage for the per-status verb rendered on the
 //! `assets:` line of `cupola init` output.
 //!
-//! Authoritative for: the `assets:` row of the [Idempotency](
-//! https://) verb table in `docs/commands/init.md`. The verb must
-//! reflect *what the run actually did* to the Cupola-managed bundle —
-//! a fixed `installed` would silently mask a `--upgrade` rewrite, and
-//! that is exactly the regression issue #193 fixes.
+//! Authoritative for: the `assets:` row of the Idempotency verb table
+//! in `docs/commands/init.md`. The verb must reflect *what the run
+//! actually did* to the Cupola-managed bundle — a fixed `installed`
+//! would silently mask a `--upgrade` rewrite, and that is exactly the
+//! regression issue #193 fixes.
 //!
 //! The matrix below pins the three documented verbs against the
 //! corresponding aggregate over the per-file [`ItemStatus`] values
