@@ -181,9 +181,11 @@ Cupola does **not** treat a rate-limit exit as a workflow failure. Rate-limit st
 
 Detection is per-adapter. In v1 the Claude Code adapter interprets backend-specific exit/stderr/stdout signals and updates its own internal cooldown state.
 
+The Claude Code matcher (`src/adapter/outbound/claude_code_rate_limit.rs`) classifies four 429-envelope shapes — `FiveHourWindow`, `WeeklyQuota`, `Other("server_burst_limit")`, and `Other("unclassified_429")` — by case-insensitive string matching on the `result` text inside the `type=result` JSON event. The module is the **S1 spike output** that locked the matcher contract for #121; three of the four envelopes are synthesised from documented strings, and only the 401 invalid-key fixture is a real capture. Informal reset phrasings ("resets 12pm", etc.) are intentionally not parsed — they fall through to the R-AR.14 1-hour fallback cooldown below.
+
 When an adapter cannot extract a precise reset hint, it uses a conservative 1-hour fallback cooldown and logs the imprecision.
 
-Adapters should detect these signals without unbounded buffering. A small rolling tail buffer over stdout/stderr is sufficient for quota-pattern matching; full output streaming remains line-oriented / incremental.
+Adapters should detect these signals without unbounded buffering. The Claude Code adapter keeps a 64 KiB rolling stdout tail (`TAIL_BUFFER_CAP` in `claude_code.rs`) and runs the matcher against the tail snapshot inside `wait()`; full output streaming remains line-oriented / incremental.
 
 ### Three paths, one outcome
 
@@ -256,9 +258,10 @@ For Claude Code, the minimal probe is `claude --version`.
 The v1 Claude Code adapter should preserve several operational safeguards from `cupola-old`:
 
 - clear inherited environment by default and re-add only the base allowlist (`HOME`, `PATH`, `USER`, `LANG`, `LC_ALL`, `TERM`) needed for execution. Claude Code authenticates via credentials stored under `~/.claude/` (accessible because `HOME` is in the base allowlist); `ANTHROPIC_API_KEY` style env-var injection is intentionally not supported in v1 to keep the spawn surface narrow.
-- validate permission / policy template serialization before spawn
 - keep draining stdout/stderr even if log-file creation fails, so the child cannot block on a full pipe
 - maintain a child-process registry so unexpected process teardown can still issue best-effort termination to live children — see `polling-loop.md` Graceful shutdown step 6.
+
+In v1, Cupola does not pass `--permission-mode` / `--allowed-tools` / `--disallowed-tools` to `claude`. The agent runs under whatever permission policy the host `~/.claude/settings.json` configures. Per-runner permission / policy templates (with pre-spawn serialization validation) are deferred to a later slice once a second runner adapter forces the abstraction.
 
 ## Forbidden operations
 
