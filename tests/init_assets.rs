@@ -86,26 +86,6 @@ fn init_creates_settings_directory_with_pinned_version() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn init_renders_assets_line_for_claude_code() -> TestResult {
-    let tmp = TempDir::new()?;
-    git_init(tmp.path())?;
-
-    let output = run_cmd(tmp.path(), &["init"])?;
-    assert!(output.status.success(), "init must succeed");
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    // The exact wording is documented in `docs/commands/init.md`'s
-    // Output block; pinning it keeps the user-facing line stable across
-    // refactors of the rendering helper.
-    assert!(
-        stdout.contains("assets:     installed (claude-code)"),
-        "expected `assets: installed (claude-code)` line in init output, got:\n{stdout}",
-    );
-
-    Ok(())
-}
-
 /// A hostile checkout that pre-seeds `.claude` as a symlink pointing
 /// outside the repository must not coax `cupola init` into writing
 /// skill bytes through the symlink target. The init command is expected

@@ -211,13 +211,14 @@ fn run_init_from_cwd(upgrade: bool) -> ExitCode {
 ///   config:     created (.cupola/cupola.toml)
 ///   .gitignore: created (.cupola/.gitignore)
 ///   specs:      ensured (.cupola/specs/)
-///   assets:     installed (claude-code)
+///   assets:     installed (claude-code; 31 files)
 /// ```
 ///
-/// The `assets:` line uses a fixed verb ("installed") regardless of
-/// whether individual skill files were freshly created or already
-/// present, matching the spec's wording. Per-file status is preserved
-/// in [`InitOutcome::assets`] for tests that need it.
+/// The `assets:` line's verb is aggregated from the per-file
+/// [`ItemStatus`] values in [`InitOutcome::assets`] via
+/// [`assets_verb`] — so an operator running `--upgrade` against a
+/// drifted tree sees `upgraded (claude-code; N of M files refreshed)`
+/// instead of the misleading fixed `installed` wording.
 fn print_outcome(repo_root: &Path, outcome: &InitOutcome) {
     // The database always reports `initialized` since the schema migration
     // runs every time and is idempotent.
@@ -237,7 +238,64 @@ fn print_outcome(repo_root: &Path, outcome: &InitOutcome) {
         dir_verb(outcome.specs_status),
         relative(repo_root, &outcome.specs_path),
     );
-    println!("  assets:     installed (claude-code)");
+    let (verb, detail) = assets_verb(&outcome.assets);
+    println!("  assets:     {verb} ({detail})");
+}
+
+/// Aggregate per-file [`ItemStatus`] across every Cupola-managed asset
+/// the run touched (skill files, rules, templates, the
+/// `.cupola/settings/` directory, and its `.version` marker) into the
+/// verb / detail pair rendered on the `assets:` line.
+///
+/// Verb priority (highest first):
+///
+/// - `upgraded` — at least one file moved from `Existed` to
+///   `Upgraded`, which only happens on `--upgrade` runs against
+///   drifted Cupola-managed content. The detail names the count of
+///   rewritten files alongside the total touched, so an operator can
+///   distinguish a single drifted file from a wholesale bundle
+///   migration without parsing per-file output.
+/// - `installed` — at least one file moved from missing to `Created`.
+///   Covers first-run `init` and any later run that found an artifact
+///   missing on disk.
+/// - `unchanged` — every status was `Existed`. The run was a no-op
+///   against the live tree (typical of re-running `init` without
+///   `--upgrade`, or `--upgrade` against an already-current bundle).
+///
+/// Per `docs/commands/init.md`, this verb is what tells the operator
+/// what the run actually did — a fixed `installed` regardless of
+/// outcome would silently mask drift rewrites.
+fn assets_verb(assets: &init::AssetReport) -> (&'static str, String) {
+    let statuses = assets
+        .skills
+        .iter()
+        .chain(&assets.rules)
+        .chain(&assets.templates)
+        .map(|f| f.status)
+        .chain([assets.settings_status, assets.version_status]);
+
+    let mut total: usize = 0;
+    let mut created: usize = 0;
+    let mut upgraded: usize = 0;
+    for status in statuses {
+        total += 1;
+        match status {
+            ItemStatus::Created => created += 1,
+            ItemStatus::Upgraded => upgraded += 1,
+            ItemStatus::Existed => {}
+        }
+    }
+
+    if upgraded > 0 {
+        return (
+            "upgraded",
+            format!("claude-code; {upgraded} of {total} files refreshed"),
+        );
+    }
+    if created > 0 {
+        return ("installed", format!("claude-code; {total} files"));
+    }
+    ("unchanged", format!("claude-code; {total} files"))
 }
 
 fn file_verb(status: ItemStatus) -> &'static str {
