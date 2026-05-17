@@ -7,20 +7,58 @@ use crate::domain::tracker::{
     CreatePrRequest, LabelActorCtx, OpenIssueRecord, PrObservation, TrustOutcome,
 };
 
+/// Closed set of doctor-only [`Tracker`] surfaces that ship with a
+/// default `Err(TrackerCapabilityNotImplemented)` body. Carried on the
+/// sentinel below so `cupola doctor` can pattern-match against a
+/// type-safe variant instead of a free-form `&'static str` — the
+/// compiler now enforces that any new doctor-only method either lands
+/// here (and gets fix-hint coverage) or stays off the sentinel
+/// surface entirely.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackerCapability {
+    /// Backing method: [`Tracker::probe`]. Drives the `tracker token`
+    /// row of `cupola doctor`'s start-readiness section.
+    Probe,
+    /// Backing method: [`Tracker::list_labels`]. Drives the
+    /// operational-readiness label rows (`agent:ready`,
+    /// `weight:light`/`weight:heavy`).
+    ListLabels,
+}
+
+impl TrackerCapability {
+    /// Canonical method name as it appears on the [`Tracker`] trait.
+    /// Used by the sentinel's `Display` impl so the operator-visible
+    /// wording stays stable across the enum refactor — `cupola doctor`
+    /// rows that quote the sentinel error continue to read
+    /// `Tracker::probe not implemented ...` etc.
+    pub fn method_name(self) -> &'static str {
+        match self {
+            Self::Probe => "probe",
+            Self::ListLabels => "list_labels",
+        }
+    }
+}
+
 /// Marker error attached to [`Tracker`] default implementations of the
-/// doctor-only probe surface (`probe`, `list_labels`). `cupola doctor`
-/// downcasts on this type so it can render a "tracker adapter does not
-/// support this check" detail with a non-`gh auth login` fix hint —
-/// otherwise an unimplemented method on a non-GitHub adapter would
-/// always read like an authentication failure to the operator.
+/// doctor-only probe surface ([`Tracker::probe`],
+/// [`Tracker::list_labels`]). `cupola doctor` downcasts on this type
+/// so it can render a "tracker adapter does not support this check"
+/// detail with a non-`gh auth login` fix hint — otherwise an
+/// unimplemented method on a non-GitHub adapter would always read
+/// like an authentication failure to the operator.
+///
+/// `capability` is a [`TrackerCapability`] (not a `&'static str`) so
+/// the doctor's downcast-and-match arm is exhaustive against the
+/// known set of doctor-only methods; a freeform string would let a
+/// typo silently fall through the match.
 ///
 /// Adapters that *do* implement the method must NOT wrap their real
 /// errors in this type — keeping it sentinel-only is what lets the
 /// doctor split the two cases cleanly.
 #[derive(Debug, Error)]
-#[error("Tracker::{method} not implemented for this Tracker")]
+#[error("Tracker::{} not implemented for this Tracker", capability.method_name())]
 pub struct TrackerCapabilityNotImplemented {
-    pub method: &'static str,
+    pub capability: TrackerCapability,
 }
 
 /// Outcome of [`Tracker::probe`], used by `cupola doctor` to populate the
@@ -299,7 +337,10 @@ pub trait Tracker: Send + Sync {
     /// documented start-readiness-failure signal instead of a silent
     /// default success that would hide a missing test seam.
     async fn probe(&self) -> Result<TrackerProbe> {
-        Err(TrackerCapabilityNotImplemented { method: "probe" }.into())
+        Err(TrackerCapabilityNotImplemented {
+            capability: TrackerCapability::Probe,
+        }
+        .into())
     }
 
     /// List repository label names. Used by `cupola doctor` to populate
@@ -318,8 +359,50 @@ pub trait Tracker: Send + Sync {
     /// operational-readiness checks per the spec.
     async fn list_labels(&self) -> Result<Vec<String>> {
         Err(TrackerCapabilityNotImplemented {
-            method: "list_labels",
+            capability: TrackerCapability::ListLabels,
         }
         .into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `TrackerCapability::method_name` is what the sentinel's
+    /// `Display` impl substitutes into the user-visible error, and
+    /// what `docs/architecture/tracker.md` documents as the trait
+    /// method name. The mapping is therefore a load-bearing contract,
+    /// not an internal detail — pinning it here keeps a future
+    /// "Probe" → "PROBE" rename from silently breaking the doctor
+    /// row wording.
+    #[test]
+    fn tracker_capability_method_name_matches_trait_method_names() {
+        assert_eq!(TrackerCapability::Probe.method_name(), "probe");
+        assert_eq!(TrackerCapability::ListLabels.method_name(), "list_labels");
+    }
+
+    /// The sentinel's `Display` impl is what `cupola doctor` quotes
+    /// into the "tracker token" / "agent:ready label" rows when the
+    /// adapter does not implement the doctor-only surface. The
+    /// wording must include the canonical method name so an operator
+    /// reading the row text alone can identify the missing capability
+    /// without needing to grep the source.
+    #[test]
+    fn tracker_capability_not_implemented_display_quotes_method_name() {
+        let err = TrackerCapabilityNotImplemented {
+            capability: TrackerCapability::Probe,
+        };
+        assert_eq!(
+            err.to_string(),
+            "Tracker::probe not implemented for this Tracker",
+        );
+        let err = TrackerCapabilityNotImplemented {
+            capability: TrackerCapability::ListLabels,
+        };
+        assert_eq!(
+            err.to_string(),
+            "Tracker::list_labels not implemented for this Tracker",
+        );
     }
 }

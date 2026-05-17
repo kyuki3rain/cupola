@@ -32,7 +32,9 @@ use crate::application::init::assets::{
 };
 use crate::application::init::{CONFIG_FILE, CUPOLA_DIR, DATABASE_FILE};
 use crate::application::port::agent_runner::AgentRunner;
-use crate::application::port::tracker::{Tracker, TrackerCapabilityNotImplemented};
+use crate::application::port::tracker::{
+    Tracker, TrackerCapability, TrackerCapabilityNotImplemented,
+};
 use crate::domain::tracker::READY_LABEL;
 
 /// Weight labels checked for in operational readiness. `weight:medium`
@@ -295,14 +297,11 @@ where
             // upgrading cupola, the latter at re-authenticating. Without
             // the split, an unimplemented method on a non-GitHub backend
             // would always read like a stale token to the operator.
-            if err
-                .downcast_ref::<TrackerCapabilityNotImplemented>()
-                .is_some()
-            {
+            if let Some(sentinel) = err.downcast_ref::<TrackerCapabilityNotImplemented>() {
                 DoctorRow::fail(
                     "tracker token",
                     format!("{err}"),
-                    Some("upgrade cupola: this tracker adapter does not yet support probe".into()),
+                    Some(tracker_capability_fix_hint(sentinel.capability).into()),
                 )
             } else {
                 DoctorRow::fail(
@@ -311,6 +310,23 @@ where
                     Some("gh auth login --scopes repo".into()),
                 )
             }
+        }
+    }
+}
+
+/// Map the doctor-only [`TrackerCapability`] onto the canonical fix
+/// hint surfaced on a "not implemented" doctor row. Centralised so
+/// the `tracker token` (probe) and `agent:ready label` / `weight
+/// labels` (list_labels) sites agree on the wording — a future
+/// capability addition only needs one new match arm to get coverage
+/// in every doctor row that downcasts on the sentinel.
+fn tracker_capability_fix_hint(capability: TrackerCapability) -> &'static str {
+    match capability {
+        TrackerCapability::Probe => {
+            "upgrade cupola: this tracker adapter does not yet support probe"
+        }
+        TrackerCapability::ListLabels => {
+            "upgrade cupola: this tracker adapter does not yet support listing labels"
         }
     }
 }
@@ -490,21 +506,18 @@ where
             // Mirror `check_tracker_token`: split the "this adapter
             // doesn't implement label listing yet" case from a real
             // backend / auth failure so the fix hint is actionable.
-            let (msg, fix) = if err
-                .downcast_ref::<TrackerCapabilityNotImplemented>()
-                .is_some()
-            {
-                (
-                    format!("{err}"),
-                    "upgrade cupola: this tracker adapter does not yet support listing labels"
-                        .to_string(),
-                )
-            } else {
-                (
-                    format!("failed to list labels: {err}"),
-                    "gh auth login".to_string(),
-                )
-            };
+            let (msg, fix) =
+                if let Some(sentinel) = err.downcast_ref::<TrackerCapabilityNotImplemented>() {
+                    (
+                        format!("{err}"),
+                        tracker_capability_fix_hint(sentinel.capability).to_string(),
+                    )
+                } else {
+                    (
+                        format!("failed to list labels: {err}"),
+                        "gh auth login".to_string(),
+                    )
+                };
             return (
                 DoctorRow::warn("agent:ready label", msg.clone(), Some(fix.clone())),
                 DoctorRow::warn("weight labels", msg, Some(fix)),
