@@ -94,7 +94,36 @@ $ cupola init
   config:     created (.cupola/cupola.toml)
   .gitignore: created (.cupola/.gitignore)
   specs:      ensured (.cupola/specs/)
-  assets:     installed (claude-code)
+  assets:     installed (claude-code; 31 files)
+```
+
+Re-running `init` against an already-bootstrapped tree leaves each
+file row reporting `exists` (the file was found and untouched), each
+directory row reporting `ensured`, and the aggregated `assets:` row
+collapsing to `unchanged`:
+
+```text
+$ cupola init
+  database:   initialized
+  config:     exists  (.cupola/cupola.toml)
+  .gitignore: exists  (.cupola/.gitignore)
+  specs:      ensured (.cupola/specs/)
+  assets:     unchanged (claude-code; 31 files)
+```
+
+`--upgrade` against a tree where some Cupola-managed files have
+drifted from the bundled latest reports `upgraded` on the `assets:`
+line and surfaces how many files were rewritten alongside the total
+touched. The example below shows three rule files refreshed against
+a 31-file bundle:
+
+```text
+$ cupola init --upgrade
+  database:   initialized
+  config:     exists  (.cupola/cupola.toml)
+  .gitignore: exists  (.cupola/.gitignore)
+  specs:      ensured (.cupola/specs/)
+  assets:     upgraded (claude-code; 3 of 31 files refreshed)
 ```
 
 The per-file verb reflects what the run actually did to that artifact. See [Idempotency](#idempotency) below.
@@ -119,6 +148,24 @@ Each per-file line in the [Output](#output) renders one of three verbs:
 | `upgraded` | The file was present but its on-disk contents had drifted from the embedded bundle, and `--upgrade` rewrote it. | Only on `cupola init --upgrade`, and only for Cupola-managed files (user-owned files like `.cupola/cupola.toml` never report `upgraded`). |
 
 Directories use a single verb, `ensured`, that covers both fresh-creation and already-present cases — the post-condition is just "this directory exists".
+
+The `assets:` line aggregates the same three verbs across every
+Cupola-managed asset the run touched (skill files, rules, templates,
+the `.cupola/settings/` directory, and its `.version` marker) into a
+single summary verb:
+
+| Verb | Meaning | When |
+|------|---------|------|
+| `installed` | At least one asset moved from missing to `created`. | First-run `init`, or any later run that found one or more bundled assets missing. |
+| `unchanged` | Every asset was already `exists`. | Re-running `init` without `--upgrade`, or `init --upgrade` against an already-current bundle. |
+| `upgraded` | At least one asset moved from `exists` to `upgraded`. | Only on `cupola init --upgrade` against a tree where some Cupola-managed files have drifted from the embedded bundle. |
+
+The `installed` / `unchanged` detail is `claude-code; N files`, where
+`N` is the total assets the verb aggregated over. The `upgraded`
+detail is `claude-code; N of M files refreshed`, where `N` is the
+number of rewritten files and `M` is the total — so an operator can
+distinguish a single-file refresh from a wholesale bundle migration
+without parsing per-file output.
 
 ## See also
 
