@@ -161,13 +161,23 @@ Cupola v1 assumes a fresh SQLite DB created by `cupola init`; `cupola-old` DBs a
 
 Schema bootstrap (`sqlite::bootstrap`) is applied idempotently by every write-capable command — `cupola init`, `cupola start`, and `cupola reset` (both soft and `--hard`) — not only by `start`. R-DM.14's "every `start`" wording is the inherited `cupola-old` baseline; v1 widens it so any write-capable entrypoint can run against a freshly initialized or recovered DB without a separate migration step.
 
-At runtime:
+SQLite concurrency policy:
 
-- enable WAL mode
-- configure a non-zero `busy_timeout`
-- serialize writes through a single writer path / connection
+- WAL mode is mandatory; `sqlite::bootstrap` returns an error if the journal mode cannot be set to WAL.
+- `busy_timeout = 5000ms` and `foreign_keys = ON` are applied per Connection.
+- Each repository owns its own `rusqlite::Connection` wrapped in a `Mutex` (`SqliteIssueRepository`, `SqliteProcessRunRepository`, `SqliteTrustedReviewSnapshotRepository`); the three Connections are opened independently — `SqliteProcessRunRepository` in `start.rs::check_preconditions` (so a missing or unbootstrappable DB surfaces before the PID-file claim) and `SqliteIssueRepository` / `SqliteTrustedReviewSnapshotRepository` later in `start.rs::run_post_pid_claim`. WAL mode keeps cross-Connection reads and writes safe; `busy_timeout` provides retry semantics for the rare collision.
+- Application-level write ordering is established by per-issue sequential Execute (one issue at a time inside a cycle, per R-PL.5), so Resolve / Persist / Execute do not race in practice.
+- Async code must not hold a `rusqlite::Connection` lock across `.await`; the `Mutex<Connection>` pattern combined with sync repository methods enforces this at the type level.
 
-In the MVP, Execute is also per-issue sequential inside a cycle; this keeps Resolve, Persist, and the eager Execute-owned writes from contending unpredictably.
+#### Indexes
+
+Three indexes on `process_runs` (defined in `src/adapter/outbound/sqlite/schema.sql:62-110`):
+
+- `idx_process_runs_running` — partial index on `(id) WHERE state = 'Running'`. Supports Resolve / startup-recovery's `Running`-row scan.
+- `idx_process_runs_consecutive_failures` — composite on `(issue_id, kind, run_generation, idx, state) WHERE is_stale = 0`. Supports the `consecutive_failures` retry-loop scan. The `is_stale = 0` partial predicate prunes the index to rows that the loop actually counts.
+- `idx_process_runs_latest_per_kind` — composite on `(issue_id, run_generation, kind, idx)`. Supports `ProcessRunRepository::latest_per_kind_in_generation`. No partial predicate — stale rows are included so fix-state Decide rows can branch on the stale-guard flag.
+
+See `schema.sql` comments for the full design rationale per index.
 
 ## Configuration (`cupola.toml`)
 

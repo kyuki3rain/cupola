@@ -58,7 +58,7 @@ No active issues.
 | `design_pr:#85` or `design_pr:-` | latest recorded Design PR reference |
 | `impl_pr:#86` or omitted | latest recorded Impl PR reference, when present |
 | `retry:0` | `consecutive_failures` for the kind active in the current state |
-| `init_retry:1/3` | `Issue.init_failure_count / max_retries`, only while initialization has not yet succeeded |
+| `init_retry:1/3` | `Issue.init_failure_count / max_retries`, shown while initialization is observably failing (`init_failure_count > 0` or `last_init_error` is set) |
 | `.cupola/worktrees/...` | `Issue.worktree_path` |
 | `pid:23456 (alive)` | latest running ProcessRun's `pid`, plus liveness probe |
 | `error_message:"…"` | latest failed ProcessRun's `error_message`, if relevant |
