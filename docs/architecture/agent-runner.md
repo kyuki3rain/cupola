@@ -255,7 +255,7 @@ For Claude Code, the minimal probe is `claude --version`.
 
 The v1 Claude Code adapter should preserve several operational safeguards from `cupola-old`:
 
-- clear inherited environment by default and re-add only an explicit allowlist needed for execution
+- clear inherited environment by default and re-add only the base allowlist (`HOME`, `PATH`, `USER`, `LANG`, `LC_ALL`, `TERM`) needed for execution. Claude Code authenticates via credentials stored under `~/.claude/` (accessible because `HOME` is in the base allowlist); `ANTHROPIC_API_KEY` style env-var injection is intentionally not supported in v1 to keep the spawn surface narrow.
 - validate permission / policy template serialization before spawn
 - keep draining stdout/stderr even if log-file creation fails, so the child cannot block on a full pipe
 - maintain a child-process registry so unexpected process teardown can still issue best-effort termination to live children

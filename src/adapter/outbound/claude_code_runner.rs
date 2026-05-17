@@ -60,9 +60,10 @@ const FALLBACK_COOLDOWN: Duration = Duration::from_secs(60 * 60);
 /// per the architecture doc's reference. Only fields the agent
 /// genuinely needs at runtime — `HOME` / `USER` for filesystem
 /// resolution, `PATH` for the agent's own subprocesses, locale for
-/// UTF-8 output. Backend credentials (`ANTHROPIC_API_KEY`,
-/// `CLAUDE_CODE_*`) are picked up by the per-runner extra allowlist
-/// so default builds inherit nothing they don't explicitly opt into.
+/// UTF-8 output. Claude Code authenticates via credentials stored
+/// under `~/.claude/` (accessible because `HOME` is in this list);
+/// `ANTHROPIC_API_KEY`-style env-var injection is intentionally not
+/// supported in v1 to keep the spawn surface narrow.
 pub const BASE_ALLOWLIST: &[&str] = &["HOME", "PATH", "USER", "LANG", "LC_ALL", "TERM"];
 
 /// Default executable name. The runner falls back to PATH lookup; the
@@ -98,10 +99,6 @@ pub struct RunnerConfig {
     /// to live on persistent storage; the runner creates it lazily
     /// inside [`ClaudeCodeHandle::from_spawned_with_logs`].
     pub logs_dir: PathBuf,
-    /// Extra env-var names to allow through after `env_clear`. The
-    /// `BASE_ALLOWLIST` is unconditionally included; this list is
-    /// additive (e.g. `ANTHROPIC_API_KEY`, `CLAUDE_*`).
-    pub extra_env_allowlist: Vec<String>,
     /// Shared child-PID registry for shutdown sweeps. `None` is
     /// supported for unit tests that want to exercise the runner
     /// without instantiating a registry.
@@ -111,17 +108,15 @@ pub struct RunnerConfig {
 impl RunnerConfig {
     /// Smallest valid config: id, max_concurrent, and a logs dir.
     /// Defaults the executable to `claude` (PATH lookup) and leaves
-    /// the env allowlist + child registry empty. Callers that need
-    /// production wiring (Anthropic key, shutdown sweep) replace the
-    /// defaults explicitly so a forgotten field does not silently
-    /// degrade the spawn.
+    /// the child registry empty. Callers that need production wiring
+    /// (shutdown sweep) replace the defaults explicitly so a forgotten
+    /// field does not silently degrade the spawn.
     pub fn new(id: impl Into<String>, max_concurrent: usize, logs_dir: PathBuf) -> Self {
         Self {
             id: id.into(),
             max_concurrent,
             executable: PathBuf::from(DEFAULT_CLAUDE_EXECUTABLE),
             logs_dir,
-            extra_env_allowlist: Vec::new(),
             child_registry: None,
         }
     }
@@ -298,11 +293,6 @@ impl AgentRunner for ClaudeCodeRunner {
         // not via `tokio::process::Child::env_clear` (no such API).
         command.env_clear();
         for name in BASE_ALLOWLIST {
-            if let Ok(val) = std::env::var(name) {
-                command.env(name, val);
-            }
-        }
-        for name in &self.cfg.extra_env_allowlist {
             if let Ok(val) = std::env::var(name) {
                 command.env(name, val);
             }

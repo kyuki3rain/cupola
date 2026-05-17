@@ -22,7 +22,9 @@ use chrono::Utc;
 use tempfile::TempDir;
 
 use cupola::adapter::outbound::child_process_registry::ChildProcessRegistry;
-use cupola::adapter::outbound::claude_code_runner::{ClaudeCodeRunner, RunnerConfig};
+use cupola::adapter::outbound::claude_code_runner::{
+    BASE_ALLOWLIST, ClaudeCodeRunner, RunnerConfig,
+};
 use cupola::application::port::agent_runner::{
     AgentExitStatus, AgentRequest, AgentRunner, InputBundle, SessionMode, SkillName,
 };
@@ -244,6 +246,99 @@ async fn spawn_registers_pid_and_unregisters_on_wait() -> TestResult {
         !live_after_wait.contains(&pid),
         "wait() reap must unregister child PID; saw {live_after_wait:?} still contains {pid}",
     );
+    Ok(())
+}
+
+/// Issue #192: the runner clears its inherited environment and re-adds
+/// only [`BASE_ALLOWLIST`]; no other env var (including Cargo-injected
+/// `CARGO_*` vars present in the parent test process) must reach the
+/// child. This is the load-bearing test for the "spawn surface stays
+/// narrow" invariant `docs/architecture/agent-runner.md`'s Implementation
+/// safety notes call out.
+#[tokio::test]
+async fn spawn_passes_only_base_allowlist_env_to_child() -> TestResult {
+    let scripts_dir = TempDir::new()?;
+    let logs_dir = TempDir::new()?;
+    let worktree = TempDir::new()?;
+
+    // The fake script dumps its env to a side-file in the worktree so
+    // the test can read it back. The JSON envelope on stdout exists
+    // purely to keep `handle.wait()` happy.
+    let script_body = r#"#!/bin/sh
+env > env-dump.txt
+cat <<'JSON'
+{"type":"result","subtype":"success","is_error":false,"session_id":"env-check","result":"ok"}
+JSON
+exit 0
+"#;
+    let script_path = scripts_dir.path().join("fake-claude-env.sh");
+    std::fs::write(&script_path, script_body)?;
+    let mut perms = std::fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script_path, perms)?;
+
+    let mut cfg = RunnerConfig::new("primary", 1, logs_dir.path().to_path_buf());
+    cfg.executable = script_path;
+    let runner = ClaudeCodeRunner::new(cfg);
+
+    let slot = runner
+        .try_acquire_slot()
+        .map_err(|u| anyhow::anyhow!("acquire failed: {u:?}"))?;
+    let handle = runner
+        .spawn(slot, sample_request(worktree.path().to_path_buf()))
+        .await
+        .map_err(|e| anyhow::anyhow!("spawn failed: {e}"))?;
+    let exit = handle.wait().await?;
+    assert!(
+        matches!(exit.exit_status, AgentExitStatus::Code(0)),
+        "expected clean exit, got {:?}",
+        exit.exit_status,
+    );
+
+    let env_dump = std::fs::read_to_string(worktree.path().join("env-dump.txt"))?;
+    // Collect var names (the part before `=`) on each line. POSIX `env`
+    // may print multi-line values, but BASE_ALLOWLIST entries and
+    // CARGO_* names never contain newlines, so a naive line-split is
+    // enough for the assertion below.
+    let child_names: std::collections::BTreeSet<&str> = env_dump
+        .lines()
+        .filter_map(|line| line.split_once('=').map(|(k, _)| k))
+        .collect();
+
+    // Negative: Cargo always injects `CARGO_PKG_NAME` etc. into the
+    // test process. None of these are in BASE_ALLOWLIST, so the child
+    // must not see any of them.
+    let leaked: Vec<&&str> = child_names
+        .iter()
+        .filter(|n| n.starts_with("CARGO_"))
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "child env must not leak CARGO_* vars from parent; saw {leaked:?}",
+    );
+
+    // Positive: at least one BASE_ALLOWLIST var present in the parent
+    // (e.g. `PATH`) was forwarded. `PATH` is set in every reasonable
+    // test environment, so use it as the witness.
+    if std::env::var("PATH").is_ok() {
+        assert!(
+            child_names.contains("PATH"),
+            "child env must include PATH (in BASE_ALLOWLIST), got names {child_names:?}",
+        );
+    }
+
+    // Defence-in-depth: every var beyond the BASE_ALLOWLIST set must
+    // be a shell-injected auto-var (PWD/OLDPWD/SHLVL/_), not a value
+    // inherited from the parent process.
+    let allowlist: std::collections::BTreeSet<&str> = BASE_ALLOWLIST.iter().copied().collect();
+    let shell_autovars: std::collections::BTreeSet<&str> =
+        ["PWD", "OLDPWD", "SHLVL", "_"].into_iter().collect();
+    for name in &child_names {
+        assert!(
+            allowlist.contains(name) || shell_autovars.contains(name),
+            "child env contains unexpected var {name:?}; only BASE_ALLOWLIST and shell auto-vars are permitted",
+        );
+    }
     Ok(())
 }
 
