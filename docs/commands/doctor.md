@@ -49,7 +49,7 @@ Start Readiness
   ✅ config         .cupola/cupola.toml loaded
   ✅ git            git version 2.47.0
   ✅ tracker token  github (authenticated as kyuki3rain)
-  ✅ agent runners  1/1 healthy (claude-code-primary)
+  ✅ agent runners  1/1 healthy (primary)
   ✅ database       .cupola/cupola.db exists
 
 Operational Readiness

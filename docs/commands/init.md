@@ -134,6 +134,7 @@ The per-file verb reflects what the run actually did to that artifact. See [Idem
 |-----------|-----------|
 | Not inside a git repository | Exit 1 |
 | Cupola daemon is running | Exit 3 suggesting `cupola stop` first |
+| A directory on the `.claude/commands/cupola/` or `.cupola/settings/` chain is a symlink | Exit 1 (refused — `create_dir_chain_no_symlinks` rejects intermediate symlinks to prevent writes outside the repo root) |
 
 ## Idempotency
 

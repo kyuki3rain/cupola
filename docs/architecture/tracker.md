@@ -123,12 +123,7 @@ For the GitHub adapter, this duplicate-create path is expected to rely on backen
 
 ## Re-observation throttling
 
-Tracker adapters should avoid fully re-observing unchanged PRs every cycle. The policy is backend-owned:
-
-- GitHub may use cache validation headers, remembered head SHA / updated-at checks, or other cheap change detectors before a full thread/CI fetch.
-- Other backends may use their own equivalent primitives.
-
-The architecture requirement is semantic, not protocol-specific: unchanged PRs should be cheap to skip, and any throttle must remain safe for eventually observing new trusted review comments, CI transitions, merges, and closures.
+Tracker adapters MAY avoid fully re-observing unchanged PRs every cycle. This optimisation is deferred to v2: until then, every cycle pays the full `observe_pr` cost per active PR, which is acceptable inside the R-NF.2 budget for the MVP issue scale. When the optimisation lands, it will be backend-owned (GitHub: head SHA / `If-None-Match` / cache validation headers; GitLab: equivalent primitives) and must remain safe for eventually observing new trusted review comments, CI transitions, merges, and closures.
 
 ## Failure semantics
 

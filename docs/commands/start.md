@@ -110,8 +110,8 @@ Foreground:
 
 ```
 $ cupola start --foreground
-2026-04-08T10:23:00Z INFO cupola starting
-2026-04-08T10:23:00Z INFO polling cycle start
+2026-04-08T10:23:00Z INFO cupola start --foreground: polling loop entering polling_interval_secs=60
+2026-04-08T10:23:01Z INFO cycle decided issue_number=42 current_state=Idle next_state=DesignRunning
 ...
 ```
 

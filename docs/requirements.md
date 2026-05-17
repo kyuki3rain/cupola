@@ -270,8 +270,8 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 
 ### 7.4 Persistence
 
-- **R-DM.14** SQLite, single file at `.cupola/cupola.db`. Schema initialization is idempotent and applied on every `start`. Source: `cupola-old/docs/commands/start.md`.
-- **R-DM.15** SQLite concurrency policy is explicit: enable WAL mode, configure a non-zero `busy_timeout`, and serialize writes through a single writer path / connection so `Resolve`, `Persist`, and deferred Execute flushes do not fight each other. Async code must not hold a `rusqlite::Connection` lock across `.await`; use `spawn_blocking`, a dedicated writer task, or an equivalent bridge.
+- **R-DM.14** SQLite, single file at `.cupola/cupola.db`. Schema initialization is idempotent and applied by every write-capable command (`cupola init`, `cupola start`, `cupola reset` — both soft and `--hard`). Source: `cupola-old/docs/commands/start.md` (widened from "every `start`" in v1).
+- **R-DM.15** SQLite concurrency policy is explicit: enable WAL mode, configure a non-zero `busy_timeout`, and order writes through per-issue sequential Execute. Each repository owns its own `rusqlite::Connection` wrapped in a `Mutex`; WAL mode + 5s `busy_timeout` keeps cross-Connection access safe. Async code must not hold a `rusqlite::Connection` lock across `.await`; use sync repository methods, `spawn_blocking`, or an equivalent bridge.
 - **R-DM.16** `cupola-old` runtime state / DB is not supported for in-place upgrade. Cupola v1 is a fresh-init release; compatibility with prior internal schemas is out of scope.
 
 ### 7.5 Filesystem layout
@@ -345,7 +345,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 ## 11. Non-functional requirements
 
 - **R-NF.1** **Polling cycle latency.** A nominal cycle (no spawn, < 100 issues) completes in under 5 seconds against GitHub's normal latency. No hard SLO; this is a guideline.
-- **R-NF.2** **API call budget per cycle.** `1 + 2N + M` where N = active issues with PRs and M = Idle issues with `agent:ready`, plus bounded backend-specific re-observation overhead for changed PRs. This budget assumes each `observe_pr` call batches PR-side trust-sensitive data (review threads, comment-author associations, CI, mergeability) instead of making per-comment follow-up calls. Tracker adapters should avoid fully re-observing unchanged PRs every cycle; cache validation / throttling strategy is backend-owned.
+- **R-NF.2** **API call budget per cycle.** `1 + 2N + M` where N = active issues with PRs and M = Idle issues with `agent:ready`, plus bounded backend-specific re-observation overhead for changed PRs. This budget assumes each `observe_pr` call batches PR-side trust-sensitive data (review threads, comment-author associations, CI, mergeability) instead of making per-comment follow-up calls. Tracker adapters MAY avoid fully re-observing unchanged PRs every cycle; cache validation / throttling strategy is backend-owned and deferred to v2.
 - **R-NF.3** **No unbounded memory growth.** stdout/stderr are streamed, not buffered.
 - **R-NF.4** **Graceful shutdown.** SIGTERM/SIGINT/SIGHUP all initiate the same shutdown: stop polling, kill running spawns, wait up to 10s, exit. SIGHUP does not reload config. Source: `cupola-old/docs/commands/start.md`.
 - **R-NF.5** **No skipped pre-commit hooks** in CI/release flow. Source: implicit in user's global git-workflow rule.

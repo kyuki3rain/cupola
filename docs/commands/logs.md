@@ -29,8 +29,8 @@ cupola logs [-f|--follow] [-n <N>]
 
 ```text
 $ cupola logs -f
-2026-05-01T10:00:00Z INFO polling cycle start
-2026-05-01T10:00:01Z INFO issue=42 state=DesignRunning next_state=DesignReviewWaiting
+2026-05-01T10:00:00Z INFO cupola start (daemon): polling loop entering polling_interval_secs=60
+2026-05-01T10:00:01Z INFO cycle decided issue_number=42 current_state=DesignRunning next_state=DesignReviewWaiting
 ...
 ```
 

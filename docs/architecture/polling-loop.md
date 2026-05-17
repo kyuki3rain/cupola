@@ -261,7 +261,8 @@ On SIGTERM / SIGINT / SIGHUP:
 3. wait up to 10 seconds
 4. SIGKILL remaining in-memory pool stragglers
 5. run a final Resolve pass over those same exited / killed entries, clearing `pid` and writing final `ProcessRun` state before exit
-6. exit
+6. As a final safety net, the `ChildProcessRegistry` (a bootstrap-owned registry of every PID a runner has ever spawned) sends SIGKILL to any PID still alive after the pool's drain. This catches the unlikely case where a child was admitted by a runner adapter but never observed by the pool (e.g. a Drop path that ran before the pool registered the handle). The registry is owned by `start.rs::run_post_pid_claim` and threaded into each runner via `RunnerConfig.child_registry`.
+7. exit
 
 The pool is the authoritative owner of live child-process handles during a daemon run. DB `state=Running` rows are not re-scanned during graceful shutdown; they are reconciled by the final Resolve pass and, if needed, by startup recovery on the next daemon start.
 
