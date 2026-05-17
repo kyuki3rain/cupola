@@ -110,10 +110,9 @@ Foreground:
 
 ```
 $ cupola start --foreground
-2026-04-08T10:23:00Z INFO cupola start --foreground: polling loop entering polling_interval_secs=60
-2026-04-08T10:23:01Z INFO cycle decided issue_number=42 current_state=Idle next_state=DesignRunning
-...
 ```
+
+`--foreground` bootstraps the same daily file logger as daemon mode (see `logger::bootstrap`), so the polling loop's tracing output goes to `.cupola/logs/cupola.YYYY-MM-DD`, not to the terminal. The invoking shell stays attached so Ctrl-C delivers SIGINT to the loop, but stdout itself stays quiet — follow the loop's progress with `cupola logs -f` (see [logs.md](./logs.md) for the rendered line shape).
 
 ## Concurrency invariants
 

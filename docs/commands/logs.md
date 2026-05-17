@@ -29,10 +29,16 @@ cupola logs [-f|--follow] [-n <N>]
 
 ```text
 $ cupola logs -f
-2026-05-01T10:00:00Z INFO cupola start (daemon): polling loop entering polling_interval_secs=60
-2026-05-01T10:00:01Z INFO cycle decided issue_number=42 current_state=DesignRunning next_state=DesignReviewWaiting
+2026-05-01T10:00:00.123456Z  INFO cupola::application::start: cupola start (daemon): polling loop entering polling_interval_secs=60
+2026-05-01T10:00:01.654321Z  INFO cupola::application::cycle: cycle decided issue_number=42 current_state=DesignRunning next_state=DesignReviewWaiting
 ...
 ```
+
+`cupola logs` prints log-file lines verbatim. The format above
+(`<timestamp>  <LEVEL> <target>: <message> <fields...>`) is what the
+default `tracing_subscriber::fmt` subscriber emits — the `target` is
+the emitting Rust module path, included so an operator reading a log
+file by hand can tell which use case produced the line.
 
 ## Errors
 

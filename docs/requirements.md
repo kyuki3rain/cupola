@@ -223,7 +223,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 - **R-PL.2** **Resolve** — reap finished spawns, read stdout/stderr to disk, parse structured output, mark the `ProcessRun` terminal, apply stale guard. No tracker I/O.
 - **R-PL.3** **Discover** — read tracker for open issues with `agent:ready`, INSERT new ones into DB as `Idle`, and freeze the issue title/body/labels at insert time.
 - **R-PL.4** **Collect** — pure read. Build a `WorldSnapshot` per issue, including ready-label trust checks for open `Idle` issues with `agent:ready`, and gather newly trusted review snapshot candidates.
-- **R-PL.5** **Decide / Persist / Execute** — as described in §5. Persist commits `Decision.next_state`, `MetadataUpdates`, and trusted review snapshots. `InitializeWorkspace` is emitted by Decide and executed inside Execute. In the MVP, Execute runs per issue sequentially inside a cycle so DB writes remain compatible with the single-writer SQLite policy.
+- **R-PL.5** **Decide / Persist / Execute** — as described in §5. Persist commits `Decision.next_state`, `MetadataUpdates`, and trusted review snapshots. `InitializeWorkspace` is emitted by Decide and executed inside Execute. In the MVP, Execute runs per issue sequentially inside a cycle so DB writes remain compatible with R-DM.15's per-issue write-ordering rule (per-Connection `Mutex` + WAL + `busy_timeout`, with Execute ordering ensuring Resolve / Persist / Execute do not race in practice).
 
 ### 6.2 Process management
 

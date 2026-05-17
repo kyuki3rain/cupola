@@ -165,7 +165,7 @@ SQLite concurrency policy:
 
 - WAL mode is mandatory; `sqlite::bootstrap` returns an error if the journal mode cannot be set to WAL.
 - `busy_timeout = 5000ms` and `foreign_keys = ON` are applied per Connection.
-- Each repository owns its own `rusqlite::Connection` wrapped in a `Mutex` (`SqliteIssueRepository`, `SqliteProcessRunRepository`, `SqliteTrustedReviewSnapshotRepository`); the three Connections are opened independently in `start.rs::run_post_pid_claim`. WAL mode keeps cross-Connection reads and writes safe; `busy_timeout` provides retry semantics for the rare collision.
+- Each repository owns its own `rusqlite::Connection` wrapped in a `Mutex` (`SqliteIssueRepository`, `SqliteProcessRunRepository`, `SqliteTrustedReviewSnapshotRepository`); the three Connections are opened independently — `SqliteProcessRunRepository` in `start.rs::check_preconditions` (so a missing or unbootstrappable DB surfaces before the PID-file claim) and `SqliteIssueRepository` / `SqliteTrustedReviewSnapshotRepository` later in `start.rs::run_post_pid_claim`. WAL mode keeps cross-Connection reads and writes safe; `busy_timeout` provides retry semantics for the rare collision.
 - Application-level write ordering is established by per-issue sequential Execute (one issue at a time inside a cycle, per R-PL.5), so Resolve / Persist / Execute do not race in practice.
 - Async code must not hold a `rusqlite::Connection` lock across `.await`; the `Mutex<Connection>` pattern combined with sync repository methods enforces this at the type level.
 

@@ -120,7 +120,7 @@ Run the action lists in this order, per issue:
 4. `tracker_actions`
 5. `git_actions`
 
-In the MVP, Execute processes issues sequentially inside the cycle. This keeps all DB writes compatible with the single-writer SQLite rule while preserving per-issue failure isolation.
+In the MVP, Execute processes issues sequentially inside the cycle. Combined with the per-Connection `Mutex` + WAL + `busy_timeout` policy (see `data-model.md` SQLite runtime policy), this keeps Resolve / Persist / Execute writes from racing across the three repository Connections while preserving per-issue failure isolation.
 
 ### Local actions
 
@@ -261,7 +261,7 @@ On SIGTERM / SIGINT / SIGHUP:
 3. wait up to 10 seconds
 4. SIGKILL remaining in-memory pool stragglers
 5. run a final Resolve pass over those same exited / killed entries, clearing `pid` and writing final `ProcessRun` state before exit
-6. As a final safety net, the `ChildProcessRegistry` (a bootstrap-owned registry of every PID a runner has ever spawned) sends SIGKILL to any PID still alive after the pool's drain. This catches the unlikely case where a child was admitted by a runner adapter but never observed by the pool (e.g. a Drop path that ran before the pool registered the handle). The registry is owned by `start.rs::run_post_pid_claim` and threaded into each runner via `RunnerConfig.child_registry`.
+6. As a final safety net, the `ChildProcessRegistry` (a bootstrap-owned set of currently-registered live agent-child PIDs — entries are added at `register` time and removed at `unregister` time when the handle is reaped or dropped) sends SIGKILL to whatever PIDs remain in the set after the pool's drain. This catches the unlikely case where a child was admitted by a runner adapter but never observed by the pool (e.g. a Drop path that ran before the pool registered the handle). The registry is owned by `start.rs::run_post_pid_claim` and threaded into each runner via `RunnerConfig.child_registry`.
 7. exit
 
 The pool is the authoritative owner of live child-process handles during a daemon run. DB `state=Running` rows are not re-scanned during graceful shutdown; they are reconciled by the final Resolve pass and, if needed, by startup recovery on the next daemon start.
