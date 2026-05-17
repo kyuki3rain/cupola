@@ -237,8 +237,8 @@ All agent autospawns use `claude-sonnet-4-6` in the MVP. The runner port still a
   logs/
     cupola.YYYY-MM-DD
     process-runs/
-      run-{id}-stdout.log
-      run-{id}-stderr.log
+      pid-{pid}-stdout.log
+      pid-{pid}-stderr.log
   worktrees/
     {feature_name}/
       .cupola/inputs/

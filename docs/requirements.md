@@ -337,7 +337,7 @@ The "tracker" is the abstract issue/PR/CI source. GitHub is the reference implem
 
 - **R-OB.1** Per-cycle structured logs at INFO with the issue number, current state, and decided next state. Per-effect logs at DEBUG. Source: `cupola-old/docs/commands/start.md`.
 - **R-OB.2** Daily-rotated log files at `.cupola/logs/cupola.YYYY-MM-DD`. Source: `cupola-old/docs/commands/logs.md`.
-- **R-OB.3** Per-ProcessRun stdout/stderr persisted to `.cupola/logs/process-runs/run-{id}-{stdout|stderr}.log`. Best-effort; does not affect ProcessRun success. Source: `cupola-old/docs/architecture/polling-loop.md` (Resolve, stdout/stderr persistence).
+- **R-OB.3** Per-ProcessRun stdout/stderr persisted to `.cupola/logs/process-runs/pid-{pid}-{stdout|stderr}.log`. Best-effort; does not affect ProcessRun success. The `{pid}` keying (rather than `{ProcessRun.id}`) reflects what is available at spawn time inside the runner adapter, which has the child PID but does not see the DB row id. Source: `cupola-old/docs/architecture/polling-loop.md` (Resolve, stdout/stderr persistence).
 - **R-OB.4** `cupola logs` does not follow into `process-runs/`. Source: `cupola-old/docs/commands/logs.md`.
 
 ---
