@@ -445,8 +445,10 @@ Tags: `init`, `doctor`. Budget: 2 min. Anchors: `R-CMD.1`, `R-CMD.6`,
   2. Runner renders `cupola.toml.tmpl` into `.cupola/cupola.toml`
      with `tracker.owner=$OWNER`, `tracker.repo=$NAME`,
      `language="ja"`, `polling_interval_secs=30`, and one
-     `[[agent.runners]]` entry with `kind="claude-code"`,
-     `max_concurrent=1` (per `R-DM.9`).
+     `[[agent.runners]]` entry with `id="primary"`,
+     `kind="claude-code"`, `priority=100`, `max_concurrent=1`
+     (all four fields are required by `RunnerConfig`; defaults from
+     the bundled template are kept verbatim — see `R-DM.9`).
   3. `cupola doctor`.
 - **Expected results**
   - Step 1 exits 0; `.cupola/{cupola.db, .gitignore, specs/, settings/}` exist;
@@ -463,9 +465,12 @@ Tags: `doctor`. Budget: 30 s. Anchors: `R-CMD.6`, `R-IT.1`.
   `GH_TOKEN` / `GITHUB_TOKEN` and points `HOME` at a directory with
   no `gh` config for the duration of this scenario.
 - **Operations**: `cupola doctor`.
-- **Expected**: exit code 1; stderr names the missing token;
-  `.cupola/cupola.db` is unchanged on disk (checksum identical to S01
-  end state).
+- **Expected**: exit code 1; **stdout** contains the rendered report
+  with a `❌` for the tracker-token Start Readiness item naming the
+  missing token (`cupola doctor` writes its report to stdout and
+  signals failure via the exit code; stderr stays clear on the happy
+  path); `.cupola/cupola.db` is unchanged on disk (checksum identical
+  to S01 end state).
 
 ### S03 — Discover an `agent:ready` issue (trusted)
 
@@ -477,11 +482,17 @@ Tags: `polling`, `tracker`. Budget: 3 min. Anchors: `R-PL.1`,
 - **Operations**
   1. `gh issue create --title "S03 metrics" --body "..." --label agent:ready,weight:light`
      in the ephemeral repo. Capture issue number into `ISSUE_S03`.
-  2. Wait up to 120 s for `issue_state $ISSUE_S03 == Idle` with
-     `ready_label_trusted = 1`.
+  2. Wait up to 120 s for `issue_state $ISSUE_S03 == Idle`.
 - **Expected**
-  - DB row: `state=Idle`, `feature_name="issue-$ISSUE_S03"`,
-    `weight=Light`, `ready_label_trusted=true`, `worktree_path=NULL`.
+  - DB row in `issues`: `state=Idle`, `feature_name="issue-$ISSUE_S03"`,
+    `weight=Light`, `worktree_path=NULL`. (Trust is not persisted as
+    a column — it is recomputed each cycle by `application::collect`
+    into the in-memory `IssueSnapshot::Open { ready_label_trusted }`.
+    Verifying trust at the DB level is therefore impossible; this
+    scenario asserts it indirectly via the **eligibility** signal:
+    the issue remains `Idle` and the **next** cycle advances it to
+    `InitializeRunning` (see S05). For an untrusted run, see S04's
+    label-removal assertion below.)
   - Frozen body matches what `gh issue create` posted.
 
 ### S04 — Discover an untrusted `agent:ready` → label removed
@@ -498,9 +509,12 @@ Tags: `polling`, `tracker`. Budget: 3 min. Anchors: `R-IT.13`,
   unblocked.
 - **Operations**: second account creates an issue, applies
   `agent:ready`.
-- **Expected**: Cupola removes the label within one cycle;
-  `gh issue view` shows label gone; issue stays `Idle` with
-  `ready_label_trusted=false`.
+- **Expected**: Cupola removes the label within one cycle —
+  `gh issue view --json labels` returns a list without `agent:ready`.
+  The issue row stays in `state=Idle` and **does not** advance to
+  `InitializeRunning` on subsequent cycles. (As in S03, trust itself
+  is not persisted; the assertion is the observable consequence of
+  an untrusted verdict — label gone + no advancement.)
 
 ### S05 — Initialise workspace & spawn Design
 
@@ -517,8 +531,14 @@ Anchors: `R-DE.1`, `R-DE.7`, `R-DE.14`, `R-AR.1`–`R-AR.7`.
     `parsed_output` non-null, `pr_number` populated.
   - `gh pr view $PR_NUMBER --json head,base,state` returns
     `head=cupola/issue-$ISSUE_S03/design`, `base=main`, `state=OPEN`.
-  - `.cupola/logs/cupola.YYYY-MM-DD` contains `Discover` and
-    `Execute` INFO lines naming the issue.
+  - The daemon log file `.cupola/logs/cupola.YYYY-MM-DD` exists and
+    is non-empty. Scenario-level assertions on its **content** are
+    deferred to structured artefacts: any check against specific
+    tracing message text (e.g. `discover: ...`, `polling loop
+    entering`) is brittle because the log strings are not part of
+    Cupola's public contract. The `process_runs` row + GitHub-side
+    PR observation above already prove the loop ran; the log file
+    assertion only proves the tracing subscriber was wired in.
 
 ### S06 — Design PR merged → smart-route to Implementation
 
@@ -558,8 +578,18 @@ Tags: `polling`, `runner`. Budget: 8 min. Anchors: `R-DE.7`,
 - **Expected**
   - `process_runs` rows for the issue all have `state=Failed`,
     not `Stale`.
-  - `init_failure_count` (or `consecutive_failures` depending on
-    where the shim fails) reaches `max_retries`.
+  - The terminal-state assertion: the issue row in `issues`
+    transitions to `state=Paused`. The retry budget is **not** a
+    persisted scalar — `consecutive_failures` is recomputed each
+    cycle by `ProcessRunRepository::consecutive_failures(issue_id,
+    kind, run_generation)` scanning `process_runs`. The proxy check
+    is therefore `SELECT COUNT(*) FROM process_runs WHERE
+    issue_id=? AND kind='Design' AND state='Failed' AND
+    is_stale=0`, which should equal `max_retries` (default 3,
+    overridden to 2 in this scenario).
+    `init_failure_count` **is** a real column on `issues`; if the
+    shim breaks during `InitializeWorkspace` instead of `Design`,
+    assert on `issues.init_failure_count == max_retries` directly.
   - `cupola status --all` lists the issue with `hint: cupola reset`.
 - **Teardown step (within scenario)**: remove the shim from `PATH`,
   restart the daemon so subsequent scenarios use real Claude.
