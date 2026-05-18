@@ -39,6 +39,10 @@ fn s01_init_creates_workspace() -> Result<(), Box<dyn std::error::Error>> {
             cupola.join("cupola.db"),
             cupola.join("cupola.toml"),
             cupola.join(".gitignore"),
+            // `.cupola/settings/.version` is the asset-version marker
+            // `init --upgrade` reads to decide whether managed assets
+            // need refreshing (see src/application/init/assets.rs).
+            cupola.join("settings/.version"),
         ] {
             if !expected.is_file() {
                 return Err(E2eError::Fail(anyhow!(
@@ -56,12 +60,22 @@ fn s01_init_creates_workspace() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
+        // Strategy doc S01 lists all four skill files explicitly —
+        // a missing one would still pass a directory-existence check
+        // but break the `/cupola:*` slash commands at runtime.
         let claude_skills = env.work_dir().join(".claude/commands/cupola");
-        if !claude_skills.is_dir() {
-            return Err(E2eError::Fail(anyhow!(
-                "expected skill directory missing after init: {}",
-                claude_skills.display(),
-            )));
+        for skill in [
+            claude_skills.join("spec-design.md"),
+            claude_skills.join("spec-impl.md"),
+            claude_skills.join("fix.md"),
+            claude_skills.join("steering.md"),
+        ] {
+            if !skill.is_file() {
+                return Err(E2eError::Fail(anyhow!(
+                    "expected skill file missing after init: {}",
+                    skill.display(),
+                )));
+            }
         }
 
         // The runtime logs directory must NOT be eagerly created;
@@ -167,11 +181,33 @@ fn s01_init_then_doctor_green_against_ephemeral_repo() -> Result<(), Box<dyn std
             )));
         }
 
+        // Doctor green = "Start Readiness all ✅, Operational Readiness no ❌"
+        // per docs/testing/e2e-strategy.md §7 S01. The string `❌` is
+        // reserved for Fail rows in Start Readiness (per the existing
+        // `tests/doctor_command.rs` golden), so its absence anywhere in
+        // stdout proves no Start-Readiness check failed. `⚠️` may still
+        // appear in Operational Readiness (e.g. label warnings) and is
+        // explicitly tolerated.
         let stdout = String::from_utf8_lossy(&doctor_out.stdout);
-        if !stdout.contains("Start Readiness") {
+        let required_substrings = [
+            "Start Readiness",
+            "Operational Readiness",
+            "✅ tracker token",
+        ];
+        for needle in required_substrings {
+            if !stdout.contains(needle) {
+                env.preserve_repo();
+                return Err(E2eError::Fail(anyhow!(
+                    "doctor output missing required substring `{needle}`; \
+                     stdout=`{stdout}`",
+                )));
+            }
+        }
+        if stdout.contains("❌") {
             env.preserve_repo();
             return Err(E2eError::Fail(anyhow!(
-                "doctor output did not include `Start Readiness`; stdout=`{stdout}`",
+                "doctor output contains a failing (❌) row but exit code was 0; \
+                 stdout=`{stdout}`",
             )));
         }
         Ok(())
@@ -179,8 +215,15 @@ fn s01_init_then_doctor_green_against_ephemeral_repo() -> Result<(), Box<dyn std
 }
 
 fn render_cupola_toml(owner: &str, repo: &str) -> String {
+    // Keys mirror docs/testing/e2e-strategy.md §7 S01 step 2:
+    // `polling_interval_secs = 30` shortens daemon-mode E2E waits
+    // (still a no-op for the init+doctor scenario here, but the
+    // template is the canonical one the polling scenarios will
+    // reuse). `[[agent.runners]]` includes all four required
+    // `RunnerConfig` fields (id / kind / priority / max_concurrent).
     format!(
         r#"language = "ja"
+polling_interval_secs = 30
 
 [tracker]
 kind = "github"
