@@ -76,6 +76,8 @@ fn s01_init_creates_workspace() -> Result<(), Box<dyn std::error::Error>> {
     })
 }
 
+/// S01b — `cupola init` is idempotent and preserves user config.
+///
 /// A second `cupola init` against the same workspace must succeed
 /// and must not stomp `.cupola/cupola.toml` after the user has edited
 /// it. Integration-level coverage of the same invariant lives in
@@ -83,10 +85,6 @@ fn s01_init_creates_workspace() -> Result<(), Box<dyn std::error::Error>> {
 /// this E2E variant proves it still holds when the release binary is
 /// invoked twice against a hermetic temp tree the way an operator
 /// would re-run init after editing config.
-///
-/// Not yet in the strategy doc catalogue (which jumps from S01 to
-/// S02 = "doctor red"); a follow-up PR adds this as a named
-/// scenario.
 #[test]
 #[ignore = "E2E scenario; run via `devbox run -- e2e --tag init`"]
 fn init_is_idempotent_and_preserves_user_config() -> Result<(), Box<dyn std::error::Error>> {
