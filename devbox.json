@@ -17,7 +17,8 @@
       "fmt-check": "cargo fmt --check",
       "lint": "cargo fmt --check && cargo clippy --all-targets -- -D warnings",
       "ci": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --lib -- --test-threads=1 && cargo test --tests -- --test-threads=1",
-      "cupola": "cargo run -- $@"
+      "cupola": "cargo run -- $@",
+      "e2e": "scripts/e2e/run.sh $@"
     }
   }
 }
