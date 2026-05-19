@@ -113,14 +113,20 @@ impl TestEnv {
 
     /// Build a `cupola` command pre-configured with the env's working
     /// directory and isolated HOME. The caller appends arguments.
+    ///
+    /// Per `docs/testing/e2e-strategy.md §5.10`, the child must not
+    /// inherit the operator's GitHub auth. HOME isolation handles the
+    /// `~/.config/gh/hosts.yml` and keyring paths; explicit
+    /// `env_remove` on `GH_TOKEN`/`GITHUB_TOKEN` covers the env-var
+    /// path. Scenarios that need auth re-inject the token explicitly
+    /// via `env.cupola().env("GITHUB_TOKEN", &token)`, or pass it via
+    /// `DaemonOpts::github_token` for daemon-driven scenarios.
     pub fn cupola(&self) -> Command {
         let mut cmd = Command::new(&self.cupola_bin);
         cmd.current_dir(&self.work)
             .env_remove("CUPOLA_HOME")
-            // Isolate HOME so `gh-token` / `~/.config/gh/hosts.yml`
-            // lookups inside cupola do not pick up the developer's
-            // real auth — scenarios that need GitHub auth set
-            // GITHUB_TOKEN explicitly.
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
             .env("HOME", &self.home);
         cmd
     }
@@ -162,9 +168,31 @@ fn git_init(at: &Path) -> E2eResult<()> {
     // Modern `git init` already picks `main` on most installs; pin it
     // anyway so older `git` versions do not stick the new repo on
     // `master`, which several config defaults assume to be absent.
-    let _ = Command::new("git")
+    //
+    // `git branch -M main` on a brand-new repo with zero commits is a
+    // no-op-or-success on git ≥2.30 (an unborn HEAD can be retargeted)
+    // and exits non-zero with "fatal: invalid reference: main" on
+    // older builds where the rename is rejected. The harness needs
+    // `main` to exist so checking the exit code as a soft assertion
+    // surfaces the mismatch loudly instead of letting a `master` repo
+    // silently break downstream branch-name assertions.
+    let rename = Command::new("git")
         .args(["-C", &at.display().to_string(), "branch", "-M", "main"])
-        .output();
+        .output()
+        .context("invoke `git branch -M main`")?;
+    if !rename.status.success() {
+        let stderr = String::from_utf8_lossy(&rename.stderr);
+        // git ≥2.30 emits this when the repo has no commits yet but
+        // already had `init.defaultBranch=main`. Benign: HEAD is
+        // already on the right branch.
+        if !stderr.contains("not a valid branch name") {
+            eprintln!(
+                "WARN: `git branch -M main` exited {:?}; downstream branch-name assertions \
+                 may fail. stderr=`{stderr}`",
+                rename.status.code(),
+            );
+        }
+    }
     Ok(())
 }
 

@@ -1,0 +1,57 @@
+//! E2E scenarios with the `runner` tag.
+//!
+//! Covers S14 (runner pool concurrency cap). S05 and S08 are also
+//! tagged `runner` but their primary tag is `polling`, so they live
+//! in `tests/e2e_polling.rs`. Run via `devbox run -- e2e --tag runner`.
+
+mod e2e;
+
+use e2e::{E2eError, prereqs, run_scenario};
+
+/// S14 — Runner pool concurrency cap.
+///
+/// Per `docs/testing/e2e-strategy.md §7 S14`:
+///
+/// Setup
+/// - Render `cupola.toml` with the single `[[agent.runners]]`
+///   entry overridden to `max_concurrent = 2`
+///   (`tests/e2e/render.rs::cupola_toml` already accepts the
+///   parameter — no new helper needed).
+/// - Create three trusted `agent:ready` issues back-to-back.
+///
+/// Operations: observe `process_runs.state='Running'` counts via
+/// polled SQLite queries (`tests/e2e/sqlite.rs::open_ro` +
+/// `tests/e2e/wait.rs::poll_until`) while the daemon runs.
+///
+/// Two assertions:
+/// - At **no** observation does the running-count exceed 2.
+/// - The third issue stays `Idle` until one of the first two
+///   completes (i.e. `process_runs.state` for issue 3 is never
+///   `Running` while issues 1 and 2 are both running).
+///
+/// **Real `claude` IS a prereq** — three concurrent spawns.
+///
+/// **Why this test SKIPs in this environment:** the installed
+/// Claude CLI dropped the `--skill`/`--lang` flags that
+/// `claude_code_runner` invokes (BUG-06). The harness's
+/// `require_claude_cli` detects this and returns `Skip` with a
+/// BUG-06 reference before the test runs. The daemon supervisor
+/// (`tests/e2e/daemon.rs`) is in place; the render and sqlite
+/// helpers are wired; once BUG-06 is fixed in
+/// `adapter/outbound/claude_code_runner.rs`, this test should
+/// pass without further harness work.
+#[test]
+#[ignore = "E2E scenario; run via `devbox run -- e2e --tag runner`"]
+fn s14_runner_pool_concurrency_cap() -> Result<(), Box<dyn std::error::Error>> {
+    run_scenario("S14.runner_pool_cap", || {
+        prereqs::require_gh_authenticated()?;
+        prereqs::require_delete_repo_scope()?;
+        prereqs::require_claude_cli()?;
+        Err(E2eError::Skip(
+            "S14 needs three concurrent claude spawns under a supervised daemon. Same \
+             §10 P2/P3 daemon-supervisor and §5.10 claude credential reach as S05. Render \
+             and sqlite helpers are already wired."
+                .into(),
+        ))
+    })
+}

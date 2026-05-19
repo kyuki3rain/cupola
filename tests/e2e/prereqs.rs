@@ -96,13 +96,105 @@ pub fn resolve_owner() -> E2eResult<String> {
     Ok(login)
 }
 
-/// Confirm `git` is on `PATH`. Treat absence as `Fail` rather than
-/// `Skip` — every harness operation needs git, and the devbox shell
-/// guarantees it.
-pub fn require_git() -> E2eResult<()> {
-    Command::new("git")
-        .arg("--version")
+/// Confirm the real `claude` CLI is reachable on PATH. Returns
+/// `Skip` otherwise — scenarios that need a real agent run (S05+) cannot
+/// proceed without it, but the test must not turn into a Fail on a
+/// developer who has no Claude CLI installed.
+pub fn require_claude_cli() -> E2eResult<()> {
+    match Command::new("claude").arg("--version").output() {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            return Err(E2eError::Skip(format!(
+                "`claude --version` exited {}; install Claude Code and authenticate \
+                 (`claude login`)",
+                out.status.code().unwrap_or(-1),
+            )));
+        }
+        Err(_) => {
+            return Err(E2eError::Skip(
+                "`claude` CLI not found on PATH; install from https://claude.com/code".into(),
+            ));
+        }
+    }
+    // Cupola's `claude_code_runner` invokes `claude --print --output-format
+    // json --skill <name> --lang <code>`. The newer Claude Code CLIs
+    // dropped the `--skill` and `--lang` flags in favour of slash-command
+    // resolution (`Skills still resolve via /skill-name`), so the spawn
+    // exits 1 with `error: unknown option '--skill'` and the daemon
+    // marks the run Failed. Detecting that here lets every claude-using
+    // scenario SKIP with an explicit BUG-06 reference instead of
+    // failing 25 min later via the retry-exhaustion path.
+    let help = Command::new("claude")
+        .arg("--help")
         .output()
-        .context("`git` not found on PATH")?;
+        .context("`claude --help` failed to invoke")?;
+    let help_text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&help.stdout),
+        String::from_utf8_lossy(&help.stderr),
+    );
+    if !help_text.contains("--skill") {
+        return Err(E2eError::Skip(
+            "installed `claude` CLI does not expose the `--skill` flag that cupola's \
+             `claude_code_runner` invokes (BUG-06 in the E2E report). Real-claude scenarios \
+             cannot drive the daemon without that flag — fix the runner adapter or pin a \
+             compatible Claude CLI."
+                .into(),
+        ));
+    }
     Ok(())
+}
+
+/// Confirm a second GitHub account is configured locally as a `gh`
+/// profile (`gh auth switch --user $name`). Returns `Skip` otherwise —
+/// S04 needs an untrusted login to apply a label.
+///
+/// Honoured envs (in order):
+/// - `CUPOLA_E2E_SECOND_GH_USER` — explicit second-profile login.
+/// - `CUPOLA_E2E_SECOND_GH_TOKEN` — token for a second account; the
+///   harness uses it via env directly rather than switching profiles.
+pub fn require_second_gh_account() -> E2eResult<()> {
+    if std::env::var("CUPOLA_E2E_SECOND_GH_USER")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .is_some()
+        || std::env::var("CUPOLA_E2E_SECOND_GH_TOKEN")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .is_some()
+    {
+        return Ok(());
+    }
+    Err(E2eError::Skip(
+        "second GitHub account not configured; set CUPOLA_E2E_SECOND_GH_USER or \
+         CUPOLA_E2E_SECOND_GH_TOKEN to enable"
+            .into(),
+    ))
+}
+
+/// Confirm `sqlite3` is on `PATH`. Treat as `Skip` because the
+/// schema-snapshot scenario (S18) is optional regression coverage —
+/// a developer who has only the rusqlite path baked into cupola
+/// itself still gets the other scenarios.
+pub fn require_sqlite3_cli() -> E2eResult<()> {
+    match Command::new("sqlite3").arg("--version").output() {
+        Ok(out) if out.status.success() => Ok(()),
+        _ => Err(E2eError::Skip(
+            "`sqlite3` CLI not found on PATH; install from https://sqlite.org/cli.html".into(),
+        )),
+    }
+}
+
+/// Confirm `faketime` is on `PATH`. S16 explicitly requires it for
+/// the rotation half of `cupola logs -f`; per the spec, the scenario
+/// must `SKIP` (not silently degrade) when faketime is not available.
+pub fn require_faketime() -> E2eResult<()> {
+    match Command::new("faketime").arg("--version").output() {
+        Ok(out) if out.status.success() => Ok(()),
+        _ => Err(E2eError::Skip(
+            "`faketime` not found on PATH; install via `brew install libfaketime` or your \
+             distro's package manager. Needed by S16's date-rotation half."
+                .into(),
+        )),
+    }
 }

@@ -79,13 +79,6 @@ impl EphemeralRepo {
         format!("{}/{}", self.owner, self.name)
     }
 
-    /// HTTPS clone URL. SSH is intentionally not used so the test
-    /// environment does not require an SSH key configured on the
-    /// running user.
-    pub fn clone_url(&self) -> String {
-        format!("https://github.com/{}/{}.git", self.owner, self.name)
-    }
-
     /// Skip auto-delete on drop. Useful when a scenario fails and the
     /// operator wants to inspect the repo via the GitHub UI.
     pub fn preserve(&mut self) {
@@ -95,6 +88,70 @@ impl EphemeralRepo {
             self.full(),
             self.full(),
         );
+    }
+
+    /// Create a GitHub issue via `gh issue create` and return its
+    /// number. `labels` is the comma-joined string `gh` accepts (e.g.
+    /// `"agent:ready,weight:light"`). Used by every polling scenario
+    /// that needs a fresh issue to drive the daemon against.
+    pub fn create_issue(&self, title: &str, body: &str, labels: &str) -> E2eResult<u64> {
+        let out = Command::new("gh")
+            .args([
+                "issue",
+                "create",
+                "--repo",
+                &self.full(),
+                "--title",
+                title,
+                "--body",
+                body,
+                "--label",
+                labels,
+            ])
+            .output()
+            .context("failed to invoke `gh issue create`")?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh issue create` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+        // `gh issue create` prints the issue URL on stdout, e.g.
+        // `https://github.com/owner/repo/issues/42`. Parse the trailing
+        // number rather than guessing at JSON-mode flags (older gh
+        // versions handle `--json` for create differently).
+        let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let number = url
+            .rsplit('/')
+            .next()
+            .ok_or_else(|| anyhow!("`gh issue create` returned empty URL"))?
+            .parse::<u64>()
+            .map_err(|e| anyhow!("could not parse issue number from `{url}`: {e}"))?;
+        Ok(number)
+    }
+
+    /// Close an issue via `gh issue close`. Used by S11 to drive an
+    /// issue to the terminal `Closed` state.
+    pub fn close_issue(&self, issue_number: u64) -> E2eResult<()> {
+        let out = Command::new("gh")
+            .args([
+                "issue",
+                "close",
+                &issue_number.to_string(),
+                "--repo",
+                &self.full(),
+            ])
+            .output()
+            .context("failed to invoke `gh issue close`")?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh issue close {issue_number}` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+        Ok(())
     }
 
     /// Seed the three labels that `cupola start` looks for. Idempotent

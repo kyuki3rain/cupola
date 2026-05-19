@@ -22,7 +22,7 @@ IFS=$'\n\t'
 # Tags currently implemented. Extend in lockstep with new
 # `tests/e2e_<tag>.rs` files; an unknown tag exits with a clear
 # error instead of silently selecting nothing.
-KNOWN_TAGS=(init)
+KNOWN_TAGS=(init doctor polling runner tracker lifecycle)
 
 tags=()
 cargo_passthrough=()
@@ -49,18 +49,23 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Validate every tag the caller asked for.
-for tag in "${tags[@]:-}"; do
-  found=0
-  for known in "${KNOWN_TAGS[@]}"; do
-    [[ "$tag" == "$known" ]] && { found=1; break; }
+# Validate every tag the caller asked for. The `(( ${#tags[@]} ))` guard
+# is required because `for tag in "${tags[@]:-}"` expands to a single
+# empty-string iteration when the array is empty under set -u, which
+# then trips the unknown-tag branch with a confusing message.
+if (( ${#tags[@]} > 0 )); then
+  for tag in "${tags[@]}"; do
+    found=0
+    for known in "${KNOWN_TAGS[@]}"; do
+      [[ "$tag" == "$known" ]] && { found=1; break; }
+    done
+    if [[ "$found" -eq 0 ]]; then
+      printf 'error: unknown tag `%s`; known: %s\n' \
+        "$tag" "${KNOWN_TAGS[*]}" >&2
+      exit 2
+    fi
   done
-  if [[ "$found" -eq 0 ]]; then
-    printf 'error: unknown tag `%s`; known: %s\n' \
-      "$tag" "${KNOWN_TAGS[*]}" >&2
-    exit 2
-  fi
-done
+fi
 
 # Common cargo flags. `--release` so the binary under test matches what
 # operators install. `--test-threads=1` because scenarios may share a
