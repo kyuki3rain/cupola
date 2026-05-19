@@ -18,9 +18,51 @@
 mod common;
 
 use std::path::Path;
+use std::process::Command;
 
 use common::{TestResult, init_repo, run_cmd};
 use rusqlite::{Connection, params};
+
+/// Materialise a real git worktree at `path` checked out at `branch`.
+///
+/// Issue #205 routed `reset --hard` worktree removal through
+/// `git.cleanup_worktree` (= `git worktree remove --force <path>`),
+/// which refuses to operate on paths git does not recognise as
+/// worktrees. The earlier "just mkdir the dir" fixture no longer
+/// stands in for a real worktree; this helper sets up the same
+/// on-disk + `.git/worktrees/<name>` shape the workspace-init flow
+/// would have produced.
+fn init_worktree(repo: &Path, path: &Path, branch: &str) -> TestResult {
+    fn run(repo: &Path, args: &[&str]) -> TestResult {
+        let status = Command::new("git").current_dir(repo).args(args).status()?;
+        if !status.success() {
+            return Err(format!("git {:?} failed: {status}", args).into());
+        }
+        Ok(())
+    }
+    // `git worktree add` needs an existing commit to point at. The
+    // tempdir from `init_repo` has only run `git init`, so seed a
+    // throwaway commit + branch before forking the worktree.
+    run(repo, &["config", "user.email", "test@cupola.local"])?;
+    run(repo, &["config", "user.name", "Cupola Test"])?;
+    run(repo, &["commit", "--allow-empty", "-m", "seed"])?;
+    run(repo, &["branch", branch])?;
+    let status = Command::new("git")
+        .current_dir(repo)
+        .args(["worktree", "add", "--force"])
+        .arg(path)
+        .arg(branch)
+        .status()?;
+    if !status.success() {
+        return Err(format!(
+            "git worktree add --force {} {} failed: {status}",
+            path.display(),
+            branch
+        )
+        .into());
+    }
+    Ok(())
+}
 
 /// Insert one issue row directly so the test can stage a `Paused` /
 /// `Closed` row that Discover would never produce on its own. Mirrors
@@ -139,7 +181,9 @@ fn reset_hard_cli_renders_per_step_output_and_resets_state() -> TestResult {
     // would be fighting it instead of exercising it.
     let canonical_root = tmp.path().canonicalize()?;
     let worktree_path = canonical_root.join(".cupola/worktrees/issue-42");
-    std::fs::create_dir_all(&worktree_path)?;
+    // Real git worktree so `git.cleanup_worktree` has a valid target
+    // (issue #205 — see init_worktree's doc-comment).
+    init_worktree(&canonical_root, &worktree_path, "cupola/issue-42/design")?;
     seed_issue(&db_path, 42, "Paused", 0, 0, 0, None, Some(&worktree_path))?;
 
     let output = run_cmd(tmp.path(), &["reset", "42", "--hard"])?;

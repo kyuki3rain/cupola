@@ -142,6 +142,39 @@ fn create_branch(repo: &Path, branch: &str) -> TestResult {
     Ok(())
 }
 
+/// Materialise a real git worktree at `path` checked out at `branch`.
+///
+/// Issue #205 made `reset --hard` route worktree removal through
+/// `git.cleanup_worktree` (= `git worktree remove --force <path>`)
+/// instead of a raw `std::fs::remove_dir_all`. The branch-deletion
+/// test's earlier "just mkdir the worktree dir" fixture no longer
+/// survives that change because `git worktree remove` refuses to
+/// operate on paths git does not recognise as worktrees. Use
+/// `git worktree add` so the fixture sets up the same on-disk +
+/// `.git/worktrees/<name>` shape the workspace-init flow would have.
+fn create_worktree(repo: &Path, path: &Path, branch: &str) -> TestResult {
+    // The fixture's `create_branch` calls already produced these
+    // branches against HEAD; `git worktree add` rejects a pre-existing
+    // branch unless we use `--force`. Use it so re-running the test
+    // body (e.g. inside `cargo test --test reset_hard_branch_deletion`
+    // under `--nocapture` reruns) stays idempotent.
+    let status = Command::new("git")
+        .current_dir(repo)
+        .args(["worktree", "add", "--force"])
+        .arg(path)
+        .arg(branch)
+        .status()?;
+    if !status.success() {
+        return Err(format!(
+            "git worktree add --force {} {} failed: {status}",
+            path.display(),
+            branch
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Whether `git branch --list <name>` returns at least one line — i.e.
 /// the branch resolves locally. A non-zero exit (rare for `branch --list`)
 /// is treated as "branch missing" so a flaky harness does not flip the
@@ -221,12 +254,16 @@ async fn reset_hard_deletes_both_local_branches() -> TestResult {
         "fixture: design branch must exist before the reset",
     );
 
-    // Seed a Paused row with a worktree directory so the worktree
+    // Seed a Paused row with a real git worktree so the worktree
     // cleanup step still has something to do — pins that branch
     // deletion runs after the worktree removal, not in place of it.
+    // The worktree is checked out at the design branch so
+    // `git worktree remove --force` has a valid target (the older
+    // fixture's `mkdir` was enough for raw fs cleanup but no longer
+    // satisfies the cleanup_worktree-driven path).
     let db_path = repo.join(".cupola/cupola.db");
     let worktree_path = repo.join(".cupola/worktrees").join(feature_name);
-    std::fs::create_dir_all(&worktree_path)?;
+    create_worktree(&repo, &worktree_path, &design_branch)?;
     seed_issue(&db_path, 42, "Paused", feature_name, Some(&worktree_path))?;
 
     let tracker = PanickingTracker;
