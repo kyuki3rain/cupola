@@ -158,17 +158,24 @@ fn create_worktree(repo: &Path, path: &Path, branch: &str) -> TestResult {
     // branch unless we use `--force`. Use it so re-running the test
     // body (e.g. inside `cargo test --test reset_hard_branch_deletion`
     // under `--nocapture` reruns) stays idempotent.
-    let status = Command::new("git")
+    //
+    // Capture stderr (not just exit status) so a regression in git's
+    // worktree handling — across git versions, repo states, or sandboxed
+    // CI environments — produces a diagnosable failure instead of a
+    // bare "exited with status 1".
+    let out = Command::new("git")
         .current_dir(repo)
         .args(["worktree", "add", "--force"])
         .arg(path)
         .arg(branch)
-        .status()?;
-    if !status.success() {
+        .output()?;
+    if !out.status.success() {
         return Err(format!(
-            "git worktree add --force {} {} failed: {status}",
+            "git worktree add --force {} {} failed: {}; stderr=`{}`",
             path.display(),
-            branch
+            branch,
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim(),
         )
         .into());
     }

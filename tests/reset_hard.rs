@@ -226,12 +226,20 @@ impl RecordingTracker {
     }
 }
 
-/// `GitWorktree` mock that records every `delete_local_branch` call and
-/// can be configured to fail with either a benign "branch not found"
-/// error or an arbitrary other error per branch name. The non-branch
-/// methods panic so an accidental call from `run_hard` (which only
-/// uses `delete_local_branch`) surfaces as a test failure rather than
-/// a silent no-op.
+/// `GitWorktree` mock that records every `delete_local_branch` and
+/// `cleanup_worktree` call, and can configure `delete_local_branch`
+/// to fail with either a benign "branch not found" error or an
+/// arbitrary other error per branch name.
+///
+/// `run_hard` uses two methods on the trait: `cleanup_worktree`
+/// (step 4 — drops the worktree directory AND prunes
+/// `.git/worktrees/<feature>` metadata, issue #205) and
+/// `delete_local_branch` (step 5 — removes the local
+/// `cupola/{feature_name}/{main,design}` branches). The remaining
+/// methods (`create_worktree`, `create_branch`, `push`) belong to
+/// the workspace-init flow and panic here so an accidental call
+/// from a `run_hard` regression surfaces as a test failure rather
+/// than a silent no-op.
 struct RecordingGit {
     deleted: Mutex<Vec<String>>,
     cleaned_worktrees: Mutex<Vec<PathBuf>>,

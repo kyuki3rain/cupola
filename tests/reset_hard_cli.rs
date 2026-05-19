@@ -33,10 +33,18 @@ use rusqlite::{Connection, params};
 /// on-disk + `.git/worktrees/<name>` shape the workspace-init flow
 /// would have produced.
 fn init_worktree(repo: &Path, path: &Path, branch: &str) -> TestResult {
+    // Capture stderr (not just exit status) so a regression in git's
+    // worktree handling — across git versions or repo states — produces
+    // a diagnosable CI failure instead of a bare "exited with status 1".
     fn run(repo: &Path, args: &[&str]) -> TestResult {
-        let status = Command::new("git").current_dir(repo).args(args).status()?;
-        if !status.success() {
-            return Err(format!("git {:?} failed: {status}", args).into());
+        let out = Command::new("git").current_dir(repo).args(args).output()?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {args:?} failed: {}; stderr=`{}`",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim(),
+            )
+            .into());
         }
         Ok(())
     }
@@ -47,17 +55,19 @@ fn init_worktree(repo: &Path, path: &Path, branch: &str) -> TestResult {
     run(repo, &["config", "user.name", "Cupola Test"])?;
     run(repo, &["commit", "--allow-empty", "-m", "seed"])?;
     run(repo, &["branch", branch])?;
-    let status = Command::new("git")
+    let out = Command::new("git")
         .current_dir(repo)
         .args(["worktree", "add", "--force"])
         .arg(path)
         .arg(branch)
-        .status()?;
-    if !status.success() {
+        .output()?;
+    if !out.status.success() {
         return Err(format!(
-            "git worktree add --force {} {} failed: {status}",
+            "git worktree add --force {} {} failed: {}; stderr=`{}`",
             path.display(),
-            branch
+            branch,
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim(),
         )
         .into());
     }
