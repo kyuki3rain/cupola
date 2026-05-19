@@ -719,11 +719,12 @@ fn run_reset_hard(repo_root: &Path, tracker_issue_numbers: &[u64]) -> ExitCode {
     };
 
     // The Octocrab client constructs a tower buffer that registers a
-    // task on the current runtime, so the tracker must be built *inside*
-    // `block_on` rather than alongside the runtime handle. Doctor's
-    // out-of-runtime build works because its runtime is created before
-    // the client's first use; here the client is used immediately, so
-    // the construction must happen with the runtime active.
+    // task on the current runtime (see `tower::buffer::Buffer::new` →
+    // `tokio::spawn`), so the tracker must be built *inside* `block_on`
+    // rather than alongside the runtime handle. The doctor path
+    // (`run_doctor_from_cwd`) follows the same rule for the same
+    // reason — issue #204 traced an earlier panic to that site when
+    // the doctor used to build the tracker before the runtime existed.
     let tracker = match runtime.block_on(async { build_tracker(&cfg) }) {
         Some(t) => t,
         None => {
@@ -1025,22 +1026,6 @@ fn run_doctor_from_cwd() -> ExitCode {
     // start-readiness Fail that drives exit 1, so there is no need to
     // short-circuit here.
     let cfg = Config::load(repo_root.join(CUPOLA_DIR).join(CONFIG_FILE)).ok();
-    // Distinguish "config not loaded" from "config loaded but tracker
-    // backend not yet supported by this build" so the tracker rows can
-    // render an accurate detail rather than always blaming missing
-    // config.
-    let (tracker_box, tracker_unavailable_reason) = match cfg.as_ref() {
-        None => (None, Some(doctor::TrackerUnavailable::ConfigNotLoaded)),
-        Some(c) => match build_tracker(c) {
-            Some(t) => (Some(t), None),
-            None => (
-                None,
-                Some(doctor::TrackerUnavailable::UnsupportedKind {
-                    kind: c.tracker.kind.clone(),
-                }),
-            ),
-        },
-    };
     // Issue #121 wires `[[agent.runners]]` entries with `kind =
     // "claude-code"` to a real `ClaudeCodeRunner`. Other kinds remain
     // unwired and contribute to `configured_runner_count` so Doctor's
@@ -1080,6 +1065,28 @@ fn run_doctor_from_cwd() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+
+    // The Octocrab client constructs a tower buffer that registers a
+    // task on the current runtime (see `tower::buffer::Buffer::new` →
+    // `tokio::spawn`), so `build_tracker` MUST run inside `block_on`.
+    // Distinguish "config not loaded" from "config loaded but tracker
+    // backend not yet supported by this build" so the tracker rows can
+    // render an accurate detail rather than always blaming missing
+    // config.
+    let (tracker_box, tracker_unavailable_reason) = runtime.block_on(async {
+        match cfg.as_ref() {
+            None => (None, Some(doctor::TrackerUnavailable::ConfigNotLoaded)),
+            Some(c) => match build_tracker(c) {
+                Some(t) => (Some(t), None),
+                None => (
+                    None,
+                    Some(doctor::TrackerUnavailable::UnsupportedKind {
+                        kind: c.tracker.kind.clone(),
+                    }),
+                ),
+            },
+        }
+    });
 
     let report = runtime.block_on(doctor::run(
         &repo_root,
