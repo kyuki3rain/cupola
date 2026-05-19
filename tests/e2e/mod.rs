@@ -17,12 +17,28 @@
 //!   `gh`, missing scope, etc.) return `Skip` and the test passes
 //!   with a `SKIP:` line on stderr.
 
+// Each scenario binary (tests/e2e_<tag>.rs) pulls in the *whole* harness
+// tree via `mod e2e;` but only calls a subset of its helpers. Without
+// this allow, rustc warns about every harness item that some other
+// binary uses but this one doesn't, which surfaces as a flood of
+// `-D warnings` failures under `cargo clippy --all-targets`. The
+// allow is harness-scoped — scenario files themselves don't inherit
+// it, so accidental dead code at the scenario level still warns.
+//
+// When the reviewer flagged this as "blanket allow hides dead infra",
+// the right response was to *delete* the genuinely-dead modules
+// (`child.rs`, `clone_url`, `require_git`) rather than drop the
+// allow — the per-binary churn is intrinsic to how cargo compiles
+// shared test modules.
 #![allow(dead_code)]
 
-pub mod child;
+pub mod daemon;
 pub mod env;
 pub mod prereqs;
+pub mod render;
 pub mod repo;
+pub mod sqlite;
+pub mod wait;
 
 /// Result type used by every E2E scenario and harness helper.
 pub type E2eResult<T> = Result<T, E2eError>;
@@ -89,4 +105,46 @@ where
         }
         Err(E2eError::Fail(e)) => Err(format!("{name} failed: {e:#}").into()),
     }
+}
+
+/// Map a captured `Output` to `E2eResult<()>` for the "exit must be
+/// zero" shape that every scenario opens with. The label appears in
+/// the failure message so cascading failures stay attributable.
+pub fn ensure_success(out: &std::process::Output, label: &str) -> E2eResult<()> {
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(E2eError::Fail(anyhow::anyhow!(
+        "`{label}` exited {}; stdout=`{}` stderr=`{}`",
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    )))
+}
+
+/// Snapshot a file's bytes plus its `modified()` timestamp into a
+/// hashable token. Scenarios that need a "file unchanged" assertion
+/// compare two of these for equality (S02 does it across `cupola
+/// doctor` for `.cupola/cupola.db`). The bytes catch content-level
+/// changes; the mtime catches a "rewrite same content" path.
+///
+/// Equality semantics intentionally cover both the on-disk content
+/// AND the last-write metadata so a same-content rewrite is still
+/// flagged. Pulling in `sha2` for one 36 KiB sqlite file would be
+/// overkill — direct byte comparison is fine at this scale.
+pub fn file_snapshot(path: &std::path::Path) -> E2eResult<FileSnapshot> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| anyhow::anyhow!("read {} for snapshot: {e}", path.display()))?;
+    let meta = std::fs::metadata(path)
+        .map_err(|e| anyhow::anyhow!("metadata {} for snapshot: {e}", path.display()))?;
+    let modified = meta
+        .modified()
+        .map_err(|e| anyhow::anyhow!("mtime {} for snapshot: {e}", path.display()))?;
+    Ok(FileSnapshot { bytes, modified })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct FileSnapshot {
+    pub bytes: Vec<u8>,
+    pub modified: std::time::SystemTime,
 }
