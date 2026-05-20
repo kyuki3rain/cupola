@@ -31,15 +31,11 @@ use e2e::{E2eError, prereqs, run_scenario};
 ///
 /// **Real `claude` IS a prereq** — three concurrent spawns.
 ///
-/// **Why this test SKIPs in this environment:** the installed
-/// Claude CLI dropped the `--skill`/`--lang` flags that
-/// `claude_code_runner` invokes (BUG-06). The harness's
-/// `require_claude_cli` detects this and returns `Skip` with a
-/// BUG-06 reference before the test runs. The daemon supervisor
-/// (`tests/e2e/daemon.rs`) is in place; the render and sqlite
-/// helpers are wired; once BUG-06 is fixed in
-/// `adapter/outbound/claude_code_runner.rs`, this test should
-/// pass without further harness work.
+/// Runs against a real ephemeral repo + real Claude. The daemon
+/// supervisor (`tests/e2e/daemon.rs`) and render/sqlite helpers are
+/// wired; the runner CLI flags were migrated to the slash-command
+/// shape in issue #207. SKIPs cleanly when `gh` lacks `delete_repo`
+/// or `claude` is unauthenticated.
 #[test]
 #[ignore = "E2E scenario; run via `devbox run -- e2e --tag runner`"]
 fn s14_runner_pool_concurrency_cap() -> Result<(), Box<dyn std::error::Error>> {

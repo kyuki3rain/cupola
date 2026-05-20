@@ -102,47 +102,21 @@ pub fn resolve_owner() -> E2eResult<String> {
 /// developer who has no Claude CLI installed.
 pub fn require_claude_cli() -> E2eResult<()> {
     match Command::new("claude").arg("--version").output() {
-        Ok(out) if out.status.success() => {}
-        Ok(out) => {
-            return Err(E2eError::Skip(format!(
-                "`claude --version` exited {}; install Claude Code and authenticate \
-                 (`claude login`)",
-                out.status.code().unwrap_or(-1),
-            )));
-        }
-        Err(_) => {
-            return Err(E2eError::Skip(
-                "`claude` CLI not found on PATH; install from https://claude.com/code".into(),
-            ));
-        }
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => Err(E2eError::Skip(format!(
+            "`claude --version` exited {}; install Claude Code and authenticate \
+             (`claude login`)",
+            out.status.code().unwrap_or(-1),
+        ))),
+        Err(_) => Err(E2eError::Skip(
+            "`claude` CLI not found on PATH; install from https://claude.com/code".into(),
+        )),
     }
-    // Cupola's `claude_code_runner` invokes `claude --print --output-format
-    // json --skill <name> --lang <code>`. The newer Claude Code CLIs
-    // dropped the `--skill` and `--lang` flags in favour of slash-command
-    // resolution (`Skills still resolve via /skill-name`), so the spawn
-    // exits 1 with `error: unknown option '--skill'` and the daemon
-    // marks the run Failed. Detecting that here lets every claude-using
-    // scenario SKIP with an explicit BUG-06 reference instead of
-    // failing 25 min later via the retry-exhaustion path.
-    let help = Command::new("claude")
-        .arg("--help")
-        .output()
-        .context("`claude --help` failed to invoke")?;
-    let help_text = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&help.stdout),
-        String::from_utf8_lossy(&help.stderr),
-    );
-    if !help_text.contains("--skill") {
-        return Err(E2eError::Skip(
-            "installed `claude` CLI does not expose the `--skill` flag that cupola's \
-             `claude_code_runner` invokes (BUG-06 in the E2E report). Real-claude scenarios \
-             cannot drive the daemon without that flag — fix the runner adapter or pin a \
-             compatible Claude CLI."
-                .into(),
-        ));
-    }
-    Ok(())
+    // Issue #207 retired the BUG-06 `--skill`/`--lang` flag probe that
+    // used to live here. `claude_code_runner` now invokes the modern
+    // CLI shape (`claude --print --output-format json
+    // --append-system-prompt … /cupola:<stem>`), so the version-check
+    // above is the only prereq.
 }
 
 /// Confirm a second GitHub account is configured locally as a `gh`

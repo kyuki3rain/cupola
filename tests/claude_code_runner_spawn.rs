@@ -381,3 +381,81 @@ async fn slot_capacity_returns_at_handle_drop_not_at_spawn_success() -> TestResu
         .map_err(|u| anyhow::anyhow!("post-reap acquire failed: {u:?}"))?;
     Ok(())
 }
+
+/// Issue #207 (BUG-06): the runner must invoke the modern Claude CLI
+/// with `--print --output-format json [--model …] [--resume …]
+/// --append-system-prompt "Respond in <lang>." /cupola:<stem>` and
+/// must **not** pass the retired `--skill` or `--lang` flags. A
+/// regression here makes every claude-driven scenario fail at retry
+/// exhaustion ~25 minutes in, so pin the exact argv shape with a
+/// fake script that dumps its own argv.
+#[tokio::test]
+async fn spawn_invokes_claude_with_slash_command_and_append_system_prompt() -> TestResult {
+    let scripts_dir = TempDir::new()?;
+    let logs_dir = TempDir::new()?;
+    let worktree = TempDir::new()?;
+
+    // Dump each argv entry on its own line so newline-free assertions
+    // are reliable, then emit a clean envelope so `wait()` returns
+    // Code(0).
+    let script_body = r#"#!/bin/sh
+for arg in "$@"; do
+    printf '%s\n' "$arg" >> argv-dump.txt
+done
+cat <<'JSON'
+{"type":"result","subtype":"success","is_error":false,"session_id":"argv-check","result":"ok"}
+JSON
+exit 0
+"#;
+    let script_path = scripts_dir.path().join("fake-claude-argv.sh");
+    std::fs::write(&script_path, script_body)?;
+    let mut perms = std::fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script_path, perms)?;
+
+    let mut cfg = RunnerConfig::new("primary", 1, logs_dir.path().to_path_buf());
+    cfg.executable = script_path;
+    let runner = ClaudeCodeRunner::new(cfg);
+
+    let slot = runner
+        .try_acquire_slot()
+        .map_err(|u| anyhow::anyhow!("acquire failed: {u:?}"))?;
+    let request = AgentRequest {
+        skill: SkillName::DesignFix,
+        worktree: worktree.path().to_path_buf(),
+        inputs: InputBundle {
+            files: BTreeMap::new(),
+        },
+        model: Some("claude-sonnet-4-6".to_string()),
+        session: SessionMode::Continue("prior-session-id".to_string()),
+        language: "ja".to_string(),
+    };
+    let handle = runner
+        .spawn(slot, request)
+        .await
+        .map_err(|e| anyhow::anyhow!("spawn failed: {e}"))?;
+    let exit = handle.wait().await?;
+    assert!(matches!(exit.exit_status, AgentExitStatus::Code(0)));
+
+    let argv = std::fs::read_to_string(worktree.path().join("argv-dump.txt"))?;
+    let args: Vec<&str> = argv.lines().collect();
+
+    assert_eq!(
+        args,
+        vec![
+            "--print",
+            "--output-format",
+            "json",
+            "--model",
+            "claude-sonnet-4-6",
+            "--resume",
+            "prior-session-id",
+            "--append-system-prompt",
+            "Respond in ja.",
+            "/cupola:fix",
+        ],
+        "BUG-06 regression: claude must be invoked with slash-command + \
+         --append-system-prompt, not the retired --skill/--lang flags",
+    );
+    Ok(())
+}

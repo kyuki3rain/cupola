@@ -248,15 +248,16 @@ impl AgentRunner for ClaudeCodeRunner {
             )));
         }
 
+        // Issue #207 — the modern Claude CLI (≥ 2.x) dropped the
+        // `--skill <name>` and `--lang <code>` flags this adapter used
+        // to pass. Skills now resolve through slash-command lookup
+        // against `.claude/commands/cupola/<stem>.md`, fed in as a
+        // positional `prompt` argument; the language hint moves to
+        // `--append-system-prompt`. The `--print` + `--output-format
+        // json` framing and the optional `--model` / `--resume` flags
+        // are unchanged.
         let mut command = Command::new(&self.cfg.executable);
-        command
-            .arg("--print")
-            .arg("--output-format")
-            .arg("json")
-            .arg("--skill")
-            .arg(req.skill.as_str())
-            .arg("--lang")
-            .arg(&req.language);
+        command.arg("--print").arg("--output-format").arg("json");
 
         if let Some(model) = req.model.as_deref() {
             command.arg("--model").arg(model);
@@ -267,6 +268,21 @@ impl AgentRunner for ClaudeCodeRunner {
                 command.arg("--resume").arg(session_id);
             }
         }
+
+        // Append a coarse "respond in <language>" hint as a system
+        // prompt. The per-skill template already reads the language
+        // from `spec.json` (see `init/assets/spec-design.md` etc.) so
+        // this is a defense-in-depth nudge, not the authoritative
+        // source of language guidance.
+        command
+            .arg("--append-system-prompt")
+            .arg(format!("Respond in {}.", req.language));
+
+        // Positional prompt slot is the slash-command invocation.
+        // `req.skill.command_file_stem()` maps `SkillName` to the
+        // matching file name under `.claude/commands/cupola/` (e.g.
+        // `Design → spec-design`, `DesignFix → fix`).
+        command.arg(format!("/cupola:{}", req.skill.command_file_stem()));
 
         // Worktree must exist for both the agent's CWD and the inputs
         // bundle path it materialises. Failure to chdir is a hard
