@@ -364,25 +364,44 @@ where
     })
     .await;
 
-    // Graceful shutdown: SIGTERM live spawns, wait for the configured
-    // grace, SIGKILL stragglers, then run a final Resolve pass over
-    // every drained entry. Per `docs/architecture/polling-loop.md`'s
-    // "Graceful shutdown" section, the daemon must not exit while
-    // `state=Running` rows remain — every entry the pool returns gets
-    // a terminal write here so the next start does not see them as
-    // orphans.
-    let shutdown_grace = Duration::from_secs(SHUTDOWN_GRACE_SECS);
-    let drained = {
+    // Graceful shutdown (issue #206) — the daemon must not exit while
+    // `state=Running` rows remain, per `docs/architecture/polling-loop.md`'s
+    // "Graceful shutdown" section. Three phases:
+    //
+    // 1. Collect entries whose underlying child has already exited
+    //    naturally (between polling cycles) and run them through the
+    //    refined Resolve path so the terminal state carries the agent-
+    //    surfaced detail (exit code, rate-limit hit, parse failure, etc.).
+    //
+    // 2. Pre-stale every row still in the pool via `mark_stale`. This
+    //    write commits synchronously to SQLite WAL BEFORE any further
+    //    await yields control back to the shutdown surface — so a
+    //    `cupola stop` SIGKILL that lands while we are draining the pool
+    //    cannot leave behind `state=Running` rows. The trade-off is that
+    //    runs killed during shutdown carry a coarse "shutdown reap"
+    //    error message instead of a refined one (exit code N / rate
+    //    limited / parse failure), which the operator can recover from
+    //    the per-run process-log files. Without the pre-stale, the
+    //    refined message wins on the happy path but the DB silently
+    //    leaves `Running` rows on the SIGKILL path — and S13's orphan-
+    //    recovery has to clean them up on the next start. Issue #206
+    //    chose durability over refinement.
+    //
+    // 3. Run `pool.shutdown` (SIGTERM → grace → SIGKILL) and reap each
+    //    drained `handle` for OS-level cleanup. No DB writes here: the
+    //    pre-stale already wrote the terminal state, and re-attempting
+    //    `mark_stale` would Err on the `WHERE state='Running'` gate.
+    let early_drained = {
         let mut pool = pool_for_shutdown.lock().await;
-        pool.shutdown(shutdown_grace).await
+        pool.collect_exited()
     };
-    if !drained.is_empty() {
+    if !early_drained.is_empty() {
         tracing::info!(
-            entries = drained.len(),
-            "{log_label}: shutdown drained live spawns; running final Resolve pass",
+            entries = early_drained.len(),
+            "{log_label}: shutdown collected already-exited spawns; running Resolve pass",
         );
     }
-    for (run_id, entry) in drained {
+    for (run_id, entry) in early_drained {
         let issue_id = entry.issue_id;
         let registered_state = entry.registered_state;
         let current_state = match issue_repo_for_shutdown.find_state_by_issue_id(issue_id) {
@@ -393,7 +412,7 @@ where
                     run_id,
                     issue_id,
                     error = %error,
-                    "{log_label}: shutdown final-resolve state lookup failed; skipping",
+                    "{log_label}: shutdown early-resolve state lookup failed; skipping",
                 );
                 continue;
             }
@@ -412,7 +431,56 @@ where
                 run_id,
                 issue_id,
                 error = %error,
-                "{log_label}: shutdown final-resolve failed for entry; continuing",
+                "{log_label}: shutdown early-resolve failed for entry; continuing",
+            );
+        }
+    }
+
+    let pending_run_ids: Vec<i64> = {
+        let pool = pool_for_shutdown.lock().await;
+        pool.pending_run_ids()
+    };
+    if !pending_run_ids.is_empty() {
+        tracing::info!(
+            entries = pending_run_ids.len(),
+            "{log_label}: pre-staling in-flight process_runs before pool drain to enforce no-Running-on-exit invariant",
+        );
+    }
+    for run_id in &pending_run_ids {
+        if let Err(error) = process_run_repo_for_shutdown.mark_stale(
+            *run_id,
+            "daemon graceful shutdown: row preemptively marked stale before pool drain to \
+             enforce the no-Running-on-exit invariant (issue #206)",
+            None,
+        ) {
+            // `mark_stale`'s `WHERE state='Running'` gate fails when the
+            // row had already become terminal between the early-drain
+            // pass above and this snapshot (rare race). The row already
+            // satisfies the invariant, so log at debug and continue.
+            tracing::debug!(
+                run_id,
+                error = %error,
+                "{log_label}: shutdown pre-stale write rejected; row already terminal",
+            );
+        }
+    }
+
+    let shutdown_grace = Duration::from_secs(SHUTDOWN_GRACE_SECS);
+    let drained = {
+        let mut pool = pool_for_shutdown.lock().await;
+        pool.shutdown(shutdown_grace).await
+    };
+    for (run_id, entry) in drained {
+        // The DB row is already terminal (from the pre-stale above);
+        // we only need to reap the child for OS-level cleanup. Drain
+        // failures here are best-effort diagnostics — the invariant the
+        // graceful-shutdown contract guarantees is already met.
+        if let Err(error) = entry.handle.wait().await {
+            tracing::debug!(
+                run_id,
+                issue_id = entry.issue_id,
+                error = %error,
+                "{log_label}: shutdown handle.wait drain error after pre-stale; continuing",
             );
         }
     }
