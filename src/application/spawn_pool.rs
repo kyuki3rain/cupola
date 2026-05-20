@@ -523,9 +523,14 @@ impl RunnerPool {
     /// resolve loop would leave `state=Running` rows behind in the DB
     /// in violation of the polling-loop "Graceful shutdown" contract.
     ///
-    /// Read-only and non-consuming so the caller can pre-stale the
-    /// rows in a single DB pass, then hand the same pool to
-    /// [`Self::shutdown`] for the actual SIGTERM/SIGKILL dance.
+    /// Read-only and non-consuming so the caller can iterate the
+    /// snapshot and `mark_stale` each row, then hand the same pool
+    /// to [`Self::shutdown`] for the actual SIGTERM/SIGKILL dance.
+    /// The caller writes one row per id rather than batching: today's
+    /// in-flight pool size matches `agent.runners[].max_concurrent`
+    /// (typically 1–3), so the per-id loop is well-bounded; if a
+    /// future configuration pushes the cap into the dozens, a bulk-
+    /// update repo method becomes worthwhile.
     pub fn pending_run_ids(&self) -> Vec<i64> {
         let mut ids: Vec<i64> = self.entries.keys().copied().collect();
         ids.sort_unstable();
