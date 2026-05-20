@@ -34,8 +34,14 @@ use e2e::{E2eError, prereqs, run_scenario};
 /// Runs against a real ephemeral repo + real Claude. The daemon
 /// supervisor (`tests/e2e/daemon.rs`) and render/sqlite helpers are
 /// wired; the runner CLI flags were migrated to the slash-command
-/// shape in issue #207. SKIPs cleanly when `gh` lacks `delete_repo`
-/// or `claude` is unauthenticated.
+/// shape in issue #207. SKIPs cleanly when `gh` is missing, `gh
+/// auth status` fails, the `delete_repo` scope is absent, or
+/// `claude --version` does not succeed — that is the full set of
+/// preflight gates wired below. Note that there is no `claude
+/// login` probe today: an installed-but-unauthenticated `claude`
+/// passes preflight and then returns `{"is_error": true, "result":
+/// "Not logged in"}` from inside the daemon's HOME isolation;
+/// that failure mode is tracked separately as issue #212.
 #[test]
 #[ignore = "E2E scenario; run via `devbox run -- e2e --tag runner`"]
 fn s14_runner_pool_concurrency_cap() -> Result<(), Box<dyn std::error::Error>> {
