@@ -408,25 +408,42 @@ where
     // without unwinding the DB writes that have already committed.
     //
     // Defense-in-depth: validate the stored path lies strictly inside
-    // `{repo_root}/.cupola/worktrees/` before the recursive delete. A
-    // corrupted or hand-edited DB row pointing elsewhere would otherwise
-    // turn this best-effort cleanup into an arbitrary-path
-    // `remove_dir_all`. The `exists()` pre-check is intentionally gone:
-    // `remove_dir_all` itself surfaces `NotFound` for the benign
-    // already-missing case, which removes a TOCTOU window between the
-    // probe and the delete.
+    // `{repo_root}/.cupola/worktrees/` before the cleanup. A corrupted
+    // or hand-edited DB row pointing elsewhere would otherwise turn
+    // this best-effort cleanup into a `git worktree remove` against
+    // an arbitrary path (which git itself would refuse, but the
+    // defense-in-depth check makes the refusal explicit and lets the
+    // renderer surface `UnsafePath` to the operator).
+    //
+    // The cleanup MUST route through `git.cleanup_worktree` rather
+    // than a raw `std::fs::remove_dir_all`. The adapter calls
+    // `git worktree remove --force` when the path exists (which
+    // atomically deletes the directory AND prunes `.git/worktrees/`
+    // metadata) and `git worktree prune` when it does not (which
+    // sweeps stale metadata left by an out-of-band rm). The previous
+    // raw-fs path left stale `.git/worktrees/<feature>` entries
+    // behind so `git branch -D` in step 5 hit
+    // `error: Cannot delete branch '...' checked out at '<deleted-path>'`
+    // and the branch deletion silently failed (issue #205).
+    //
+    // The `path.exists()` pre-check is used solely to render
+    // `WorktreeAction::Removed` vs `WorktreeAction::NotPresent`
+    // accurately. Both arms call `cleanup_worktree`; the TOCTOU
+    // window (a concurrent rm between exists() and cleanup_worktree)
+    // is benign here because both git operations handle the
+    // observed-then-missing case gracefully.
     let worktree_action = if let Some(path) = worktree_path {
         let worktrees_root = repo_root.join(CUPOLA_DIR).join(WORKTREES_SUBDIR);
         if is_safe_worktree_path(&path, &worktrees_root) {
-            match std::fs::remove_dir_all(&path) {
-                Ok(()) => WorktreeAction::Removed,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                    // Spec: a missing directory is benign. The row
-                    // already forgot the path in step 3, so leaving
-                    // disk untouched here is exactly the documented
-                    // behaviour. The renderer treats this the same as
-                    // "no worktree was recorded" since both mean
-                    // there is nothing on disk to clean up.
+            let was_present = path.exists();
+            match git.cleanup_worktree(&path) {
+                Ok(()) if was_present => WorktreeAction::Removed,
+                Ok(()) => {
+                    // The adapter ran `git worktree prune` to clean
+                    // stale metadata for a directory that had already
+                    // been removed out-of-band. Render this the same
+                    // as "no worktree was recorded" since both mean
+                    // there is nothing left on disk to clean up.
                     WorktreeAction::NotPresent
                 }
                 Err(err) => {
@@ -434,14 +451,15 @@ where
                         tracker_issue_number,
                         path = %path.display(),
                         error = %err,
-                        "best-effort worktree directory removal failed during reset --hard",
+                        "best-effort cleanup_worktree failed during reset --hard",
                     );
                     // Distinct from `UnsafePath`: the path was
-                    // in-bounds but the recursive delete itself
-                    // failed (permissions, busy handle, EIO, etc.).
-                    // The operator gets both the warn-level log and
-                    // a `failed` CLI line so they can retry rather
-                    // than chase a phantom DB-corruption follow-up.
+                    // in-bounds but the git invocation itself failed
+                    // (permissions, busy handle, EIO, dirty index,
+                    // etc.). The operator gets both the warn-level
+                    // log and a `failed` CLI line so they can retry
+                    // rather than chase a phantom DB-corruption
+                    // follow-up.
                     WorktreeAction::RemoveFailed
                 }
             }

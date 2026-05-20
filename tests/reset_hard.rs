@@ -26,10 +26,10 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
 use common::{TestResult, init_repo};
 use cupola::adapter::outbound::process_alive::NixProcessAlive;
@@ -226,14 +226,23 @@ impl RecordingTracker {
     }
 }
 
-/// `GitWorktree` mock that records every `delete_local_branch` call and
-/// can be configured to fail with either a benign "branch not found"
-/// error or an arbitrary other error per branch name. The non-branch
-/// methods panic so an accidental call from `run_hard` (which only
-/// uses `delete_local_branch`) surfaces as a test failure rather than
-/// a silent no-op.
+/// `GitWorktree` mock that records every `delete_local_branch` and
+/// `cleanup_worktree` call, and can configure `delete_local_branch`
+/// to fail with either a benign "branch not found" error or an
+/// arbitrary other error per branch name.
+///
+/// `run_hard` uses two methods on the trait: `cleanup_worktree`
+/// (step 4 — drops the worktree directory AND prunes
+/// `.git/worktrees/<feature>` metadata, issue #205) and
+/// `delete_local_branch` (step 5 — removes the local
+/// `cupola/{feature_name}/{main,design}` branches). The remaining
+/// methods (`create_worktree`, `create_branch`, `push`) belong to
+/// the workspace-init flow and panic here so an accidental call
+/// from a `run_hard` regression surfaces as a test failure rather
+/// than a silent no-op.
 struct RecordingGit {
     deleted: Mutex<Vec<String>>,
+    cleaned_worktrees: Mutex<Vec<PathBuf>>,
     not_found: Vec<String>,
     fail_other: Vec<String>,
 }
@@ -242,6 +251,7 @@ impl RecordingGit {
     fn new() -> Self {
         Self {
             deleted: Mutex::new(Vec::new()),
+            cleaned_worktrees: Mutex::new(Vec::new()),
             not_found: Vec::new(),
             fail_other: Vec::new(),
         }
@@ -264,6 +274,14 @@ impl RecordingGit {
             .map_err(|_| "RecordingGit mutex poisoned")?;
         Ok(guard.clone())
     }
+
+    fn cleaned_paths(&self) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+        let guard = self
+            .cleaned_worktrees
+            .lock()
+            .map_err(|_| "RecordingGit mutex poisoned")?;
+        Ok(guard.clone())
+    }
 }
 
 impl GitWorktree for RecordingGit {
@@ -281,8 +299,30 @@ impl GitWorktree for RecordingGit {
     fn push(&self, _worktree_path: &Path, _branch: &str) -> anyhow::Result<()> {
         panic!("RecordingGit::push must not be called from reset --hard");
     }
-    fn cleanup_worktree(&self, _path: &Path) -> anyhow::Result<()> {
-        panic!("RecordingGit::cleanup_worktree must not be called from reset --hard");
+    fn cleanup_worktree(&self, path: &Path) -> anyhow::Result<()> {
+        // Issue #205: reset --hard now routes worktree removal through
+        // `cleanup_worktree` so the adapter can prune
+        // `.git/worktrees/<feature>` metadata before the local-branch
+        // delete in step 5. Record every call so the happy-path test
+        // can assert the route is taken — that assertion is the
+        // explicit anti-regression anchor for BUG-04.
+        let mut guard = self
+            .cleaned_worktrees
+            .lock()
+            .map_err(|_| anyhow!("RecordingGit mutex poisoned"))?;
+        guard.push(path.to_path_buf());
+        // Mirror the real adapter's side effect on disk: `git worktree
+        // remove --force` deletes the directory, and `git worktree
+        // prune` is a no-op for the filesystem when the path is
+        // already gone. The fake collapses both to "rm the dir if it
+        // exists" so tests asserting `path.exists() == false` after
+        // reset --hard see the same observable as production.
+        if path.exists() {
+            std::fs::remove_dir_all(path).with_context(|| {
+                format!("RecordingGit fake: rm worktree dir {}", path.display())
+            })?;
+        }
+        Ok(())
     }
     fn delete_local_branch(&self, branch_name: &str) -> anyhow::Result<()> {
         if self.not_found.iter().any(|b| b == branch_name) {
@@ -455,6 +495,18 @@ async fn reset_hard_closes_prs_clears_db_refs_and_resets_state() -> TestResult {
         !worktree_path.exists(),
         "worktree directory {} must be removed from disk",
         worktree_path.display(),
+    );
+
+    // BUG-04 regression anchor: reset --hard MUST route worktree removal
+    // through `git.cleanup_worktree` so the adapter prunes
+    // `.git/worktrees/<feature>` metadata before step 5's
+    // `git branch -D`. The previous raw-fs path left stale metadata
+    // and silently failed the branch delete.
+    let cleaned = git.cleaned_paths()?;
+    assert_eq!(
+        cleaned,
+        vec![worktree_path.clone()],
+        "reset --hard must call git.cleanup_worktree exactly once with the recorded worktree path",
     );
 
     Ok(())
