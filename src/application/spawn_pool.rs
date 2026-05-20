@@ -515,6 +515,28 @@ impl RunnerPool {
         out
     }
 
+    /// `run_id`s of every entry still in the pool, sorted ascending.
+    /// Used by the daemon's graceful-shutdown reap (issue #206) to
+    /// snapshot the set of in-flight rows that need preemptive
+    /// terminal writes before [`Self::shutdown`] runs — without that
+    /// snapshot, a `cupola stop` SIGKILL that races the post-drain
+    /// resolve loop would leave `state=Running` rows behind in the DB
+    /// in violation of the polling-loop "Graceful shutdown" contract.
+    ///
+    /// Read-only and non-consuming so the caller can iterate the
+    /// snapshot and `mark_stale` each row, then hand the same pool
+    /// to [`Self::shutdown`] for the actual SIGTERM/SIGKILL dance.
+    /// The caller writes one row per id rather than batching: today's
+    /// in-flight pool size matches `agent.runners[].max_concurrent`
+    /// (typically 1–3), so the per-id loop is well-bounded; if a
+    /// future configuration pushes the cap into the dozens, a bulk-
+    /// update repo method becomes worthwhile.
+    pub fn pending_run_ids(&self) -> Vec<i64> {
+        let mut ids: Vec<i64> = self.entries.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// Send [`KillSignal::Terminate`] to every entry whose
     /// `started_at` is older than `stall_timeout` per
     /// `docs/architecture/agent-runner.md` "Stall detection
