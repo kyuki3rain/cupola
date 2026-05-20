@@ -222,29 +222,57 @@ impl Drop for DaemonSupervisor {
     }
 }
 
-/// Symlink the operator's real `~/.claude/` into `isolated_home/.claude/`
-/// so the spawned claude CLI can locate its credential store. Required
-/// per `docs/testing/e2e-strategy.md §5.10` for any scenario that runs
-/// real claude under the harness's HOME isolation.
+/// Symlink the operator's real Claude credential surface into
+/// `isolated_home` so the spawned claude CLI can locate its
+/// credential store. Required per `docs/testing/e2e-strategy.md
+/// §5.10` for any scenario that runs real claude under the
+/// harness's HOME isolation.
 ///
-/// No-op when the link is already in place; an error when there is no
-/// real `~/.claude/` (developer hasn't run `claude login` yet).
+/// Two on-disk artifacts make up the credential surface in the
+/// current Claude CLI (verified empirically against 2.1.x):
+///
+/// 1. `~/.claude/` — the directory holding plugins, backups, etc.
+/// 2. `~/.claude.json` — the auth config file. Without this file
+///    the CLI emits the JSON result `"Not logged in · Please run
+///    /login"` and exits successfully (i.e. the spawn looks "OK"
+///    to the runner's exit-code check but the agent never produced
+///    anything useful). Surface this as a hard prereq.
+///
+/// No-op for items already in place so re-running a scenario
+/// remains idempotent. Errors when either real artifact is missing
+/// — the developer hasn't run `claude login` yet.
 pub fn bind_claude_credentials(isolated_home: &Path) -> E2eResult<()> {
     let real_home = dirs_home()?;
-    let src = real_home.join(".claude");
-    if !src.exists() {
+
+    let dir_src = real_home.join(".claude");
+    if !dir_src.exists() {
         return Err(anyhow!(
             "no `{}` directory; run `claude login` before invoking claude-using E2E scenarios",
-            src.display(),
+            dir_src.display(),
         )
         .into());
     }
-    let dst = isolated_home.join(".claude");
-    if dst.exists() {
-        return Ok(());
+    let dir_dst = isolated_home.join(".claude");
+    if !dir_dst.exists() {
+        std::os::unix::fs::symlink(&dir_src, &dir_dst)
+            .with_context(|| format!("symlink {} -> {}", dir_dst.display(), dir_src.display()))?;
     }
-    std::os::unix::fs::symlink(&src, &dst)
-        .with_context(|| format!("symlink {} -> {}", dst.display(), src.display()))?;
+
+    let json_src = real_home.join(".claude.json");
+    if !json_src.exists() {
+        return Err(anyhow!(
+            "no `{}` file; the Claude CLI needs its auth-config JSON in HOME — re-run \
+             `claude login` from your real shell",
+            json_src.display(),
+        )
+        .into());
+    }
+    let json_dst = isolated_home.join(".claude.json");
+    if !json_dst.exists() {
+        std::os::unix::fs::symlink(&json_src, &json_dst)
+            .with_context(|| format!("symlink {} -> {}", json_dst.display(), json_src.display()))?;
+    }
+
     Ok(())
 }
 

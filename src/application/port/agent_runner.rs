@@ -82,6 +82,27 @@ impl SkillName {
             Self::Steering => "steering",
         }
     }
+
+    /// Slash-command file stem under `.claude/commands/cupola/`.
+    ///
+    /// Issue #207 — the modern Claude CLI dropped the `--skill <name>`
+    /// flag in favour of slash-command resolution. The runner now
+    /// passes `/cupola:<stem>` as the positional prompt; `<stem>` is
+    /// the basename (without `.md`) of the matching command file.
+    ///
+    /// The mapping is asymmetric because `DesignFix` and `ImplFix`
+    /// share `fix.md` per `application/init/assets.rs:60` — the
+    /// skill enum splits the kind so the runner can log it precisely,
+    /// but on disk there is one shared template. Keep this in lockstep
+    /// with the file list in `application/init/assets.rs`.
+    pub const fn command_file_stem(&self) -> &'static str {
+        match self {
+            Self::Design => "spec-design",
+            Self::Impl => "spec-impl",
+            Self::DesignFix | Self::ImplFix => "fix",
+            Self::Steering => "steering",
+        }
+    }
 }
 
 impl std::fmt::Display for SkillName {
