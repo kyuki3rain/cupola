@@ -44,7 +44,8 @@ use tokio::task::{JoinError, JoinHandle};
 use crate::adapter::outbound::child_process_registry::ChildProcessRegistry;
 use crate::adapter::outbound::claude_code_rate_limit::detect_rate_limit;
 use crate::application::port::agent_runner::{
-    AgentExit, AgentExitStatus, AgentHandle, KillSignal, RateLimitHit, SessionId, SlotRelease,
+    AgentExit, AgentExitStatus, AgentHandle, KillSignal, ParsedOutput, RateLimitHit, SessionId,
+    SkillName, SlotRelease,
 };
 
 /// Maximum number of bytes the per-pipe rolling tail buffer keeps for
@@ -108,6 +109,13 @@ pub struct ClaudeCodeHandle {
     /// `Option::take` so a `wait()` reap and a cancellation drop
     /// cannot double-decrement.
     slot_release: Option<SlotRelease>,
+    /// Skill that drove this spawn. `Some(...)` for production handles
+    /// minted through [`ClaudeCodeHandle::from_spawned_with_logs`]; the
+    /// test-only [`ClaudeCodeHandle::from_spawned`] entry point leaves
+    /// it `None` because its `/bin/sh` children never emit a parseable
+    /// skill envelope. `wait()` uses it to dispatch to the matching
+    /// per-skill parser when the final `result` envelope is present.
+    skill: Option<SkillName>,
 }
 
 /// What the drain task hands back through its [`JoinHandle`]. The
@@ -124,8 +132,12 @@ impl ClaudeCodeHandle {
     /// without persisting them to disk. T5.9's smoke-test shape; the
     /// production runner uses [`ClaudeCodeHandle::from_spawned_with_logs`]
     /// so per-run logs land under `.cupola/logs/process-runs/`.
+    ///
+    /// Skill-less: the test path never feeds a real Claude `result`
+    /// envelope through this constructor, so [`AgentExit::parsed_output`]
+    /// stays `None` regardless of what the wrapped child emits.
     pub fn from_spawned(child: Child, started_at: DateTime<Utc>) -> Result<Self> {
-        Self::build(child, started_at, None, None, None)
+        Self::build(child, started_at, None, None, None, None)
     }
 
     /// Production constructor: drain both pipes, tee them to the given
@@ -148,6 +160,7 @@ impl ClaudeCodeHandle {
         log_paths: LogPaths,
         child_registry: Option<Arc<ChildProcessRegistry>>,
         slot_release: Option<SlotRelease>,
+        skill: SkillName,
     ) -> Result<Self> {
         if let Some(parent) = log_paths.stdout.parent() {
             tokio::fs::create_dir_all(parent).await.with_context(|| {
@@ -168,6 +181,7 @@ impl ClaudeCodeHandle {
             Some(log_paths),
             child_registry,
             slot_release,
+            Some(skill),
         )
     }
 
@@ -177,6 +191,7 @@ impl ClaudeCodeHandle {
         log_paths: Option<LogPaths>,
         child_registry: Option<Arc<ChildProcessRegistry>>,
         slot_release: Option<SlotRelease>,
+        skill: Option<SkillName>,
     ) -> Result<Self> {
         let pid = child
             .id()
@@ -227,6 +242,7 @@ impl ClaudeCodeHandle {
             stdout_tail,
             child_registry,
             slot_release,
+            skill,
         })
     }
 }
@@ -454,6 +470,89 @@ fn is_result_event(value: &Value) -> bool {
     value.get("type").and_then(Value::as_str) == Some("result")
 }
 
+/// Translate one parsed `result` envelope into a typed
+/// [`ParsedOutput`] for the given skill.
+///
+/// Per-skill mapping (issue #213):
+///
+/// - [`SkillName::Design`] / [`SkillName::DesignFix`] /
+///   [`SkillName::Impl`] / [`SkillName::ImplFix`] → derive
+///   [`ParsedOutput::PrDraft`] from the envelope's `result` string. The
+///   first non-empty line (with leading markdown `#` stripped) becomes
+///   `pr_title`; the full trimmed text becomes `pr_body` so the title
+///   stays embedded in the PR body alongside any subsequent commentary
+///   the agent emitted.
+/// - [`SkillName::Steering`] → [`ParsedOutput::Empty`]. Steering
+///   currently has no PR / thread-reply surface area, so the resolved
+///   row carries no typed payload.
+///
+/// Returns `None` when the envelope has no usable `result` text (empty
+/// string, missing field, or whitespace-only) so Resolve's parse-failure
+/// branch fires instead of persisting a meaningless empty PR draft.
+fn parse_skill_output(skill: SkillName, result_event: &Value) -> Option<ParsedOutput> {
+    match skill {
+        SkillName::Design | SkillName::DesignFix | SkillName::Impl | SkillName::ImplFix => {
+            parse_pr_draft(result_event)
+        }
+        SkillName::Steering => Some(ParsedOutput::Empty),
+    }
+}
+
+/// Extract a [`ParsedOutput::PrDraft`] from a `result` envelope.
+///
+/// Contract:
+///
+/// - `pr_title` = first non-empty line of the trimmed `result` text,
+///   with leading `#` characters (any heading level) stripped and
+///   surrounding whitespace removed.
+/// - `pr_body` = the trimmed `result` text in full. Keeping the title
+///   line in the body matches the conventional `gh pr create --body`
+///   shape so downstream PR-creation does not have to re-stitch a
+///   summary; it also gives the operator the agent's verbatim summary
+///   when the title was synthesised from a heading.
+///
+/// Returns `None` when the `result` field is absent, not a string, or
+/// trims to empty. The caller treats that as a parse failure so
+/// Resolve can mark the run `Failed` rather than silently materialising
+/// an empty PR draft.
+fn parse_pr_draft(result_event: &Value) -> Option<ParsedOutput> {
+    let raw = result_event.get("result").and_then(Value::as_str)?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // `lines()` splits on `\n` / `\r\n` and never returns an empty
+    // iterator for a non-empty string, so the first call always yields
+    // at least one line; the `?` is a belt-and-braces guard.
+    let first_line = trimmed.lines().next()?.trim();
+    let title = strip_markdown_heading(first_line).trim().to_string();
+    if title.is_empty() {
+        return None;
+    }
+    Some(ParsedOutput::PrDraft {
+        pr_title: title,
+        pr_body: trimmed.to_string(),
+    })
+}
+
+/// Strip a leading markdown ATX-style heading marker from a single
+/// line. Any run of `#` characters at the start (after any leading
+/// indentation) is removed, then all subsequent leading whitespace is
+/// trimmed — so `"# title"`, `"## Feature: foo"`, `"###  spaced"`, and
+/// `"#title"` (no separating space) all collapse to the bare heading
+/// text. Lines without a leading `#` pass through unchanged except for
+/// left-trimming any indentation. The trim is left-only because
+/// trailing `#` characters in ATX-style headings are a rarely-used
+/// syntax and we preserve them verbatim if the agent emitted them
+/// deliberately.
+fn strip_markdown_heading(line: &str) -> &str {
+    let start = line.trim_start();
+    match start.strip_prefix('#') {
+        Some(rest) => rest.trim_start_matches('#').trim_start(),
+        None => start,
+    }
+}
+
 /// Pull the authoritative `session_id` out of a parsed result event.
 /// Empty / missing values demote to `None` so callers can rely on
 /// `Some(_)` meaning "the runtime stamped a usable session id" without
@@ -594,24 +693,35 @@ impl AgentHandle for ClaudeCodeHandle {
 
         let mut final_session_id: Option<SessionId> = None;
         let mut rate_limit: Option<RateLimitHit> = None;
+        let mut parsed_output: Option<ParsedOutput> = None;
 
         if !tail_snapshot.is_empty()
             && let Some(result_event) = parse_result_event(&tail_snapshot)
         {
             final_session_id = extract_session_id(&result_event);
             rate_limit = detect_rate_limit(&result_event);
+            // Per-skill structured-output parsing (issue #213). Skipped
+            // when this handle has no skill (the test-only
+            // `from_spawned` path) and when the envelope carried a
+            // rate-limit signal: Resolve drops `parsed_output` on the
+            // rate-limit branch anyway, and feeding a 429 error message
+            // through `parse_pr_draft` would synthesise a meaningless
+            // PR title like `"API Error: ..."`. The non-zero-exit
+            // branch in Resolve discards `parsed_output` for the same
+            // reason, so we leave that filtering to the application
+            // layer rather than peeking at `exit_status` here.
+            if rate_limit.is_none()
+                && let Some(skill) = self.skill
+            {
+                parsed_output = parse_skill_output(skill, &result_event);
+            }
         }
 
         Ok(AgentExit {
             exit_status: translate_exit_status(status),
             final_session_id,
             rate_limit,
-            // Structured-output parsing (PR draft, thread replies)
-            // belongs to per-skill parsers landing in a follow-up
-            // slice. Issue #121 only wires the rate-limit / session-id
-            // halves of `result` envelope parsing; the parse-failure
-            // branch in Resolve already covers `parsed_output = None`.
-            parsed_output: None,
+            parsed_output,
         })
     }
 }
@@ -800,6 +910,180 @@ mod tests {
         let v: Value = serde_json::from_str(r#"{"type":"result","session_id":""}"#)
             .expect("inline fixture must parse");
         assert!(extract_session_id(&v).is_none());
+    }
+
+    fn result_event_with_text(text: &str) -> Value {
+        serde_json::json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "session_id": "session-parser-test",
+            "result": text,
+        })
+    }
+
+    #[test]
+    fn strip_markdown_heading_strips_one_or_more_hashes_and_space() {
+        assert_eq!(strip_markdown_heading("# title"), "title");
+        assert_eq!(strip_markdown_heading("## Feature: foo"), "Feature: foo");
+        assert_eq!(strip_markdown_heading("###  spaced"), "spaced");
+        assert_eq!(strip_markdown_heading("plain title"), "plain title");
+        assert_eq!(strip_markdown_heading("   ## indented"), "indented");
+        // `#title` with no separator is still treated as a heading —
+        // the docs note this is intentional so the parser stays
+        // forgiving of agents that omit the canonical separating space.
+        assert_eq!(strip_markdown_heading("#title"), "title");
+    }
+
+    /// Design skill: the agent's `result` text becomes a `PrDraft` whose
+    /// title is the first non-empty line (with leading `#` heading
+    /// markers stripped) and whose body is the full trimmed text — the
+    /// title stays embedded in the body so downstream PR-creation does
+    /// not have to re-stitch a summary.
+    #[test]
+    fn parse_skill_output_design_extracts_pr_draft_from_result_text() {
+        let event = result_event_with_text(
+            "# Feature: add foo bar\n\nThis implements requirements 1.1 and 1.2.\n\nCloses #42.",
+        );
+        let parsed =
+            parse_skill_output(SkillName::Design, &event).expect("design must yield PrDraft");
+        match parsed {
+            ParsedOutput::PrDraft { pr_title, pr_body } => {
+                assert_eq!(pr_title, "Feature: add foo bar");
+                assert!(
+                    pr_body.contains("# Feature: add foo bar"),
+                    "body must keep the heading marker so the original summary survives verbatim, got {pr_body:?}",
+                );
+                assert!(
+                    pr_body.contains("This implements requirements 1.1 and 1.2."),
+                    "body must include the agent's full summary, got {pr_body:?}",
+                );
+                assert!(
+                    pr_body.contains("Closes #42."),
+                    "body must include the trailer the agent emitted, got {pr_body:?}",
+                );
+            }
+            other => panic!("expected ParsedOutput::PrDraft, got {other:?}"),
+        }
+    }
+
+    /// Single-line `result` text still yields a `PrDraft`: the title and
+    /// body collapse to the same string. This is the shape the
+    /// `fake_claude_success.sh` E2E shim emits, so the matching
+    /// scenarios can drive Design → DesignReviewWaiting end-to-end once
+    /// this parser is in place.
+    #[test]
+    fn parse_skill_output_design_handles_single_line_summary() {
+        let event = result_event_with_text("fake_claude_success: synthesised stub output");
+        let parsed =
+            parse_skill_output(SkillName::Design, &event).expect("single-line text must parse");
+        match parsed {
+            ParsedOutput::PrDraft { pr_title, pr_body } => {
+                assert_eq!(pr_title, "fake_claude_success: synthesised stub output");
+                assert_eq!(pr_body, "fake_claude_success: synthesised stub output");
+            }
+            other => panic!("expected ParsedOutput::PrDraft, got {other:?}"),
+        }
+    }
+
+    /// DesignFix / Impl / ImplFix share the Design parser per
+    /// `issue #213`: each PR-producing skill maps onto `PrDraft`. A
+    /// parameterised assertion keeps the three variants in lockstep with
+    /// the Design case above.
+    #[test]
+    fn parse_skill_output_design_fix_impl_and_impl_fix_also_yield_pr_draft() {
+        let event = result_event_with_text("# Impl: T6.6\n\nclosed #38");
+        for skill in [SkillName::DesignFix, SkillName::Impl, SkillName::ImplFix] {
+            let parsed =
+                parse_skill_output(skill, &event).expect("skill must yield PrDraft for issue #213");
+            match parsed {
+                ParsedOutput::PrDraft { pr_title, pr_body } => {
+                    assert_eq!(pr_title, "Impl: T6.6", "title for {skill:?}");
+                    assert!(
+                        pr_body.contains("closed #38"),
+                        "body for {skill:?} must include the agent trailer, got {pr_body:?}",
+                    );
+                }
+                other => panic!("expected PrDraft for {skill:?}, got {other:?}"),
+            }
+        }
+    }
+
+    /// Steering carries no PR / thread-reply surface area yet, so the
+    /// parser returns `ParsedOutput::Empty`. Resolve persists `Empty` on
+    /// the success path without triggering the parse-failure branch, so
+    /// a successful steering run becomes a `Succeeded` row with a
+    /// `null`-equivalent typed payload.
+    #[test]
+    fn parse_skill_output_steering_returns_empty() {
+        let event = result_event_with_text("# Steering refresh\n\nUpdated product.md.");
+        let parsed = parse_skill_output(SkillName::Steering, &event)
+            .expect("steering must always yield Empty");
+        assert_eq!(parsed, ParsedOutput::Empty);
+    }
+
+    /// Empty / whitespace-only `result` text fails parsing for the
+    /// PR-producing skills. Resolve's parse-failure branch then fires,
+    /// rather than the adapter materialising a meaningless empty PR
+    /// draft that the post-processing PR-creation step could not act on.
+    #[test]
+    fn parse_skill_output_returns_none_for_empty_result_text() {
+        let event = result_event_with_text("   \n\t  \n");
+        assert!(
+            parse_skill_output(SkillName::Design, &event).is_none(),
+            "whitespace-only result text must surface as parse failure",
+        );
+    }
+
+    /// Result envelope without a `result` field at all also surfaces as
+    /// parse failure for PR-producing skills. The Steering branch is
+    /// total and still returns `Empty` because it does not depend on
+    /// the result text.
+    #[test]
+    fn parse_skill_output_returns_none_when_result_field_absent() {
+        let event = serde_json::json!({
+            "type": "result",
+            "subtype": "success",
+            "session_id": "no-result-field",
+        });
+        assert!(parse_skill_output(SkillName::Design, &event).is_none());
+        assert!(parse_skill_output(SkillName::ImplFix, &event).is_none());
+        assert_eq!(
+            parse_skill_output(SkillName::Steering, &event),
+            Some(ParsedOutput::Empty),
+        );
+    }
+
+    /// Heading-only `result` (no body lines) still produces a usable
+    /// `PrDraft` whose title and body are the same single non-empty
+    /// line after the heading marker is stripped.
+    #[test]
+    fn parse_skill_output_handles_heading_only_result() {
+        let event = result_event_with_text("# Just the title");
+        let parsed = parse_skill_output(SkillName::Impl, &event).expect("heading-only must parse");
+        match parsed {
+            ParsedOutput::PrDraft { pr_title, pr_body } => {
+                assert_eq!(pr_title, "Just the title");
+                assert_eq!(pr_body, "# Just the title");
+            }
+            other => panic!("expected ParsedOutput::PrDraft, got {other:?}"),
+        }
+    }
+
+    /// Leading blank lines must not produce an empty title: the parser
+    /// trims the result text first, then takes the first non-empty
+    /// line.
+    #[test]
+    fn parse_skill_output_skips_leading_blank_lines_for_title() {
+        let event = result_event_with_text("\n\n  \n# Real title\n\nbody text");
+        let parsed = parse_skill_output(SkillName::Design, &event)
+            .expect("leading blanks must not block parsing");
+        match parsed {
+            ParsedOutput::PrDraft { pr_title, .. } => {
+                assert_eq!(pr_title, "Real title");
+            }
+            other => panic!("expected ParsedOutput::PrDraft, got {other:?}"),
+        }
     }
 
     /// Acceptance: the documented 5-hour-window `result` envelope

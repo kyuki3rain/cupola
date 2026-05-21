@@ -358,6 +358,7 @@ impl AgentRunner for ClaudeCodeRunner {
             log_paths,
             registry,
             slot_release,
+            req.skill,
         )
         .await
         .map_err(SpawnError::Other)?;

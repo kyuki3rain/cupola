@@ -33,11 +33,12 @@
 #   OS-level status. The `is_error` field is consumed only by
 #   `detect_rate_limit()`, and setting it false here is harmless
 #   for a clean spawn.
-# - `result` carries a short human-readable summary. It is NOT used
-#   by the production adapter (which returns `parsed_output: None`
-#   unconditionally — see "KNOWN LIMITATION" below), but is kept
-#   close to the real CLI's shape so the envelope passes a manual
-#   eyeball check during E2E debugging.
+# - `result` carries a short human-readable summary. Per issue #213
+#   the production adapter parses this field into a typed
+#   `ParsedOutput` (see "PARSER WIRING" below): for Design / Impl /
+#   DesignFix / ImplFix the single line below becomes both the
+#   `pr_title` and `pr_body` of a `ParsedOutput::PrDraft`. Steering
+#   ignores the text and yields `ParsedOutput::Empty`.
 #
 # WORKTREE SIDE EFFECT
 # --------------------
@@ -55,21 +56,21 @@
 # directly without setting `cwd`) the side effect is suppressed
 # so the script still functions as a pure-stdout JSON producer.
 #
-# KNOWN LIMITATION — see #213 (BUG-07)
-# ------------------------------------
-# As of this commit, the production claude_code adapter returns
-# `parsed_output: None` unconditionally (see
-# `src/adapter/outbound/claude_code.rs:614`). Resolve treats that
-# as a parse failure and marks the spawn Failed, regardless of how
-# clean the envelope this script emits is. The S05/S06/S07/S11/
-# S14/S15 scenarios therefore still SKIP until the per-skill parser
-# slice (PR draft / thread replies) lands. #213 is the tracking
-# issue with the full root-cause analysis.
+# PARSER WIRING — issue #213 (BUG-07) landed
+# ------------------------------------------
+# The production claude_code adapter now derives a typed
+# `ParsedOutput` from the `result` envelope per-skill (see
+# `src/adapter/outbound/claude_code.rs::parse_skill_output`):
+# Design / DesignFix / Impl / ImplFix → `PrDraft` whose `pr_title`
+# is the first non-empty line of `result` and `pr_body` is the
+# trimmed full text; Steering → `Empty`. Resolve therefore lands
+# `Succeeded` for a clean envelope whose `result` text is a single
+# non-empty line — which is what this shim emits below.
 #
-# Once the per-skill parser is in place, scenarios can flip their
-# `prereqs::require_claude_cli()?` gate to the path-prefix path
-# used by S08 (`drive_issue_to_paused`) and start exercising the
-# happy-path flow end-to-end against this shim.
+# Scenarios that previously SKIP'd on the parse-failure branch
+# (S05 / S06 / S07 / S11 / S14 / S15) can now drive end-to-end
+# against this shim by flipping their `prereqs::require_claude_cli()?`
+# gate to the path-prefix path used by S08 (`drive_issue_to_paused`).
 
 set -euo pipefail
 

@@ -77,10 +77,11 @@ async fn wait_returns_clean_exit_after_draining_oversized_stdout_and_stderr() ->
         "expected clean exit, got {:?}",
         exit.exit_status,
     );
-    // Per T5.9 scope: the spawn wrapper does not yet parse session ids,
-    // rate-limit signals, or structured output. Those land in later
-    // slices; pin the empty contract here so a future slice that
-    // populates them updates this test deliberately.
+    // The child here is `/bin/sh` emitting random bytes, never a
+    // Claude CLI `result` envelope. Issue #121 (rate-limit / session
+    // id) and issue #213 (per-skill structured output) both gate on
+    // `parse_result_event` finding a valid envelope, so all three
+    // optional fields stay `None` for this drain-shape smoke test.
     assert!(exit.final_session_id.is_none());
     assert!(exit.rate_limit.is_none());
     assert!(exit.parsed_output.is_none());

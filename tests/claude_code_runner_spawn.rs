@@ -26,7 +26,7 @@ use cupola::adapter::outbound::claude_code_runner::{
     BASE_ALLOWLIST, ClaudeCodeRunner, RunnerConfig,
 };
 use cupola::application::port::agent_runner::{
-    AgentExitStatus, AgentRequest, AgentRunner, InputBundle, SessionMode, SkillName,
+    AgentExitStatus, AgentRequest, AgentRunner, InputBundle, ParsedOutput, SessionMode, SkillName,
 };
 
 type TestResult = Result<()>;
@@ -112,10 +112,18 @@ async fn spawn_round_trip_returns_clean_agent_exit_with_session_id() -> TestResu
         exit.rate_limit.is_none(),
         "clean envelope must not surface a rate-limit hit",
     );
-    assert!(
-        exit.parsed_output.is_none(),
-        "issue #121 does not parse parsed_output yet — that is a per-skill parser slice",
-    );
+    // Issue #213 wired the per-skill parser: a clean Design envelope
+    // now surfaces a `PrDraft` derived from the `result` text rather
+    // than the placeholder `None` of the prior slice. Both title and
+    // body collapse to `"Done."` because the sample envelope's
+    // `result` field is the single line the agent emitted.
+    match exit.parsed_output {
+        Some(ParsedOutput::PrDraft { pr_title, pr_body }) => {
+            assert_eq!(pr_title, "Done.");
+            assert_eq!(pr_body, "Done.");
+        }
+        other => panic!("expected ParsedOutput::PrDraft from Design skill, got {other:?}"),
+    }
     Ok(())
 }
 
