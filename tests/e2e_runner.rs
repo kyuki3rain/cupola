@@ -40,8 +40,13 @@ use e2e::{E2eError, prereqs, run_scenario};
 /// preflight gates wired below. Note that there is no `claude
 /// login` probe today: an installed-but-unauthenticated `claude`
 /// passes preflight and then returns `{"is_error": true, "result":
-/// "Not logged in"}` from inside the daemon's HOME isolation;
-/// that failure mode is tracked separately as issue #212.
+/// "Not logged in"}` from inside the daemon's HOME isolation. That
+/// macOS Keychain reach failure mode (#212) is resolved by routing
+/// preflight through `fake_claude_success.sh`. The remaining
+/// blocker for flipping S14 is #213: `adapter/outbound/claude_code.
+/// rs` returns `parsed_output=None` unconditionally, so the daemon
+/// cannot drive any issue through Design → DesignReviewWaiting and
+/// the runner-pool cap can't be observed.
 #[test]
 #[ignore = "E2E scenario; run via `devbox run -- e2e --tag runner`"]
 fn s14_runner_pool_concurrency_cap() -> Result<(), Box<dyn std::error::Error>> {
@@ -50,9 +55,11 @@ fn s14_runner_pool_concurrency_cap() -> Result<(), Box<dyn std::error::Error>> {
         prereqs::require_delete_repo_scope()?;
         prereqs::require_claude_cli()?;
         Err(E2eError::Skip(
-            "S14 needs three concurrent claude spawns under a supervised daemon. Same \
-             §10 P2/P3 daemon-supervisor and §5.10 claude credential reach as S05. Render \
-             and sqlite helpers are already wired."
+            "S14 needs three concurrent claude spawns under a supervised daemon. Credential \
+             gap is resolved by fake_claude_success.sh (#212), but #213 (per-skill output \
+             parser returns parsed_output=None) still blocks Design → DesignReviewWaiting, \
+             so the runner-pool cap can't be observed. Render and sqlite helpers are already \
+             wired."
                 .into(),
         ))
     })

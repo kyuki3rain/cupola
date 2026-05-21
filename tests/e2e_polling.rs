@@ -507,9 +507,12 @@ fn s05_initialize_workspace_and_spawn_design() -> Result<(), Box<dyn std::error:
 /// - `ci_fix_count` resets to 0 on merge detection (per `R-SM.7`).
 /// - A new PR exists with `head=cupola/issue-$N/main`.
 ///
-/// **Why this test SKIPs in P1:** chained on S05 — needs the same
-/// daemon supervisor and claude credential reach. Adding nothing
-/// new on top.
+/// **Why this test SKIPs in P1:** chained on S05. The §5.10 Claude
+/// credential gap is now closed by `fake_claude_success.sh` (#212),
+/// but #213 — the per-skill output parser in `adapter/outbound/
+/// claude_code.rs` returns `parsed_output=None` unconditionally —
+/// still blocks the Design → DesignReviewWaiting transition that
+/// S05's end state depends on.
 #[test]
 #[ignore = "E2E scenario; run via `devbox run -- e2e --tag polling`"]
 fn s06_design_pr_merged_smart_routes_to_impl() -> Result<(), Box<dyn std::error::Error>> {
@@ -518,8 +521,9 @@ fn s06_design_pr_merged_smart_routes_to_impl() -> Result<(), Box<dyn std::error:
         prereqs::require_delete_repo_scope()?;
         prereqs::require_claude_cli()?;
         Err(E2eError::Skip(
-            "S06 chains on S05 — same daemon-supervisor and §5.10 Claude credential gaps. \
-             No additional prereqs beyond what S05 needs."
+            "S06 chains on S05. Credential gap is resolved by fake_claude_success.sh (#212), \
+             but #213 (per-skill output parser returns parsed_output=None) still blocks the \
+             Design → DesignReviewWaiting transition."
                 .into(),
         ))
     })
@@ -543,7 +547,11 @@ fn s06_design_pr_merged_smart_routes_to_impl() -> Result<(), Box<dyn std::error:
 /// expose that knob; when this scenario lands, the renderer gains
 /// the parameter (or the test inlines its own variant).
 ///
-/// **Why this test SKIPs in P1:** chains on S06, no new prereqs.
+/// **Why this test SKIPs in P1:** chains on S06. Credential gap is
+/// resolved by the fake-claude success shim (#212); #213 (per-skill
+/// output parser returns `parsed_output=None`) is the remaining
+/// blocker, plus the `close_issue_on_completed = true` knob still
+/// needs to be plumbed through `tests/e2e/render.rs`.
 #[test]
 #[ignore = "E2E scenario; run via `devbox run -- e2e --tag polling`"]
 fn s07_impl_pr_merged_completes_issue() -> Result<(), Box<dyn std::error::Error>> {
@@ -552,9 +560,10 @@ fn s07_impl_pr_merged_completes_issue() -> Result<(), Box<dyn std::error::Error>
         prereqs::require_delete_repo_scope()?;
         prereqs::require_claude_cli()?;
         Err(E2eError::Skip(
-            "S07 chains on S06 — same daemon-supervisor and §5.10 Claude credential gaps. \
-             Also needs the `close_issue_on_completed = true` knob plumbed through \
-             `tests/e2e/render.rs`."
+            "S07 chains on S06. Credential gap is resolved by fake_claude_success.sh (#212), \
+             but #213 (per-skill output parser returns parsed_output=None) still blocks the \
+             Design → DesignReviewWaiting transition. Also needs the \
+             `close_issue_on_completed = true` knob plumbed through `tests/e2e/render.rs`."
                 .into(),
         ))
     })
@@ -768,8 +777,11 @@ fn s08_retry_exhaustion_pauses_issue() -> Result<(), Box<dyn std::error::Error>>
 /// preconditions to `ImplementationReviewWaiting` requires the
 /// full S05 → S06 chain.
 ///
-/// **Why this test SKIPs in P1:** same daemon-supervisor and
-/// §5.10 claude credential reach as S05/S06.
+/// **Why this test SKIPs in P1:** chains on the S05/S06 happy-path
+/// stack. The §5.10 Claude credential gap is resolved by the
+/// fake-claude success shim (#212); #213 (per-skill output parser
+/// returns `parsed_output=None`) is the remaining blocker for
+/// reaching ImplementationReviewWaiting.
 #[test]
 #[ignore = "E2E scenario; run via `devbox run -- e2e --tag polling`"]
 fn s11_issue_closed_by_human_is_terminal() -> Result<(), Box<dyn std::error::Error>> {
@@ -779,8 +791,9 @@ fn s11_issue_closed_by_human_is_terminal() -> Result<(), Box<dyn std::error::Err
         prereqs::require_claude_cli()?;
         Err(E2eError::Skip(
             "S11 chains on the S05/S06 happy-path stack to drive an issue to \
-             ImplementationReviewWaiting; same daemon-supervisor and §5.10 Claude \
-             credential gaps."
+             ImplementationReviewWaiting. Credential gap is resolved by \
+             fake_claude_success.sh (#212), but #213 (per-skill output parser returns \
+             parsed_output=None) still blocks the Design → DesignReviewWaiting transition."
                 .into(),
         ))
     })

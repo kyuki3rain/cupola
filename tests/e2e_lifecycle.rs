@@ -856,7 +856,10 @@ fn s13_daemon_crash_orphan_recovers() -> Result<(), Box<dyn std::error::Error>> 
 /// matrix needs the full S05/S06/S07/S08 chain.
 ///
 /// **Why this test SKIPs in P1:** chains on the polling/runner
-/// stack; same §10 P2/P3 gaps as S05–S08.
+/// stack. The §5.10 Claude credential gap is resolved by the
+/// fake-claude success shim (#212); #213 (per-skill output parser
+/// returns `parsed_output=None`) is the remaining blocker that
+/// prevents driving the four-state matrix.
 #[test]
 #[ignore = "E2E scenario; run via `devbox run -- e2e --tag lifecycle`"]
 fn s15_status_snapshot_with_real_state_matrix() -> Result<(), Box<dyn std::error::Error>> {
@@ -866,7 +869,9 @@ fn s15_status_snapshot_with_real_state_matrix() -> Result<(), Box<dyn std::error
         prereqs::require_claude_cli()?;
         Err(E2eError::Skip(
             "S15 needs the Idle / DesignReviewWaiting / Completed / Paused state matrix \
-             produced by the polling stack. Same §10 P2/P3 gaps as S05–S08; the s15b light \
+             produced by the polling stack. Credential gap is resolved by \
+             fake_claude_success.sh (#212), but #213 (per-skill output parser returns \
+             parsed_output=None) still blocks Design → DesignReviewWaiting. The s15b light \
              variant covers the empty-DB shape locally."
                 .into(),
         ))
