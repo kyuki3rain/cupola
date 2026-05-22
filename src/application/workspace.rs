@@ -370,6 +370,15 @@ mod tests {
             Ok(())
         }
 
+        fn checkout_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+            // The workspace use case never calls `checkout_branch`; only
+            // the `LocalAction::CheckoutBranch` dispatcher does (issue
+            // #219). Same dead-code rationale as `push` below — no-op
+            // rather than panic so a future test that shares this mock
+            // with a CheckoutBranch action does not crash.
+            Ok(())
+        }
+
         fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
             // The workspace use case never calls `push`; only T6.1's
             // post-processing dispatcher does. Recording the call would be

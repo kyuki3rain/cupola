@@ -83,6 +83,19 @@ pub enum LocalAction {
     /// Decide commits to from T4.1 onward so the Execute and persistence
     /// slices can plug in without reshaping `Decision`.
     InitializeWorkspace,
+    /// Check out `branch` inside the issue's worktree before any spawn
+    /// runs this cycle. Emitted by the Decide rows that transition into
+    /// the implementation phase so the next agent (and the upcoming
+    /// `Push + CreatePr` chain) operates on `cupola/{feature_name}/main`
+    /// rather than the design branch the worktree is left on after a
+    /// design PR merge.
+    ///
+    /// Per `docs/architecture/decision.md`, the worktree path is
+    /// intentionally absent: Execute reads it from `Issue.worktree_path`,
+    /// keeping Decide's pure-function output filesystem-agnostic. The
+    /// adapter executes `git checkout {branch}` inside the worktree and
+    /// is idempotent on a branch that is already current.
+    CheckoutBranch { branch: String },
 }
 
 /// Agent-runner spawn request. At most one per issue per Decide cycle.

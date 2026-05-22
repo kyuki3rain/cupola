@@ -39,6 +39,21 @@ pub trait GitWorktree: Send + Sync {
     /// than silently switching to a stale ref.
     fn create_branch(&self, worktree_path: &Path, branch: &str) -> Result<()>;
 
+    /// Check out an existing `branch` inside `worktree_path`.
+    ///
+    /// Mirrors `git checkout {branch}` executed with `worktree_path` as
+    /// the working directory. Used by Execute to carry out
+    /// [`crate::domain::decision::LocalAction::CheckoutBranch`] so the
+    /// worktree advances to the branch the upcoming spawn / post-processing
+    /// chain expects (typically `cupola/{feature_name}/main` after a
+    /// design PR merge).
+    ///
+    /// Adapters must succeed when `branch` is already current — Decide
+    /// re-emits `CheckoutBranch` defensively each cycle that drives an
+    /// Impl spawn, so a non-idempotent error would block the steady
+    /// state.
+    fn checkout_branch(&self, worktree_path: &Path, branch: &str) -> Result<()>;
+
     /// Push `branch` from `worktree_path` to its configured `origin` remote
     /// so the upcoming tracker-side action (PR creation, review-thread
     /// reply) observes the worktree's commits.

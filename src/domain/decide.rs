@@ -423,6 +423,22 @@ fn spawn_impl() -> SpawnAction {
     }
 }
 
+/// `LocalAction::CheckoutBranch` targeting the impl branch
+/// (`cupola/{feature_name}/main`).
+///
+/// Centralised because every `decide_impl_running` row that emits an
+/// `Impl` spawn must precede the spawn with this checkout: the worktree
+/// is left on `cupola/{feature_name}/design` after a design PR merge, so
+/// the Impl agent's commits would otherwise land on the wrong branch and
+/// the upcoming `Push + CreatePr` chain would push an empty diff against
+/// `cupola/{feature_name}/main`. See issue #219 for the E2E evidence
+/// this fix addresses.
+fn checkout_impl_branch(feature_name: &str) -> LocalAction {
+    LocalAction::CheckoutBranch {
+        branch: format!("cupola/{feature_name}/main"),
+    }
+}
+
 /// Inner branch of `decide_design_running` for the four succeeded-state
 /// rows. Split out so the dispatcher above stays linearly readable.
 fn decide_design_running_succeeded(
@@ -521,8 +537,16 @@ pub fn decide_design_review_waiting(prev: &Issue, snap: &WorldSnapshot) -> Decis
     // Row 2 (merge), Row 3 (closed), Row 4 (review comments). All three
     // reset `ci_fix_count` to 0 per `state-machine.md`'s per-row table.
     match pr.state {
+        // Row 2: design PR merged → `ImplementationRunning`. The
+        // worktree is still on `cupola/{feature_name}/design` (the
+        // design agent's working branch); emit `CheckoutBranch` so the
+        // worktree advances to `cupola/{feature_name}/main` as part of
+        // the transition. The next cycle's `decide_impl_running` also
+        // emits `CheckoutBranch` defensively, so a transient failure
+        // here is recovered without a stuck Impl spawn (issue #219).
         PrState::Merged => Decision {
             metadata_updates: reset_ci_fix_count,
+            local_actions: vec![checkout_impl_branch(&prev.feature_name)],
             ..Decision::stay(State::ImplementationRunning)
         },
         PrState::Closed => Decision {
@@ -625,9 +649,13 @@ pub fn decide_impl_running(
     let process = match &snap.processes.impl_ {
         // Row 8 (last in the spec): no impl process recorded yet —
         // emit the initial `Impl` spawn so the spawn-pool admits a run
-        // this cycle.
+        // this cycle. The worktree is left on the design branch after
+        // the design PR merge, so emit `CheckoutBranch` ahead of the
+        // spawn to advance HEAD to `cupola/{feature_name}/main` (issue
+        // #219).
         None => {
             return Decision {
+                local_actions: vec![checkout_impl_branch(&prev.feature_name)],
                 spawn: Some(spawn_impl()),
                 ..Decision::stay(State::ImplementationRunning)
             };
@@ -645,7 +673,12 @@ pub fn decide_impl_running(
         // Row 4: the previous run failed; emit a fresh `Impl` spawn so
         // the spawn-pool re-admits this cycle. Decide stays in
         // `ImplementationRunning` while the new run is in flight.
+        // `CheckoutBranch` is emitted defensively — the prior failed
+        // run may have left the worktree on a different branch, and
+        // the checkout adapter is idempotent on a branch that is
+        // already current.
         ProcessRunState::Failed => Decision {
+            local_actions: vec![checkout_impl_branch(&prev.feature_name)],
             spawn: Some(spawn_impl()),
             ..Decision::stay(State::ImplementationRunning)
         },
@@ -679,8 +712,12 @@ fn decide_impl_running_succeeded(
             PrState::Open => Decision::stay(State::ImplementationReviewWaiting),
             // Row 6: closed PR — emit a fresh `Impl` spawn so the
             // spawn-pool re-admits this cycle. Decide stays in
-            // `ImplementationRunning`.
+            // `ImplementationRunning`. `CheckoutBranch` precedes the
+            // spawn so the new run lands on `cupola/{feature_name}/main`
+            // regardless of what the previous (now-closed) PR left the
+            // worktree on.
             PrState::Closed => Decision {
+                local_actions: vec![checkout_impl_branch(feature_name)],
                 spawn: Some(spawn_impl()),
                 ..Decision::stay(State::ImplementationRunning)
             },
@@ -2009,7 +2046,10 @@ mod tests {
     }
 
     /// Row 2: design PR merged → `ImplementationRunning` and reset
-    /// `ci_fix_count`.
+    /// `ci_fix_count`. Per issue #219, the merge transition must also
+    /// emit `CheckoutBranch` so the worktree advances off the design
+    /// branch as part of the transition rather than waiting for the
+    /// next cycle's `decide_impl_running` to fire.
     #[test]
     fn design_review_waiting_row_2_pr_merged_goes_impl_running_with_reset() {
         let prev = design_review_waiting_issue();
@@ -2029,6 +2069,12 @@ mod tests {
 
         assert_eq!(decision.next_state, State::ImplementationRunning);
         assert_eq!(decision.metadata_updates.ci_fix_count, Some(0));
+        assert_eq!(
+            decision.local_actions,
+            vec![LocalAction::CheckoutBranch {
+                branch: format!("cupola/{FEATURE_NAME}/main"),
+            }],
+        );
     }
 
     /// Row 3: design PR closed → `DesignRunning` and reset
@@ -2475,6 +2521,103 @@ mod tests {
         assert_eq!(decision.next_state, State::ImplementationRunning);
         assert!(decision.post_processing.is_empty());
         assert!(decision.spawn.is_none());
+    }
+
+    /// Issue #219: Row 8 (no impl process) must emit `CheckoutBranch`
+    /// ahead of the Impl spawn so the agent's commits land on
+    /// `cupola/{feature_name}/main` instead of the design branch the
+    /// worktree was left on after the design PR merged. Pinning this in
+    /// the row test guards the local_actions order — `CheckoutBranch`
+    /// must arrive in the same Decision as the spawn so Execute runs
+    /// it before `execute_spawn` (the cycle dispatches local_actions
+    /// strictly before spawn).
+    #[test]
+    fn impl_running_row_8_no_process_emits_checkout_before_impl_spawn() {
+        let prev = impl_running_issue();
+        let snap = WorldSnapshot {
+            issue: IssueSnapshot::Open {
+                has_ready_label: true,
+                ready_label_trusted: true,
+                weight: None,
+            },
+            design_pr: None,
+            impl_pr: None,
+            processes: ProcessesSnapshot::default(),
+            ci_fix_exhausted: false,
+        };
+
+        let decision = call_impl_running(&prev, &snap);
+
+        assert_eq!(
+            decision.local_actions,
+            vec![LocalAction::CheckoutBranch {
+                branch: format!("cupola/{FEATURE_NAME}/main"),
+            }],
+        );
+        assert!(matches!(
+            decision.spawn,
+            Some(SpawnAction::Process {
+                kind: ProcessRunKind::Impl,
+                ..
+            })
+        ));
+    }
+
+    /// Issue #219: Row 4 (failed run under cap) must also emit
+    /// `CheckoutBranch` so a re-spawn after a previous failed Impl run
+    /// lands on `cupola/{feature_name}/main`. The checkout adapter is
+    /// idempotent on a branch that is already current, so emitting
+    /// defensively across every Impl spawn row is correct.
+    #[test]
+    fn impl_running_row_4_failed_under_cap_emits_checkout_before_impl_spawn() {
+        let prev = impl_running_issue();
+        let snap = snap_with_impl(impl_process(ProcessRunState::Failed, 1));
+
+        let decision = call_impl_running(&prev, &snap);
+
+        assert_eq!(
+            decision.local_actions,
+            vec![LocalAction::CheckoutBranch {
+                branch: format!("cupola/{FEATURE_NAME}/main"),
+            }],
+        );
+        assert!(matches!(
+            decision.spawn,
+            Some(SpawnAction::Process {
+                kind: ProcessRunKind::Impl,
+                ..
+            })
+        ));
+    }
+
+    /// Issue #219: Row 7 (succeeded + impl PR closed) re-spawns Impl
+    /// and therefore must also emit the checkout. Without it, the
+    /// re-spawn lands on whatever branch the closed PR was based on
+    /// rather than `cupola/{feature_name}/main`.
+    #[test]
+    fn impl_running_row_7_succeeded_pr_closed_emits_checkout_before_impl_spawn() {
+        let prev = impl_running_issue();
+        let mut snap = snap_with_impl(ProcessSnapshot {
+            parsed_output: Some(impl_pr_draft()),
+            ..impl_process(ProcessRunState::Succeeded, 0)
+        });
+        snap.impl_pr = Some(pr_with_review_comments(PrState::Closed, false));
+
+        let decision = call_impl_running(&prev, &snap);
+
+        assert_eq!(
+            decision.local_actions,
+            vec![LocalAction::CheckoutBranch {
+                branch: format!("cupola/{FEATURE_NAME}/main"),
+            }],
+        );
+        assert!(matches!(
+            decision.spawn,
+            Some(SpawnAction::Process {
+                kind: ProcessRunKind::Impl,
+                ..
+            })
+        ));
     }
 
     // -- ImplementationReviewWaiting rows ---------------------------------

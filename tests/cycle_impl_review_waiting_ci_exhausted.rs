@@ -131,6 +131,9 @@ impl GitWorktree for PermissiveGitWorktree {
     fn create_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         unreachable!();
     }
+    fn checkout_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        unreachable!();
+    }
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         Ok(())
     }

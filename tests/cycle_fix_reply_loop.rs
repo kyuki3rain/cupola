@@ -159,6 +159,9 @@ impl GitWorktree for PermissiveGitWorktree {
     fn create_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         unreachable!("create_branch must not be reached this cycle");
     }
+    fn checkout_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        unreachable!("checkout_branch must not be reached this cycle");
+    }
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         // Push is part of the reply chain and must succeed for the
         // chain to reach `ReplyAndResolveThread`.

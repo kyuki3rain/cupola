@@ -432,6 +432,31 @@ where
                     }
                 }
             }
+            LocalAction::CheckoutBranch { branch } => {
+                // Decide emits `CheckoutBranch` only from rows that
+                // require an initialised workspace (Impl spawn rows),
+                // so a `None` `worktree_path` here is a contract
+                // violation rather than a transient state. Surface it
+                // as `Err` to fail-fast the issue's Execute path, the
+                // same shape `cycle.rs` uses for post-processing
+                // actions without a worktree.
+                let worktree_path = issue.worktree_path.as_ref().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "CheckoutBranch emitted for tracker issue #{} but worktree_path is NULL; \
+                         Decide should only emit this action after the workspace is initialised",
+                        issue.tracker_issue_number,
+                    )
+                })?;
+                worktree
+                    .checkout_branch(Path::new(worktree_path), branch)
+                    .with_context(|| {
+                        format!(
+                            "CheckoutBranch failed for tracker issue #{} (branch={branch}, \
+                             worktree={worktree_path})",
+                            issue.tracker_issue_number,
+                        )
+                    })?;
+            }
         }
     }
     Ok(())
@@ -656,6 +681,10 @@ mod tests {
 
         fn create_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
             panic!("PanickingWorktree::create_branch must not be reached");
+        }
+
+        fn checkout_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+            panic!("PanickingWorktree::checkout_branch must not be reached");
         }
 
         fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
@@ -943,6 +972,10 @@ mod tests {
             Err(anyhow!("simulated git failure"))
         }
 
+        fn checkout_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+            Err(anyhow!("simulated git failure"))
+        }
+
         fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
             Err(anyhow!("simulated git failure"))
         }
@@ -954,6 +987,166 @@ mod tests {
         fn delete_local_branch(&self, _branch: &str) -> Result<()> {
             Err(anyhow!("simulated git failure"))
         }
+    }
+
+    /// Recording `GitWorktree` whose `checkout_branch` calls are
+    /// captured and routed through configurable success/failure. Every
+    /// other method panics — only the surface `LocalAction::CheckoutBranch`
+    /// exercises is wired up.
+    struct RecordingCheckoutWorktree {
+        calls: Mutex<Vec<(PathBuf, String)>>,
+        fail: bool,
+    }
+
+    impl RecordingCheckoutWorktree {
+        fn new(fail: bool) -> Self {
+            Self {
+                calls: Mutex::new(Vec::new()),
+                fail,
+            }
+        }
+        fn calls(&self) -> Vec<(PathBuf, String)> {
+            self.calls
+                .lock()
+                .map(|guard| guard.clone())
+                .unwrap_or_default()
+        }
+    }
+
+    impl GitWorktree for RecordingCheckoutWorktree {
+        fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
+            panic!("RecordingCheckoutWorktree::create_worktree must not be reached");
+        }
+        fn create_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+            panic!("RecordingCheckoutWorktree::create_branch must not be reached");
+        }
+        fn checkout_branch(&self, worktree_path: &Path, branch: &str) -> Result<()> {
+            if let Ok(mut guard) = self.calls.lock() {
+                guard.push((worktree_path.to_path_buf(), branch.to_owned()));
+            }
+            if self.fail {
+                Err(anyhow!("simulated checkout failure"))
+            } else {
+                Ok(())
+            }
+        }
+        fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+            panic!("RecordingCheckoutWorktree::push must not be reached");
+        }
+        fn cleanup_worktree(&self, _path: &Path) -> Result<()> {
+            panic!("RecordingCheckoutWorktree::cleanup_worktree must not be reached");
+        }
+        fn delete_local_branch(&self, _branch: &str) -> Result<()> {
+            panic!("RecordingCheckoutWorktree::delete_local_branch must not be reached");
+        }
+    }
+
+    fn impl_running_issue_with_worktree(tracker_issue_number: u64, worktree_path: &str) -> Issue {
+        Issue::new(
+            State::ImplementationRunning,
+            Some(worktree_path.to_owned()),
+            0,
+            format!("issue-{tracker_issue_number}"),
+        )
+        .with_tracker_issue_number(tracker_issue_number)
+    }
+
+    /// Issue #219: `LocalAction::CheckoutBranch` must route into
+    /// `GitWorktree::checkout_branch` using `Issue.worktree_path`,
+    /// keeping Decide's pure-function output filesystem-agnostic. The
+    /// dispatcher pulls the path off the issue rather than the action.
+    #[tokio::test]
+    async fn execute_local_actions_dispatches_checkout_branch_with_issue_worktree_path() {
+        let worktree = RecordingCheckoutWorktree::new(false);
+        let issue_repo = RecordingIssueRepo::new();
+        let issue = impl_running_issue_with_worktree(42, "/tmp/wt-42");
+        let actions = vec![LocalAction::CheckoutBranch {
+            branch: "cupola/issue-42/main".to_owned(),
+        }];
+
+        let result = execute_local_actions(
+            &worktree,
+            &issue_repo,
+            Path::new("/repo"),
+            "main",
+            &issue,
+            &actions,
+        )
+        .await;
+
+        assert!(
+            result.is_ok(),
+            "CheckoutBranch must succeed when adapter does: {result:?}"
+        );
+        assert_eq!(
+            worktree.calls(),
+            vec![(
+                PathBuf::from("/tmp/wt-42"),
+                "cupola/issue-42/main".to_owned()
+            )],
+        );
+    }
+
+    /// Issue #219: `CheckoutBranch` is fail-fast. An adapter error
+    /// propagates as `Err` so the per-issue dispatcher stops the
+    /// remaining chains for this issue this cycle and the next cycle's
+    /// `decide_impl_running` re-emits the action.
+    #[tokio::test]
+    async fn execute_local_actions_propagates_checkout_branch_failure() {
+        let worktree = RecordingCheckoutWorktree::new(true);
+        let issue_repo = RecordingIssueRepo::new();
+        let issue = impl_running_issue_with_worktree(43, "/tmp/wt-43");
+        let actions = vec![LocalAction::CheckoutBranch {
+            branch: "cupola/issue-43/main".to_owned(),
+        }];
+
+        let result = execute_local_actions(
+            &worktree,
+            &issue_repo,
+            Path::new("/repo"),
+            "main",
+            &issue,
+            &actions,
+        )
+        .await;
+
+        let Err(_) = result else {
+            panic!("fail-fast contract: a failed CheckoutBranch must return Err");
+        };
+        assert_eq!(worktree.calls().len(), 1);
+    }
+
+    /// Issue #219: the dispatcher must reject a `CheckoutBranch` whose
+    /// issue has no `worktree_path`. Decide only emits the action from
+    /// rows that require an initialised workspace, so a NULL here is a
+    /// contract violation and must surface as `Err` rather than silently
+    /// no-op.
+    #[tokio::test]
+    async fn execute_local_actions_errors_on_checkout_branch_without_worktree() {
+        let worktree = RecordingCheckoutWorktree::new(false);
+        let issue_repo = RecordingIssueRepo::new();
+        let issue = idle_issue(44);
+        let actions = vec![LocalAction::CheckoutBranch {
+            branch: "cupola/issue-44/main".to_owned(),
+        }];
+
+        let result = execute_local_actions(
+            &worktree,
+            &issue_repo,
+            Path::new("/repo"),
+            "main",
+            &issue,
+            &actions,
+        )
+        .await;
+
+        let Err(_) = result else {
+            panic!("CheckoutBranch without worktree_path must return Err");
+        };
+        assert!(
+            worktree.calls().is_empty(),
+            "adapter must not be called when worktree_path is NULL",
+        );
     }
 
     /// Fail-fast unit guard: a failed `InitializeWorkspace` returns

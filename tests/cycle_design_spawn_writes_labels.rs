@@ -100,6 +100,9 @@ impl GitWorktree for PermissiveGitWorktree {
     fn create_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         Ok(())
     }
+    fn checkout_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        Ok(())
+    }
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         Ok(())
     }

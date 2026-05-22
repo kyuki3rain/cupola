@@ -98,6 +98,9 @@ impl GitWorktree for PanickingGitWorktree {
     fn create_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         unreachable!("create_branch must not fire this test");
     }
+    fn checkout_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        unreachable!("checkout_branch must not fire this test");
+    }
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         unreachable!("push must not fire this test");
     }

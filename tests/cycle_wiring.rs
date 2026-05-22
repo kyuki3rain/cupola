@@ -412,7 +412,12 @@ impl TrustedReviewSnapshotRepository for CountingSnapshotRepository {
     }
 }
 
-/// Stub [`GitWorktree`] — cycle does not run local actions today.
+/// Stub [`GitWorktree`] whose every method panics. The cycle-wiring
+/// tests below drive decisions that must not produce any action
+/// reaching the worktree port (no `InitializeWorkspace`, no
+/// `CheckoutBranch`, no `Push`, no `CleanupWorktree`); any reach into
+/// this stub surfaces as a test failure rather than a silent miscall
+/// against a real adapter.
 struct PanickingGitWorktree;
 
 impl GitWorktree for PanickingGitWorktree {
@@ -422,6 +427,10 @@ impl GitWorktree for PanickingGitWorktree {
 
     fn create_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         panic!("PanickingGitWorktree::create_branch must not be reached");
+    }
+
+    fn checkout_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        panic!("PanickingGitWorktree::checkout_branch must not be reached");
     }
 
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {

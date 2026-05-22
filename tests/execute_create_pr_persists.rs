@@ -127,6 +127,10 @@ impl cupola::application::port::git_worktree::GitWorktree for PanickingWorktree 
         panic!("PanickingWorktree::create_branch must not be reached");
     }
 
+    fn checkout_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        panic!("PanickingWorktree::checkout_branch must not be reached");
+    }
+
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         panic!("PanickingWorktree::push must not be reached");
     }

@@ -196,6 +196,16 @@ impl GitWorktree for GitCli {
             .with_context(|| format!("failed to create branch {branch}"))
     }
 
+    fn checkout_branch(&self, worktree_path: &Path, branch: &str) -> Result<()> {
+        // Plain `git checkout {branch}` (no `-b`) inside the worktree
+        // directory. `git` exits 0 when the requested branch is already
+        // current, which matches the port's idempotence contract:
+        // `LocalAction::CheckoutBranch` re-fires every cycle that drives
+        // an Impl spawn and a no-op switch must not error.
+        self.run_git_in(worktree_path, &["checkout", branch])
+            .with_context(|| format!("failed to checkout branch {branch}"))
+    }
+
     fn push(&self, worktree_path: &Path, branch: &str) -> Result<()> {
         // `git push -u origin {branch}` runs inside the worktree directory
         // so the push originates from the same checkout the agent committed

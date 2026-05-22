@@ -95,6 +95,9 @@ impl GitWorktree for PanickingGitWorktree {
     fn create_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         unreachable!("create_branch must not be reached this cycle");
     }
+    fn checkout_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        unreachable!("checkout_branch must not be reached this cycle");
+    }
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         unreachable!("push must not be reached this cycle");
     }

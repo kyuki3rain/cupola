@@ -72,6 +72,10 @@ impl GitWorktree for StubWorktree {
         panic!("StubWorktree::create_branch must not be reached from this test");
     }
 
+    fn checkout_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        panic!("StubWorktree::checkout_branch must not be reached from this test");
+    }
+
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         panic!("StubWorktree::push must not be reached from this test");
     }
