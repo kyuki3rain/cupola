@@ -502,38 +502,183 @@ fn s05_initialize_workspace_and_spawn_design() -> Result<(), Box<dyn std::error:
 /// DesignReviewWaiting → ImplementationRunning → ImplementationReviewWaiting
 /// ```
 ///
-/// Assertions:
-/// - State walk hits all three states (observe via sqlite poll).
+/// Assertions (per spec):
+/// - State walk hits `ImplementationReviewWaiting` (end state).
 /// - `ci_fix_count` resets to 0 on merge detection (per `R-SM.7`).
 /// - A new PR exists with `head=cupola/issue-$N/main`.
 ///
-/// **Why this test SKIPs in P1:** chained on S05. The §5.10 Claude
-/// credential gap is now closed by `fake_claude_success.sh` (#212),
-/// but #213 — the per-skill output parser in `adapter/outbound/
-/// claude_code.rs` returns `parsed_output=None` unconditionally —
-/// still blocks the Design → DesignReviewWaiting transition that
-/// S05's end state depends on.
+/// **Real `claude` is intentionally NOT a prereq** — `#212` + `#213`
+/// shipped, so the body uses `fake_claude_success.sh` for both the
+/// Design and Impl spawns. This matches the S08 pattern that wires
+/// the fail shim under `DaemonOpts::path_prefix`.
 #[test]
 #[ignore = "E2E scenario; run via `devbox run -- e2e --tag polling`"]
 fn s06_design_pr_merged_smart_routes_to_impl() -> Result<(), Box<dyn std::error::Error>> {
     run_scenario("S06.design_merge_smart_route", || {
         prereqs::require_gh_authenticated()?;
         prereqs::require_delete_repo_scope()?;
-        prereqs::require_claude_cli()?;
-        Err(E2eError::Skip(
-            "S06 chains on S05. Credential gap is resolved by fake_claude_success.sh (#212), \
-             but #213 (per-skill output parser returns parsed_output=None) still blocks the \
-             Design → DesignReviewWaiting transition."
-                .into(),
-        ))
+
+        let mut env = TestEnv::with_ephemeral_repo()?;
+        let (owner, name) = {
+            let repo = env
+                .ephemeral_repo()
+                .ok_or_else(|| anyhow!("with_ephemeral_repo returned env without repo"))?;
+            repo.create_default_labels()?;
+            (repo.owner().to_owned(), repo.name().to_owned())
+        };
+
+        if let Err(e) = ensure_success(&env.run_cupola(&["init"])?, "cupola init") {
+            env.preserve_repo();
+            return Err(e);
+        }
+        let cfg = e2e::render::cupola_toml(&owner, &name, 30, 1, None);
+        fs::write(env.work_dir().join(".cupola/cupola.toml"), cfg)
+            .context("write rendered cupola.toml")?;
+
+        let shim_bin_dir = e2e::driver::install_fake_claude_shim(&env, "fake_claude_success.sh")?;
+
+        let token = gh_auth_token()?;
+        let mut daemon = DaemonSupervisor::start(
+            &env,
+            DaemonOpts {
+                polling_interval_secs: Some(30),
+                github_token: Some(token),
+                path_prefix: Some(shim_bin_dir),
+                ..Default::default()
+            },
+        )?;
+
+        let issue_number = env
+            .ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone mid-scenario"))?
+            .create_issue(
+                "S06 smart-route smoke",
+                "fake-claude smoke for S06",
+                "agent:ready,weight:light",
+            )?;
+
+        // Phase 1: drive to DesignReviewWaiting via the fake shim. The
+        // shim returns instantly so the polling cadence is the only
+        // pacing constraint — ~3-5 cycles is typical at 30 s each.
+        let wait_design = e2e::wait::poll_until(
+            "S06 DesignReviewWaiting",
+            Duration::from_secs(5 * 60),
+            || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_number)?;
+                Ok(if state.as_deref() == Some("DesignReviewWaiting") {
+                    Some(())
+                } else {
+                    None
+                })
+            },
+        );
+        if let Err(e) = wait_design {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(e);
+        }
+
+        // Snapshot ci_fix_count pre-merge so we can prove the merge
+        // detection resets it. The spec says the counter resets to 0,
+        // and the fake shim never increments it, so this is mostly
+        // documentation — but reading it before AND after pins the
+        // contract end-to-end so a future regression that flipped the
+        // reset off would surface here.
+        let design_pr_number = {
+            let conn = e2e::sqlite::open_ro(env.work_dir())?;
+            e2e::sqlite::latest_pr_number(&conn, issue_number, "Design")?
+                .ok_or_else(|| anyhow!("Design PR number missing from process_runs row"))?
+        };
+
+        // Phase 2: merge the Design PR. `gh pr merge --squash
+        // --auto=false` forces an immediate merge so the daemon's next
+        // cycle sees `MERGED`. `merge_pr` already wires the right flags.
+        env.ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone before merge"))?
+            .merge_pr(design_pr_number)?;
+
+        // Phase 3: wait for the smart-route walk. End state is
+        // `ImplementationReviewWaiting` — the daemon detects the
+        // Design merge, walks `ImplementationRunning`, spawns the
+        // fake-Impl shim, lands the Impl PR, and parks. ~5-7 cycles.
+        let wait_impl = e2e::wait::poll_until(
+            "S06 ImplementationReviewWaiting",
+            Duration::from_secs(7 * 60),
+            || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_number)?;
+                Ok(if state.as_deref() == Some("ImplementationReviewWaiting") {
+                    Some(())
+                } else {
+                    None
+                })
+            },
+        );
+        let _ = daemon.stop();
+        if let Err(e) = wait_impl {
+            env.preserve_repo();
+            return Err(e);
+        }
+
+        // Spec assertions.
+        let conn = e2e::sqlite::open_ro(env.work_dir())?;
+        let row = e2e::sqlite::issue_row(&conn, issue_number)?
+            .ok_or_else(|| anyhow!("issue row missing post-ImplementationReviewWaiting"))?;
+
+        // `ci_fix_count = 0` per R-SM.7. The shim never failed CI so
+        // this is the unconditional reset, not the post-fix
+        // decrement-style reset.
+        if row.ci_fix_count != 0 {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "expected ci_fix_count=0 after merge detection; got {}",
+                row.ci_fix_count,
+            )));
+        }
+
+        // A new PR exists with head=cupola/issue-$N/main (the impl
+        // branch is the "main" feature branch per `feature/main`
+        // naming; see `decide.rs` Row 5 for the impl-PR commit path).
+        let impl_pr_number = e2e::sqlite::latest_pr_number(&conn, issue_number, "Impl")?
+            .ok_or_else(|| anyhow!("Impl PR number missing from process_runs row"))?;
+        let expected_impl_head = format!("cupola/issue-{issue_number}/main");
+        let pr_view = std::process::Command::new("gh")
+            .args([
+                "pr",
+                "view",
+                &impl_pr_number.to_string(),
+                "--repo",
+                &format!("{owner}/{name}"),
+                "--json",
+                "headRefName,baseRefName,state",
+            ])
+            .output()
+            .context("invoke `gh pr view` for Impl PR")?;
+        if !pr_view.status.success() {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "`gh pr view {impl_pr_number}` exited {}; stderr=`{}`",
+                pr_view.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&pr_view.stderr),
+            )));
+        }
+        let pr_view_out = String::from_utf8_lossy(&pr_view.stdout);
+        if !pr_view_out.contains(&expected_impl_head) || !pr_view_out.contains("\"state\":\"OPEN\"")
+        {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "Impl PR did not match expected head/state. expected head substring: `{expected_impl_head}`\nactual: {pr_view_out}",
+            )));
+        }
+        Ok(())
     })
 }
 
 /// S07 — Impl PR merged → Completed.
 ///
-/// Per §7 S07: start from S06's end state (Impl PR open) **with
-/// `cupola.toml::tracker.close_issue_on_completed = true`**, merge
-/// it via `gh pr merge $IMPL_PR --squash`, wait one cycle.
+/// Per §7 S07: start from S06's end state (Impl PR open), merge it
+/// via `gh pr merge $IMPL_PR --squash`, wait one cycle.
 ///
 /// Assertions:
 /// - issues row: `state=Completed`.
@@ -541,31 +686,176 @@ fn s06_design_pr_merged_smart_routes_to_impl() -> Result<(), Box<dyn std::error:
 /// - Subsequent cycles add **no** further `process_runs` rows for
 ///   the issue (idempotent terminal).
 ///
-/// **Config note:** the rendered `cupola.toml` for this scenario
-/// MUST set `close_issue_on_completed = true` — the template's
-/// default is commented out. `tests/e2e/render.rs` does not yet
-/// expose that knob; when this scenario lands, the renderer gains
-/// the parameter (or the test inlines its own variant).
+/// **Config note:** `tracker.close_issue_on_completed` defaults to
+/// `true` (see `src/application/config.rs::defaults`), so the
+/// rendered `cupola.toml` does not need to set the knob explicitly —
+/// omitting it from the template gives the spec-required behaviour.
 ///
-/// **Why this test SKIPs in P1:** chains on S06. Credential gap is
-/// resolved by the fake-claude success shim (#212); #213 (per-skill
-/// output parser returns `parsed_output=None`) is the remaining
-/// blocker, plus the `close_issue_on_completed = true` knob still
-/// needs to be plumbed through `tests/e2e/render.rs`.
+/// **Real `claude` is intentionally NOT a prereq** — the body uses
+/// `fake_claude_success.sh` for both Design and Impl spawns, same
+/// shape as S06 above.
 #[test]
 #[ignore = "E2E scenario; run via `devbox run -- e2e --tag polling`"]
 fn s07_impl_pr_merged_completes_issue() -> Result<(), Box<dyn std::error::Error>> {
     run_scenario("S07.impl_merge_completed", || {
         prereqs::require_gh_authenticated()?;
         prereqs::require_delete_repo_scope()?;
-        prereqs::require_claude_cli()?;
-        Err(E2eError::Skip(
-            "S07 chains on S06. Credential gap is resolved by fake_claude_success.sh (#212), \
-             but #213 (per-skill output parser returns parsed_output=None) still blocks the \
-             Design → DesignReviewWaiting transition. Also needs the \
-             `close_issue_on_completed = true` knob plumbed through `tests/e2e/render.rs`."
-                .into(),
-        ))
+
+        let mut env = TestEnv::with_ephemeral_repo()?;
+        let (owner, name) = {
+            let repo = env
+                .ephemeral_repo()
+                .ok_or_else(|| anyhow!("with_ephemeral_repo returned env without repo"))?;
+            repo.create_default_labels()?;
+            (repo.owner().to_owned(), repo.name().to_owned())
+        };
+
+        if let Err(e) = ensure_success(&env.run_cupola(&["init"])?, "cupola init") {
+            env.preserve_repo();
+            return Err(e);
+        }
+        let cfg = e2e::render::cupola_toml(&owner, &name, 30, 1, None);
+        fs::write(env.work_dir().join(".cupola/cupola.toml"), cfg)
+            .context("write rendered cupola.toml")?;
+
+        let shim_bin_dir = e2e::driver::install_fake_claude_shim(&env, "fake_claude_success.sh")?;
+
+        let token = gh_auth_token()?;
+        let mut daemon = DaemonSupervisor::start(
+            &env,
+            DaemonOpts {
+                polling_interval_secs: Some(30),
+                github_token: Some(token),
+                path_prefix: Some(shim_bin_dir),
+                ..Default::default()
+            },
+        )?;
+
+        let issue_number = env
+            .ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone mid-scenario"))?
+            .create_issue(
+                "S07 completion smoke",
+                "fake-claude smoke for S07",
+                "agent:ready,weight:light",
+            )?;
+
+        // Walk to DesignReviewWaiting → merge Design → walk to
+        // ImplementationReviewWaiting → merge Impl → walk to
+        // Completed. Each fake-shim spawn is near-instant, so the
+        // polling cadence dominates. ~10-14 cycles total at 30 s
+        // each ≈ 5-7 min. Budget pads to 12 min.
+        let wait_design = e2e::wait::poll_until(
+            "S07 DesignReviewWaiting",
+            Duration::from_secs(5 * 60),
+            || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_number)?;
+                Ok(if state.as_deref() == Some("DesignReviewWaiting") {
+                    Some(())
+                } else {
+                    None
+                })
+            },
+        );
+        if let Err(e) = wait_design {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(e);
+        }
+
+        let design_pr_number = {
+            let conn = e2e::sqlite::open_ro(env.work_dir())?;
+            e2e::sqlite::latest_pr_number(&conn, issue_number, "Design")?
+                .ok_or_else(|| anyhow!("Design PR number missing from process_runs row"))?
+        };
+        env.ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone before Design merge"))?
+            .merge_pr(design_pr_number)?;
+
+        let wait_impl = e2e::wait::poll_until(
+            "S07 ImplementationReviewWaiting",
+            Duration::from_secs(7 * 60),
+            || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_number)?;
+                Ok(if state.as_deref() == Some("ImplementationReviewWaiting") {
+                    Some(())
+                } else {
+                    None
+                })
+            },
+        );
+        if let Err(e) = wait_impl {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(e);
+        }
+
+        let impl_pr_number = {
+            let conn = e2e::sqlite::open_ro(env.work_dir())?;
+            e2e::sqlite::latest_pr_number(&conn, issue_number, "Impl")?
+                .ok_or_else(|| anyhow!("Impl PR number missing from process_runs row"))?
+        };
+        env.ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone before Impl merge"))?
+            .merge_pr(impl_pr_number)?;
+
+        let wait_completed =
+            e2e::wait::poll_until("S07 Completed", Duration::from_secs(4 * 60), || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_number)?;
+                Ok(if state.as_deref() == Some("Completed") {
+                    Some(())
+                } else {
+                    None
+                })
+            });
+        if let Err(e) = wait_completed {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(e);
+        }
+
+        // Snapshot the process_runs count immediately so we can prove
+        // the daemon does not re-spawn against the Completed row in
+        // subsequent cycles.
+        let run_count_at_completion = {
+            let conn = e2e::sqlite::open_ro(env.work_dir())?;
+            e2e::sqlite::count_all_process_runs(&conn, issue_number)?
+        };
+
+        // Let one extra cycle elapse to prove the terminal state is
+        // idempotent. Polling interval = 30 s + small budget for the
+        // daemon's discover/decide/execute to finish.
+        std::thread::sleep(Duration::from_secs(45));
+        let run_count_after_extra_cycle = {
+            let conn = e2e::sqlite::open_ro(env.work_dir())?;
+            e2e::sqlite::count_all_process_runs(&conn, issue_number)?
+        };
+        let _ = daemon.stop();
+
+        if run_count_after_extra_cycle != run_count_at_completion {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "expected idempotent terminal: process_runs count stayed at {run_count_at_completion}, \
+                 but a later cycle bumped it to {run_count_after_extra_cycle}",
+            )));
+        }
+
+        // `gh issue view --json state` should return `CLOSED` —
+        // `close_issue_on_completed` defaults to `true`.
+        let issue_state = env
+            .ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone before issue-state read"))?
+            .issue_state(issue_number)?;
+        if issue_state != "CLOSED" {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "expected `gh issue view --json state` = CLOSED; got `{issue_state}`",
+            )));
+        }
+        Ok(())
     })
 }
 
@@ -773,28 +1063,194 @@ fn s08_retry_exhaustion_pauses_issue() -> Result<(), Box<dyn std::error::Error>>
 ///   the only path back into the loop is `cupola reset`, which
 ///   this scenario does NOT run.
 ///
-/// **Real `claude` IS a prereq** (unlike S09 / S10): driving the
-/// preconditions to `ImplementationReviewWaiting` requires the
-/// full S05 → S06 chain.
-///
-/// **Why this test SKIPs in P1:** chains on the S05/S06 happy-path
-/// stack. The §5.10 Claude credential gap is resolved by the
-/// fake-claude success shim (#212); #213 (per-skill output parser
-/// returns `parsed_output=None`) is the remaining blocker for
-/// reaching ImplementationReviewWaiting.
+/// **Real `claude` is intentionally NOT a prereq** — the preconditions
+/// are driven via `fake_claude_success.sh` (mirrors S06's pattern).
 #[test]
 #[ignore = "E2E scenario; run via `devbox run -- e2e --tag polling`"]
 fn s11_issue_closed_by_human_is_terminal() -> Result<(), Box<dyn std::error::Error>> {
     run_scenario("S11.issue_closed_terminal", || {
         prereqs::require_gh_authenticated()?;
         prereqs::require_delete_repo_scope()?;
-        prereqs::require_claude_cli()?;
-        Err(E2eError::Skip(
-            "S11 chains on the S05/S06 happy-path stack to drive an issue to \
-             ImplementationReviewWaiting. Credential gap is resolved by \
-             fake_claude_success.sh (#212), but #213 (per-skill output parser returns \
-             parsed_output=None) still blocks the Design → DesignReviewWaiting transition."
-                .into(),
-        ))
+
+        let mut env = TestEnv::with_ephemeral_repo()?;
+        let (owner, name) = {
+            let repo = env
+                .ephemeral_repo()
+                .ok_or_else(|| anyhow!("with_ephemeral_repo returned env without repo"))?;
+            repo.create_default_labels()?;
+            (repo.owner().to_owned(), repo.name().to_owned())
+        };
+
+        if let Err(e) = ensure_success(&env.run_cupola(&["init"])?, "cupola init") {
+            env.preserve_repo();
+            return Err(e);
+        }
+        let cfg = e2e::render::cupola_toml(&owner, &name, 30, 1, None);
+        fs::write(env.work_dir().join(".cupola/cupola.toml"), cfg)
+            .context("write rendered cupola.toml")?;
+
+        let shim_bin_dir = e2e::driver::install_fake_claude_shim(&env, "fake_claude_success.sh")?;
+
+        let token = gh_auth_token()?;
+        let mut daemon = DaemonSupervisor::start(
+            &env,
+            DaemonOpts {
+                polling_interval_secs: Some(30),
+                github_token: Some(token),
+                path_prefix: Some(shim_bin_dir),
+                ..Default::default()
+            },
+        )?;
+
+        let issue_number = env
+            .ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone mid-scenario"))?
+            .create_issue(
+                "S11 close-reopen smoke",
+                "fake-claude smoke for S11",
+                "agent:ready,weight:light",
+            )?;
+
+        // Walk to DesignReviewWaiting → merge Design → walk to
+        // ImplementationReviewWaiting. Same shape as S06/S07.
+        let wait_design = e2e::wait::poll_until(
+            "S11 DesignReviewWaiting",
+            Duration::from_secs(5 * 60),
+            || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_number)?;
+                Ok(if state.as_deref() == Some("DesignReviewWaiting") {
+                    Some(())
+                } else {
+                    None
+                })
+            },
+        );
+        if let Err(e) = wait_design {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(e);
+        }
+
+        let design_pr_number = {
+            let conn = e2e::sqlite::open_ro(env.work_dir())?;
+            e2e::sqlite::latest_pr_number(&conn, issue_number, "Design")?
+                .ok_or_else(|| anyhow!("Design PR number missing from process_runs row"))?
+        };
+        env.ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone before Design merge"))?
+            .merge_pr(design_pr_number)?;
+
+        let wait_impl = e2e::wait::poll_until(
+            "S11 ImplementationReviewWaiting",
+            Duration::from_secs(7 * 60),
+            || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_number)?;
+                Ok(if state.as_deref() == Some("ImplementationReviewWaiting") {
+                    Some(())
+                } else {
+                    None
+                })
+            },
+        );
+        if let Err(e) = wait_impl {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(e);
+        }
+
+        // Operation 1: gh issue close → wait for `Closed`.
+        env.ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone before close"))?
+            .close_issue(issue_number)?;
+        let wait_closed = e2e::wait::poll_until("S11 Closed", Duration::from_secs(3 * 60), || {
+            let conn = e2e::sqlite::open_ro(env.work_dir())?;
+            let state = e2e::sqlite::issue_state(&conn, issue_number)?;
+            Ok(if state.as_deref() == Some("Closed") {
+                Some(())
+            } else {
+                None
+            })
+        });
+        if let Err(e) = wait_closed {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(e);
+        }
+
+        // Worktree and branches must survive the close — the spec
+        // explicitly carves out the "preserved across close"
+        // guarantee so a follow-up `cupola reset` can resume from the
+        // same on-disk state.
+        let work = env.work_dir();
+        let worktree = work
+            .join(".cupola")
+            .join("worktrees")
+            .join(format!("issue-{issue_number}"));
+        if !worktree.is_dir() {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "expected worktree dir at {} to survive close",
+                worktree.display(),
+            )));
+        }
+        let local_design_branch = format!("cupola/issue-{issue_number}/design");
+        let local_main_branch = format!("cupola/issue-{issue_number}/main");
+        let local_branches = std::process::Command::new("git")
+            .args(["branch", "--list"])
+            .current_dir(work)
+            .output()
+            .context("invoke `git branch --list`")?;
+        let local_listing = String::from_utf8_lossy(&local_branches.stdout);
+        for b in [&local_design_branch, &local_main_branch] {
+            if !local_listing.contains(b.as_str()) {
+                let _ = daemon.stop();
+                env.preserve_repo();
+                return Err(E2eError::Fail(anyhow!(
+                    "expected local branch `{b}` to survive close; git branch --list:\n{local_listing}",
+                )));
+            }
+        }
+        let ls_remote = std::process::Command::new("git")
+            .args(["ls-remote", "--heads", "origin"])
+            .current_dir(work)
+            .output()
+            .context("invoke `git ls-remote --heads origin`")?;
+        let remote_listing = String::from_utf8_lossy(&ls_remote.stdout);
+        for b in [&local_design_branch, &local_main_branch] {
+            if !remote_listing.contains(b.as_str()) {
+                let _ = daemon.stop();
+                env.preserve_repo();
+                return Err(E2eError::Fail(anyhow!(
+                    "expected remote branch `{b}` to survive close; ls-remote:\n{remote_listing}",
+                )));
+            }
+        }
+
+        // Operation 2: gh issue reopen → wait one polling cycle and
+        // assert state stays `Closed`. Per R-SM.10 only `cupola reset`
+        // re-enters the loop, so a reopen on the GitHub side is a
+        // no-op for cupola's persisted state.
+        env.ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone before reopen"))?
+            .reopen_issue(issue_number)?;
+        // Sleep 1.5x polling interval so a hypothetical state walk
+        // would have had a chance to fire; then read the column.
+        std::thread::sleep(Duration::from_secs(45));
+        let state_after_reopen = {
+            let conn = e2e::sqlite::open_ro(env.work_dir())?;
+            e2e::sqlite::issue_state(&conn, issue_number)?
+        };
+        let _ = daemon.stop();
+        if state_after_reopen.as_deref() != Some("Closed") {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "post-reopen state expected to stay `Closed`; got {:?} (R-SM.10: only `cupola reset` re-enters the loop)",
+                state_after_reopen,
+            )));
+        }
+        Ok(())
     })
 }

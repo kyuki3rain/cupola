@@ -154,6 +154,86 @@ impl EphemeralRepo {
         Ok(())
     }
 
+    /// Reopen a previously closed issue via `gh issue reopen`. Used by
+    /// S11 to verify that the reopen path is a no-op for the
+    /// `R-SM.10` "only `cupola reset` re-enters the loop" invariant.
+    pub fn reopen_issue(&self, issue_number: u64) -> E2eResult<()> {
+        let out = Command::new("gh")
+            .args([
+                "issue",
+                "reopen",
+                &issue_number.to_string(),
+                "--repo",
+                &self.full(),
+            ])
+            .output()
+            .context("failed to invoke `gh issue reopen`")?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh issue reopen {issue_number}` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+        Ok(())
+    }
+
+    /// Merge a pull request via `gh pr merge $PR --squash --auto=false`.
+    /// `--auto=false` forces an immediate merge rather than queueing
+    /// against branch protection rules, which is what S06 / S07 / S11
+    /// rely on so the daemon's next cycle sees a settled `MERGED`
+    /// state.
+    pub fn merge_pr(&self, pr_number: u64) -> E2eResult<()> {
+        let out = Command::new("gh")
+            .args([
+                "pr",
+                "merge",
+                &pr_number.to_string(),
+                "--repo",
+                &self.full(),
+                "--squash",
+                "--auto=false",
+            ])
+            .output()
+            .context("failed to invoke `gh pr merge`")?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh pr merge {pr_number} --squash` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+        Ok(())
+    }
+
+    /// Read the `state` field of a GitHub issue via `gh issue view
+    /// --json state`. Used by S07 / S11 to assert that the issue
+    /// reached `CLOSED` after cupola completed it.
+    pub fn issue_state(&self, issue_number: u64) -> E2eResult<String> {
+        let out = Command::new("gh")
+            .args([
+                "issue",
+                "view",
+                &issue_number.to_string(),
+                "--repo",
+                &self.full(),
+                "--json",
+                "state",
+                "--jq",
+                ".state",
+            ])
+            .output()
+            .context("failed to invoke `gh issue view --json state`")?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh issue view {issue_number}` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
     /// Seed the three labels that `cupola start` looks for. Idempotent
     /// because `--force` re-applies an existing label without error.
     pub fn create_default_labels(&self) -> E2eResult<()> {

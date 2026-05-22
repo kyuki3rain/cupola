@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use anyhow::Context;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use super::E2eResult;
 
@@ -105,6 +105,94 @@ fn nonnegative_u32(raw: rusqlite::Result<i64>, column: &'static str) -> E2eResul
         )
         .into()
     })
+}
+
+/// Read the most recent `pr_number` for a `(issue, kind)` pair.
+/// Ordered by `process_runs.id DESC` (the globally monotonic primary
+/// key) so the latest inserted run wins regardless of `run_generation`
+/// resets — used by S06 / S07 to find the Design / Impl PR cupola
+/// opened. `idx` alone would not be safe here because it is scoped to
+/// `(issue_id, kind, run_generation)` and can repeat across
+/// generations.
+pub fn latest_pr_number(
+    conn: &Connection,
+    tracker_issue_number: u64,
+    kind: &str,
+) -> E2eResult<Option<u64>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT pr.pr_number FROM process_runs pr \
+             JOIN issues i ON pr.issue_id = i.id \
+             WHERE i.tracker_issue_number = ? AND pr.kind = ? \
+             ORDER BY pr.id DESC LIMIT 1",
+        )
+        .context("prepare latest_pr_number")?;
+    let row: Option<Option<i64>> = stmt
+        .query_row((tracker_issue_number as i64, kind), |row| row.get(0))
+        .optional()
+        .context("query latest_pr_number")?;
+    Ok(row
+        .flatten()
+        .and_then(|n| if n >= 0 { Some(n as u64) } else { None }))
+}
+
+/// Count the total number of `process_runs` rows with `state='Running'`
+/// across **all** issues in the DB. Used by S14 to verify the
+/// runner-pool concurrency cap — at no observation may this exceed
+/// `max_concurrent`.
+pub fn count_total_running_process_runs(conn: &Connection) -> E2eResult<u64> {
+    let mut stmt = conn
+        .prepare("SELECT COUNT(*) FROM process_runs WHERE state = 'Running'")
+        .context("prepare count_total_running_process_runs")?;
+    let count: i64 = stmt
+        .query_row([], |row| row.get(0))
+        .context("query count_total_running_process_runs")?;
+    Ok(count as u64)
+}
+
+/// Return the set of `tracker_issue_number` values that have at least
+/// one `process_runs` row with `state='Running'` at the moment of
+/// the query. The query does not check whether the Running row is the
+/// newest per issue — under the test scenarios this is acceptable
+/// because S14 keeps each issue at a single in-flight run, so any
+/// Running row implies the issue is currently occupying a slot. Used
+/// by S14's second assertion — the third issue must not appear in
+/// this set while the first two are present.
+pub fn running_issue_numbers(conn: &Connection) -> E2eResult<Vec<u64>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT i.tracker_issue_number FROM process_runs pr \
+             JOIN issues i ON pr.issue_id = i.id \
+             WHERE pr.state = 'Running'",
+        )
+        .context("prepare running_issue_numbers")?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, i64>(0))
+        .context("query running_issue_numbers")?;
+    let mut out = Vec::new();
+    for r in rows {
+        let n = r.context("read running_issue_numbers row")?;
+        out.push(n as u64);
+    }
+    Ok(out)
+}
+
+/// Count `process_runs` rows for one `issue_number`, irrespective of
+/// kind / state. Used by S07 to verify that no further runs are
+/// appended after the issue reaches `Completed` (idempotent terminal
+/// per `R-SM.7`).
+pub fn count_all_process_runs(conn: &Connection, tracker_issue_number: u64) -> E2eResult<u64> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT COUNT(*) FROM process_runs pr \
+             JOIN issues i ON pr.issue_id = i.id \
+             WHERE i.tracker_issue_number = ?",
+        )
+        .context("prepare count_all_process_runs")?;
+    let count: i64 = stmt
+        .query_row([tracker_issue_number as i64], |row| row.get(0))
+        .context("query count_all_process_runs")?;
+    Ok(count as u64)
 }
 
 /// Count `process_runs` rows matching the given kind / state /

@@ -26,14 +26,6 @@ use e2e::{E2eError, E2eResult, ensure_success, env::TestEnv, prereqs, run_scenar
 /// issue number; caller owns the env (which carries the daemon's
 /// teardown via the supervisor's Drop).
 fn drive_issue_to_paused(env: &mut TestEnv) -> E2eResult<u64> {
-    let shim_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("scripts/e2e/fixtures/fake_claude_fail.sh");
-    if !shim_src.exists() {
-        return Err(anyhow!(
-            "scripts/e2e/fixtures/fake_claude_fail.sh missing — drive_issue_to_paused requires it",
-        )
-        .into());
-    }
     let (owner, name) = {
         let repo = env
             .ephemeral_repo()
@@ -47,13 +39,7 @@ fn drive_issue_to_paused(env: &mut TestEnv) -> E2eResult<u64> {
     fs::write(env.work_dir().join(".cupola/cupola.toml"), cfg)
         .context("write rendered cupola.toml")?;
 
-    let shim_bin_dir = env.work_dir().join(".cupola/_e2e_bin");
-    fs::create_dir_all(&shim_bin_dir).context("mkdir shim bin dir")?;
-    let shim_target = shim_bin_dir.join("claude");
-    fs::copy(&shim_src, &shim_target).context("copy fake_claude_fail.sh")?;
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&shim_target, fs::Permissions::from_mode(0o755))
-        .context("chmod claude shim")?;
+    let shim_bin_dir = e2e::driver::install_fake_claude_shim(env, "fake_claude_fail.sh")?;
 
     let token = gh_auth_token()?;
     let mut daemon = DaemonSupervisor::start(
@@ -832,9 +818,11 @@ fn s13_daemon_crash_orphan_recovers() -> Result<(), Box<dyn std::error::Error>> 
 /// Per §7 S15:
 ///
 /// Preconditions: at least one issue in each of `Idle`,
-/// `DesignReviewWaiting`, `Completed`, `Paused` — these are
-/// expected to carry over from earlier scenarios within the same
-/// session (S03, S05/S06, S07, S08 respectively).
+/// `DesignReviewWaiting`, `Completed`, `Paused` — built up within
+/// this scenario by swapping the `fake_claude_*.sh` shim between
+/// stages (path-prefix lookup happens per spawn, so a fresh daemon
+/// after the swap picks up whichever script is currently at the
+/// shim path).
 ///
 /// Operations
 /// 1. `cupola status` while the daemon is up.
@@ -852,29 +840,331 @@ fn s13_daemon_crash_orphan_recovers() -> Result<(), Box<dyn std::error::Error>> 
 /// The light variant `s15b_status_shape_on_fresh_init` (below)
 /// covers the empty-DB shape and runs locally.
 ///
-/// **Real `claude` IS a prereq** — building up the four-state
-/// matrix needs the full S05/S06/S07/S08 chain.
-///
-/// **Why this test SKIPs in P1:** chains on the polling/runner
-/// stack. The §5.10 Claude credential gap is resolved by the
-/// fake-claude success shim (#212); #213 (per-skill output parser
-/// returns `parsed_output=None`) is the remaining blocker that
-/// prevents driving the four-state matrix.
+/// **Real `claude` is intentionally NOT a prereq** — the body uses
+/// `fake_claude_fail.sh` for the Paused stage and
+/// `fake_claude_success.sh` for the Completed / DesignReviewWaiting
+/// / Idle stages.
 #[test]
 #[ignore = "E2E scenario; run via `devbox run -- e2e --tag lifecycle`"]
 fn s15_status_snapshot_with_real_state_matrix() -> Result<(), Box<dyn std::error::Error>> {
     run_scenario("S15.status_full_matrix", || {
         prereqs::require_gh_authenticated()?;
         prereqs::require_delete_repo_scope()?;
-        prereqs::require_claude_cli()?;
-        Err(E2eError::Skip(
-            "S15 needs the Idle / DesignReviewWaiting / Completed / Paused state matrix \
-             produced by the polling stack. Credential gap is resolved by \
-             fake_claude_success.sh (#212), but #213 (per-skill output parser returns \
-             parsed_output=None) still blocks Design → DesignReviewWaiting. The s15b light \
-             variant covers the empty-DB shape locally."
-                .into(),
-        ))
+
+        let mut env = TestEnv::with_ephemeral_repo()?;
+        let (owner, name) = {
+            let repo = env
+                .ephemeral_repo()
+                .ok_or_else(|| anyhow!("with_ephemeral_repo returned env without repo"))?;
+            repo.create_default_labels()?;
+            (repo.owner().to_owned(), repo.name().to_owned())
+        };
+
+        if let Err(e) = ensure_success(&env.run_cupola(&["init"])?, "cupola init") {
+            env.preserve_repo();
+            return Err(e);
+        }
+        // max_retries=2 keeps the Paused stage's budget bounded; the
+        // Success-driven stages never fail so they ignore the knob.
+        let cfg = e2e::render::cupola_toml(&owner, &name, 30, 1, Some(2));
+        fs::write(env.work_dir().join(".cupola/cupola.toml"), cfg)
+            .context("write rendered cupola.toml")?;
+
+        // STAGE A — Paused (uses fake_claude_fail.sh).
+        let shim_bin_dir = e2e::driver::install_fake_claude_shim(&env, "fake_claude_fail.sh")?;
+        let token = gh_auth_token()?;
+        let mut daemon = DaemonSupervisor::start(
+            &env,
+            DaemonOpts {
+                polling_interval_secs: Some(30),
+                github_token: Some(token.clone()),
+                path_prefix: Some(shim_bin_dir.clone()),
+                ..Default::default()
+            },
+        )?;
+        let issue_paused = env
+            .ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone mid-scenario"))?
+            .create_issue(
+                "S15.A paused driver",
+                "fake-claude smoke; drives this issue to Paused",
+                "agent:ready,weight:light",
+            )?;
+        let wait_paused =
+            e2e::wait::poll_until("S15 stage A Paused", Duration::from_secs(4 * 60), || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_paused)?;
+                Ok(if state.as_deref() == Some("Paused") {
+                    Some(())
+                } else {
+                    None
+                })
+            });
+        let _ = daemon.stop();
+        if let Err(e) = wait_paused {
+            env.preserve_repo();
+            return Err(e);
+        }
+
+        // STAGE B — Completed (overwrite shim → success). The PATH
+        // lookup happens per spawn; restarting the daemon picks up
+        // whichever script is at `claude` *now*.
+        e2e::driver::install_fake_claude_shim(&env, "fake_claude_success.sh")?;
+        let mut daemon = DaemonSupervisor::start(
+            &env,
+            DaemonOpts {
+                polling_interval_secs: Some(30),
+                github_token: Some(token.clone()),
+                path_prefix: Some(shim_bin_dir.clone()),
+                ..Default::default()
+            },
+        )?;
+        let issue_completed = env
+            .ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone mid-scenario"))?
+            .create_issue(
+                "S15.B completed driver",
+                "fake-claude smoke for S15 Completed slot",
+                "agent:ready,weight:light",
+            )?;
+
+        // Walk through Design → merge → Impl → merge → Completed.
+        let wait_design_b = e2e::wait::poll_until(
+            "S15 stage B DesignReviewWaiting",
+            Duration::from_secs(5 * 60),
+            || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_completed)?;
+                Ok(if state.as_deref() == Some("DesignReviewWaiting") {
+                    Some(())
+                } else {
+                    None
+                })
+            },
+        );
+        if let Err(e) = wait_design_b {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(e);
+        }
+        let design_pr_b = {
+            let conn = e2e::sqlite::open_ro(env.work_dir())?;
+            e2e::sqlite::latest_pr_number(&conn, issue_completed, "Design")?
+                .ok_or_else(|| anyhow!("stage B Design PR number missing"))?
+        };
+        env.ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone before stage B Design merge"))?
+            .merge_pr(design_pr_b)?;
+        let wait_impl_b = e2e::wait::poll_until(
+            "S15 stage B ImplementationReviewWaiting",
+            Duration::from_secs(7 * 60),
+            || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_completed)?;
+                Ok(if state.as_deref() == Some("ImplementationReviewWaiting") {
+                    Some(())
+                } else {
+                    None
+                })
+            },
+        );
+        if let Err(e) = wait_impl_b {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(e);
+        }
+        let impl_pr_b = {
+            let conn = e2e::sqlite::open_ro(env.work_dir())?;
+            e2e::sqlite::latest_pr_number(&conn, issue_completed, "Impl")?
+                .ok_or_else(|| anyhow!("stage B Impl PR number missing"))?
+        };
+        env.ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone before stage B Impl merge"))?
+            .merge_pr(impl_pr_b)?;
+        let wait_completed =
+            e2e::wait::poll_until("S15 stage B Completed", Duration::from_secs(4 * 60), || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_completed)?;
+                Ok(if state.as_deref() == Some("Completed") {
+                    Some(())
+                } else {
+                    None
+                })
+            });
+        if let Err(e) = wait_completed {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(e);
+        }
+
+        // STAGE C — DesignReviewWaiting (active, non-terminal). Daemon
+        // is still running with the success shim.
+        let issue_design_review = env
+            .ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone mid-scenario"))?
+            .create_issue(
+                "S15.C design-review driver",
+                "fake-claude smoke for S15 DesignReviewWaiting slot",
+                "agent:ready,weight:light",
+            )?;
+        let wait_design_c = e2e::wait::poll_until(
+            "S15 stage C DesignReviewWaiting",
+            Duration::from_secs(5 * 60),
+            || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_design_review)?;
+                Ok(if state.as_deref() == Some("DesignReviewWaiting") {
+                    Some(())
+                } else {
+                    None
+                })
+            },
+        );
+        if let Err(e) = wait_design_c {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(e);
+        }
+
+        // STAGE D — Idle (or an early non-terminal state). Create the
+        // issue *while the daemon is up* and poll the DB for any
+        // non-terminal row; the race window between Idle and
+        // InitializeRunning is sub-cycle but either resolves the
+        // active-row precondition. Reaching at least Idle in the DB
+        // is enough — both `Idle` and `InitializeRunning` are active
+        // (non-terminal) states per `docs/commands/status.md`.
+        let issue_idle = env
+            .ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone mid-scenario"))?
+            .create_issue(
+                "S15.D idle driver",
+                "fake-claude smoke for S15 Idle slot",
+                "agent:ready,weight:light",
+            )?;
+        let wait_idle = e2e::wait::poll_until(
+            "S15 stage D non-terminal",
+            Duration::from_secs(3 * 60),
+            || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_idle)?;
+                Ok(match state.as_deref() {
+                    Some("Completed") | Some("Closed") | Some("Paused") | None => None,
+                    Some(_) => Some(()),
+                })
+            },
+        );
+        if let Err(e) = wait_idle {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(e);
+        }
+
+        // Operation 1: `cupola status` while daemon is up.
+        let status_running = env.run_cupola(&["status"])?;
+        if !status_running.status.success() {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "`cupola status` (running) exited {}; stderr=`{}`",
+                status_running.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&status_running.stderr),
+            )));
+        }
+        let status_running_out = String::from_utf8_lossy(&status_running.stdout).into_owned();
+        if !status_running_out.contains("Process: running") {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "expected `Process: running` in `cupola status` while daemon is up; got:\n{status_running_out}",
+            )));
+        }
+        // Per-issue lines start with `#N State …` (see
+        // `format_issue_line` in `src/adapter/inbound/cli.rs`).
+        // Matching on the row prefix avoids false hits against
+        // `design_pr:#NN` / `impl_pr:#NN` substrings on other rows.
+        let paused_prefix = format!("#{issue_paused} ");
+        let completed_prefix = format!("#{issue_completed} ");
+        let line_has_prefix = |out: &str, prefix: &str| out.lines().any(|l| l.starts_with(prefix));
+        if line_has_prefix(&status_running_out, &paused_prefix) {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "Paused row `{paused_prefix}…` should not appear in plain `cupola status`; got:\n{status_running_out}",
+            )));
+        }
+        if line_has_prefix(&status_running_out, &completed_prefix) {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "Completed row `{completed_prefix}…` should not appear in plain `cupola status`; got:\n{status_running_out}",
+            )));
+        }
+
+        // Operation 2: `cupola stop`.
+        let stop_out = daemon.stop()?;
+        if !stop_out.status.success() {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "`cupola stop` exited {}; stderr=`{}`",
+                stop_out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&stop_out.stderr),
+            )));
+        }
+
+        // Operation 3: `cupola status` again — process line flips to
+        // "not running"; the per-issue rows for the active slots are
+        // unchanged (state may have advanced one row but the
+        // tracker_issue_number → row mapping is stable).
+        let status_stopped = env.run_cupola(&["status"])?;
+        if !status_stopped.status.success() {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "`cupola status` (stopped) exited {}; stderr=`{}`",
+                status_stopped.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&status_stopped.stderr),
+            )));
+        }
+        let status_stopped_out = String::from_utf8_lossy(&status_stopped.stdout).into_owned();
+        if !status_stopped_out.contains("Process: not running") {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "expected `Process: not running` after `cupola stop`; got:\n{status_stopped_out}",
+            )));
+        }
+        // Terminal rows still excluded from plain `status` after stop.
+        if line_has_prefix(&status_stopped_out, &paused_prefix)
+            || line_has_prefix(&status_stopped_out, &completed_prefix)
+        {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "Paused / Completed rows must stay hidden from plain `cupola status` after stop; got:\n{status_stopped_out}",
+            )));
+        }
+
+        // Operation 4: `cupola status --all` shows terminal rows.
+        let all_out = env.run_cupola(&["status", "--all"])?;
+        if !all_out.status.success() {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "`cupola status --all` exited {}; stderr=`{}`",
+                all_out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&all_out.stderr),
+            )));
+        }
+        let all_stdout = String::from_utf8_lossy(&all_out.stdout).into_owned();
+        if !line_has_prefix(&all_stdout, &paused_prefix) {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "expected Paused row `{paused_prefix}…` to appear in `cupola status --all`; got:\n{all_stdout}",
+            )));
+        }
+        if !line_has_prefix(&all_stdout, &completed_prefix) {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "expected Completed row `{completed_prefix}…` to appear in `cupola status --all`; got:\n{all_stdout}",
+            )));
+        }
+        Ok(())
     })
 }
 

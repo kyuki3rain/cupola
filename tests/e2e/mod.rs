@@ -33,6 +33,7 @@
 #![allow(dead_code)]
 
 pub mod daemon;
+pub mod driver;
 pub mod env;
 pub mod prereqs;
 pub mod render;
