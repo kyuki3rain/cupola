@@ -9,9 +9,18 @@
 //!
 //! Dropping the env removes the tempdir; dropping the ephemeral repo
 //! removes the GitHub side.
+//!
+//! Scenarios that need post-mortem access to daemon logs / sqlite /
+//! worktrees on a failed run can call
+//! [`TestEnv::arm_artifact_preservation`] up-front and
+//! [`TestEnv::mark_success`] on the happy path; on Drop the env then
+//! copies the tempdir contents to
+//! `/tmp/cupola-e2e-failed-<label>-<unix_ts>/` so the operator can
+//! inspect them after the harness has wiped the original.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, anyhow};
 use tempfile::TempDir;
@@ -19,11 +28,16 @@ use tempfile::TempDir;
 use super::{E2eError, E2eResult, repo::EphemeralRepo};
 
 pub struct TestEnv {
-    _tmp: TempDir,
+    tmp_dir: TempDir,
     work: PathBuf,
     home: PathBuf,
     cupola_bin: PathBuf,
     ephemeral_repo: Option<EphemeralRepo>,
+    /// `Some(label)` means the env will copy its tempdir contents to
+    /// `/tmp/cupola-e2e-failed-<label>-<ts>/` on Drop. Cleared by
+    /// `mark_success()` on the happy path. See
+    /// [`Self::arm_artifact_preservation`].
+    preserve_artifacts_label: Option<String>,
 }
 
 impl TestEnv {
@@ -39,11 +53,12 @@ impl TestEnv {
         git_init(&work)?;
 
         Ok(Self {
-            _tmp: tmp,
+            tmp_dir: tmp,
             work,
             home,
             cupola_bin: cupola_bin_path(),
             ephemeral_repo: None,
+            preserve_artifacts_label: None,
         })
     }
 
@@ -78,11 +93,12 @@ impl TestEnv {
         set_local_git_identity(&work)?;
 
         Ok(Self {
-            _tmp: tmp,
+            tmp_dir: tmp,
             work,
             home,
             cupola_bin: cupola_bin_path(),
             ephemeral_repo: Some(repo),
+            preserve_artifacts_label: None,
         })
     }
 
@@ -109,6 +125,59 @@ impl TestEnv {
         if let Some(repo) = self.ephemeral_repo.as_mut() {
             repo.preserve();
         }
+    }
+
+    /// Arm automatic preservation of the env's tempdir contents on
+    /// Drop. After this is called, the env's `Drop` impl copies the
+    /// tempdir to `/tmp/cupola-e2e-failed-<label>-<unix_ts>/` unless
+    /// the scenario calls [`Self::mark_success`] first.
+    ///
+    /// Use this at the top of a scenario that needs post-mortem
+    /// access to daemon logs, the sqlite DB, and any worktrees the
+    /// daemon produced — these all live inside the tempdir, which
+    /// `TempDir::drop` otherwise wipes before the test harness
+    /// prints the failure. Without this, scenarios driving the real
+    /// `claude` CLI (S05+) leave the operator with only the
+    /// stdout/stderr captured in the test runner — not enough to
+    /// distinguish a hang inside `claude` from a hang inside cupola.
+    pub fn arm_artifact_preservation(&mut self, label: impl Into<String>) {
+        self.preserve_artifacts_label = Some(label.into());
+    }
+
+    /// Clear the preservation arm. Call this on the happy path so
+    /// `Drop` does not copy a passing scenario's tempdir to `/tmp`.
+    pub fn mark_success(&mut self) {
+        self.preserve_artifacts_label = None;
+    }
+
+    /// Copy the env's tempdir contents to
+    /// `/tmp/cupola-e2e-failed-<sanitized_label>-<unix_ts_nanos>/`.
+    /// Returns the preserved path on success.
+    ///
+    /// Exposed for explicit calls; the `Drop` impl invokes this when
+    /// preservation is armed and `mark_success` was not called.
+    /// Symlinks (notably the `.claude` credential symlinks bound
+    /// under the isolated HOME per §5.10) are skipped — they point
+    /// outside the tempdir at the operator's real credentials and
+    /// must not be copied into `/tmp`.
+    ///
+    /// `label` is sanitized (see [`sanitize_label_for_path`]) so a
+    /// stray `/` or `..` cannot escape `/tmp`, and the suffix uses
+    /// nanosecond resolution so back-to-back failures in the same
+    /// scenario do not collide on the same directory name.
+    pub fn preserve_local_artifacts(&self, label: &str) -> std::io::Result<PathBuf> {
+        let ts_nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let safe_label = sanitize_label_for_path(label);
+        let dest = PathBuf::from(format!("/tmp/cupola-e2e-failed-{safe_label}-{ts_nanos}"));
+        copy_dir_recursive(self.tmp_dir.path(), &dest)?;
+        eprintln!(
+            "preserved E2E artifacts for `{label}` at {}",
+            dest.display(),
+        );
+        Ok(dest)
     }
 
     /// Build a `cupola` command pre-configured with the env's working
@@ -191,6 +260,73 @@ fn git_init(at: &Path) -> E2eResult<()> {
                  may fail. stderr=`{stderr}`",
                 rename.status.code(),
             );
+        }
+    }
+    Ok(())
+}
+
+impl Drop for TestEnv {
+    fn drop(&mut self) {
+        if let Some(label) = self.preserve_artifacts_label.take()
+            && let Err(e) = self.preserve_local_artifacts(&label)
+        {
+            // Best-effort: don't panic in Drop or the panic will mask
+            // the original scenario failure with an unwind-from-Drop
+            // double-fault.
+            eprintln!("WARN: failed to preserve E2E artifacts for `{label}`: {e}");
+        }
+    }
+}
+
+/// Reduce an arbitrary scenario label to a single safe path component
+/// for use in [`TestEnv::preserve_local_artifacts`]. Keeps ASCII
+/// alphanumerics, `.`, `_`, and `-`; replaces everything else with
+/// `_`. Strips leading dots so the result is never a hidden directory
+/// and never resolves to `.` / `..` on its own. Empty inputs collapse
+/// to `unlabeled` so the destination path is always well-formed.
+///
+/// Defense-in-depth: today's callers pass scenario-name string
+/// literals (e.g. `"S05.init_and_design"`), but a future caller could
+/// thread a dynamic value (issue title, branch name) into the label
+/// and a path-separator-bearing input must not escape `/tmp`.
+fn sanitize_label_for_path(label: &str) -> String {
+    let mut out: String = label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = out.trim_start_matches('.');
+    if trimmed.len() != out.len() {
+        out = trimmed.to_string();
+    }
+    if out.is_empty() {
+        out = "unlabeled".to_string();
+    }
+    out
+}
+
+/// Recursive copy used by [`TestEnv::preserve_local_artifacts`].
+/// Skips symlinks so the credential symlinks bound under the isolated
+/// HOME (`~/.claude`, `~/.claude.json`) do not leak the operator's
+/// real credentials into `/tmp`.
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            copy_dir_recursive(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
         }
     }
     Ok(())

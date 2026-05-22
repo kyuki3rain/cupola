@@ -270,6 +270,11 @@ fn s05_initialize_workspace_and_spawn_design() -> Result<(), Box<dyn std::error:
         prereqs::require_claude_cli()?;
 
         let mut env = TestEnv::with_ephemeral_repo()?;
+        // Real-claude scenarios time out unpredictably; without this
+        // the tempdir (and the daemon's logs / sqlite / worktrees)
+        // disappears the moment the env Drops, leaving the failure
+        // un-debuggable. Cleared by `mark_success()` at the end.
+        env.arm_artifact_preservation("S05.init_and_design");
         let (owner, name) = {
             let repo = env
                 .ephemeral_repo()
@@ -488,6 +493,7 @@ fn s05_initialize_workspace_and_spawn_design() -> Result<(), Box<dyn std::error:
             )));
         }
 
+        env.mark_success();
         Ok(())
     })
 }
