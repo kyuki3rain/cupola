@@ -25,7 +25,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, anyhow};
 use tempfile::TempDir;
 
-use super::{E2eError, E2eResult, repo::EphemeralRepo};
+use super::repo::{EphemeralRepo, run_gh_with_retry};
+use super::{E2eError, E2eResult};
 
 pub struct TestEnv {
     tmp_dir: TempDir,
@@ -75,10 +76,10 @@ impl TestEnv {
         let repo = EphemeralRepo::create()?;
         let work = work_parent.join(repo.name());
 
-        let out = Command::new("gh")
-            .args(["repo", "clone", &repo.full(), &work.display().to_string()])
-            .output()
-            .context("failed to invoke `gh repo clone`")?;
+        let out = run_gh_with_retry(
+            "gh repo clone",
+            &["repo", "clone", &repo.full(), &work.display().to_string()],
+        )?;
         if !out.status.success() {
             return Err(E2eError::Fail(anyhow!(
                 "`gh repo clone {}` exited {}; stderr=`{}`",

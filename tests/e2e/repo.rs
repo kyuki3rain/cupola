@@ -8,12 +8,91 @@
 //! panic mid-scenario still cleans up the remote. Tests that need to
 //! preserve the repo for debugging call `preserve()` before returning.
 
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, Output};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, anyhow};
 
 use super::{E2eError, E2eResult, prereqs};
+
+/// Backoff before retry #N (index `N-1`). Exponential 1s → 2s → 4s,
+/// matching the schedule called out in the source issue. The retry
+/// count is derived from this array's length so the two cannot drift
+/// out of sync — extend or shorten this slice and the loop adjusts.
+const GH_RETRY_BACKOFFS: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+
+/// Total number of attempts before surfacing a `gh` failure: 1 initial
+/// + one per entry in `GH_RETRY_BACKOFFS`.
+const GH_MAX_ATTEMPTS: u32 = GH_RETRY_BACKOFFS.len() as u32 + 1;
+
+/// Lowercase substrings that appear in `gh` output when GitHub
+/// returned a transient 5xx. `gh` surfaces these as either a literal
+/// `HTTP 5xx` line or a textual status (`Bad gateway`, …) depending on
+/// gh version, so matching both shapes catches all the spellings we
+/// have seen in S07 / S11 runs against api.github.com.
+const GH_5XX_MARKERS: &[&str] = &[
+    "http 500",
+    "http 502",
+    "http 503",
+    "http 504",
+    "internal server error",
+    "bad gateway",
+    "service unavailable",
+    "gateway timeout",
+];
+
+fn output_looks_like_5xx(out: &Output) -> bool {
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout),
+    )
+    .to_ascii_lowercase();
+    GH_5XX_MARKERS.iter().any(|m| combined.contains(m))
+}
+
+/// Run `gh <args>` and transparently retry on transient GitHub API 5xx
+/// failures with exponential backoff (1s → 2s → 4s, up to 3 retries).
+///
+/// The returned `Output` is from the final attempt: callers still
+/// inspect `.status.success()` and format their own label-specific
+/// error message. Non-5xx failures (auth errors, 4xx, invocation
+/// failures) return immediately so a real bug is not masked by spurious
+/// retries.
+///
+/// `label` is the human-readable command used in the WARN line logged
+/// before each retry — typically the same string the caller will use
+/// in its own failure message.
+pub fn run_gh_with_retry(label: &str, args: &[&str]) -> E2eResult<Output> {
+    let mut attempt: u32 = 0;
+    loop {
+        let out = Command::new("gh")
+            .args(args)
+            .output()
+            .with_context(|| format!("failed to invoke `{label}`"))?;
+        if out.status.success() {
+            return Ok(out);
+        }
+        let retries_left = attempt + 1 < GH_MAX_ATTEMPTS;
+        if !retries_left || !output_looks_like_5xx(&out) {
+            return Ok(out);
+        }
+        let backoff = GH_RETRY_BACKOFFS[attempt as usize];
+        eprintln!(
+            "WARN: `{label}` hit GitHub API 5xx (attempt {}/{}); retrying in {}s. stderr=`{}`",
+            attempt + 1,
+            GH_MAX_ATTEMPTS,
+            backoff.as_secs(),
+            String::from_utf8_lossy(&out.stderr).trim(),
+        );
+        std::thread::sleep(backoff);
+        attempt += 1;
+    }
+}
 
 /// A GitHub repository created for the lifetime of one E2E scenario.
 ///
@@ -39,8 +118,9 @@ impl EphemeralRepo {
         let name = pick_unique_name(&owner)?;
         let full = format!("{owner}/{name}");
 
-        let out = Command::new("gh")
-            .args([
+        let out = run_gh_with_retry(
+            &format!("gh repo create {full}"),
+            &[
                 "repo",
                 "create",
                 &full,
@@ -48,9 +128,8 @@ impl EphemeralRepo {
                 "--add-readme",
                 "--description",
                 "cupola E2E ephemeral sandbox (auto-created, auto-deleted)",
-            ])
-            .output()
-            .context("failed to invoke `gh repo create`")?;
+            ],
+        )?;
 
         if !out.status.success() {
             return Err(E2eError::Fail(anyhow!(
@@ -95,8 +174,9 @@ impl EphemeralRepo {
     /// `"agent:ready,weight:light"`). Used by every polling scenario
     /// that needs a fresh issue to drive the daemon against.
     pub fn create_issue(&self, title: &str, body: &str, labels: &str) -> E2eResult<u64> {
-        let out = Command::new("gh")
-            .args([
+        let out = run_gh_with_retry(
+            "gh issue create",
+            &[
                 "issue",
                 "create",
                 "--repo",
@@ -107,9 +187,8 @@ impl EphemeralRepo {
                 body,
                 "--label",
                 labels,
-            ])
-            .output()
-            .context("failed to invoke `gh issue create`")?;
+            ],
+        )?;
         if !out.status.success() {
             return Err(E2eError::Fail(anyhow!(
                 "`gh issue create` exited {}; stderr=`{}`",
@@ -134,16 +213,16 @@ impl EphemeralRepo {
     /// Close an issue via `gh issue close`. Used by S11 to drive an
     /// issue to the terminal `Closed` state.
     pub fn close_issue(&self, issue_number: u64) -> E2eResult<()> {
-        let out = Command::new("gh")
-            .args([
+        let out = run_gh_with_retry(
+            "gh issue close",
+            &[
                 "issue",
                 "close",
                 &issue_number.to_string(),
                 "--repo",
                 &self.full(),
-            ])
-            .output()
-            .context("failed to invoke `gh issue close`")?;
+            ],
+        )?;
         if !out.status.success() {
             return Err(E2eError::Fail(anyhow!(
                 "`gh issue close {issue_number}` exited {}; stderr=`{}`",
@@ -158,16 +237,16 @@ impl EphemeralRepo {
     /// S11 to verify that the reopen path is a no-op for the
     /// `R-SM.10` "only `cupola reset` re-enters the loop" invariant.
     pub fn reopen_issue(&self, issue_number: u64) -> E2eResult<()> {
-        let out = Command::new("gh")
-            .args([
+        let out = run_gh_with_retry(
+            "gh issue reopen",
+            &[
                 "issue",
                 "reopen",
                 &issue_number.to_string(),
                 "--repo",
                 &self.full(),
-            ])
-            .output()
-            .context("failed to invoke `gh issue reopen`")?;
+            ],
+        )?;
         if !out.status.success() {
             return Err(E2eError::Fail(anyhow!(
                 "`gh issue reopen {issue_number}` exited {}; stderr=`{}`",
@@ -184,8 +263,9 @@ impl EphemeralRepo {
     /// rely on so the daemon's next cycle sees a settled `MERGED`
     /// state.
     pub fn merge_pr(&self, pr_number: u64) -> E2eResult<()> {
-        let out = Command::new("gh")
-            .args([
+        let out = run_gh_with_retry(
+            "gh pr merge",
+            &[
                 "pr",
                 "merge",
                 &pr_number.to_string(),
@@ -193,9 +273,8 @@ impl EphemeralRepo {
                 &self.full(),
                 "--squash",
                 "--auto=false",
-            ])
-            .output()
-            .context("failed to invoke `gh pr merge`")?;
+            ],
+        )?;
         if !out.status.success() {
             return Err(E2eError::Fail(anyhow!(
                 "`gh pr merge {pr_number} --squash` exited {}; stderr=`{}`",
@@ -210,8 +289,9 @@ impl EphemeralRepo {
     /// --json state`. Used by S07 / S11 to assert that the issue
     /// reached `CLOSED` after cupola completed it.
     pub fn issue_state(&self, issue_number: u64) -> E2eResult<String> {
-        let out = Command::new("gh")
-            .args([
+        let out = run_gh_with_retry(
+            "gh issue view --json state",
+            &[
                 "issue",
                 "view",
                 &issue_number.to_string(),
@@ -221,9 +301,8 @@ impl EphemeralRepo {
                 "state",
                 "--jq",
                 ".state",
-            ])
-            .output()
-            .context("failed to invoke `gh issue view --json state`")?;
+            ],
+        )?;
         if !out.status.success() {
             return Err(E2eError::Fail(anyhow!(
                 "`gh issue view {issue_number}` exited {}; stderr=`{}`",
@@ -242,8 +321,9 @@ impl EphemeralRepo {
             ("weight:light", "e4e669"),
             ("weight:heavy", "d93f0b"),
         ] {
-            let out = Command::new("gh")
-                .args([
+            let out = run_gh_with_retry(
+                "gh label create",
+                &[
                     "label",
                     "create",
                     label,
@@ -252,9 +332,8 @@ impl EphemeralRepo {
                     "--color",
                     color,
                     "--force",
-                ])
-                .output()
-                .context("failed to invoke `gh label create`")?;
+                ],
+            )?;
             if !out.status.success() {
                 return Err(E2eError::Fail(anyhow!(
                     "`gh label create {label}` exited {}; stderr=`{}`",
@@ -273,12 +352,14 @@ impl Drop for EphemeralRepo {
             return;
         }
         // Best-effort: a failure here is logged but does not panic
-        // (we may already be unwinding from a scenario failure).
+        // (we may already be unwinding from a scenario failure). The
+        // retry helper still applies — a 5xx on the delete path would
+        // leak a private repo unnecessarily.
         let full = self.full();
-        let out = Command::new("gh")
-            .args(["repo", "delete", &full, "--yes"])
-            .output();
-        match out {
+        match run_gh_with_retry(
+            &format!("gh repo delete {full}"),
+            &["repo", "delete", &full, "--yes"],
+        ) {
             Ok(o) if o.status.success() => {}
             Ok(o) => eprintln!(
                 "WARN: `gh repo delete {full}` exited {}; stderr=`{}`",
@@ -299,10 +380,10 @@ fn pick_unique_name(owner: &str) -> E2eResult<String> {
             ts = utc_timestamp_compact(),
             rand = rand3(attempt),
         );
-        let exists = Command::new("gh")
-            .args(["repo", "view", &format!("{owner}/{candidate}")])
-            .output()
-            .context("failed to invoke `gh repo view`")?;
+        let exists = run_gh_with_retry(
+            "gh repo view",
+            &["repo", "view", &format!("{owner}/{candidate}")],
+        )?;
         if !exists.status.success() {
             return Ok(candidate);
         }

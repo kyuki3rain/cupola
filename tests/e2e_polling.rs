@@ -24,6 +24,7 @@ use rusqlite::OptionalExtension;
 
 use e2e::daemon::{DaemonOpts, DaemonSupervisor, gh_auth_token};
 use e2e::env::TestEnv;
+use e2e::repo::run_gh_with_retry;
 use e2e::{E2eError, ensure_success, prereqs, run_scenario};
 
 /// S03 — Discover an `agent:ready` issue (trusted).
@@ -438,8 +439,9 @@ fn s05_initialize_workspace_and_spawn_design() -> Result<(), Box<dyn std::error:
         };
 
         // 4. gh pr view returns head=design-branch, base=main, state=OPEN.
-        let pr_view = std::process::Command::new("gh")
-            .args([
+        let pr_view = run_gh_with_retry(
+            "gh pr view",
+            &[
                 "pr",
                 "view",
                 &pr_number.to_string(),
@@ -447,9 +449,8 @@ fn s05_initialize_workspace_and_spawn_design() -> Result<(), Box<dyn std::error:
                 &format!("{owner}/{name}"),
                 "--json",
                 "headRefName,baseRefName,state",
-            ])
-            .output()
-            .context("invoke `gh pr view`")?;
+            ],
+        )?;
         if !pr_view.status.success() {
             env.preserve_repo();
             return Err(E2eError::Fail(anyhow!(
@@ -649,8 +650,9 @@ fn s06_design_pr_merged_smart_routes_to_impl() -> Result<(), Box<dyn std::error:
         let impl_pr_number = e2e::sqlite::latest_pr_number(&conn, issue_number, "Impl")?
             .ok_or_else(|| anyhow!("Impl PR number missing from process_runs row"))?;
         let expected_impl_head = format!("cupola/issue-{issue_number}/main");
-        let pr_view = std::process::Command::new("gh")
-            .args([
+        let pr_view = run_gh_with_retry(
+            "gh pr view (Impl)",
+            &[
                 "pr",
                 "view",
                 &impl_pr_number.to_string(),
@@ -658,9 +660,8 @@ fn s06_design_pr_merged_smart_routes_to_impl() -> Result<(), Box<dyn std::error:
                 &format!("{owner}/{name}"),
                 "--json",
                 "headRefName,baseRefName,state",
-            ])
-            .output()
-            .context("invoke `gh pr view` for Impl PR")?;
+            ],
+        )?;
         if !pr_view.status.success() {
             env.preserve_repo();
             return Err(E2eError::Fail(anyhow!(

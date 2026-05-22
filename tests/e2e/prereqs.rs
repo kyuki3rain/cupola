@@ -74,10 +74,7 @@ pub fn resolve_owner() -> E2eResult<String> {
         return Ok(forced);
     }
 
-    let out = Command::new("gh")
-        .args(["api", "user", "--jq", ".login"])
-        .output()
-        .context("failed to invoke `gh api user`")?;
+    let out = super::repo::run_gh_with_retry("gh api user", &["api", "user", "--jq", ".login"])?;
 
     if !out.status.success() {
         return Err(E2eError::Fail(anyhow!(
