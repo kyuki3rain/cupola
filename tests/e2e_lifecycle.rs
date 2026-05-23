@@ -1084,7 +1084,8 @@ fn s15_status_snapshot_with_real_state_matrix() -> Result<(), Box<dyn std::error
         // `design_pr:#NN` / `impl_pr:#NN` substrings on other rows.
         let paused_prefix = format!("#{issue_paused} ");
         let completed_prefix = format!("#{issue_completed} ");
-        let line_has_prefix = |out: &str, prefix: &str| out.lines().any(|l| l.starts_with(prefix));
+        let line_has_prefix =
+            |out: &str, prefix: &str| out.lines().any(|l| l.trim_start().starts_with(prefix));
         if line_has_prefix(&status_running_out, &paused_prefix) {
             let _ = daemon.stop();
             env.preserve_repo();

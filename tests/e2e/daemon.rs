@@ -228,19 +228,26 @@ impl Drop for DaemonSupervisor {
 /// §5.10` for any scenario that runs real claude under the
 /// harness's HOME isolation.
 ///
-/// Two on-disk artifacts make up the credential surface in the
-/// current Claude CLI (verified empirically against 2.1.x):
+/// Three artifacts make up the credential surface for Claude CLI
+/// 2.x (verified empirically against 2.1.123 on macOS):
 ///
 /// 1. `~/.claude/` — the directory holding plugins, backups, etc.
-/// 2. `~/.claude.json` — the auth config file. Without this file
-///    the CLI emits the JSON result `"Not logged in · Please run
-///    /login"` and exits successfully (i.e. the spawn looks "OK"
-///    to the runner's exit-code check but the agent never produced
-///    anything useful). Surface this as a hard prereq.
+/// 2. `~/.claude.json` — OAuth account metadata (account UUID,
+///    org info). Without this file the CLI cannot identify which
+///    Keychain entry to read.
+/// 3. `~/Library/Keychains/` *(macOS only)* — the user's login
+///    keychain, which holds the `"Claude Code-credentials"` entry
+///    where the OAuth access/refresh tokens live. macOS resolves
+///    the login keychain via `$HOME/Library/Keychains/login.keychain-db`,
+///    so HOME isolation alone hides it. Without this symlink the
+///    CLI emits the JSON result `"Not logged in · Please run
+///    /login"` with `is_error: true` and exits non-zero — three
+///    consecutive Design failures then walk the issue to `Paused`
+///    and the polling assertion times out.
 ///
 /// No-op for items already in place so re-running a scenario
-/// remains idempotent. Errors when either real artifact is missing
-/// — the developer hasn't run `claude login` yet.
+/// remains idempotent. Errors when any required real artifact is
+/// missing — the developer hasn't run `claude login` yet.
 pub fn bind_claude_credentials(isolated_home: &Path) -> E2eResult<()> {
     let real_home = dirs_home()?;
 
@@ -273,6 +280,36 @@ pub fn bind_claude_credentials(isolated_home: &Path) -> E2eResult<()> {
             .with_context(|| format!("symlink {} -> {}", json_dst.display(), json_src.display()))?;
     }
 
+    #[cfg(target_os = "macos")]
+    bind_macos_keychain(&real_home, isolated_home)?;
+
+    Ok(())
+}
+
+/// Symlink the macOS login keychain into `isolated_home` so the
+/// spawned claude CLI can read the `"Claude Code-credentials"`
+/// entry that holds its OAuth tokens. See `bind_claude_credentials`
+/// for context.
+#[cfg(target_os = "macos")]
+fn bind_macos_keychain(real_home: &Path, isolated_home: &Path) -> E2eResult<()> {
+    let kc_src = real_home.join("Library").join("Keychains");
+    if !kc_src.exists() {
+        return Err(anyhow!(
+            "no `{}` directory; macOS Keychain is required for Claude CLI 2.x OAuth tokens",
+            kc_src.display(),
+        )
+        .into());
+    }
+    let library_dst = isolated_home.join("Library");
+    if !library_dst.exists() {
+        std::fs::create_dir_all(&library_dst)
+            .with_context(|| format!("create {}", library_dst.display()))?;
+    }
+    let kc_dst = library_dst.join("Keychains");
+    if !kc_dst.exists() {
+        std::os::unix::fs::symlink(&kc_src, &kc_dst)
+            .with_context(|| format!("symlink {} -> {}", kc_dst.display(), kc_src.display()))?;
+    }
     Ok(())
 }
 
