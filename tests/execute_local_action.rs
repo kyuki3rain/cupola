@@ -158,11 +158,41 @@ impl IssueRepository for RecordingIssueRepo {
 /// commit gives `main` a real ref to point at. Mirrors the helper in
 /// `tests/initialize_workspace.rs` so a future regression in
 /// `git init` defaults does not make this test environment-dependent.
-fn init_repo_with_main_commit(repo: &Path) -> TestResult {
+///
+/// Also creates a bare repo at `remote` and wires it as `origin` so
+/// `initialize_workspace`'s push of `cupola/{feature}/main` (issue
+/// #230) has a target.
+fn init_repo_with_main_commit(repo: &Path, remote: &Path) -> TestResult {
+    let parent = remote
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("bare path {} has no parent", remote.display()))?;
+    git(
+        parent,
+        &[
+            "init",
+            "--bare",
+            "--initial-branch=main",
+            remote
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("non-UTF-8 bare path {}", remote.display()))?,
+        ],
+    )?;
+
     git(repo, &["init", "--quiet"])?;
     git(repo, &["symbolic-ref", "HEAD", "refs/heads/main"])?;
     git(repo, &["config", "user.email", "test@example.com"])?;
     git(repo, &["config", "user.name", "Test"])?;
+    git(
+        repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            remote
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("non-UTF-8 remote path {}", remote.display()))?,
+        ],
+    )?;
     std::fs::write(repo.join("README.md"), "test repo\n")?;
     git(repo, &["add", "README.md"])?;
     git(repo, &["commit", "--quiet", "-m", "initial"])?;
@@ -200,8 +230,11 @@ fn idle_uninitialized_issue(tracker_issue_number: u64) -> Issue {
 #[tokio::test]
 async fn execute_local_actions_runs_initialize_workspace_then_records_success() -> TestResult {
     let tmp = TempDir::new()?;
-    let repo_root = tmp.path();
-    init_repo_with_main_commit(repo_root)?;
+    let remote = tmp.path().join("remote.git");
+    let repo_root_buf = tmp.path().join("repo");
+    std::fs::create_dir(&repo_root_buf)?;
+    init_repo_with_main_commit(&repo_root_buf, &remote)?;
+    let repo_root = repo_root_buf.as_path();
 
     let cli = GitCli::new(repo_root);
     let issue_repo = RecordingIssueRepo::new();

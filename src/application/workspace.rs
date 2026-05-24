@@ -164,7 +164,28 @@ where
     // tip as `cupola/{feature_name}/main`.
     worktree.create_branch(&worktree_path, &design_branch)?;
 
-    // Step 3: scaffold the spec files inside the worktree on the design
+    // Step 3: publish the integration (main) branch to `origin` so the
+    // remote carries `cupola/{feature_name}/main` from the first cycle.
+    // The S05 spec (e2e_polling.rs `s05_initialize_workspace_and_spawn_design`)
+    // asserts both `cupola/{feature}/{design,main}` exist on the remote
+    // at `DesignReviewWaiting`; without this push the design branch
+    // would be the only feature ref on origin until much later (the
+    // Impl review-ready chain at `decide::build_push_and_reply_chain`),
+    // which is well past the assertion's polling window.
+    //
+    // The design branch is intentionally NOT pushed here — it carries
+    // no commits yet, and `git push` of an empty (== base) branch
+    // would still emit the ref but more importantly cement an
+    // ordering coupling the post-processing chain already owns
+    // correctly (push happens after the agent's auto-committed work
+    // is in place, per `execute_post_processing`'s `Push` arm).
+    //
+    // Fail-fast on push error matches the documented "partial state
+    // left in place; retry / cupola reset --hard handles cleanup"
+    // semantic at the top of this function.
+    worktree.push(&worktree_path, &main_branch)?;
+
+    // Step 4: scaffold the spec files inside the worktree on the design
     // branch. Done last because the worktree must already exist for the
     // path to resolve, and on the design branch so the design agent's
     // first commit owns the scaffold.
@@ -332,6 +353,7 @@ mod tests {
         calls: Mutex<Vec<String>>,
         fail_create_branch: bool,
         fail_create_worktree: bool,
+        fail_push: bool,
     }
 
     impl RecordingWorktree {
@@ -385,11 +407,20 @@ mod tests {
             Ok(())
         }
 
-        fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
-            // The workspace use case never calls `push`; only T6.1's
-            // post-processing dispatcher does. Recording the call would be
-            // dead code and panicking would crash any future test that
-            // happens to share this mock with a Push action, so we no-op.
+        fn push(&self, worktree_path: &Path, branch: &str) -> Result<()> {
+            // Issue #230: workspace init now pushes
+            // `cupola/{feature}/main` so the S05 assertion that both
+            // feature branches exist on `origin` at `DesignReviewWaiting`
+            // can hold. Recording the call keeps the orchestration
+            // ordering assertion in `calls_create_worktree_then_create_branch_with_expected_arguments`
+            // explicit; toggling `fail_push` lets the fail-fast unit
+            // test below exercise the error propagation contract.
+            if let Ok(mut guard) = self.calls.lock() {
+                guard.push(format!("push:{}:{branch}", worktree_path.display(),));
+            }
+            if self.fail_push {
+                return Err(anyhow!("simulated push failure"));
+            }
             Ok(())
         }
 
@@ -448,8 +479,47 @@ mod tests {
                     "create_branch:{}:cupola/issue-7/design",
                     expected_wt.display(),
                 ),
+                format!("push:{}:cupola/issue-7/main", expected_wt.display(),),
             ],
-            "main branch must be created via worktree add first, design branch second",
+            "main branch must be created via worktree add first, design branch second, \
+             then the main branch must be pushed (issue #230) so the S05 spec assertion \
+             that both feature branches exist on origin at DesignReviewWaiting holds",
+        );
+    }
+
+    /// Issue #230 regression guard: a failure to push
+    /// `cupola/{feature}/main` to origin during init must propagate as
+    /// `Err` so Execute can record the init failure and the next cycle
+    /// retries — silently swallowing a push failure here would leave
+    /// the issue with a local-only main branch and the S05 spec
+    /// assertion would not flip until a later cycle eventually pushed
+    /// it (which never happens, because nothing else owns that ref's
+    /// publication).
+    #[test]
+    fn surfaces_push_error_after_successful_branch_creation() {
+        let Ok(tmp) = TempDir::new() else {
+            panic!("temp dir for repo_root must succeed");
+        };
+        let worktree = RecordingWorktree {
+            fail_push: true,
+            ..RecordingWorktree::default()
+        };
+
+        let result = initialize_workspace(&worktree, tmp.path(), "issue-7", "main");
+
+        assert!(
+            result.is_err(),
+            "push failure must propagate as Err so Execute records init failure",
+        );
+        let calls = worktree.calls();
+        assert_eq!(
+            calls.len(),
+            3,
+            "push must run after a successful create_worktree + create_branch pair: {calls:?}",
+        );
+        assert!(
+            calls[2].starts_with("push:"),
+            "third call must be the push attempt that just failed: {calls:?}",
         );
     }
 

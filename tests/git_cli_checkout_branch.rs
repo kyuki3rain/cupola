@@ -59,11 +59,41 @@ fn current_branch(dir: &Path) -> Result<String, Box<dyn std::error::Error>> {
         .to_string())
 }
 
-fn init_repo_with_main_commit(repo: &Path) -> TestResult {
+/// Set up a fresh repo with `main` as the initial branch and one
+/// commit. Issue #230: also wires a bare repo at `remote` as `origin`
+/// so `initialize_workspace`'s push of `cupola/{feature}/main` has a
+/// target.
+fn init_repo_with_main_commit(repo: &Path, remote: &Path) -> TestResult {
+    let parent = remote
+        .parent()
+        .ok_or_else(|| format!("bare path {} has no parent", remote.display()))?;
+    git(
+        parent,
+        &[
+            "init",
+            "--bare",
+            "--initial-branch=main",
+            remote
+                .to_str()
+                .ok_or_else(|| format!("non-UTF-8 bare path {}", remote.display()))?,
+        ],
+    )?;
+
     git(repo, &["init", "--quiet"])?;
     git(repo, &["symbolic-ref", "HEAD", "refs/heads/main"])?;
     git(repo, &["config", "user.email", "test@example.com"])?;
     git(repo, &["config", "user.name", "Test"])?;
+    git(
+        repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            remote
+                .to_str()
+                .ok_or_else(|| format!("non-UTF-8 remote path {}", remote.display()))?,
+        ],
+    )?;
     std::fs::write(repo.join("README.md"), "test repo\n")?;
     git(repo, &["add", "README.md"])?;
     git(repo, &["commit", "--quiet", "-m", "initial"])?;
@@ -76,11 +106,13 @@ fn init_repo_with_main_commit(repo: &Path) -> TestResult {
 #[test]
 fn checkout_branch_switches_worktree_head_to_main_branch() -> TestResult {
     let tmp = TempDir::new()?;
-    let repo = tmp.path();
-    init_repo_with_main_commit(repo)?;
+    let remote = tmp.path().join("remote.git");
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    init_repo_with_main_commit(&repo, &remote)?;
 
-    let cli = GitCli::new(repo);
-    let outcome = workspace::initialize_workspace(&cli, repo, "issue-7", "main")?;
+    let cli = GitCli::new(&repo);
+    let outcome = workspace::initialize_workspace(&cli, &repo, "issue-7", "main")?;
 
     assert_eq!(
         current_branch(&outcome.worktree_path)?,
@@ -105,11 +137,13 @@ fn checkout_branch_switches_worktree_head_to_main_branch() -> TestResult {
 #[test]
 fn checkout_branch_is_idempotent_on_already_current_branch() -> TestResult {
     let tmp = TempDir::new()?;
-    let repo = tmp.path();
-    init_repo_with_main_commit(repo)?;
+    let remote = tmp.path().join("remote.git");
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    init_repo_with_main_commit(&repo, &remote)?;
 
-    let cli = GitCli::new(repo);
-    let outcome = workspace::initialize_workspace(&cli, repo, "issue-7", "main")?;
+    let cli = GitCli::new(&repo);
+    let outcome = workspace::initialize_workspace(&cli, &repo, "issue-7", "main")?;
 
     // First call: design → main.
     cli.checkout_branch(&outcome.worktree_path, "cupola/issue-7/main")?;

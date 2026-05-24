@@ -48,11 +48,41 @@ type TestResult = Result<()>;
 /// gives `main` a real ref to point at. Mirrors the helper in
 /// `tests/initialize_workspace.rs` so a future regression in `git init`
 /// defaults does not make this test's setup environment-dependent.
-fn init_repo_with_main_commit(repo: &Path) -> TestResult {
+///
+/// Issue #230: also creates a bare repo at `remote` and wires it as
+/// `origin` so `initialize_workspace`'s push of `cupola/{feature}/main`
+/// has a target.
+fn init_repo_with_main_commit(repo: &Path, remote: &Path) -> TestResult {
+    let parent = remote
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("bare path {} has no parent", remote.display()))?;
+    git(
+        parent,
+        &[
+            "init",
+            "--bare",
+            "--initial-branch=main",
+            remote
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("non-UTF-8 bare path {}", remote.display()))?,
+        ],
+    )?;
+
     git(repo, &["init", "--quiet"])?;
     git(repo, &["symbolic-ref", "HEAD", "refs/heads/main"])?;
     git(repo, &["config", "user.email", "test@example.com"])?;
     git(repo, &["config", "user.name", "Test"])?;
+    git(
+        repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            remote
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("non-UTF-8 remote path {}", remote.display()))?,
+        ],
+    )?;
     std::fs::write(repo.join("README.md"), "test repo\n")?;
     git(repo, &["add", "README.md"])?;
     git(repo, &["commit", "--quiet", "-m", "initial"])?;
@@ -133,8 +163,11 @@ fn read_init_columns(db_path: &Path, tracker_issue_number: u64) -> Result<InitCo
 #[test]
 fn init_success_persists_worktree_path_and_clears_failure_fields() -> TestResult {
     let tmp = TempDir::new()?;
-    let repo = tmp.path();
-    init_repo_with_main_commit(repo)?;
+    let remote = tmp.path().join("remote.git");
+    let repo_buf = tmp.path().join("repo");
+    std::fs::create_dir(&repo_buf)?;
+    init_repo_with_main_commit(&repo_buf, &remote)?;
+    let repo = repo_buf.as_path();
 
     let db_path = repo.join(".cupola").join("cupola.db");
     let conn = bootstrap(&db_path)?;

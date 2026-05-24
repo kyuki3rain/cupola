@@ -35,14 +35,52 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// `symbolic-ref HEAD refs/heads/main`, `git init`'s default branch name
 /// depends on the developer's `init.defaultBranch` config and would make the
 /// test order-dependent on environment.
-fn init_repo_with_main_commit(repo: &Path) -> TestResult {
+///
+/// The repo is wired to a bare repo at `remote` as `origin` so
+/// `initialize_workspace`'s push of `cupola/{feature}/main` (issue #230)
+/// has a target. The production flow always operates on a cloned repo with
+/// `origin` set; the bare-remote fixture mirrors that without network
+/// access. The bare remote itself is initialized by the caller via
+/// [`init_bare_remote`].
+fn init_repo_with_main_commit(repo: &Path, remote: &Path) -> TestResult {
     git(repo, &["init", "--quiet"])?;
     git(repo, &["symbolic-ref", "HEAD", "refs/heads/main"])?;
     git(repo, &["config", "user.email", "test@example.com"])?;
     git(repo, &["config", "user.name", "Test"])?;
+    git(
+        repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            remote
+                .to_str()
+                .ok_or_else(|| format!("non-UTF-8 remote path {}", remote.display()))?,
+        ],
+    )?;
     std::fs::write(repo.join("README.md"), "test repo\n")?;
     git(repo, &["add", "README.md"])?;
     git(repo, &["commit", "--quiet", "-m", "initial"])?;
+    Ok(())
+}
+
+/// Initialize a bare repo at `path` with `main` as the default branch so
+/// the tests do not depend on the developer's `init.defaultBranch`
+/// config. Mirrors the helper in `tests/push_post_processing.rs`.
+fn init_bare_remote(path: &Path) -> TestResult {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("bare path {} has no parent", path.display()))?;
+    git(
+        parent,
+        &[
+            "init",
+            "--bare",
+            "--initial-branch=main",
+            path.to_str()
+                .ok_or_else(|| format!("non-UTF-8 bare path {}", path.display()))?,
+        ],
+    )?;
     Ok(())
 }
 
@@ -95,11 +133,14 @@ fn local_branches(dir: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>>
 #[test]
 fn initialize_workspace_creates_worktree_and_design_main_branches() -> TestResult {
     let tmp = TempDir::new()?;
-    let repo = tmp.path();
-    init_repo_with_main_commit(repo)?;
+    let remote = tmp.path().join("remote.git");
+    init_bare_remote(&remote)?;
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    init_repo_with_main_commit(&repo, &remote)?;
 
-    let cli = GitCli::new(repo);
-    let outcome = workspace::initialize_workspace(&cli, repo, "issue-7", "main")?;
+    let cli = GitCli::new(&repo);
+    let outcome = workspace::initialize_workspace(&cli, &repo, "issue-7", "main")?;
 
     let wt_path = repo.join(".cupola").join("worktrees").join("issue-7");
     assert_eq!(
@@ -117,7 +158,7 @@ fn initialize_workspace_creates_worktree_and_design_main_branches() -> TestResul
         wt_path.display(),
     );
 
-    let branches = local_branches(repo)?;
+    let branches = local_branches(&repo)?;
     assert!(
         branches.iter().any(|b| b == "cupola/issue-7/main"),
         "expected cupola/issue-7/main in branches, got: {branches:?}",
@@ -139,6 +180,56 @@ fn initialize_workspace_creates_worktree_and_design_main_branches() -> TestResul
     Ok(())
 }
 
+/// Issue #230 regression guard: `initialize_workspace` must publish the
+/// integration branch `cupola/{feature}/main` to `origin` so the S05 spec
+/// assertion that both feature branches exist on the GitHub remote at
+/// `DesignReviewWaiting` can hold. The design branch is intentionally NOT
+/// pushed here — its publication is owned by the post-processing chain
+/// after the design agent commits.
+#[test]
+fn initialize_workspace_pushes_main_branch_to_remote() -> TestResult {
+    let tmp = TempDir::new()?;
+    let remote = tmp.path().join("remote.git");
+    init_bare_remote(&remote)?;
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    init_repo_with_main_commit(&repo, &remote)?;
+
+    let cli = GitCli::new(&repo);
+    workspace::initialize_workspace(&cli, &repo, "issue-7", "main")?;
+
+    // The bare remote must now resolve `cupola/issue-7/main` to the
+    // worktree's HEAD (i.e. the same commit as `main`, since no
+    // additional commits exist yet). Comparing the resolved SHA — not
+    // just asserting the ref exists — guards against a regression that
+    // pushes a stale or empty ref.
+    let remote_main_sha = git_stdout(&remote, &["rev-parse", "refs/heads/cupola/issue-7/main"])?
+        .trim()
+        .to_string();
+    let local_main_sha = git_stdout(&repo, &["rev-parse", "cupola/issue-7/main"])?
+        .trim()
+        .to_string();
+    assert_eq!(
+        remote_main_sha, local_main_sha,
+        "remote cupola/issue-7/main must point at the local main branch tip after init",
+    );
+
+    // The design branch must remain unpublished here — its push is the
+    // post-processing chain's responsibility, after the agent commits.
+    // Asserting absence catches an accidental "push everything" change.
+    let design_probe = Command::new("git")
+        .args(["rev-parse", "--verify", "refs/heads/cupola/issue-7/design"])
+        .current_dir(&remote)
+        .output()?;
+    assert!(
+        !design_probe.status.success(),
+        "design branch must NOT be pushed by initialize_workspace; \
+         post-processing owns that publication",
+    );
+
+    Ok(())
+}
+
 /// Primary T4.3 verification: a single `initialize_workspace` call must
 /// scaffold `.cupola/specs/{feature_name}/` inside the new worktree with
 /// the four files named by `docs/architecture/data-model.md`. The four
@@ -147,11 +238,14 @@ fn initialize_workspace_creates_worktree_and_design_main_branches() -> TestResul
 #[test]
 fn initialize_workspace_scaffolds_spec_directory_inside_worktree() -> TestResult {
     let tmp = TempDir::new()?;
-    let repo = tmp.path();
-    init_repo_with_main_commit(repo)?;
+    let remote = tmp.path().join("remote.git");
+    init_bare_remote(&remote)?;
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    init_repo_with_main_commit(&repo, &remote)?;
 
-    let cli = GitCli::new(repo);
-    let outcome = workspace::initialize_workspace(&cli, repo, "issue-7", "main")?;
+    let cli = GitCli::new(&repo);
+    let outcome = workspace::initialize_workspace(&cli, &repo, "issue-7", "main")?;
 
     // The scaffold lives inside the worktree (not at the parent repo root)
     // so that the design agent can commit it on `cupola/issue-7/design`
@@ -193,11 +287,14 @@ fn initialize_workspace_scaffolds_spec_directory_inside_worktree() -> TestResult
 #[test]
 fn scaffold_specs_is_idempotent_and_preserves_existing_files() -> TestResult {
     let tmp = TempDir::new()?;
-    let repo = tmp.path();
-    init_repo_with_main_commit(repo)?;
+    let remote = tmp.path().join("remote.git");
+    init_bare_remote(&remote)?;
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    init_repo_with_main_commit(&repo, &remote)?;
 
-    let cli = GitCli::new(repo);
-    let outcome = workspace::initialize_workspace(&cli, repo, "issue-7", "main")?;
+    let cli = GitCli::new(&repo);
+    let outcome = workspace::initialize_workspace(&cli, &repo, "issue-7", "main")?;
 
     // Simulate the design agent (or a manual edit) populating the
     // requirements file. A naive "always overwrite" implementation would

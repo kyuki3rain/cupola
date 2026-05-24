@@ -250,11 +250,43 @@ fn build_test_config() -> Config {
 /// requires `main` to exist *as a ref* — a brand-new `git init` repo
 /// with no commits would refuse the worktree add and the cycle would
 /// observe an init failure rather than the success path under test.
-fn init_repo_with_main_commit(repo: &Path) -> TestResult {
+///
+/// Also creates a bare repo at `remote` and wires it as `origin` so
+/// `initialize_workspace`'s push of `cupola/{feature}/main` (issue
+/// #230) has a target. Without `origin` the cycle observes a push
+/// failure and walks `init_failure_count`, masking the success path
+/// under test.
+fn init_repo_with_main_commit(repo: &Path, remote: &Path) -> TestResult {
+    let parent = remote
+        .parent()
+        .ok_or_else(|| anyhow!("bare path {} has no parent", remote.display()))?;
+    git(
+        parent,
+        &[
+            "init",
+            "--bare",
+            "--initial-branch=main",
+            remote
+                .to_str()
+                .ok_or_else(|| anyhow!("non-UTF-8 bare path {}", remote.display()))?,
+        ],
+    )?;
+
     git(repo, &["init", "--quiet"])?;
     git(repo, &["symbolic-ref", "HEAD", "refs/heads/main"])?;
     git(repo, &["config", "user.email", "test@example.com"])?;
     git(repo, &["config", "user.name", "Test"])?;
+    git(
+        repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            remote
+                .to_str()
+                .ok_or_else(|| anyhow!("non-UTF-8 remote path {}", remote.display()))?,
+        ],
+    )?;
     std::fs::write(repo.join("README.md"), "test repo\n")?;
     git(repo, &["add", "README.md"])?;
     git(repo, &["commit", "--quiet", "-m", "initial"])?;
@@ -316,8 +348,11 @@ fn read_init_columns(db_path: &Path, tracker_issue_number: u64) -> Result<InitCo
 async fn cycle_dispatches_initialize_workspace_for_trusted_uninitialized_idle_issue() -> TestResult
 {
     let tmp = TempDir::new()?;
-    let repo_root = tmp.path();
-    init_repo_with_main_commit(repo_root)?;
+    let remote = tmp.path().join("remote.git");
+    let repo_root_buf = tmp.path().join("repo");
+    std::fs::create_dir(&repo_root_buf)?;
+    init_repo_with_main_commit(&repo_root_buf, &remote)?;
+    let repo_root = repo_root_buf.as_path();
 
     let db_path = repo_root.join(".cupola").join("cupola.db");
     // The .cupola directory was created by init_repo_with_main_commit
