@@ -125,6 +125,28 @@ where
         // not a silent no-op via `_ => {}` or `if let`.
         match action {
             PostProcessingAction::Push { run_id, branch } => {
+                // Real-claude Design/Impl runs frequently leave their
+                // output (spec files, source edits) untracked rather
+                // than committed — the agent prompt does not enforce
+                // a commit step and the CLI itself has no opinion
+                // about VCS. Without this stage-and-commit the push
+                // below would publish a branch identical to its base
+                // and `gh pr create` would fail with "no commits
+                // between base and head", stalling Decide in the
+                // emitting state until the polling assertion times
+                // out. Idempotent: a clean worktree is a no-op, so
+                // an agent (real or fake) that already committed is
+                // unaffected.
+                let commit_message = format!("cupola: stage worktree for {branch}");
+                worktree
+                    .commit_all_if_dirty(worktree_path, &commit_message)
+                    .with_context(|| {
+                        format!(
+                            "auto-commit (run_id={run_id}) failed before pushing {branch} \
+                             in worktree {}",
+                            worktree_path.display(),
+                        )
+                    })?;
                 worktree.push(worktree_path, branch).with_context(|| {
                     format!(
                         "Push (run_id={run_id}) failed for branch {branch} in worktree {}",
@@ -687,6 +709,10 @@ mod tests {
             panic!("PanickingWorktree::checkout_branch must not be reached");
         }
 
+        fn commit_all_if_dirty(&self, _worktree_path: &Path, _message: &str) -> Result<()> {
+            panic!("PanickingWorktree::commit_all_if_dirty must not be reached");
+        }
+
         fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
             panic!("PanickingWorktree::push must not be reached");
         }
@@ -976,6 +1002,10 @@ mod tests {
             Err(anyhow!("simulated git failure"))
         }
 
+        fn commit_all_if_dirty(&self, _worktree_path: &Path, _message: &str) -> Result<()> {
+            Err(anyhow!("simulated git failure"))
+        }
+
         fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
             Err(anyhow!("simulated git failure"))
         }
@@ -1030,6 +1060,10 @@ mod tests {
                 Ok(())
             }
         }
+        fn commit_all_if_dirty(&self, _worktree_path: &Path, _message: &str) -> Result<()> {
+            panic!("RecordingCheckoutWorktree::commit_all_if_dirty must not be reached");
+        }
+
         fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
             panic!("RecordingCheckoutWorktree::push must not be reached");
         }

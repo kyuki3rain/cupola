@@ -299,6 +299,9 @@ impl GitWorktree for RecordingGit {
     fn checkout_branch(&self, _worktree_path: &Path, _branch: &str) -> anyhow::Result<()> {
         panic!("RecordingGit::checkout_branch must not be called from reset --hard");
     }
+    fn commit_all_if_dirty(&self, _worktree_path: &Path, _message: &str) -> anyhow::Result<()> {
+        panic!("RecordingGit::commit_all_if_dirty must not be called from reset --hard");
+    }
     fn push(&self, _worktree_path: &Path, _branch: &str) -> anyhow::Result<()> {
         panic!("RecordingGit::push must not be called from reset --hard");
     }

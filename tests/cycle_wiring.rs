@@ -433,6 +433,10 @@ impl GitWorktree for PanickingGitWorktree {
         panic!("PanickingGitWorktree::checkout_branch must not be reached");
     }
 
+    fn commit_all_if_dirty(&self, _worktree_path: &Path, _message: &str) -> Result<()> {
+        panic!("PanickingGitWorktree::commit_all_if_dirty must not be reached");
+    }
+
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         panic!("PanickingGitWorktree::push must not be reached");
     }

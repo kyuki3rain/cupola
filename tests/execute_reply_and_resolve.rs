@@ -128,6 +128,9 @@ impl cupola::application::port::git_worktree::GitWorktree for PanickingWorktree 
     fn checkout_branch(&self, _path: &Path, _branch: &str) -> anyhow::Result<()> {
         panic!("PanickingWorktree::checkout_branch must not be called");
     }
+    fn commit_all_if_dirty(&self, _path: &Path, _message: &str) -> anyhow::Result<()> {
+        panic!("PanickingWorktree::commit_all_if_dirty must not be called");
+    }
     fn push(&self, _path: &Path, _branch: &str) -> anyhow::Result<()> {
         panic!("PanickingWorktree::push must not be called from a reply-only chain");
     }

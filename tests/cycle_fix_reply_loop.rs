@@ -162,6 +162,14 @@ impl GitWorktree for PermissiveGitWorktree {
     fn checkout_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         unreachable!("checkout_branch must not be reached this cycle");
     }
+    fn commit_all_if_dirty(&self, _worktree_path: &Path, _message: &str) -> Result<()> {
+        // Same rationale as `push` below: the auto-commit runs in
+        // the same Push arm and must succeed for the chain to reach
+        // `ReplyAndResolveThread`. The reply-fix worktree is treated
+        // as clean by this stub — real adapters no-op on a clean
+        // worktree anyway.
+        Ok(())
+    }
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         // Push is part of the reply chain and must succeed for the
         // chain to reach `ReplyAndResolveThread`.

@@ -76,6 +76,10 @@ impl GitWorktree for StubWorktree {
         panic!("StubWorktree::checkout_branch must not be reached from this test");
     }
 
+    fn commit_all_if_dirty(&self, _worktree_path: &Path, _message: &str) -> Result<()> {
+        panic!("StubWorktree::commit_all_if_dirty must not be reached from this test");
+    }
+
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         panic!("StubWorktree::push must not be reached from this test");
     }

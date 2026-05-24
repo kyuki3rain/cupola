@@ -131,6 +131,10 @@ impl cupola::application::port::git_worktree::GitWorktree for PanickingWorktree 
         panic!("PanickingWorktree::checkout_branch must not be reached");
     }
 
+    fn commit_all_if_dirty(&self, _worktree_path: &Path, _message: &str) -> Result<()> {
+        panic!("PanickingWorktree::commit_all_if_dirty must not be reached");
+    }
+
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         panic!("PanickingWorktree::push must not be reached");
     }

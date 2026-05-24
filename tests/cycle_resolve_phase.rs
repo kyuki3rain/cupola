@@ -98,6 +98,9 @@ impl GitWorktree for PanickingGitWorktree {
     fn checkout_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         unreachable!("checkout_branch must not be reached this cycle");
     }
+    fn commit_all_if_dirty(&self, _worktree_path: &Path, _message: &str) -> Result<()> {
+        unreachable!("commit_all_if_dirty must not be reached this cycle");
+    }
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         unreachable!("push must not be reached this cycle");
     }

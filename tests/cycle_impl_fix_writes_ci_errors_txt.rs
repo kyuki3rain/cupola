@@ -164,6 +164,9 @@ impl GitWorktree for PermissiveGitWorktree {
     fn checkout_branch(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         unreachable!();
     }
+    fn commit_all_if_dirty(&self, _worktree_path: &Path, _message: &str) -> Result<()> {
+        Ok(())
+    }
     fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
         Ok(())
     }

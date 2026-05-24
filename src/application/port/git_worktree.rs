@@ -54,6 +54,30 @@ pub trait GitWorktree: Send + Sync {
     /// state.
     fn checkout_branch(&self, worktree_path: &Path, branch: &str) -> Result<()>;
 
+    /// Stage every change in `worktree_path` (`git add -A`) and create a
+    /// single commit with `message`. No-op when the worktree is already
+    /// clean (no staged / unstaged / untracked changes).
+    ///
+    /// Used by Execute to materialise any spec / code output the agent
+    /// wrote to the worktree but did not commit before its spawn returned
+    /// `Succeeded`. Without this step, real-`claude` Design / Impl runs
+    /// frequently leave their `.cupola/specs/...` writes untracked; the
+    /// follow-on `push` then publishes a branch identical to `main` and
+    /// `gh pr create` fails with "no commits between base and head".
+    ///
+    /// Adapters must commit with author/committer identity passed via
+    /// `git -c user.email=... -c user.name=...` so the worktree's local
+    /// or global git config is never modified — the daemon may be
+    /// pointed at a repo the operator also uses interactively, and we
+    /// must not surprise their next `git commit`.
+    ///
+    /// The "clean worktree" no-op branch is mandatory: an agent that
+    /// already committed (the fake-claude shim, or a real claude run
+    /// that explicitly committed) must not produce a second empty
+    /// commit on top, both because empty commits muddy the design PR's
+    /// changelog and because the call is on a hot retry path.
+    fn commit_all_if_dirty(&self, worktree_path: &Path, message: &str) -> Result<()>;
+
     /// Push `branch` from `worktree_path` to its configured `origin` remote
     /// so the upcoming tracker-side action (PR creation, review-thread
     /// reply) observes the worktree's commits.

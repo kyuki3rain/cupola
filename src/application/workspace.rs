@@ -379,6 +379,12 @@ mod tests {
             Ok(())
         }
 
+        fn commit_all_if_dirty(&self, _worktree_path: &Path, _message: &str) -> Result<()> {
+            // Same dead-code rationale as `push` below — the workspace
+            // use case never reaches the post-processing chain.
+            Ok(())
+        }
+
         fn push(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
             // The workspace use case never calls `push`; only T6.1's
             // post-processing dispatcher does. Recording the call would be

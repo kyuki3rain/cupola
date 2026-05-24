@@ -206,6 +206,87 @@ impl GitWorktree for GitCli {
             .with_context(|| format!("failed to checkout branch {branch}"))
     }
 
+    fn commit_all_if_dirty(&self, worktree_path: &Path, message: &str) -> Result<()> {
+        // `add -A` stages every modification, addition and deletion
+        // under the worktree root — agents write spec files as
+        // untracked, so `add .` (relative to a possibly different
+        // cwd) is not a safe substitute.
+        self.run_git_in(worktree_path, &["add", "-A"])
+            .with_context(|| format!("failed to stage changes in {}", worktree_path.display()))?;
+
+        // Probe whether the index now differs from HEAD. `git diff
+        // --cached --quiet` returns 0 when the index matches HEAD
+        // (nothing to commit) and 1 when it differs. Going through
+        // `run_git_raw` lets us treat exit-1 as a signal rather than
+        // collapsing it to an error the way `run_git_in` would.
+        //
+        // Wrap with `with_context` because `run_git_raw`'s spawn /
+        // wait / timeout error paths do not include the working
+        // directory in their messages — without this an operator
+        // tailing daemon logs would see "git diff timed out" but
+        // not which worktree it timed out in, which is the first
+        // thing they need to narrow the failure to a single issue.
+        let (exit_code, stderr) = self
+            .run_git_raw(worktree_path, &["diff", "--cached", "--quiet"])
+            .with_context(|| {
+                format!(
+                    "failed to probe staged diff in {} (git diff --cached --quiet)",
+                    worktree_path.display(),
+                )
+            })?;
+        match exit_code {
+            Some(0) => {
+                // Index matches HEAD — agent already committed (or
+                // there was nothing to commit). Per the port contract
+                // this is a no-op; emitting an empty commit would
+                // muddy the PR changelog and re-fire every retry.
+                Ok(())
+            }
+            Some(1) => {
+                // `-c user.email=... -c user.name=...` keeps the
+                // identity override scoped to this single git
+                // invocation; we must not mutate the worktree's git
+                // config because the operator may be using the same
+                // checkout interactively. Same pattern as the E2E
+                // fake-claude shim.
+                //
+                // The commit body is intentionally minimal: the PR
+                // body (rendered from `ParsedOutput::PrDraft`) is
+                // what the human reviewer reads; this commit message
+                // exists so `git log` on the branch carries a row
+                // pointing at the change source.
+                self.run_git_in(
+                    worktree_path,
+                    &[
+                        "-c",
+                        "user.email=cupola@local",
+                        "-c",
+                        "user.name=cupola",
+                        "commit",
+                        "-m",
+                        message,
+                    ],
+                )
+                .with_context(|| {
+                    format!(
+                        "failed to commit staged changes in {}",
+                        worktree_path.display()
+                    )
+                })
+            }
+            Some(code) => Err(anyhow!(
+                "git diff --cached --quiet (in {}) exited with unexpected status {code}: {}",
+                worktree_path.display(),
+                stderr.trim(),
+            )),
+            None => Err(anyhow!(
+                "git diff --cached --quiet (in {}) was terminated by signal: {}",
+                worktree_path.display(),
+                stderr.trim(),
+            )),
+        }
+    }
+
     fn push(&self, worktree_path: &Path, branch: &str) -> Result<()> {
         // `git push -u origin {branch}` runs inside the worktree directory
         // so the push originates from the same checkout the agent committed
