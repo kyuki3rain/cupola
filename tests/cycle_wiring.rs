@@ -448,6 +448,10 @@ impl GitWorktree for PanickingGitWorktree {
     fn delete_local_branch(&self, _branch: &str) -> Result<()> {
         panic!("PanickingGitWorktree::delete_local_branch must not be reached");
     }
+
+    fn delete_remote_branch(&self, _branch: &str) -> Result<()> {
+        panic!("PanickingGitWorktree::delete_remote_branch must not be reached");
+    }
 }
 
 fn ready_record(number: u64) -> OpenIssueRecord {

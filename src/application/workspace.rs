@@ -439,6 +439,12 @@ mod tests {
             // dead-code rationale as `push` / `cleanup_worktree` above.
             Ok(())
         }
+
+        fn delete_remote_branch(&self, _branch: &str) -> Result<()> {
+            // Same dead-code rationale as `delete_local_branch` above
+            // — only `cupola reset --hard` reaches this method.
+            Ok(())
+        }
     }
 
     #[test]

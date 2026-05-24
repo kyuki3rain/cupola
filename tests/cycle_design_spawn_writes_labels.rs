@@ -115,6 +115,9 @@ impl GitWorktree for PermissiveGitWorktree {
     fn delete_local_branch(&self, _branch: &str) -> Result<()> {
         Ok(())
     }
+    fn delete_remote_branch(&self, _branch: &str) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Fake runner that captures the [`InputBundle`] passed to `spawn` so

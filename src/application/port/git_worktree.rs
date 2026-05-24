@@ -136,4 +136,31 @@ pub trait GitWorktree: Send + Sync {
     /// also defeat the purpose of the cleanup, because smart-routing on
     /// the next `cupola init` for the same feature could pick it up.
     fn delete_local_branch(&self, branch_name: &str) -> Result<()>;
+
+    /// Delete the remote branch `branch_name` from `origin`. Mirrors
+    /// `git push origin --delete {branch_name}`.
+    ///
+    /// Used by `cupola reset --hard` to clean up the remote
+    /// `cupola/{feature_name}/{main,design}` branches that the
+    /// workspace init flow + post-processing chain published. Before
+    /// issue #232 the remote side was unspecified; now that
+    /// `initialize_workspace` pushes `cupola/{feature}/main` at init
+    /// time (issue #230 / PR #231) and the post-processing chain
+    /// pushes the design branch, hard reset must clear both remote
+    /// refs to keep the documented "no trace left" semantic of
+    /// `--hard`.
+    ///
+    /// Same best-effort contract as [`Self::delete_local_branch`]:
+    /// the call is `Err` on any non-zero exit from `git`, and the
+    /// `cupola reset --hard` use case is responsible for absorbing
+    /// the "remote ref does not exist" / "unmatched refspec" case
+    /// as benign (the branch was already deleted out-of-band, or
+    /// was never pushed). Keeping the classification at the use-case
+    /// layer mirrors how [`Self::delete_local_branch`] composes with
+    /// `is_branch_not_found` in `src/application/reset.rs`, so a
+    /// future git wording change only has to be patched in one place.
+    /// Genuine adapter failures (network outage, auth rejection)
+    /// propagate verbatim so the reset dispatcher can log them as
+    /// warnings and continue with the rest of the cleanup.
+    fn delete_remote_branch(&self, branch_name: &str) -> Result<()>;
 }

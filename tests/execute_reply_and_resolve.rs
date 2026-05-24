@@ -140,6 +140,9 @@ impl cupola::application::port::git_worktree::GitWorktree for PanickingWorktree 
     fn delete_local_branch(&self, _branch: &str) -> anyhow::Result<()> {
         panic!("PanickingWorktree::delete_local_branch must not be called");
     }
+    fn delete_remote_branch(&self, _branch: &str) -> anyhow::Result<()> {
+        panic!("PanickingWorktree::delete_remote_branch must not be called");
+    }
 }
 
 fn ready_record() -> OpenIssueRecord {

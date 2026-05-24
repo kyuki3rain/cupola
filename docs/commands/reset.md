@@ -44,14 +44,14 @@ Cupola uses one internal cleanup primitive in two places:
 - `cleanup(issue, mode=completed)` after `Completed`
 - `cleanup(issue, mode=hard_reset)` inside `cupola reset --hard`
 
-Both modes remove the local worktree and local branches and clear `Issue.worktree_path`. `hard_reset` additionally closes open PRs and clears PR references so the next run starts from a clean slate.
+Both modes remove the local worktree and local branches and clear `Issue.worktree_path`. `hard_reset` additionally deletes the matching remote branches on `origin`, closes open PRs, and clears PR references so the next run starts from a clean slate.
 
 ## What `--hard` does (per issue)
 
 Performed *before* the state reset:
 
 1. **Worktree.** If `Issue.worktree_path` is non-NULL and the path exists: remove the directory. Best-effort; missing path is a warning, not an error.
-2. **Branches.** Delete local `cupola/{feature_name}/main` and `cupola/{feature_name}/design` branches. Errors per branch are logged and skipped.
+2. **Branches.** Delete the local `cupola/{feature_name}/main` and `cupola/{feature_name}/design` branches *and* their `origin` remote counterparts (`git push origin --delete`). Errors per branch are logged and skipped. A missing local branch or a missing remote ref is benign — the step is idempotent on a partially cleaned-up state. Remote deletion is required because `cupola init` publishes `cupola/{feature_name}/main` to `origin` from the first cycle (and the Design post-processing chain publishes `cupola/{feature_name}/design`), so a hard reset that touched only local branches would leave stale refs on the GitHub remote.
 3. **Open PRs.** For both Design and Impl PRs whose `pr_number` is recorded in DB: if the PR is currently open, close it (idempotent). Already-closed/merged PRs are skipped.
 4. **DB clear.** Set `ProcessRun.pr_number = NULL` for all Design and Impl runs of this issue. Clear `Issue.worktree_path`.
 

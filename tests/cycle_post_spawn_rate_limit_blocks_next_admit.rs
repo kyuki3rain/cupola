@@ -113,6 +113,9 @@ impl GitWorktree for PanickingGitWorktree {
     fn delete_local_branch(&self, _branch: &str) -> Result<()> {
         unreachable!("delete_local_branch must not fire this test");
     }
+    fn delete_remote_branch(&self, _branch: &str) -> Result<()> {
+        unreachable!("delete_remote_branch must not fire this test");
+    }
 }
 
 struct FakeRunnerInner {

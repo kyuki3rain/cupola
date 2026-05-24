@@ -358,4 +358,24 @@ impl GitWorktree for GitCli {
         self.run_git_in(&repo_root, &["branch", "-D", branch_name])
             .with_context(|| format!("failed to delete local branch {branch_name}"))
     }
+
+    fn delete_remote_branch(&self, branch_name: &str) -> Result<()> {
+        // `git push origin --delete {branch_name}` from the parent
+        // repo root. Same cwd rationale as `delete_local_branch`:
+        // by the time hard reset reaches this step the worktree is
+        // gone, so the only safe cwd is the parent checkout.
+        //
+        // A missing remote ref (the branch was never pushed, or a
+        // prior reset already removed it out-of-band) surfaces as a
+        // non-zero exit with stderr like "remote ref does not exist"
+        // or "unmatched refspec". Per the port docstring, the use-case
+        // layer absorbs that case as benign via
+        // `is_remote_branch_not_found` in `src/application/reset.rs`,
+        // so the adapter just bubbles the error with consistent context
+        // wrapping — keeping classification in one place mirrors how
+        // `delete_local_branch` composes with `is_branch_not_found`.
+        let repo_root = self.repo_root.clone();
+        self.run_git_in(&repo_root, &["push", "origin", "--delete", branch_name])
+            .with_context(|| format!("failed to delete remote branch {branch_name}"))
+    }
 }

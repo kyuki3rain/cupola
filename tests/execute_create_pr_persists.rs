@@ -146,6 +146,10 @@ impl cupola::application::port::git_worktree::GitWorktree for PanickingWorktree 
     fn delete_local_branch(&self, _branch: &str) -> Result<()> {
         panic!("PanickingWorktree::delete_local_branch must not be reached");
     }
+
+    fn delete_remote_branch(&self, _branch: &str) -> Result<()> {
+        panic!("PanickingWorktree::delete_remote_branch must not be reached");
+    }
 }
 
 fn issue_id_for(db_path: &std::path::Path, tracker_issue_number: u64) -> Result<i64> {

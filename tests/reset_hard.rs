@@ -231,17 +231,20 @@ impl RecordingTracker {
 /// to fail with either a benign "branch not found" error or an
 /// arbitrary other error per branch name.
 ///
-/// `run_hard` uses two methods on the trait: `cleanup_worktree`
+/// `run_hard` uses three methods on the trait: `cleanup_worktree`
 /// (step 4 — drops the worktree directory AND prunes
-/// `.git/worktrees/<feature>` metadata, issue #205) and
-/// `delete_local_branch` (step 5 — removes the local
-/// `cupola/{feature_name}/{main,design}` branches). The remaining
-/// methods (`create_worktree`, `create_branch`, `push`) belong to
-/// the workspace-init flow and panic here so an accidental call
-/// from a `run_hard` regression surfaces as a test failure rather
-/// than a silent no-op.
+/// `.git/worktrees/<feature>` metadata, issue #205),
+/// `delete_local_branch` (step 5 local — removes the local
+/// `cupola/{feature_name}/{main,design}` branches), and
+/// `delete_remote_branch` (step 5 remote, issue #232 — pushes a
+/// `--delete` for the same branches so the matching `origin` refs
+/// are also cleaned up). The remaining methods (`create_worktree`,
+/// `create_branch`, `push`) belong to the workspace-init flow and
+/// panic here so an accidental call from a `run_hard` regression
+/// surfaces as a test failure rather than a silent no-op.
 struct RecordingGit {
     deleted: Mutex<Vec<String>>,
+    deleted_remote: Mutex<Vec<String>>,
     cleaned_worktrees: Mutex<Vec<PathBuf>>,
     not_found: Vec<String>,
     fail_other: Vec<String>,
@@ -251,6 +254,7 @@ impl RecordingGit {
     fn new() -> Self {
         Self {
             deleted: Mutex::new(Vec::new()),
+            deleted_remote: Mutex::new(Vec::new()),
             cleaned_worktrees: Mutex::new(Vec::new()),
             not_found: Vec::new(),
             fail_other: Vec::new(),
@@ -270,6 +274,14 @@ impl RecordingGit {
     fn deleted_branches(&self) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         let guard = self
             .deleted
+            .lock()
+            .map_err(|_| "RecordingGit mutex poisoned")?;
+        Ok(guard.clone())
+    }
+
+    fn deleted_remote_branches(&self) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let guard = self
+            .deleted_remote
             .lock()
             .map_err(|_| "RecordingGit mutex poisoned")?;
         Ok(guard.clone())
@@ -344,6 +356,36 @@ impl GitWorktree for RecordingGit {
         }
         let mut guard = self
             .deleted
+            .lock()
+            .map_err(|_| anyhow!("RecordingGit mutex poisoned"))?;
+        guard.push(branch_name.to_string());
+        Ok(())
+    }
+
+    fn delete_remote_branch(&self, branch_name: &str) -> anyhow::Result<()> {
+        // Issue #232: record the remote-delete attempt so the test
+        // suite can assert that `run_hard` exercises both the local
+        // and remote cleanup paths. Failure simulation reuses the
+        // same `not_found` / `fail_other` knobs as the local path —
+        // they classify on git's error string, not on which command
+        // produced it, so a single set of knobs keeps the test
+        // surface simple. The "not found" wording mirrors what
+        // `git push origin --delete` emits when the remote has no
+        // matching ref so the use case's `is_remote_branch_not_found`
+        // collapses it to a silent success.
+        if self.not_found.iter().any(|b| b == branch_name) {
+            return Err(anyhow!(
+                "git push origin --delete {branch_name} (in /tmp) exited with status 1: \
+                 error: unable to delete '{branch_name}': remote ref does not exist"
+            ));
+        }
+        if self.fail_other.iter().any(|b| b == branch_name) {
+            return Err(anyhow!(
+                "simulated git push origin --delete failure for {branch_name}"
+            ));
+        }
+        let mut guard = self
+            .deleted_remote
             .lock()
             .map_err(|_| anyhow!("RecordingGit mutex poisoned"))?;
         guard.push(branch_name.to_string());
@@ -443,6 +485,22 @@ async fn reset_hard_closes_prs_clears_db_refs_and_resets_state() -> TestResult {
             "cupola/issue-42/design".to_string(),
         ],
         "delete_local_branch must be called once per `cupola/{{feature_name}}/{{role}}` branch",
+    );
+    // Issue #232: remote-side cleanup must also fire for both
+    // branches, in the same order, so a hard reset against a
+    // pushed-by-init `cupola/{feature}/main` (PR #231) does not
+    // leave the ref stranded on the GitHub remote. The S10 E2E
+    // scenario covers this end-to-end against a bare remote; the
+    // unit-test surface here pins the use-case-level call order
+    // so a future regression that drops one of the two paths
+    // surfaces at this layer instead of only at S10.
+    assert_eq!(
+        git.deleted_remote_branches()?,
+        vec![
+            "cupola/issue-42/main".to_string(),
+            "cupola/issue-42/design".to_string(),
+        ],
+        "delete_remote_branch must be called once per branch, alongside the local delete",
     );
     assert_eq!(
         outcome.main_branch,

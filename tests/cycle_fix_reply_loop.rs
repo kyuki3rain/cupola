@@ -181,6 +181,9 @@ impl GitWorktree for PermissiveGitWorktree {
     fn delete_local_branch(&self, _branch: &str) -> Result<()> {
         unreachable!("delete_local_branch must not be reached this cycle");
     }
+    fn delete_remote_branch(&self, _branch: &str) -> Result<()> {
+        unreachable!("delete_remote_branch must not be reached this cycle");
+    }
 }
 
 /// Fake runner whose handles never report exited (`try_wait → false`).

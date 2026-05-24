@@ -344,11 +344,25 @@ fn s10_hard_reset_happy_path() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        // Spec also asserts remote-branch absence. With the fake-claude
-        // shim, no Design spawn ever pushed branches to the remote, so
-        // the assertion is vacuously satisfied here. We still query the
-        // remote to confirm the branches genuinely don't exist (i.e.
-        // we're not silently passing when they DO exist remotely).
+        // Spec asserts remote-branch absence. Pre-#231 this was
+        // "vacuously satisfied" because nothing pushed the feature
+        // branches during init — that note no longer applies:
+        //
+        // - PR #231 made `initialize_workspace` push
+        //   `cupola/{feature}/main` to `origin` on the first cycle, so
+        //   the main branch is genuinely on the remote when hard
+        //   reset runs.
+        // - PR #233 (issue #232) added the matching remote-delete
+        //   step to `cupola reset --hard`, so the assertion now
+        //   exercises that cleanup end-to-end rather than passing on
+        //   an absent precondition.
+        //
+        // The design branch is only pushed by the Design post-processing
+        // chain after the agent commits; the fake-claude path in this
+        // scenario does not run a Design spawn, so the design ref may
+        // be absent. The assertion treats "ref not present" as success
+        // for both branches, which is consistent with hard reset's
+        // idempotent + best-effort contract.
         let ls_remote = std::process::Command::new("git")
             .args(["ls-remote", "--heads", "origin"])
             .current_dir(env.work_dir())

@@ -303,14 +303,21 @@ where
 /// 5. Best-effort remove the worktree directory. Per the spec, a
 ///    missing path is a warning, not an error — the directory has
 ///    already been forgotten by the row.
-/// 6. Best-effort delete the local
+/// 6. Best-effort delete the local *and* remote
 ///    `cupola/{feature_name}/{main,design}` branches via
-///    [`GitWorktree::delete_local_branch`]. A missing branch (the row's
-///    `cleanup_worktree` already ran in a prior cycle, an operator
-///    `git branch -D` ran out-of-band, …) collapses silently to
-///    `BranchAction::NotPresent`; only non-benign adapter errors are
-///    logged at warn level and surfaced as `BranchAction::Failed`. In
-///    both cases the cleanup continues so the row still lands on
+///    [`GitWorktree::delete_local_branch`] and
+///    [`GitWorktree::delete_remote_branch`]. A missing local branch
+///    (the row's `cleanup_worktree` already ran in a prior cycle, an
+///    operator `git branch -D` ran out-of-band, …) collapses silently
+///    to `BranchAction::NotPresent`; only non-benign adapter errors
+///    are logged at warn level and surfaced as `BranchAction::Failed`.
+///    Remote deletion is attempted unconditionally after the local
+///    delete (a missing local branch does not imply a missing remote
+///    ref) and runs the same idempotent best-effort contract — issue
+///    #232 added this after PR #231 made `initialize_workspace` push
+///    `cupola/{feature}/main` on init, so without remote cleanup the
+///    S10 spec assertion that hard reset leaves no trace would fail.
+///    In both cases the cleanup continues so the row still lands on
 ///    `Idle`.
 /// 7. Apply the same five-column state-reset transaction the soft
 ///    path uses.
@@ -540,25 +547,38 @@ where
 }
 
 /// Best-effort wrapper around [`GitWorktree::delete_local_branch`]
+/// (and, after issue #232, [`GitWorktree::delete_remote_branch`])
 /// used by [`run_hard`].
 ///
-/// Surfaces three outcomes the renderer can distinguish: `Removed`
-/// (success), `NotPresent` (the branch did not exist), and `Failed`
-/// (any other error from the adapter). The "not present" branch
-/// inspects the underlying error string for git's stable
-/// "not found"-style markers — `git` prints either `not found` or
-/// `Cannot delete branch ... not found` depending on the version, and
-/// both must collapse to the benign branch so a re-run of `cupola
-/// reset --hard` does not flip from `removed` to `failed` once the
-/// branch is gone. Any other error is logged at warn level so the
-/// operator sees the diagnostic without unwinding the DB writes that
-/// have already committed.
+/// **Local outcome** is what the returned `BranchAction` reports — the
+/// three values the renderer can distinguish: `Removed` (success),
+/// `NotPresent` (the branch did not exist), and `Failed` (any other
+/// error from the adapter). The "not present" branch inspects the
+/// underlying error string for git's stable "not found"-style markers
+/// — `git` prints either `not found` or `Cannot delete branch ... not
+/// found` depending on the version, and both must collapse to the
+/// benign branch so a re-run of `cupola reset --hard` does not flip
+/// from `removed` to `failed` once the branch is gone. Any other
+/// error is logged at warn level so the operator sees the diagnostic
+/// without unwinding the DB writes that have already committed.
+///
+/// **Remote outcome** (issue #232) is attempted after the local
+/// delete and runs the same best-effort + idempotent contract — a
+/// missing remote ref (the branch was never pushed, or was already
+/// cleaned out-of-band) collapses to a silent success, anything
+/// else is logged at warn level. The remote outcome is *not* lifted
+/// into `BranchAction` to keep the CLI rendering unchanged; an
+/// operator who needs to inspect remote state can re-run
+/// `git ls-remote origin` after the reset. The remote-delete attempt
+/// is unconditional on the local outcome because the two states are
+/// independent: a missing local branch does not imply a missing
+/// remote ref (and vice-versa).
 fn try_delete_branch(
     git: &dyn GitWorktree,
     tracker_issue_number: u64,
     branch: &str,
 ) -> BranchAction {
-    match git.delete_local_branch(branch) {
+    let local = match git.delete_local_branch(branch) {
         Ok(()) => BranchAction::Removed,
         Err(err) => {
             // Render the full error chain so we can inspect both the
@@ -580,7 +600,21 @@ fn try_delete_branch(
                 BranchAction::Failed
             }
         }
+    };
+
+    if let Err(err) = git.delete_remote_branch(branch) {
+        let rendered = format!("{err:#}");
+        if !is_remote_branch_not_found(&rendered) {
+            tracing::warn!(
+                tracker_issue_number,
+                branch,
+                error = %rendered,
+                "best-effort remote branch deletion failed during reset --hard",
+            );
+        }
     }
+
+    local
 }
 
 /// Whether `rendered` is a `git branch -D` failure that should be
@@ -602,6 +636,43 @@ fn try_delete_branch(
 fn is_branch_not_found(rendered: &str) -> bool {
     let lower = rendered.to_ascii_lowercase();
     lower.contains("not found") || lower.contains("which is not a branch")
+}
+
+/// Whether `rendered` is a `git push origin --delete` failure that
+/// should be treated as benign by the hard-reset path.
+///
+/// Matches the *ref-scoped* diagnostics `git push --delete` emits
+/// when the remote has no ref at the requested name:
+///
+/// - `error: unable to delete '<name>': remote ref does not exist`
+///   (most common in modern git)
+/// - the `! [remote rejected] <branch> (refs/heads/<branch>: not found)`
+///   line that older / GitHub-side rejection paths print — this one
+///   always carries both `refs/heads/` and `: not found` together,
+///   so the conjunction below catches it without sweeping in
+///   unrelated "not found" wordings
+/// - `unmatched refspec` (fallback wording on older git)
+///
+/// The bare `not found` substring is intentionally NOT matched on
+/// its own. GitHub's auth/URL failures emit `Repository not found`
+/// (an HTTP 404 wording) which would otherwise be silently absorbed
+/// here and leave a stale remote branch on `origin` — defeating
+/// the whole point of the hard-reset cleanup. Requiring the
+/// `refs/heads/` prefix to co-occur with `: not found` keeps the
+/// classifier scoped to the ref-rejected case.
+///
+/// Same case-insensitive substring strategy as
+/// [`is_branch_not_found`]; the cost of a residual false positive
+/// here is purely cosmetic since a real failure to delete a remote
+/// ref still leaves it visible via `git ls-remote origin` on the
+/// next run, but a false *positive* on an auth failure would let
+/// stale branches accumulate silently and is worth guarding
+/// against explicitly.
+fn is_remote_branch_not_found(rendered: &str) -> bool {
+    let lower = rendered.to_ascii_lowercase();
+    lower.contains("remote ref does not exist")
+        || lower.contains("unmatched refspec")
+        || (lower.contains("refs/heads/") && lower.contains(": not found"))
 }
 
 /// Whether `state` qualifies for soft reset per
@@ -676,5 +747,62 @@ where
         Ok(None) => Ok(()),
         Ok(Some(pid)) => Err(ResetError::DaemonRunning { pid_path, pid }),
         Err(source) => Err(ResetError::PidFileInspect { source }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `is_remote_branch_not_found` must match the ref-rejected
+    /// wordings `git push origin --delete` emits when the remote
+    /// has no matching ref — and only those. Issue #232 (PR #233)
+    /// originally matched a bare `not found` substring, which
+    /// silently absorbed GitHub's `Repository not found` 404. That
+    /// would have let auth / remote-URL failures leave stale
+    /// branches on origin without any warning log surface.
+    #[test]
+    fn is_remote_branch_not_found_matches_ref_rejected_wordings_only() {
+        // Modern git, single-ref push.
+        assert!(is_remote_branch_not_found(
+            "git push origin --delete cupola/issue-7/main (in /tmp) exited with status 1: \
+             error: unable to delete 'cupola/issue-7/main': remote ref does not exist"
+        ));
+        // Older / GitHub-side rejection: `! [remote rejected] ... (refs/heads/...: not found)`.
+        assert!(is_remote_branch_not_found(
+            "git push origin --delete cupola/issue-7/main (in /tmp) exited with status 1: \
+             ! [remote rejected] cupola/issue-7/main (refs/heads/cupola/issue-7/main: not found)"
+        ));
+        // Even older fallback wording.
+        assert!(is_remote_branch_not_found(
+            "git push origin --delete x (in /tmp) exited with status 1: \
+             error: src refspec x does not match any\nunmatched refspec"
+        ));
+    }
+
+    /// Genuine connectivity / auth / URL failures MUST NOT classify
+    /// as benign. GitHub returns `Repository not found` as part of
+    /// the HTTP 404 wording when auth fails or the remote URL is
+    /// wrong; absorbing that as "branch was already gone" would
+    /// strand the actual remote branch silently.
+    #[test]
+    fn is_remote_branch_not_found_rejects_unrelated_not_found_wordings() {
+        assert!(!is_remote_branch_not_found(
+            "git push origin --delete x (in /tmp) exited with status 128: \
+             remote: Repository not found.\n\
+             fatal: repository 'https://github.com/foo/bar.git/' not found"
+        ));
+        // Pure "not found" with no ref context (defensive).
+        assert!(!is_remote_branch_not_found(
+            "git push origin --delete x (in /tmp) exited with status 128: \
+             fatal: not found"
+        ));
+        // Auth rejection — no "not found" wording but a real failure
+        // that must NOT be benign.
+        assert!(!is_remote_branch_not_found(
+            "git push origin --delete x (in /tmp) exited with status 128: \
+             remote: Permission to foo/bar denied to user.\n\
+             fatal: unable to access 'https://github.com/foo/bar.git/': The requested URL returned error: 403"
+        ));
     }
 }

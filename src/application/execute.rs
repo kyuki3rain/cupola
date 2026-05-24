@@ -724,6 +724,10 @@ mod tests {
         fn delete_local_branch(&self, _branch: &str) -> Result<()> {
             panic!("PanickingWorktree::delete_local_branch must not be reached");
         }
+
+        fn delete_remote_branch(&self, _branch: &str) -> Result<()> {
+            panic!("PanickingWorktree::delete_remote_branch must not be reached");
+        }
     }
 
     /// Stub `IssueRepository` whose every method panics. Used by the
@@ -1017,6 +1021,10 @@ mod tests {
         fn delete_local_branch(&self, _branch: &str) -> Result<()> {
             Err(anyhow!("simulated git failure"))
         }
+
+        fn delete_remote_branch(&self, _branch: &str) -> Result<()> {
+            Err(anyhow!("simulated git failure"))
+        }
     }
 
     /// Recording `GitWorktree` whose `checkout_branch` calls are
@@ -1072,6 +1080,10 @@ mod tests {
         }
         fn delete_local_branch(&self, _branch: &str) -> Result<()> {
             panic!("RecordingCheckoutWorktree::delete_local_branch must not be reached");
+        }
+
+        fn delete_remote_branch(&self, _branch: &str) -> Result<()> {
+            panic!("RecordingCheckoutWorktree::delete_remote_branch must not be reached");
         }
     }
 
