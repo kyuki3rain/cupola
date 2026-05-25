@@ -33,12 +33,12 @@
 #   OS-level status. The `is_error` field is consumed only by
 #   `detect_rate_limit()`, and setting it false here is harmless
 #   for a clean spawn.
-# - `result` carries a short human-readable summary. Per issue #213
-#   the production adapter parses this field into a typed
-#   `ParsedOutput` (see "PARSER WIRING" below): for Design / Impl /
-#   DesignFix / ImplFix the single line below becomes both the
-#   `pr_title` and `pr_body` of a `ParsedOutput::PrDraft`. Steering
-#   ignores the text and yields `ParsedOutput::Empty`.
+# - `result` carries a short human-readable summary. The production
+#   adapter parses this field per-skill (see "PARSER WIRING" below):
+#   Design / Impl → `ParsedOutput::PrDraft`; DesignFix / ImplFix →
+#   `ParsedOutput::ThreadReplies(vec![])` (the documented CI / conflict
+#   -only shape per issue #244, because the stub carries no
+#   `{"threads": [...]}` JSON fence); Steering → `ParsedOutput::Empty`.
 #
 # WORKTREE SIDE EFFECT
 # --------------------
@@ -56,16 +56,20 @@
 # directly without setting `cwd`) the side effect is suppressed
 # so the script still functions as a pure-stdout JSON producer.
 #
-# PARSER WIRING — issue #213 (BUG-07) landed
-# ------------------------------------------
-# The production claude_code adapter now derives a typed
-# `ParsedOutput` from the `result` envelope per-skill (see
+# PARSER WIRING — issues #213 and #244 landed
+# -------------------------------------------
+# The production claude_code adapter derives a typed `ParsedOutput`
+# from the `result` envelope per-skill (see
 # `src/adapter/outbound/claude_code.rs::parse_skill_output`):
-# Design / DesignFix / Impl / ImplFix → `PrDraft` whose `pr_title`
-# is the first non-empty line of `result` and `pr_body` is the
-# trimmed full text; Steering → `Empty`. Resolve therefore lands
-# `Succeeded` for a clean envelope whose `result` text is a single
-# non-empty line — which is what this shim emits below.
+# Design / Impl → `PrDraft` whose `pr_title` is the first non-empty
+# line of `result` and `pr_body` is the trimmed full text; DesignFix
+# / ImplFix → `ThreadReplies` extracted from a fenced ```json``` block
+# in the text (#244 split — this shim's single-line stub carries no
+# such block, so the fix arm yields `ThreadReplies(vec![])`, which
+# `decide_*_fixing_succeeded` Row 8 advances cleanly through);
+# Steering → `Empty`. Resolve therefore lands `Succeeded` for a
+# clean envelope whose `result` text is a single non-empty line —
+# which is what this shim emits below.
 #
 # Scenarios that previously SKIP'd on the parse-failure branch
 # (S05 / S06 / S07 / S11 / S14 / S15) can now drive end-to-end

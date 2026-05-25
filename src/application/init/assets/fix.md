@@ -79,13 +79,23 @@ Do **not** run `git push`. Cupola pushes the branch from the resolve phase after
 
 ## Output to output-schema
 
-For each thread you addressed, emit:
+Emit a single fenced code block tagged `json` containing one object with a `threads` array. Cupola's parser scans for this exact fence and treats anything outside it as commentary:
+
+```json
+{"threads": [{"thread_id": "PRRT_...", "response": "your reply text", "resolved": true}]}
+```
+
+If you addressed no review threads (CI / conflict only fix), emit the empty array:
+
+```json
+{"threads": []}
+```
+
+Per-entry fields:
 
 - `thread_id`: the ID copied verbatim from `review_threads.json`.
-- `response`: the reply text.
-- `resolved`: `true` or `false`.
-
-If there were no review threads, return `{"threads": []}`.
+- `response`: the reply text Cupola will post on the thread.
+- `resolved`: `true` if the thread should be marked resolved on GitHub, `false` to leave it open for further discussion.
 
 Thread replies and resolution are owned by Cupola — do not call the tracker API.
 

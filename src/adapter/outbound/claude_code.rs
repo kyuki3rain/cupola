@@ -47,6 +47,7 @@ use crate::application::port::agent_runner::{
     AgentExit, AgentExitStatus, AgentHandle, KillSignal, ParsedOutput, RateLimitHit, SessionId,
     SkillName, SlotRelease,
 };
+use crate::domain::process_run::ThreadReply;
 
 /// Maximum number of bytes the per-pipe rolling tail buffer keeps for
 /// post-spawn rate-limit / session-id parsing. The Claude Code
@@ -473,27 +474,36 @@ fn is_result_event(value: &Value) -> bool {
 /// Translate one parsed `result` envelope into a typed
 /// [`ParsedOutput`] for the given skill.
 ///
-/// Per-skill mapping (issue #213):
+/// Per-skill mapping (issue #244 — splits the previous single
+/// `parse_pr_draft` arm so fix skills produce the
+/// [`ParsedOutput::ThreadReplies`] variant the
+/// `decide_design_fixing_succeeded` / `decide_impl_fixing_succeeded`
+/// row tables already consume):
 ///
-/// - [`SkillName::Design`] / [`SkillName::DesignFix`] /
-///   [`SkillName::Impl`] / [`SkillName::ImplFix`] → derive
+/// - [`SkillName::Design`] / [`SkillName::Impl`] → derive
 ///   [`ParsedOutput::PrDraft`] from the envelope's `result` string. The
 ///   first non-empty line (with leading markdown `#` stripped) becomes
 ///   `pr_title`; the full trimmed text becomes `pr_body` so the title
 ///   stays embedded in the PR body alongside any subsequent commentary
 ///   the agent emitted.
+/// - [`SkillName::DesignFix`] / [`SkillName::ImplFix`] → derive
+///   [`ParsedOutput::ThreadReplies`] by scanning the `result` text for
+///   the fenced ```json``` block the `fix.md` prompt asks the agent to
+///   emit. Each `{thread_id, response, resolved}` entry inside the
+///   block becomes one [`ThreadReply`]; an empty `threads` array (the
+///   documented CI/conflict-only shape) is still a valid output that
+///   advances the row through `decide_*_fixing_succeeded` Row 8.
 /// - [`SkillName::Steering`] → [`ParsedOutput::Empty`]. Steering
 ///   currently has no PR / thread-reply surface area, so the resolved
 ///   row carries no typed payload.
 ///
 /// Returns `None` when the envelope has no usable `result` text (empty
 /// string, missing field, or whitespace-only) so Resolve's parse-failure
-/// branch fires instead of persisting a meaningless empty PR draft.
+/// branch fires instead of persisting a meaningless empty payload.
 fn parse_skill_output(skill: SkillName, result_event: &Value) -> Option<ParsedOutput> {
     match skill {
-        SkillName::Design | SkillName::DesignFix | SkillName::Impl | SkillName::ImplFix => {
-            parse_pr_draft(result_event)
-        }
+        SkillName::Design | SkillName::Impl => parse_pr_draft(result_event),
+        SkillName::DesignFix | SkillName::ImplFix => parse_thread_replies(result_event),
         SkillName::Steering => Some(ParsedOutput::Empty),
     }
 }
@@ -533,6 +543,159 @@ fn parse_pr_draft(result_event: &Value) -> Option<ParsedOutput> {
         pr_title: title,
         pr_body: trimmed.to_string(),
     })
+}
+
+/// Extract a [`ParsedOutput::ThreadReplies`] from a fix-skill `result`
+/// envelope (issue #244).
+///
+/// Scans the `result` text for fenced ```json``` code blocks. The first
+/// block whose JSON parses as `{"threads": [...]}` wins. Each entry in
+/// the `threads` array becomes one [`ThreadReply`]; entries missing
+/// `thread_id` / `response` / `resolved` (or carrying an empty
+/// `thread_id` / `response`) are dropped with a WARN log rather than
+/// failing the whole parse, so a partially-malformed agent output still
+/// produces some forward progress and the well-formed entries still
+/// resolve.
+///
+/// Returns:
+///
+/// - `None` when the `result` field is absent, not a string, or trims
+///   to empty — same parse-failure contract as [`parse_pr_draft`] so
+///   Resolve's parse-failure branch fires.
+/// - `Some(ParsedOutput::ThreadReplies(vec))` with the parsed entries
+///   when a valid ```json``` block is found. The documented
+///   CI / conflict-only shape (`fix.md`: *"emit `{"threads": []}`"*)
+///   lands here as `vec![]` and `decide_*_fixing_succeeded` Row 8
+///   advances cleanly with no `ReplyAndResolveThread` actions emitted.
+/// - `Some(ParsedOutput::ThreadReplies(Vec::new()))` as a permissive
+///   fallback when the result text is non-empty but carries no fenced
+///   JSON block matching the `{"threads": [...]}` shape. This case is
+///   **off-contract** (the `fix.md` prompt requires the fence even for
+///   the empty-threads case); we accept it with a WARN log rather than
+///   surfacing as a parse failure so a single mis-formatted agent run
+///   does not pin the issue in a `*Fixing → *ReviewWaiting → *Fixing`
+///   loop. Use the WARN log volume as the operator signal that the
+///   prompt needs another pass.
+fn parse_thread_replies(result_event: &Value) -> Option<ParsedOutput> {
+    let raw = result_event.get("result").and_then(Value::as_str)?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    for block in iter_fenced_json_blocks(trimmed) {
+        if let Some(replies) = try_extract_thread_replies(&block) {
+            return Some(ParsedOutput::ThreadReplies(replies));
+        }
+    }
+    tracing::warn!(
+        "fix-skill result text contained no parseable `{{\"threads\": [...]}}` JSON block; \
+         treating as empty thread-replies (CI/conflict-only fix or malformed agent output)",
+    );
+    Some(ParsedOutput::ThreadReplies(Vec::new()))
+}
+
+/// Iterate over the bodies of fenced ```json``` code blocks within
+/// `text`. Each opener is a line whose trimmed form starts with three
+/// backticks followed by the `json` info string; the matching closer is
+/// the next line whose trimmed form starts with three backticks. The
+/// returned strings carry the in-block content joined by `\n`, ready
+/// for [`serde_json::from_str`].
+///
+/// Implements just enough of CommonMark fenced-code-block syntax to
+/// match what the `fix.md` prompt asks the agent to emit (a literal
+/// ```json fence on its own line, then JSON, then ``` on its own
+/// line). Nesting, tilde fences, and indented fences are out of scope.
+fn iter_fenced_json_blocks(text: &str) -> Vec<String> {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut current: Option<Vec<&str>> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        match &mut current {
+            None => {
+                if let Some(after_fence) = trimmed.strip_prefix("```")
+                    && after_fence.trim().eq_ignore_ascii_case("json")
+                {
+                    current = Some(Vec::new());
+                }
+            }
+            Some(collected) => {
+                if trimmed.starts_with("```") {
+                    blocks.push(collected.join("\n"));
+                    current = None;
+                } else {
+                    collected.push(line);
+                }
+            }
+        }
+    }
+    blocks
+}
+
+/// Try to parse one JSON block body as `{"threads": [<entries>]}`.
+///
+/// Returns `Some(vec)` when the block parses as a JSON object whose
+/// `threads` field is an array — even when the array is empty. Per-entry
+/// validation is lenient: entries missing any of `thread_id` /
+/// `response` / `resolved` (or carrying the wrong JSON type, an empty
+/// `thread_id`, or a `response` that trims to empty) are dropped with
+/// a WARN log, but the surrounding well-formed entries still make it
+/// into the returned vec.
+///
+/// The `response` text is preserved verbatim (only checked for
+/// non-emptiness after trimming) because it is forwarded to
+/// `Tracker::reply_and_resolve_thread` as the GitHub reply body — the
+/// agent's chosen whitespace and indentation are operator-meaningful
+/// and the GitHub API accepts them.
+///
+/// Returns `None` when the block does not parse as JSON, the top-level
+/// is not an object, or the `threads` field is missing / not an array
+/// — the caller then tries the next fenced block, or falls through to
+/// the warn-and-empty path.
+fn try_extract_thread_replies(block: &str) -> Option<Vec<ThreadReply>> {
+    let value: Value = serde_json::from_str(block).ok()?;
+    let threads = value.get("threads")?.as_array()?;
+    let mut out: Vec<ThreadReply> = Vec::with_capacity(threads.len());
+    let mut malformed: usize = 0;
+    for entry in threads {
+        let Some(thread_id) = entry.get("thread_id").and_then(Value::as_str) else {
+            malformed += 1;
+            continue;
+        };
+        if thread_id.is_empty() {
+            malformed += 1;
+            continue;
+        }
+        let Some(response) = entry.get("response").and_then(Value::as_str) else {
+            malformed += 1;
+            continue;
+        };
+        // Empty-or-whitespace-only responses are dropped because the
+        // downstream `Tracker::reply_and_resolve_thread` posts the body
+        // to GitHub verbatim — an empty comment is either rejected by
+        // the GitHub API or produces a useless reply that the reviewer
+        // still has to respond to, re-arming the loop this issue fixes.
+        if response.trim().is_empty() {
+            malformed += 1;
+            continue;
+        }
+        let Some(resolved) = entry.get("resolved").and_then(Value::as_bool) else {
+            malformed += 1;
+            continue;
+        };
+        out.push(ThreadReply {
+            thread_id: thread_id.to_string(),
+            body: response.to_string(),
+            resolved,
+        });
+    }
+    if malformed > 0 {
+        tracing::warn!(
+            malformed_entries = malformed,
+            valid_entries = out.len(),
+            "fix-skill thread-reply entries dropped — missing/empty thread_id/response or missing resolved",
+        );
+    }
+    Some(out)
 }
 
 /// Strip a leading markdown ATX-style heading marker from a single
@@ -986,26 +1149,249 @@ mod tests {
         }
     }
 
-    /// DesignFix / Impl / ImplFix share the Design parser per
-    /// `issue #213`: each PR-producing skill maps onto `PrDraft`. A
-    /// parameterised assertion keeps the three variants in lockstep with
-    /// the Design case above.
+    /// `Impl` shares the Design parser: PR-producing skills (Design /
+    /// Impl) map onto `PrDraft`. Issue #244 split `DesignFix` and
+    /// `ImplFix` onto a separate `parse_thread_replies` arm — those
+    /// have their own test below.
     #[test]
-    fn parse_skill_output_design_fix_impl_and_impl_fix_also_yield_pr_draft() {
+    fn parse_skill_output_impl_yields_pr_draft_like_design() {
         let event = result_event_with_text("# Impl: T6.6\n\nclosed #38");
-        for skill in [SkillName::DesignFix, SkillName::Impl, SkillName::ImplFix] {
-            let parsed =
-                parse_skill_output(skill, &event).expect("skill must yield PrDraft for issue #213");
-            match parsed {
-                ParsedOutput::PrDraft { pr_title, pr_body } => {
-                    assert_eq!(pr_title, "Impl: T6.6", "title for {skill:?}");
-                    assert!(
-                        pr_body.contains("closed #38"),
-                        "body for {skill:?} must include the agent trailer, got {pr_body:?}",
-                    );
-                }
-                other => panic!("expected PrDraft for {skill:?}, got {other:?}"),
+        let parsed = parse_skill_output(SkillName::Impl, &event).expect("impl must yield PrDraft");
+        match parsed {
+            ParsedOutput::PrDraft { pr_title, pr_body } => {
+                assert_eq!(pr_title, "Impl: T6.6");
+                assert!(
+                    pr_body.contains("closed #38"),
+                    "body must include the agent trailer, got {pr_body:?}",
+                );
             }
+            other => panic!("expected PrDraft for Impl, got {other:?}"),
+        }
+    }
+
+    /// Issue #244: `DesignFix` / `ImplFix` extract the
+    /// `{"threads": [...]}` JSON block from the `result` text so the
+    /// `decide_*_fixing_succeeded` row table can emit
+    /// `ReplyAndResolveThread` post-processing. Before this fix the
+    /// parser folded both skills onto `PrDraft`, leaving
+    /// `ParsedOutput::ThreadReplies` with zero production constructors
+    /// and the trust snapshot loop unbounded.
+    #[test]
+    fn parse_skill_output_design_fix_and_impl_fix_yield_thread_replies() {
+        let event = result_event_with_text(
+            "Addressed the trusted review comment.\n\
+             \n\
+             ```json\n\
+             {\"threads\": [{\"thread_id\": \"PRRT_abc\", \"response\": \"Updated wording.\", \"resolved\": true}]}\n\
+             ```\n\
+             \n\
+             Commit pushed locally.",
+        );
+        for skill in [SkillName::DesignFix, SkillName::ImplFix] {
+            let parsed = parse_skill_output(skill, &event)
+                .expect("fix skill must yield ThreadReplies when result carries a json fence");
+            match parsed {
+                ParsedOutput::ThreadReplies(replies) => {
+                    assert_eq!(replies.len(), 1, "for {skill:?}");
+                    let reply = &replies[0];
+                    assert_eq!(reply.thread_id, "PRRT_abc", "for {skill:?}");
+                    assert_eq!(reply.body, "Updated wording.", "for {skill:?}");
+                    assert!(reply.resolved, "for {skill:?}");
+                }
+                other => panic!("expected ThreadReplies for {skill:?}, got {other:?}"),
+            }
+        }
+    }
+
+    /// Boundary (issue #244 §4.2 row 2): a fix run with a non-empty
+    /// result text but no `{"threads": [...]}` JSON block is the
+    /// documented CI / conflict-only fix shape. Parser must yield
+    /// `Some(ThreadReplies(vec![]))` so `decide_*_fixing_succeeded`
+    /// Row 8 advances cleanly to `*ReviewWaiting` rather than treating
+    /// it as a parse failure that re-spawns the fix.
+    #[test]
+    fn parse_thread_replies_returns_empty_when_no_json_block_present() {
+        let event = result_event_with_text(
+            "Fixed the cargo clippy warning in spawn_pool.rs. No review threads addressed.",
+        );
+        let parsed = parse_skill_output(SkillName::DesignFix, &event)
+            .expect("non-empty result without json block must still parse");
+        match parsed {
+            ParsedOutput::ThreadReplies(replies) => {
+                assert!(
+                    replies.is_empty(),
+                    "expected empty replies, got {replies:?}"
+                );
+            }
+            other => panic!("expected ThreadReplies, got {other:?}"),
+        }
+    }
+
+    /// Boundary (issue #244 §4.2 row 2 explicit form): the documented
+    /// "no threads to address" output from `fix.md`
+    /// (`{"threads": []}`) parses as the same
+    /// `Some(ThreadReplies(vec![]))` shape as the no-block case.
+    #[test]
+    fn parse_thread_replies_handles_explicit_empty_threads_array() {
+        let event = result_event_with_text(
+            "Resolved the merge conflict.\n\n```json\n{\"threads\": []}\n```",
+        );
+        let parsed = parse_skill_output(SkillName::ImplFix, &event)
+            .expect("explicit {threads:[]} must parse as empty ThreadReplies");
+        match parsed {
+            ParsedOutput::ThreadReplies(replies) => {
+                assert!(
+                    replies.is_empty(),
+                    "expected empty replies, got {replies:?}"
+                );
+            }
+            other => panic!("expected ThreadReplies, got {other:?}"),
+        }
+    }
+
+    /// Boundary (issue #244 §4.2 row 3): whitespace-only result text
+    /// must surface as parse failure (`None`) so Resolve marks the run
+    /// `Failed` rather than persisting an empty `ThreadReplies(vec![])`
+    /// that would falsely advance the row to `*ReviewWaiting`.
+    #[test]
+    fn parse_thread_replies_returns_none_for_empty_result_text() {
+        let event = result_event_with_text("   \n\t  \n");
+        assert!(
+            parse_skill_output(SkillName::DesignFix, &event).is_none(),
+            "whitespace-only result text must surface as parse failure for fix skills",
+        );
+        assert!(
+            parse_skill_output(SkillName::ImplFix, &event).is_none(),
+            "whitespace-only result text must surface as parse failure for fix skills",
+        );
+    }
+
+    /// Boundary (issue #244 §4.2 row 4): when the result text carries
+    /// multiple fenced ```json``` blocks, the first block whose JSON
+    /// matches the `{"threads": [...]}` shape wins. Subsequent blocks
+    /// (including ones with reply data) are ignored so the parser
+    /// behavior is deterministic on the order the agent emitted.
+    #[test]
+    fn parse_thread_replies_first_matching_block_wins() {
+        let event = result_event_with_text(
+            "Block one:\n\
+             \n\
+             ```json\n\
+             {\"threads\": [{\"thread_id\": \"PRRT_first\", \"response\": \"first wins\", \"resolved\": true}]}\n\
+             ```\n\
+             \n\
+             Block two (ignored):\n\
+             \n\
+             ```json\n\
+             {\"threads\": [{\"thread_id\": \"PRRT_second\", \"response\": \"should not appear\", \"resolved\": false}]}\n\
+             ```",
+        );
+        let parsed = parse_skill_output(SkillName::DesignFix, &event)
+            .expect("first matching block must produce ThreadReplies");
+        match parsed {
+            ParsedOutput::ThreadReplies(replies) => {
+                assert_eq!(replies.len(), 1, "only the first block's threads survive");
+                assert_eq!(replies[0].thread_id, "PRRT_first");
+                assert_eq!(replies[0].body, "first wins");
+                assert!(replies[0].resolved);
+            }
+            other => panic!("expected ThreadReplies, got {other:?}"),
+        }
+    }
+
+    /// Boundary (issue #244 §4.2 row 5): a JSON block that parses but
+    /// has entries missing required keys must fall back to
+    /// `Some(ThreadReplies(vec![]))` so the fix does not loop on a
+    /// malformed agent output — the well-formed entries (if any) are
+    /// kept; the malformed ones are dropped with a WARN log.
+    #[test]
+    fn parse_thread_replies_drops_malformed_entries_keeps_valid_ones() {
+        let event = result_event_with_text(
+            "```json\n\
+             {\"threads\": [\
+                {\"thread_id\": \"PRRT_good\", \"response\": \"valid entry\", \"resolved\": true}, \
+                {\"thread_id\": \"PRRT_missing_response\", \"resolved\": false}, \
+                {\"response\": \"missing thread_id\", \"resolved\": true}, \
+                {\"thread_id\": \"PRRT_missing_resolved\", \"response\": \"hi\"}\
+             ]}\n\
+             ```",
+        );
+        let parsed = parse_skill_output(SkillName::ImplFix, &event)
+            .expect("partially-malformed block must still produce ThreadReplies");
+        match parsed {
+            ParsedOutput::ThreadReplies(replies) => {
+                assert_eq!(replies.len(), 1, "only the well-formed entry survives");
+                assert_eq!(replies[0].thread_id, "PRRT_good");
+                assert_eq!(replies[0].body, "valid entry");
+                assert!(replies[0].resolved);
+            }
+            other => panic!("expected ThreadReplies, got {other:?}"),
+        }
+    }
+
+    /// Regression for the PR #246 review comment: a `response` value
+    /// that is empty or trims to whitespace-only must be dropped (with
+    /// a WARN log) rather than forwarded to
+    /// `Tracker::reply_and_resolve_thread`. The GitHub API rejects
+    /// empty bodies, and even where it doesn't, an empty reply produces
+    /// a useless comment that the reviewer still has to respond to —
+    /// re-arming the loop this issue fixes.
+    #[test]
+    fn parse_thread_replies_drops_entries_with_empty_or_whitespace_response() {
+        let event = result_event_with_text(
+            "```json\n\
+             {\"threads\": [\
+                {\"thread_id\": \"PRRT_empty\", \"response\": \"\", \"resolved\": true}, \
+                {\"thread_id\": \"PRRT_blank\", \"response\": \"   \\n\\t \", \"resolved\": false}, \
+                {\"thread_id\": \"PRRT_real\", \"response\": \"actual reply\", \"resolved\": true}\
+             ]}\n\
+             ```",
+        );
+        let parsed = parse_skill_output(SkillName::DesignFix, &event)
+            .expect("block with mixed empty/non-empty responses must still produce ThreadReplies");
+        match parsed {
+            ParsedOutput::ThreadReplies(replies) => {
+                assert_eq!(
+                    replies.len(),
+                    1,
+                    "only the entry with a non-empty trimmed response survives, got {replies:?}",
+                );
+                assert_eq!(replies[0].thread_id, "PRRT_real");
+                assert_eq!(replies[0].body, "actual reply");
+                assert!(replies[0].resolved);
+            }
+            other => panic!("expected ThreadReplies, got {other:?}"),
+        }
+    }
+
+    /// Boundary: a JSON block with no `threads` field at all must fall
+    /// through to the next block (or, if none, the warn-and-empty
+    /// path). This protects against the agent emitting an unrelated
+    /// JSON block (e.g. a fenced sample of `review_threads.json` input)
+    /// being mistaken for the output schema.
+    #[test]
+    fn parse_thread_replies_falls_through_blocks_without_threads_key() {
+        let event = result_event_with_text(
+            "First block has no `threads` key:\n\
+             \n\
+             ```json\n\
+             {\"comments\": [{\"author\": \"copilot-bot\"}]}\n\
+             ```\n\
+             \n\
+             Second block is the real output:\n\
+             \n\
+             ```json\n\
+             {\"threads\": [{\"thread_id\": \"PRRT_real\", \"response\": \"final\", \"resolved\": true}]}\n\
+             ```",
+        );
+        let parsed = parse_skill_output(SkillName::DesignFix, &event)
+            .expect("must skip non-threads block and pick the real one");
+        match parsed {
+            ParsedOutput::ThreadReplies(replies) => {
+                assert_eq!(replies.len(), 1);
+                assert_eq!(replies[0].thread_id, "PRRT_real");
+            }
+            other => panic!("expected ThreadReplies, got {other:?}"),
         }
     }
 
