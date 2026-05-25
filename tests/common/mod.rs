@@ -58,6 +58,12 @@ pub fn git_init(repo: &Path) -> TestResult {
 pub fn init_repo() -> Result<TempDir, Box<dyn std::error::Error>> {
     let tmp = TempDir::new()?;
     git_init(tmp.path())?;
+    // Subprocess tests run without a TTY on stdin; the CLI handler
+    // auto-implies `--non-interactive` in that case (matching the
+    // documented default `off (prompts run when stdin is a TTY)` in
+    // `docs/commands/init.md`), so Phase 2 is skipped and Phase 1
+    // bootstrap runs unattended. Tests that need a fully filled
+    // config write it themselves on top of this baseline.
     let init = run_cmd(tmp.path(), &["init"])?;
     if !init.status.success() {
         return Err(format!(

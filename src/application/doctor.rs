@@ -221,6 +221,23 @@ fn rel(repo_root: &Path, path: &Path) -> String {
 
 /// Filesystem-only check: `.cupola/cupola.toml` exists and parses
 /// (`Config::validate()` runs as part of `Config::load`).
+///
+/// Issue #236: per `docs/commands/doctor.md`'s "Content-aware fix
+/// hints" table, the row's fix hint differs by the underlying
+/// `ConfigError` variant so an operator who already ran the bootstrap
+/// is not told to re-run it pointlessly:
+///
+/// - `NotFound` → `cupola init` (Phase 1 bootstrap has not run).
+/// - `Invalid` (validation, e.g. blank `tracker.owner`) → `cupola init`
+///   with the missing-field name surfaced in the detail so the
+///   operator knows what to fill. Re-running `init` re-prompts
+///   Phase 2 against the still-blank field.
+/// - `Parse` (TOML syntax) → `edit .cupola/cupola.toml: fix the TOML
+///   syntax error at line N` — Cupola refuses to silently rewrite
+///   hand-edited TOML, so re-running `init` would not help here.
+/// - `Io` (permissions, unreadable) → unchanged `cupola init` hint;
+///   the operator's next step is usually re-creating the file from
+///   the template.
 fn check_config(repo_root: &Path) -> DoctorRow {
     use crate::application::config::{Config, ConfigError};
 
@@ -232,8 +249,79 @@ fn check_config(repo_root: &Path) -> DoctorRow {
             format!("{} not found", rel(repo_root, &path)),
             Some("cupola init".into()),
         ),
+        Err(ConfigError::Invalid { message }) => DoctorRow::fail(
+            "config",
+            // The message Config::validate emits is already
+            // "{field} must be a non-empty string" / similar, so the
+            // operator sees exactly which field needs filling. We
+            // strip the trailing " must be a non-empty string"
+            // postfix when it's there to render the doc-promised
+            // "required field missing: tracker.owner" shape, falling
+            // back to the raw message for non-blank-field cases.
+            format_invalid_detail(&message),
+            Some("cupola init".into()),
+        ),
+        Err(ConfigError::Parse { path: _, source }) => {
+            // `toml::de::Error::span` returns a byte range — translate
+            // to a 1-based line number against the on-disk file so the
+            // doc-promised "at line N" hint actually points at a
+            // line, not a byte offset. A best-effort read failure
+            // (the file did exist for the Parse arm to fire, but
+            // could vanish between calls) falls back to "unknown line".
+            let line = parse_error_line(&path, &source);
+            let detail = match line {
+                Some(n) => format!("parse error at line {n}: {source}"),
+                None => format!("parse error: {source}"),
+            };
+            let fix = match line {
+                Some(n) => {
+                    format!("edit .cupola/cupola.toml: fix the TOML syntax error at line {n}")
+                }
+                None => "edit .cupola/cupola.toml: fix the TOML syntax error".into(),
+            };
+            DoctorRow::fail("config", detail, Some(fix))
+        }
         Err(err) => DoctorRow::fail("config", format!("{err}"), Some("cupola init".into())),
     }
+}
+
+/// Reshape `Config::validate`'s "{field} must be a non-empty string"
+/// message into the doc-promised "required field missing: {field}"
+/// detail. Other validation messages (e.g. "polling_interval_secs
+/// must be greater than 0") are passed through verbatim because they
+/// already read well as a `config` row detail.
+fn format_invalid_detail(message: &str) -> String {
+    if let Some(field) = message.strip_suffix(" must be a non-empty string") {
+        format!("required field missing: {field}")
+    } else {
+        message.to_string()
+    }
+}
+
+/// Translate a `toml::de::Error`'s byte span into a 1-based line
+/// number against `path`. Best-effort: a re-read failure (the file
+/// existed for `Config::load` to reach the Parse arm but might be
+/// racing a writer) collapses to `None`, and the caller falls back
+/// to a "no line" rendering.
+///
+/// Counts newlines on the raw byte buffer rather than slicing
+/// `&str[..span.start]` because `span.start` is a byte offset that
+/// may not land on a UTF-8 char boundary when the config contains
+/// non-ASCII (string slicing would panic). Bails out with `None`
+/// if the span is past the end of the freshly-read file — that's
+/// the TOCTOU window where a writer truncated between the parse
+/// error and our re-read; rendering "no line" is better than
+/// panicking on an out-of-bounds index.
+fn parse_error_line(path: &Path, err: &toml::de::Error) -> Option<usize> {
+    let span = err.span()?;
+    let raw = std::fs::read(path).ok()?;
+    if span.start > raw.len() {
+        return None;
+    }
+    // Count newlines on bytes — newline (0x0A) is a single byte in
+    // every UTF-8 encoding, so byte counting is correct here.
+    // +1 because line numbers are 1-based.
+    Some(raw[..span.start].iter().filter(|b| **b == b'\n').count() + 1)
 }
 
 // ---- check_git ----------------------------------------------------------
@@ -327,6 +415,14 @@ fn tracker_capability_fix_hint(capability: TrackerCapability) -> &'static str {
         }
         TrackerCapability::ListLabels => {
             "upgrade cupola: this tracker adapter does not yet support listing labels"
+        }
+        TrackerCapability::EnsureLabel => {
+            // Doctor itself does not call `ensure_label` — that's
+            // `cupola init` Phase 3. The arm exists so the match
+            // stays exhaustive after issue #238; a future doctor
+            // row that needs to surface this capability gets a
+            // default hint to override.
+            "upgrade cupola: this tracker adapter does not yet support ensuring labels"
         }
     }
 }
@@ -473,10 +569,19 @@ fn check_assets(repo_root: &Path) -> DoctorRow {
     if missing.is_empty() {
         DoctorRow::ok("assets", Some("commands and settings found".into()))
     } else {
+        // Per `docs/commands/doctor.md`'s Operational Readiness
+        // table, the `assets` row is the *missing-directory*
+        // surface (first-run `init` never completed). The
+        // separate `assets version` row above owns the *drift*
+        // surface and is the one that hints `--upgrade`. Pointing
+        // operators at `--upgrade` here used to send them down
+        // the wrong path: `--upgrade` does nothing useful when
+        // the skill / settings directories don't exist yet, so
+        // the canonical first-run command is the right next step.
         DoctorRow::warn(
             "assets",
             format!("missing: {}", missing.join(", ")),
-            Some("cupola init --upgrade".into()),
+            Some("cupola init".into()),
         )
     }
 }
@@ -526,13 +631,19 @@ where
     };
     let has = |name: &str| labels.iter().any(|s| s == name);
 
+    // Issue #236: the missing-label fix hints used to advertise
+    // `gh label create <name>`, but the redesigned `cupola init`
+    // (Phase 3 — see `docs/commands/init.md`) creates these labels
+    // itself, idempotently. Flip the hints to `cupola init` so the
+    // operator's next step is the canonical one and Cupola owns the
+    // create path going forward.
     let agent_ready = if has(READY_LABEL) {
         DoctorRow::ok("agent:ready label", Some("found".into()))
     } else {
         DoctorRow::warn(
             "agent:ready label",
             format!("missing {READY_LABEL}"),
-            Some(format!("gh label create {READY_LABEL}")),
+            Some("cupola init".into()),
         )
     };
 
@@ -544,14 +655,10 @@ where
         DoctorRow::ok("weight labels", Some("light, heavy found".into()))
     } else {
         let names: Vec<&str> = missing_weights.iter().map(|s| **s).collect();
-        let fix_cmds: Vec<String> = names
-            .iter()
-            .map(|n| format!("gh label create {n}"))
-            .collect();
         DoctorRow::warn(
             "weight labels",
             format!("missing {}", names.join(", ")),
-            Some(fix_cmds.join(" && ")),
+            Some("cupola init".into()),
         )
     };
     (agent_ready, weight)
@@ -648,7 +755,7 @@ mod tests {
             operational: vec![DoctorRow::warn(
                 "agent:ready label",
                 "missing".into(),
-                Some("gh label create agent:ready".into()),
+                Some("cupola init".into()),
             )],
         };
         let mut buf: Vec<u8> = Vec::new();
@@ -658,7 +765,10 @@ mod tests {
         assert!(out.contains("Operational Readiness"));
         assert!(out.contains("  ✅ config  .cupola/cupola.toml loaded"));
         assert!(out.contains("  ⚠️ agent:ready label  missing"));
-        assert!(out.contains("     fix: gh label create agent:ready"));
+        // Issue #236: the missing-label hint now points at the
+        // canonical idempotent creator (`cupola init` Phase 3), not
+        // the operator-side workaround `gh label create`.
+        assert!(out.contains("     fix: cupola init"));
     }
 
     #[test]
@@ -709,6 +819,14 @@ mod tests {
         let row = check_assets(tmp.path());
         assert!(matches!(row.status, CheckStatus::Warn));
         assert!(row.detail.unwrap().contains(".claude/commands/cupola"));
+        // Per docs/commands/doctor.md, the `assets` row covers the
+        // missing-directory case and must hint `cupola init` (NOT
+        // `cupola init --upgrade`, which is the separate
+        // `assets version` row's drift surface). Pinning the
+        // wording guards against the regression we fixed in this
+        // merge: `--upgrade` does nothing useful when the
+        // directories don't exist yet.
+        assert_eq!(row.fix.as_deref(), Some("cupola init"));
     }
 
     #[test]
@@ -826,6 +944,114 @@ mod tests {
         assert!(
             row.fix.unwrap().contains("tracker.kind"),
             "fix should point at editing tracker.kind"
+        );
+    }
+
+    // ---- Issue #236 regression guards: content-aware config hints ----
+
+    /// `check_config` against a missing file must hint at `cupola init`
+    /// — the bootstrap step has not run. Lock the wording to the
+    /// table in `docs/commands/doctor.md`'s "Content-aware fix hints".
+    #[test]
+    fn check_config_not_found_hints_cupola_init() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        // No `.cupola/cupola.toml` written → NotFound.
+        let row = check_config(tmp.path());
+        assert!(matches!(row.status, CheckStatus::Fail));
+        assert_eq!(row.fix.as_deref(), Some("cupola init"));
+        let detail = row.detail.unwrap();
+        assert!(
+            detail.contains("not found"),
+            "detail should mention 'not found': {detail}",
+        );
+    }
+
+    /// `check_config` against a config with a blank required field
+    /// (e.g. `tracker.owner = ""`) must render
+    /// `required field missing: tracker.owner` and still hint
+    /// `cupola init` (Phase 2 re-prompts the blank field on re-run).
+    /// Locks the doc-promised "Content-aware fix hints" Invalid row.
+    #[test]
+    fn check_config_validation_failure_names_missing_field() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cupola = tmp.path().join(".cupola");
+        fs::create_dir_all(&cupola).unwrap();
+        // Minimal config that parses but fails validation: blank
+        // tracker.owner. `Config::validate` reports the first blank
+        // required field it encounters, so the order in the test
+        // mirrors the source.
+        fs::write(
+            cupola.join("cupola.toml"),
+            r#"
+language = "en"
+[tracker]
+kind = "github"
+owner = ""
+repo = "cupola"
+default_branch = "main"
+"#,
+        )
+        .unwrap();
+        let row = check_config(tmp.path());
+        assert!(matches!(row.status, CheckStatus::Fail));
+        let detail = row.detail.unwrap();
+        assert_eq!(
+            detail, "required field missing: tracker.owner",
+            "detail must use the doc-promised wording, got: {detail}",
+        );
+        assert_eq!(row.fix.as_deref(), Some("cupola init"));
+    }
+
+    /// `check_config` against a TOML syntax error must render
+    /// `parse error at line N` and hint at editing the file (NOT
+    /// `cupola init`, because Cupola never silently rewrites
+    /// hand-edited TOML). Locks the doc-promised "Content-aware fix
+    /// hints" Parse row.
+    #[test]
+    fn check_config_parse_failure_points_at_line_and_hints_edit() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cupola = tmp.path().join(".cupola");
+        fs::create_dir_all(&cupola).unwrap();
+        // Deliberately broken TOML: the `kind` value on line 3 is
+        // missing its closing quote, so the parser fails inside
+        // that string. Layout:
+        //   line 1: language = "en"
+        //   line 2: [tracker]
+        //   line 3: kind = "github       ← broken (no closing ")
+        //   line 4: owner = "x"
+        //   line 5: repo = "y"
+        //   line 6: default_branch = "main"
+        // Pin the exact line number so a future toml-crate span /
+        // wording change surfaces here as a regression rather than
+        // silently sliding the reported line.
+        fs::write(
+            cupola.join("cupola.toml"),
+            "language = \"en\"\n[tracker]\nkind = \"github\nowner = \"x\"\nrepo = \"y\"\ndefault_branch = \"main\"\n",
+        )
+        .unwrap();
+        let row = check_config(tmp.path());
+        assert!(matches!(row.status, CheckStatus::Fail));
+        let detail = row.detail.unwrap();
+        let fix = row.fix.unwrap();
+        assert!(
+            detail.starts_with("parse error"),
+            "detail must start with 'parse error', got: {detail}",
+        );
+        assert!(
+            detail.contains("line 3"),
+            "detail must name line 3 (the broken `kind` value); got: {detail}",
+        );
+        assert!(
+            fix.contains("line 3"),
+            "fix must name line 3 so the operator knows where to edit; got: {fix}",
+        );
+        assert!(
+            fix.starts_with("edit .cupola/cupola.toml"),
+            "fix must hint at editing the file, not re-running init, got: {fix}",
+        );
+        assert!(
+            !fix.contains("cupola init"),
+            "fix must NOT advertise cupola init for hand-edit syntax errors, got: {fix}",
         );
     }
 }

@@ -13,7 +13,7 @@ use octocrab::params::State;
 use serde_json::{Value, json};
 
 use crate::application::ci_errors_input::CiErrorEntry;
-use crate::application::port::tracker::{Tracker, TrackerProbe};
+use crate::application::port::tracker::{EnsureLabelOutcome, Tracker, TrackerProbe};
 use crate::domain::snapshot::{CiStatus, PrState};
 use crate::domain::task_weight::TaskWeight;
 use crate::domain::tracker::{
@@ -1256,6 +1256,81 @@ impl Tracker for GithubTracker {
             )
         })?;
         Ok(labels.into_iter().map(|l| l.name).collect())
+    }
+
+    async fn ensure_label(
+        &self,
+        name: &str,
+        color: &str,
+        description: &str,
+    ) -> Result<EnsureLabelOutcome> {
+        // GitHub's `POST /repos/{owner}/{repo}/labels` returns 422
+        // with a `code: "already_exists"` body when the label is
+        // already present on the repository. That's the idempotent
+        // success path — collapse to `Existed` rather than bubbling
+        // the error. Any other failure (auth, rate-limit, malformed
+        // color) propagates verbatim so the use case can render the
+        // documented `failed (see logs)` row.
+        //
+        // Using the low-level `post` rather than octocrab's typed
+        // label builder because the builder does not surface the
+        // 422 body cleanly enough to classify.
+        let path = format!("/repos/{}/{}/labels", self.owner, self.repo);
+        let body = json!({
+            "name": name,
+            "color": color,
+            "description": description,
+        });
+        let result: Result<Value, _> = self.client.post(&path, Some(&body)).await;
+        match result {
+            Ok(_) => Ok(EnsureLabelOutcome::Created),
+            Err(err) => {
+                if is_label_already_exists(&err) {
+                    Ok(EnsureLabelOutcome::Existed)
+                } else {
+                    Err(anyhow::Error::new(err).context(format!(
+                        "POST /repos/{}/{}/labels {{name: {name:?}}} failed",
+                        self.owner, self.repo
+                    )))
+                }
+            }
+        }
+    }
+}
+
+/// Classify an `octocrab::Error` from `POST /labels` as the benign
+/// "label already exists" case GitHub returns as HTTP 422 with a
+/// `code: "already_exists"` body.
+///
+/// Issue #238: keeping the classification adapter-side rather than
+/// in the use case means the port's idempotency contract is a
+/// guarantee, not a "callers must remember to absorb this string"
+/// suggestion. A future GitHub wording shift surfaces here as a
+/// regression test rather than as a silent failed-row everywhere.
+fn is_label_already_exists(err: &octocrab::Error) -> bool {
+    use octocrab::Error;
+    match err {
+        Error::GitHub { source, .. } => {
+            // octocrab parses the response body into `source.errors`
+            // (a `Vec<Value>`). GitHub's response shape for a
+            // duplicate label is:
+            //   {"errors":[{"resource":"Label","code":"already_exists",...}]}
+            // The `errors` field is `Option<Vec<Value>>` on older
+            // octocrab builds; treat absent as "no match" rather
+            // than panicking.
+            source
+                .errors
+                .as_ref()
+                .map(|errs| {
+                    errs.iter().any(|e| {
+                        e.get("code")
+                            .and_then(|c| c.as_str())
+                            .is_some_and(|c| c == "already_exists")
+                    })
+                })
+                .unwrap_or(false)
+        }
+        _ => false,
     }
 }
 

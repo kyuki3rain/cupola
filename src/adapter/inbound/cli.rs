@@ -65,6 +65,13 @@ enum Cmd {
         /// missing files are created.
         #[arg(long)]
         upgrade: bool,
+        /// Skip the Phase 2 interactive configuration prompts (and,
+        /// when wired, Phase 3 label ensure). Useful for CI /
+        /// scripted runs. With this flag set, blank required fields
+        /// in `cupola.toml` are reported as a TODO list and the
+        /// command exits 0 without modifying the file.
+        #[arg(long)]
+        non_interactive: bool,
     },
     /// Report daemon process state and per-issue workflow status (R-CMD.4).
     Status {
@@ -150,7 +157,10 @@ enum Cmd {
 pub fn run() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
-        Cmd::Init { upgrade } => run_init_from_cwd(upgrade),
+        Cmd::Init {
+            upgrade,
+            non_interactive,
+        } => run_init_from_cwd(upgrade, non_interactive),
         Cmd::Status { all } => run_status_from_cwd(all),
         Cmd::Reset {
             tracker_issue_numbers,
@@ -168,35 +178,285 @@ pub fn run() -> ExitCode {
     }
 }
 
-fn run_init_from_cwd(upgrade: bool) -> ExitCode {
+fn run_init_from_cwd(upgrade: bool, non_interactive: bool) -> ExitCode {
+    use std::io::IsTerminal;
+
     let repo_root = match resolve_repo_root() {
         Ok(p) => p,
         Err(code) => return code,
     };
 
+    // Phase 2's prompt loop reads from stdin, so it only makes
+    // sense when stdin is a TTY. When it isn't (CI pipeline,
+    // scripted subprocess, `cupola init < /dev/null`), auto-imply
+    // `--non-interactive` — that matches the documented default
+    // `off (prompts run when stdin is a TTY)` and prevents prompts
+    // from silently consuming piped data. Operators who want the
+    // refusal behaviour pipe their answers in deliberately; that's
+    // not a flow we want to support, so we treat it as opt-out and
+    // print the TODO block instead.
+    let effective_non_interactive = non_interactive || !std::io::stdin().is_terminal();
+
     let alive = NixProcessAlive::new();
-    match init::run(&repo_root, upgrade, &alive) {
-        Ok(outcome) => {
-            print_outcome(&repo_root, &outcome);
-            ExitCode::SUCCESS
-        }
-        Err(InitError::NotInGitRepo { start }) => {
+    let mut prompt = StdioPrompt::new();
+    let outcome = match init::run_full(
+        &repo_root,
+        upgrade,
+        effective_non_interactive,
+        &alive,
+        &mut prompt,
+    ) {
+        Ok(o) => o,
+        Err(init::FullInitError::Phase1(InitError::NotInGitRepo { start })) => {
             eprintln!(
                 "error: not inside a git repository (no .git directory at or above {})",
                 start.display()
             );
-            ExitCode::from(1)
+            return ExitCode::from(1);
         }
-        Err(InitError::DaemonRunning { pid_path, pid }) => {
+        Err(init::FullInitError::Phase1(InitError::DaemonRunning { pid_path, pid })) => {
             eprintln!(
                 "error: cupola daemon appears to be running (pid={pid}, {}); run `cupola stop` first",
                 pid_path.display()
             );
-            ExitCode::from(3)
+            return ExitCode::from(3);
         }
-        Err(other) => {
+        Err(init::FullInitError::Phase1(other)) => {
             eprintln!("error: {other}");
-            ExitCode::from(1)
+            return ExitCode::from(1);
+        }
+        Err(init::FullInitError::Phase2(err)) => {
+            // Phase 2 errors are recoverable — the Phase 1 bootstrap
+            // already landed on disk, so the operator can fix the
+            // surfaced gap and re-run `cupola init` without re-doing
+            // the filesystem work. Surface the error verbatim with
+            // exit 1 so scripts see a non-zero on prompt abort or
+            // template-line drift.
+            eprintln!("error: cupola init Phase 2 failed: {err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    print_outcome(&repo_root, &outcome.phase1);
+    print_phase2(&repo_root, &outcome.phase1.config_path, &outcome.phase2);
+
+    // Phase 3 — Ensure GitHub labels.
+    //
+    // Skipped per `docs/commands/init.md`'s Phase 3 contract when:
+    // - `--non-interactive` (or auto-implied non-TTY) was passed,
+    // - `cupola.toml` still has blank required fields (the file is
+    //   not Config::load-valid yet — Phase 2 was skipped or chose
+    //   not to run),
+    // - the tracker probe fails (no `gh auth` token, network down).
+    //
+    // The skip cases all print one informational line and return
+    // success — Phase 3 is best-effort; `cupola doctor` is the
+    // canonical place to verify what's still missing.
+    if effective_non_interactive {
+        return ExitCode::SUCCESS;
+    }
+    if matches!(
+        outcome.phase2,
+        init::configure::ConfigureOutcome::SkippedNonInteractive { .. }
+    ) {
+        return ExitCode::SUCCESS;
+    }
+    run_init_phase3(&outcome.phase1.config_path);
+    ExitCode::SUCCESS
+}
+
+/// Phase 3: load Config from disk (it must be valid by now —
+/// Phase 2 either filled blanks or found the file already valid),
+/// build a tracker, probe it, and call
+/// [`init::labels::ensure_required_labels`]. Renders the documented
+/// `Ensure GitHub labels on {owner}/{repo}:` block.
+///
+/// Lives next to the CLI because it owns the tracker construction
+/// (via [`build_tracker`]) — same reason `run_doctor_from_cwd`'s
+/// tracker construction lives here rather than in the use case.
+fn run_init_phase3(config_path: &Path) {
+    // Re-load the config so the freshly-prompted values are
+    // observed. Phase 2 just rewrote the file, so this should
+    // succeed; if it doesn't, render the skip row and bail.
+    let cfg = match Config::load(config_path) {
+        Ok(c) => c,
+        Err(err) => {
+            println!();
+            println!("Ensure GitHub labels: skipped (config not yet valid)");
+            println!("  fix: {err}");
+            return;
+        }
+    };
+
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("warning: cupola init Phase 3 skipped: could not start tokio runtime: {err}");
+            return;
+        }
+    };
+
+    runtime.block_on(async {
+        // Same `block_on { build_tracker }` shape as
+        // `run_reset_from_cwd` per the issue-#204 comment there —
+        // octocrab's tower buffer needs the runtime to exist before
+        // construction.
+        let tracker = match build_tracker(&cfg) {
+            Some(t) => t,
+            None => {
+                println!();
+                println!("Ensure GitHub labels: skipped (tracker.kind = {:?}; only \"github\" is supported)", cfg.tracker.kind);
+                return;
+            }
+        };
+
+        // Probe the tracker first. If the token is missing /
+        // invalid, ensure_label would fail with a less-friendly
+        // error per label — the probe gives us one clean
+        // skip-with-fix row instead.
+        if let Err(err) = tracker.probe().await {
+            println!();
+            println!("Ensure GitHub labels: skipped (tracker probe failed)");
+            println!("  fix: gh auth login --scopes repo");
+            println!("  cause: {err}");
+            return;
+        }
+
+        let rows = init::labels::ensure_required_labels(tracker.as_ref()).await;
+        print_phase3_rows(&cfg, &rows);
+    });
+}
+
+/// Render the `Ensure GitHub labels on {owner}/{repo}:` section
+/// per `docs/commands/init.md`'s Phase 3 output examples.
+fn print_phase3_rows(cfg: &Config, rows: &[init::labels::LabelEnsureRow]) {
+    println!();
+    println!(
+        "Ensure GitHub labels on {}/{}:",
+        cfg.tracker.owner, cfg.tracker.repo,
+    );
+    for row in rows {
+        // Width 14 lines `agent:ready:`, `weight:light:`,
+        // `weight:heavy:` up — `weight:medium:` would be the
+        // longest if we ever add it; sized for that.
+        let name_col = format!("{}:", row.name());
+        println!("  {:<14} {}", name_col, row.verb());
+    }
+}
+
+/// Stdin/stdout impl of [`init::configure::InitPrompt`]. Writes the
+/// prompt + `[default]` hint to stdout, reads one line from stdin,
+/// returns the trimmed answer or the `default` when the operator
+/// pressed Enter without typing.
+///
+/// Lives in the inbound CLI adapter rather than in the application
+/// layer because it owns the stdin / stdout I/O surface — the same
+/// reason `print_outcome` lives here.
+struct StdioPrompt {
+    stdin: std::io::Stdin,
+    /// Whether the `Configure cupola.toml — required fields are
+    /// blank:` section header has already been printed. Owned by
+    /// the impl (not by `run_init_from_cwd`) because the
+    /// application-layer use case decides on a per-cycle basis
+    /// whether any prompts actually fire — printing the header
+    /// from the CLI handler would leave a dangling section on
+    /// runs where every required field is already filled.
+    header_printed: bool,
+}
+
+impl StdioPrompt {
+    fn new() -> Self {
+        Self {
+            stdin: std::io::stdin(),
+            header_printed: false,
+        }
+    }
+}
+
+impl crate::application::port::init_prompt::InitPrompt for StdioPrompt {
+    fn prompt(
+        &mut self,
+        field: &str,
+        default: &str,
+    ) -> Result<String, crate::application::port::init_prompt::InitPromptError> {
+        use std::io::Write;
+        // Per `docs/commands/init.md`'s Phase 2 output example, the
+        // interactive prompt block opens with a blank line +
+        // section header. Print it once on the first prompt call;
+        // subsequent prompts just render their own line. A run
+        // where Phase 2 returns `AlreadyValid` never calls into
+        // `prompt`, so no header escapes.
+        if !self.header_printed {
+            println!();
+            println!("Configure cupola.toml — required fields are blank:");
+            self.header_printed = true;
+        }
+        if default.is_empty() {
+            print!("  {field}: ");
+        } else {
+            print!("  {field} [{default}]: ");
+        }
+        std::io::stdout().flush()?;
+
+        let mut buf = String::new();
+        let n = self.stdin.read_line(&mut buf)?;
+        if n == 0 {
+            // Operator hit Ctrl-D before answering — surface as a
+            // clean cancel, not a silently empty answer.
+            return Err(crate::application::port::init_prompt::InitPromptError::Eof);
+        }
+        let trimmed = buf.trim();
+        Ok(if trimmed.is_empty() {
+            default.to_string()
+        } else {
+            trimmed.to_string()
+        })
+    }
+}
+
+/// Render the Phase 2 section of `cupola init`'s output per
+/// `docs/commands/init.md`'s "Output" examples. Reads the
+/// [`init::configure::ConfigureOutcome`] enum and prints the
+/// matching block:
+///
+/// - `AlreadyValid` → nothing (Phase 1 output already covers the row).
+/// - `Filled { prompted_fields }` → one `config:     filled (...)`
+///   row so the operator sees the same kind of row the other Phase
+///   1 lines emit.
+/// - `SkippedNonInteractive { blank_fields }` → the documented
+///   `TODO (non-interactive mode):` block listing the fields that
+///   still need filling.
+///
+/// Phase 3's per-label rows are NOT rendered here yet — they land
+/// when issue #238 wires the label ensure step.
+fn print_phase2(repo_root: &Path, config_path: &Path, outcome: &init::configure::ConfigureOutcome) {
+    use init::configure::ConfigureOutcome;
+    match outcome {
+        ConfigureOutcome::AlreadyValid => {}
+        ConfigureOutcome::Filled { .. } => {
+            // The interactive prompts have already echoed their
+            // own labels to stdout via `StdioPrompt::prompt`, so
+            // here we just close the section with the doc-promised
+            // `filled` row pointing at the file.
+            println!(
+                "  config:     {:<7} ({})",
+                "filled",
+                relative(repo_root, config_path),
+            );
+        }
+        ConfigureOutcome::SkippedNonInteractive { blank_fields } => {
+            println!();
+            println!("TODO (non-interactive mode):");
+            let joined: Vec<String> = blank_fields.iter().map(|f| (*f).to_string()).collect();
+            println!(
+                "  - fill required fields in {}: {}",
+                relative(repo_root, config_path),
+                joined.join(", "),
+            );
+            println!("  - then re-run `cupola init` (interactive) to complete configuration");
         }
     }
 }

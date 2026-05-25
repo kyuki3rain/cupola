@@ -23,6 +23,13 @@ pub enum TrackerCapability {
     /// operational-readiness label rows (`agent:ready`,
     /// `weight:light`/`weight:heavy`).
     ListLabels,
+    /// Backing method: [`Tracker::ensure_label`]. Drives the
+    /// Phase 3 label ensure step of `cupola init`. A non-GitHub
+    /// adapter that does not implement label creation surfaces this
+    /// capability so the operator sees a clear "tracker adapter does
+    /// not support this" row instead of a confusing auth-shaped
+    /// error.
+    EnsureLabel,
 }
 
 impl TrackerCapability {
@@ -35,6 +42,7 @@ impl TrackerCapability {
         match self {
             Self::Probe => "probe",
             Self::ListLabels => "list_labels",
+            Self::EnsureLabel => "ensure_label",
         }
     }
 }
@@ -363,6 +371,58 @@ pub trait Tracker: Send + Sync {
         }
         .into())
     }
+
+    /// Idempotent label create-or-leave. Phase 3 of `cupola init`
+    /// calls this for `agent:ready`, `weight:light`, `weight:heavy`
+    /// so an operator never has to `gh label create` manually.
+    ///
+    /// Per `docs/commands/init.md`'s Phase 3 contract:
+    ///
+    /// - Returns [`EnsureLabelOutcome::Created`] when the label was
+    ///   newly created.
+    /// - Returns [`EnsureLabelOutcome::Existed`] when the label
+    ///   already existed — the call is idempotent, and the adapter
+    ///   does NOT update color or description (operators may have
+    ///   intentionally customised them).
+    /// - Errors propagate verbatim so the use case can log them at
+    ///   warn level and render a `failed (see logs)` row without
+    ///   aborting the rest of Phase 3.
+    ///
+    /// The `color` is a 6-character hex string without `#`
+    /// (`"0e8a16"`); `description` is a short human-readable
+    /// purpose. Both are GitHub-API shaped: backends that do not
+    /// support per-label colors / descriptions may ignore them.
+    ///
+    /// Default implementation surfaces the same
+    /// `TrackerCapabilityNotImplemented` sentinel as `probe` /
+    /// `list_labels` so existing test mocks keep compiling.
+    async fn ensure_label(
+        &self,
+        _name: &str,
+        _color: &str,
+        _description: &str,
+    ) -> Result<EnsureLabelOutcome> {
+        Err(TrackerCapabilityNotImplemented {
+            capability: TrackerCapability::EnsureLabel,
+        }
+        .into())
+    }
+}
+
+/// Outcome of one [`Tracker::ensure_label`] call. Distinguishes the
+/// "we just created it" case from the "it was already there"
+/// idempotent-success case so the `cupola init` CLI can render the
+/// per-label row with the right verb.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnsureLabelOutcome {
+    /// The remote did not have the label; we created it. Surfaces as
+    /// the `created` row verb in `cupola init` output.
+    Created,
+    /// The remote already had the label; we left it alone. Surfaces
+    /// as the `exists` row verb in `cupola init` output. Color /
+    /// description on the existing label may or may not match what
+    /// Cupola would have set; the adapter does not reconcile.
+    Existed,
 }
 
 #[cfg(test)]
@@ -380,6 +440,7 @@ mod tests {
     fn tracker_capability_method_name_matches_trait_method_names() {
         assert_eq!(TrackerCapability::Probe.method_name(), "probe");
         assert_eq!(TrackerCapability::ListLabels.method_name(), "list_labels");
+        assert_eq!(TrackerCapability::EnsureLabel.method_name(), "ensure_label",);
     }
 
     /// The sentinel's `Display` impl is what `cupola doctor` quotes

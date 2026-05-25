@@ -13,6 +13,9 @@
 //! `init` cannot resurrect log files the user just cleaned up.
 
 pub mod assets;
+pub mod configure;
+pub mod labels;
+pub mod remote_info;
 
 use std::fs;
 use std::io;
@@ -278,6 +281,63 @@ where
         specs_status,
         assets,
     })
+}
+
+/// Phase 1 + Phase 2 orchestrator. Runs the existing filesystem /
+/// asset bootstrap (`run`) then, when the resulting `cupola.toml`
+/// still has blank required fields, drives the Phase 2 interactive
+/// prompts via the supplied `InitPrompt` impl.
+///
+/// `non_interactive == true` skips Phase 2 entirely; the caller is
+/// expected to be running in CI / scripted mode. The Phase 2
+/// outcome is threaded back through [`FullInitOutcome`] so the CLI
+/// can render the `config: filled (...)` row or the documented TODO
+/// block (per `docs/commands/init.md`'s Output section).
+///
+/// Phase 3 (label ensure) is intentionally NOT called from here.
+/// It is the CLI handler's job (`run_init_from_cwd` in
+/// `adapter/inbound/cli.rs`) to construct a tracker via
+/// `build_tracker(&cfg)`, probe it, and dispatch
+/// `init::labels::ensure_required_labels` inside a `tokio::Runtime`.
+/// Keeping Phase 3 out of this orchestrator keeps `run_full` sync
+/// and tracker-agnostic — the same reasoning that keeps
+/// `application::reset::run_hard` sync while the CLI wraps it in a
+/// runtime.
+pub fn run_full<A>(
+    repo_root: impl AsRef<Path>,
+    upgrade: bool,
+    non_interactive: bool,
+    alive: &A,
+    prompt: &mut dyn crate::application::port::init_prompt::InitPrompt,
+) -> Result<FullInitOutcome, FullInitError>
+where
+    A: ProcessAlivePort + ?Sized,
+{
+    let repo_root = repo_root.as_ref();
+    let phase1 = run(repo_root, upgrade, alive)?;
+    let phase2 = configure::apply(repo_root, non_interactive, prompt)?;
+    Ok(FullInitOutcome { phase1, phase2 })
+}
+
+/// Aggregated outcome of `run_full`. The CLI renderer pulls
+/// `phase1` rows from this for the Phase 1 section and reads
+/// `phase2` to emit the Phase 2 row(s) — including the TODO block
+/// when `phase2` is `SkippedNonInteractive`.
+#[derive(Debug, Clone)]
+pub struct FullInitOutcome {
+    pub phase1: InitOutcome,
+    pub phase2: configure::ConfigureOutcome,
+}
+
+/// Error type covering both Phase 1 ([`InitError`]) and Phase 2
+/// ([`configure::ConfigureError`]) failures so the CLI handler can
+/// dispatch on a single result.
+#[derive(Debug, thiserror::Error)]
+pub enum FullInitError {
+    #[error(transparent)]
+    Phase1(#[from] InitError),
+    #[error(transparent)]
+    Phase2(#[from] configure::ConfigureError),
 }
 
 /// Materialise the bundled Claude Code skill files at
