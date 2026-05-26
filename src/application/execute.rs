@@ -497,10 +497,18 @@ where
 ///
 /// `registered_state` is captured so a subsequent Resolve pass can run
 /// the stale-guard `registered_state != current_state` check. Callers
-/// in cycle.rs read `prev.state` (the Decide-time view of the row's
-/// state) and pass it through unchanged so the entry's stale-guard
-/// half is correct even when Persist has already advanced the row to
-/// the new state.
+/// in cycle.rs pass `decision.next_state` — the post-Persist DB state
+/// — so the entry's stale-guard `before` half matches what Persist just
+/// wrote to `issues.state`. At reap, Resolve re-reads `issues.state`
+/// and the equality holds whenever the issue has not transitioned
+/// further since admission. Issue #245: an earlier version of this
+/// function received `prev.state` (the *pre-Persist* state), which
+/// caused every state-transitioning spawn — e.g.
+/// `decide_design_review_waiting` Row 4
+/// (`DesignReviewWaiting → DesignFixing`) — to be admitted with a
+/// `registered_state` that already differed from the freshly-written
+/// DB state, so the stale guard fired unconditionally and the agent's
+/// output was discarded on its first run.
 ///
 /// `pool` is the shared [`RunnerPool`] guarded by an async mutex (the
 /// same reason `cycle::CycleDeps::pool` carries one). The lock is held

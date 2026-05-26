@@ -371,12 +371,22 @@ async fn decide_persist_execute_one(
     if let Some(spawn) = &decision.spawn {
         let inputs = build_inputs_for_spawn(deps, prev, snap, spawn).await?;
         let ctx = build_admission_context(prev, deps.config.as_ref(), inputs)?;
+        // Pass `decision.next_state` (the post-Persist DB state) as the
+        // entry's `registered_state` so Resolve's stale guard compares
+        // apples to apples at reap time. Per issue #245: passing
+        // `prev.state` here meant any state-transitioning row (e.g.
+        // `decide_design_review_waiting` Row 4) admitted with
+        // `registered_state = DesignReviewWaiting` while Persist had
+        // already advanced the DB to `DesignFixing`, so the agent's
+        // output was unconditionally discarded by the stale guard and
+        // a *second* `Failed → re-spawn` cycle had to run before the
+        // row could actually succeed.
         let outcome = execute::execute_spawn(
             deps.pool.as_ref(),
             deps.process_run_repo.as_ref(),
             ctx,
             spawn.clone(),
-            current_state,
+            decision.next_state,
         )
         .await?;
         if let crate::application::spawn_pool::PoolAdmissionOutcome::Deferred(reason) = outcome {
