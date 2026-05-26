@@ -1,0 +1,26 @@
+language = "ja"
+
+# polling_interval_secs = 60
+# max_retries = 3
+# max_ci_fix_cycles = 3
+# stall_timeout_secs = 1800
+
+[tracker]
+kind = "github"
+owner = "kyuki3rain"
+repo = "cupola"
+default_branch = "main"
+
+# trusted_associations = ["Owner", "Member", "Collaborator"]
+# trusted_reviewers = ["copilot-pull-request-reviewer"]
+# close_issue_on_completed = true
+# strip_close_keywords_from_design_pr = true
+
+[[agent.runners]]
+id = "primary"
+kind = "claude-code"
+priority = 100
+max_concurrent = 2
+
+[log]
+level = "info"
