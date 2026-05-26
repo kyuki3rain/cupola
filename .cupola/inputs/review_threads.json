@@ -1,0 +1,20 @@
+[
+  {
+    "thread_id": "PRRT_kwDOSRNJ5s6EikRS",
+    "comments": [
+      {
+        "author": "copilot-pull-request-reviewer",
+        "body": "`release-flow.md (407行)` のように行数を固定で書くとすぐズレます。現状 `docs/release-flow.md` は 408 行あるため、行数言及は削除するか「約 400 行」などの非固定表現にした方がメンテしやすいです。\n"
+      }
+    ]
+  },
+  {
+    "thread_id": "PRRT_kwDOSRNJ5s6ErnYg",
+    "comments": [
+      {
+        "author": "copilot-pull-request-reviewer",
+        "body": "`push: tags: [\"v*.*.*\"]` の glob は `v1.2.3` 以外にも `v1.2.3.4` や `v1.2.3foo` のような semver ではない tag でもマッチし得ます（`*` が `.` を含む任意文字列を吸収するため）。意図しない tag push で release.yml が起動し、GitHub Release 作成を試みる可能性があるので、ワークフロー側で `GITHUB_REF_NAME` が semver(+prerelease) 正規形に一致することを最初に検証して不一致なら fail-fast するガードをタスクに含めるのが安全です。\n"
+      }
+    ]
+  }
+]
