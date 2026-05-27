@@ -172,6 +172,8 @@ trim = true
 conventional_commits = true
 filter_unconventional = true
 commit_parsers = [
+  { message = "^[a-z]+!:", group = "Breaking changes" },
+  { body = ".*BREAKING CHANGE", group = "Breaking changes" },
   { message = "^feat", group = "Features" },
   { message = "^fix", group = "Bug fixes" },
   { message = "^perf", group = "Performance" },
@@ -181,8 +183,6 @@ commit_parsers = [
   { message = "^ci", group = "CI" },
   { message = "^chore", group = "Chores" },
   { message = "^style", skip = true },
-  { body = ".*BREAKING CHANGE", group = "Breaking changes" },
-  { message = "^[a-z]+!:", group = "Breaking changes" },
 ]
 filter_commits = false
 tag_pattern = "v[0-9]+\\.[0-9]+\\.[0-9]+(-.*)?"
@@ -271,6 +271,10 @@ jobs:
         run: |
           notes="$(git cliff --latest --strip header)"
           if [[ -z "$notes" ]]; then
+            # No previous tag exists (bootstrapping first release); fall back to --unreleased.
+            notes="$(git cliff --unreleased --tag "${GITHUB_REF_NAME}" --strip header)"
+          fi
+          if [[ -z "$notes" ]]; then
             echo "git cliff produced empty notes for ${GITHUB_REF_NAME}" >&2
             exit 1
           fi
@@ -279,8 +283,7 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" \
              --title "${GITHUB_REF_NAME}" \
              --notes "$notes" \
-             $prerelease_flag \
-             target/release/cupola
+             $prerelease_flag
 ```
 
 Notes:
@@ -292,9 +295,9 @@ Notes:
   The `contents: write` permission is needed solely for
   `gh release create` to publish the release object; the workflow
   never calls `git push`.
-- Release binaries are optional in v0.x. If `target/release/cupola`
-  is attached, downstream users get a prebuilt artifact; if not,
-  they install via `cargo install --git`.
+- Release binaries are not uploaded in v0.x (O.1 decision). The
+  build step verifies the binary compiles; no artifact is attached.
+  Users install via `cargo install --git` until v1.0.
 - The empty-notes guard catches the case where every commit since
   the last tag got filtered out (e.g. all `style:`-typed); the
   release fails fast instead of publishing a blank notes body.
