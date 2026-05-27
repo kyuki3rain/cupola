@@ -624,8 +624,19 @@ Anchors: `R-DE.1`, `R-DE.7`, `R-DE.14`, `R-AR.1`–`R-AR.7`.
     local and the GitHub remote.
   - `process_runs` row: `kind=Design`, `state=Succeeded`,
     `parsed_output` non-null, `pr_number` populated.
-  - `gh pr view $PR_NUMBER --json head,base,state` returns
-    `head=cupola/issue-$ISSUE_S03/design`, `base=main`, `state=OPEN`.
+  - `gh pr view $PR_NUMBER --json headRefName,baseRefName,state,title`
+    returns `headRefName=cupola/issue-$ISSUE_S03/design`,
+    `baseRefName=main`, `state=OPEN`, and a non-empty `title` that is
+    not a markdown horizontal-rule line (`---`, `***`, `___` on its
+    own, 3+ chars). Issue #250 regression — agents routinely emit a
+    leading `---` separator between their internal monologue and the
+    rendered output; the parser must filter that so the PR title is
+    the real heading the agent intended (PR #249, #251 both shipped
+    with literal `"---"` titles before the fix). The assertion uses
+    the same predicate semantics as the parser
+    (`is_markdown_horizontal_rule`) so a legitimate title like
+    `--- foo` (text after a separator) does not produce a false
+    failure.
   - The daemon log file `.cupola/logs/cupola.YYYY-MM-DD` exists and
     is non-empty. Scenario-level assertions on its **content** are
     deferred to structured artefacts: any check against specific

@@ -512,30 +512,40 @@ fn parse_skill_output(skill: SkillName, result_event: &Value) -> Option<ParsedOu
 ///
 /// Contract:
 ///
-/// - `pr_title` = first non-empty line of the trimmed `result` text,
-///   with leading `#` characters (any heading level) stripped and
-///   surrounding whitespace removed.
+/// - `pr_title` = first non-empty, non-horizontal-rule line of the
+///   trimmed `result` text, with leading `#` characters (any heading
+///   level) stripped and surrounding whitespace removed. Markdown
+///   horizontal rules (`---`, `***`, `___` on their own line) are
+///   skipped because Claude Code agents routinely emit one as a
+///   "thinking ↔ output" separator before the real title — issue #250
+///   observed 100% recurrence on PR #249, #251 before this guard.
 /// - `pr_body` = the trimmed `result` text in full. Keeping the title
-///   line in the body matches the conventional `gh pr create --body`
-///   shape so downstream PR-creation does not have to re-stitch a
-///   summary; it also gives the operator the agent's verbatim summary
-///   when the title was synthesised from a heading.
+///   line and any leading horizontal rule in the body matches the
+///   conventional `gh pr create --body` shape so downstream PR-creation
+///   does not have to re-stitch a summary; it also preserves the
+///   agent's verbatim output when the title was synthesised from a
+///   heading further down.
 ///
-/// Returns `None` when the `result` field is absent, not a string, or
-/// trims to empty. The caller treats that as a parse failure so
-/// Resolve can mark the run `Failed` rather than silently materialising
-/// an empty PR draft.
+/// Returns `None` when the `result` field is absent, not a string,
+/// trims to empty, or carries nothing but separators / blanks. The
+/// caller treats that as a parse failure so Resolve can mark the run
+/// `Failed` rather than silently materialising an empty PR draft.
 fn parse_pr_draft(result_event: &Value) -> Option<ParsedOutput> {
     let raw = result_event.get("result").and_then(Value::as_str)?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    // `lines()` splits on `\n` / `\r\n` and never returns an empty
-    // iterator for a non-empty string, so the first call always yields
-    // at least one line; the `?` is a belt-and-braces guard.
-    let first_line = trimmed.lines().next()?.trim();
-    let title = strip_markdown_heading(first_line).trim().to_string();
+    // Skip blanks and horizontal-rule lines so a leading `---` (which
+    // is what Claude Code agents emit between their internal monologue
+    // and the rendered output) does not become the PR title. The body
+    // still carries the original separators verbatim — only the title
+    // extraction looks past them.
+    let title_line = trimmed
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !is_markdown_horizontal_rule(line))?;
+    let title = strip_markdown_heading(title_line).trim().to_string();
     if title.is_empty() {
         return None;
     }
@@ -543,6 +553,29 @@ fn parse_pr_draft(result_event: &Value) -> Option<ParsedOutput> {
         pr_title: title,
         pr_body: trimmed.to_string(),
     })
+}
+
+/// Detect a markdown ATX-style horizontal rule on a single line.
+///
+/// CommonMark calls a thematic break "a sequence of three or more
+/// matching `-`, `_`, or `*` characters, each followed optionally by
+/// any number of spaces or tabs, forms a thematic break". We only
+/// look at the canonical no-internal-whitespace case (`---`, `***`,
+/// `___`) because that is what Claude Code emits — the goal here is
+/// to filter the specific agent-output pattern from issue #250, not
+/// to implement the full CommonMark spec.
+///
+/// The input is expected to already be trimmed; callers in this file
+/// pass `str::trim` output.
+fn is_markdown_horizontal_rule(line: &str) -> bool {
+    if line.len() < 3 {
+        return false;
+    }
+    let first = match line.chars().next() {
+        Some(c @ ('-' | '_' | '*')) => c,
+        _ => return false,
+    };
+    line.chars().all(|c| c == first)
 }
 
 /// Extract a [`ParsedOutput::ThreadReplies`] from a fix-skill `result`
@@ -1470,6 +1503,157 @@ mod tests {
             }
             other => panic!("expected ParsedOutput::PrDraft, got {other:?}"),
         }
+    }
+
+    /// Regression for issue #250: Claude Code agents routinely emit a
+    /// markdown horizontal rule (`---`) before the rendered output as
+    /// a separator between the model's internal monologue and the
+    /// final summary. The earlier parser took that line as-is, so
+    /// PR #249 and #251 both ended up with literal `"---"` as their
+    /// title. The parser must skip the leading separator and pick the
+    /// next meaningful line.
+    #[test]
+    fn parse_pr_draft_skips_leading_horizontal_rule_dashes() {
+        let event = result_event_with_text("---\n\n# Real title\n\nbody text");
+        let parsed = parse_skill_output(SkillName::Design, &event)
+            .expect("leading `---` separator must not block title parsing");
+        match parsed {
+            ParsedOutput::PrDraft { pr_title, pr_body } => {
+                assert_eq!(pr_title, "Real title");
+                assert!(
+                    pr_body.starts_with("---"),
+                    "body must preserve the original separator verbatim, got {pr_body:?}",
+                );
+                assert!(
+                    pr_body.contains("# Real title"),
+                    "body must still include the heading, got {pr_body:?}",
+                );
+            }
+            other => panic!("expected ParsedOutput::PrDraft, got {other:?}"),
+        }
+    }
+
+    /// Companion to the `---` case: `***` thematic breaks are equally
+    /// common in CommonMark output and must be filtered the same way.
+    #[test]
+    fn parse_pr_draft_skips_leading_horizontal_rule_asterisks() {
+        let event = result_event_with_text("***\n\n# Real title\n\nbody text");
+        let parsed = parse_skill_output(SkillName::Design, &event)
+            .expect("leading `***` separator must not block title parsing");
+        match parsed {
+            ParsedOutput::PrDraft { pr_title, .. } => {
+                assert_eq!(pr_title, "Real title");
+            }
+            other => panic!("expected ParsedOutput::PrDraft, got {other:?}"),
+        }
+    }
+
+    /// Companion to the `---` case: `___` thematic breaks are equally
+    /// valid CommonMark and must be filtered the same way.
+    #[test]
+    fn parse_pr_draft_skips_leading_horizontal_rule_underscores() {
+        let event = result_event_with_text("___\n\n# Real title\n\nbody text");
+        let parsed = parse_skill_output(SkillName::Design, &event)
+            .expect("leading `___` separator must not block title parsing");
+        match parsed {
+            ParsedOutput::PrDraft { pr_title, .. } => {
+                assert_eq!(pr_title, "Real title");
+            }
+            other => panic!("expected ParsedOutput::PrDraft, got {other:?}"),
+        }
+    }
+
+    /// Multiple stacked separators (e.g. `---` then `***` then a
+    /// heading) must all be skipped, not just the first one. The
+    /// `.find(...)` predicate handles this naturally; this test pins
+    /// the behaviour against a future refactor that special-cases
+    /// "skip one separator".
+    #[test]
+    fn parse_pr_draft_skips_multiple_leading_separators() {
+        let event = result_event_with_text("---\n\n***\n\n___\n\n# Title\n\nbody");
+        let parsed = parse_skill_output(SkillName::Design, &event)
+            .expect("stacked separators must all be skipped");
+        match parsed {
+            ParsedOutput::PrDraft { pr_title, .. } => {
+                assert_eq!(pr_title, "Title");
+            }
+            other => panic!("expected ParsedOutput::PrDraft, got {other:?}"),
+        }
+    }
+
+    /// When the separator is followed by a plain text line (no heading
+    /// marker), that line becomes the title — the parser does not
+    /// require a `#` to recognise something as a title-candidate, it
+    /// just requires it to not be blank and not a separator.
+    #[test]
+    fn parse_pr_draft_uses_plain_text_after_separator_as_title() {
+        let event = result_event_with_text("---\n\nfeat: add foo\n\nmore body");
+        let parsed = parse_skill_output(SkillName::Design, &event)
+            .expect("plain text after separator must be eligible as title");
+        match parsed {
+            ParsedOutput::PrDraft { pr_title, .. } => {
+                assert_eq!(pr_title, "feat: add foo");
+            }
+            other => panic!("expected ParsedOutput::PrDraft, got {other:?}"),
+        }
+    }
+
+    /// When the trimmed result is nothing but separators and blanks,
+    /// the parser must surface that as a parse failure (`None`) so
+    /// Resolve's parse-failure branch fires rather than synthesising
+    /// a meaningless PR with no title at all.
+    #[test]
+    fn parse_pr_draft_returns_none_when_only_separators() {
+        let event = result_event_with_text("---\n\n***\n\n___\n\n");
+        assert!(
+            parse_skill_output(SkillName::Design, &event).is_none(),
+            "separators-only result must surface as parse failure",
+        );
+    }
+
+    /// Regression: a horizontal rule that appears *inside* the body
+    /// (after a real heading) must be left untouched. The parser
+    /// only filters separators when scanning for the title; the
+    /// `pr_body` carries the original text verbatim.
+    #[test]
+    fn parse_pr_draft_keeps_horizontal_rule_inside_body() {
+        let event = result_event_with_text("# Title\n\n---\n\nrest of body");
+        let parsed = parse_skill_output(SkillName::Design, &event)
+            .expect("heading-first input must still parse");
+        match parsed {
+            ParsedOutput::PrDraft { pr_title, pr_body } => {
+                assert_eq!(pr_title, "Title");
+                assert!(
+                    pr_body.contains("\n---\n") || pr_body.contains("\n\n---\n\n"),
+                    "in-body separator must be preserved verbatim, got {pr_body:?}",
+                );
+            }
+            other => panic!("expected ParsedOutput::PrDraft, got {other:?}"),
+        }
+    }
+
+    /// Unit-level cover for the predicate itself — separators come
+    /// in multiple lengths and characters; non-matching lines (mixed
+    /// chars, fewer than three chars, contains text) must not be
+    /// classified as horizontal rules.
+    #[test]
+    fn is_markdown_horizontal_rule_matches_canonical_forms_only() {
+        assert!(is_markdown_horizontal_rule("---"));
+        assert!(is_markdown_horizontal_rule("----"));
+        assert!(is_markdown_horizontal_rule("***"));
+        assert!(is_markdown_horizontal_rule("___"));
+        assert!(is_markdown_horizontal_rule("------------"));
+
+        // Too short.
+        assert!(!is_markdown_horizontal_rule("--"));
+        assert!(!is_markdown_horizontal_rule("**"));
+        // Mixed characters.
+        assert!(!is_markdown_horizontal_rule("-*-"));
+        assert!(!is_markdown_horizontal_rule("---*"));
+        // Carries text.
+        assert!(!is_markdown_horizontal_rule("--- title"));
+        assert!(!is_markdown_horizontal_rule("# heading"));
+        assert!(!is_markdown_horizontal_rule(""));
     }
 
     /// Acceptance: the documented 5-hour-window `result` envelope

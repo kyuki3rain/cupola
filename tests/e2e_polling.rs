@@ -21,11 +21,31 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow};
 use rusqlite::OptionalExtension;
+use serde_json::Value;
 
 use e2e::daemon::{DaemonOpts, DaemonSupervisor, gh_auth_token};
 use e2e::env::TestEnv;
 use e2e::repo::run_gh_with_retry;
 use e2e::{E2eError, ensure_success, prereqs, run_scenario};
+
+/// Mirror of `parse_pr_draft`'s `is_markdown_horizontal_rule`
+/// predicate (`src/adapter/outbound/claude_code.rs`). Kept in lock-step
+/// with the parser so the S05 title assertion catches exactly the
+/// agent-emitted separators the parser is meant to filter (`---`,
+/// `***`, `___` on their own line, 3+ chars, single repeated char) —
+/// no more, no less. A legitimate title like `--- foo` (text after a
+/// separator) is accepted both here and by the parser; a literal
+/// `---` is rejected by both. Issue #250 regression guard.
+fn is_markdown_horizontal_rule_line(line: &str) -> bool {
+    if line.len() < 3 {
+        return false;
+    }
+    let first = match line.chars().next() {
+        Some(c @ ('-' | '_' | '*')) => c,
+        _ => return false,
+    };
+    line.chars().all(|c| c == first)
+}
 
 /// S03 — Discover an `agent:ready` issue (trusted).
 ///
@@ -248,8 +268,15 @@ fn s04_untrusted_agent_ready_label_removed() -> Result<(), Box<dyn std::error::E
 ///    the GitHub remote.
 /// 3. `process_runs` row: `kind=Design`, `state=Succeeded`,
 ///    `parsed_output` non-null, `pr_number` populated.
-/// 4. `gh pr view $PR --json head,base,state` returns
-///    `head=cupola/issue-$N/design`, `base=main`, `state=OPEN`.
+/// 4. `gh pr view $PR --json headRefName,baseRefName,state,title`
+///    returns `headRefName=cupola/issue-$N/design`, `baseRefName=main`,
+///    `state=OPEN`, and a non-empty `title` that is not a markdown
+///    horizontal-rule line (issue #250 regression — the pre-fix
+///    parser would otherwise let a leading agent-emitted `---`
+///    separator become the PR title). The horizontal-rule check
+///    mirrors the parser's `is_markdown_horizontal_rule` predicate
+///    so a legitimate title like `--- foo` (text after a `---`)
+///    does not produce a false E2E failure.
 /// 5. `.cupola/logs/cupola.YYYY-MM-DD` exists and is non-empty.
 ///    Assertions on the log file's *content* are deferred per
 ///    §7 S05 ("log strings are not part of Cupola's public contract").
@@ -438,7 +465,8 @@ fn s05_initialize_workspace_and_spawn_design() -> Result<(), Box<dyn std::error:
             }
         };
 
-        // 4. gh pr view returns head=design-branch, base=main, state=OPEN.
+        // 4. gh pr view returns head=design-branch, base=main, state=OPEN
+        //    and a real (non-empty, non-`---`) title.
         let pr_view = run_gh_with_retry(
             "gh pr view",
             &[
@@ -448,7 +476,7 @@ fn s05_initialize_workspace_and_spawn_design() -> Result<(), Box<dyn std::error:
                 "--repo",
                 &format!("{owner}/{name}"),
                 "--json",
-                "headRefName,baseRefName,state",
+                "headRefName,baseRefName,state,title",
             ],
         )?;
         if !pr_view.status.success() {
@@ -469,6 +497,36 @@ fn s05_initialize_workspace_and_spawn_design() -> Result<(), Box<dyn std::error:
                 "gh pr view did not match expected head/base/state.\n\
                  expected head substring: `{expected_design_branch}`\nexpected: baseRefName=main, \
                  state=OPEN\nactual: {pr_view_out}",
+            )));
+        }
+        // Issue #250 regression: parse the title out of the JSON
+        // response and assert it is not a markdown horizontal-rule
+        // line the pre-fix `parse_pr_draft` would silently emit when
+        // the agent's `result` text opened with a `---` separator.
+        // Using `serde_json` rather than substring matching because a
+        // body containing the substring `"title":"---"` is otherwise
+        // indistinguishable from a healthy title via `contains`.
+        //
+        // The horizontal-rule check mirrors the parser's
+        // `is_markdown_horizontal_rule` semantics exactly (3+ chars,
+        // all identical, drawn from `-`/`_`/`*`) so a legitimate title
+        // like `--- foo` (which the parser does accept) does not cause
+        // a false E2E failure. The literal regression we're protecting
+        // against — agents emitting a bare separator — still trips
+        // because `---`, `***`, `___` all satisfy the predicate.
+        let pr_view_json: Value = serde_json::from_slice(&pr_view.stdout)
+            .context("decode `gh pr view --json` payload")?;
+        let pr_title = pr_view_json
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let pr_title_trimmed = pr_title.trim();
+        if pr_title_trimmed.is_empty() || is_markdown_horizontal_rule_line(pr_title_trimmed) {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "PR #{pr_number} title is empty or a markdown horizontal-rule (issue #250 regression).\n\
+                 actual title: `{pr_title}`\n\
+                 full gh pr view payload: {pr_view_out}",
             )));
         }
 
