@@ -219,11 +219,14 @@ fn build_test_config() -> Config {
             kind: "github".into(),
             owner: "alice".into(),
             repo: "demo".into(),
-            // The integration repo's first commit is on `main`, so the
-            // initialize_workspace use case can resolve it as
-            // `start_point` for `cupola/{feature}/main`. Without an
-            // existing ref here, `git worktree add -b ... main` would
-            // fail and the test would observe an init failure instead.
+            // The integration repo's first commit is on `main` and the
+            // bare remote has been pushed with that commit (see
+            // `init_repo_with_main_commit`), so the cycle's
+            // `format!("origin/{}", default_branch)` resolves to a real
+            // remote-tracking ref (`origin/main`) after the use case's
+            // `git fetch origin` step (issue #253). Without that push,
+            // `git worktree add -b ... origin/main` would fail and the
+            // test would observe an init failure instead.
             default_branch: "main".into(),
             trusted_associations: vec!["Owner".into(), "Member".into()],
             trusted_reviewers: Vec::new(),
@@ -290,6 +293,13 @@ fn init_repo_with_main_commit(repo: &Path, remote: &Path) -> TestResult {
     std::fs::write(repo.join("README.md"), "test repo\n")?;
     git(repo, &["add", "README.md"])?;
     git(repo, &["commit", "--quiet", "-m", "initial"])?;
+    // Publish `main` to the bare remote so `git fetch origin` populates
+    // `refs/remotes/origin/main` — issue #253 anchors the workspace-init
+    // `start_point` to `origin/main`, and `git worktree add -b ... origin/main`
+    // would fail with "invalid reference" if the remote-tracking ref
+    // were absent. Mirrors what a real operator's repo looks like after
+    // a normal `git push` on `main`.
+    git(repo, &["push", "--quiet", "origin", "main"])?;
     Ok(())
 }
 

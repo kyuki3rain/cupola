@@ -359,11 +359,22 @@ async fn decide_persist_execute_one(
     // the spawn and post_processing steps live here because they read
     // per-cycle state (`pool`, `process_run_repo`) that does not
     // belong on the dispatcher's signature.
+    // Anchor the workspace-init `start_point` to the remote-tracking ref
+    // (`origin/{default_branch}`) rather than the plain local branch name
+    // (issue #253). The `initialize_workspace` use case fetches `origin`
+    // as its first step so this ref resolves against the latest published
+    // tip; a long-running daemon whose local `main` is days behind would
+    // otherwise seed every new feature worktree at a stale base and
+    // re-introduce the GitHub-side rebase loop the issue describes. The
+    // remote name is hard-coded to `origin` for the same reason
+    // `GitWorktree::fetch` and `push` are — cupola's init flow is the
+    // only path that creates the remote.
+    let start_point = format!("origin/{}", deps.config.tracker.default_branch);
     execute::execute_local_actions(
         deps.worktree.as_ref(),
         deps.issue_repo.as_ref(),
         deps.repo_root.as_ref(),
-        &deps.config.tracker.default_branch,
+        &start_point,
         prev,
         &decision.local_actions,
     )

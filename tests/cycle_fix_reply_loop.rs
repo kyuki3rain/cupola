@@ -153,6 +153,9 @@ impl cupola::application::port::tracker::Tracker for CycleTracker {
 struct PermissiveGitWorktree;
 
 impl GitWorktree for PermissiveGitWorktree {
+    fn fetch(&self) -> Result<()> {
+        unreachable!("fetch must not be reached this cycle");
+    }
     fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
         unreachable!("create_worktree must not be reached this cycle");
     }

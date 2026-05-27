@@ -125,6 +125,9 @@ impl cupola::application::port::tracker::Tracker for CiFailureTracker {
 struct PermissiveGitWorktree;
 
 impl GitWorktree for PermissiveGitWorktree {
+    fn fetch(&self) -> Result<()> {
+        unreachable!();
+    }
     fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
         unreachable!();
     }

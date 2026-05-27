@@ -5,12 +5,13 @@
 //! `.cupola/worktrees/{feature_name}` plus the `cupola/{feature}/main` and
 //! `cupola/{feature}/design` branches.
 //!
-//! The trait is intentionally narrow: T4.2 only needs to create a worktree
-//! tied to a new branch and then create a second branch inside that
-//! worktree. Later init-flow slices (push, fetch, pull, merge, checkout,
-//! delete) extend this contract one method at a time as their use cases
-//! land — see the analogous narrow-then-grow shape used by
-//! [`crate::application::port::tracker::Tracker`].
+//! The trait grows narrow-then-grow per the analogous shape used by
+//! [`crate::application::port::tracker::Tracker`]: T4.2 added
+//! `create_worktree` + `create_branch`; later slices have layered on
+//! `push`, `commit_all_if_dirty`, `checkout_branch`, `cleanup_worktree`,
+//! and `delete_{local,remote}_branch`. Issue #253 adds `fetch` so the
+//! worktree-init step can anchor `cupola/{feature}/main` to the latest
+//! published `origin/main` instead of a possibly-stale local `main`.
 
 use std::path::Path;
 
@@ -21,6 +22,25 @@ use anyhow::Result;
 /// All paths are passed in absolute form by callers; the adapter resolves
 /// them against its configured repository root if needed.
 pub trait GitWorktree: Send + Sync {
+    /// Fetch refs from `origin` so subsequent `create_worktree` /
+    /// `checkout_branch` calls see up-to-date remote-tracking refs.
+    ///
+    /// Mirrors `git fetch origin` executed at the repository root. Used
+    /// by Execute right before a workspace-init worktree is created so
+    /// `cupola/{feature}/main` branches off the latest published
+    /// `origin/main` rather than a possibly-stale local `main` (issue
+    /// #253). Without this, a long-running daemon whose local `main`
+    /// is days behind would seed every new feature worktree at an old
+    /// base and rebase the design / impl PR head into the same drift,
+    /// reproducing the GitHub-side rebase loop described in the issue.
+    ///
+    /// Fail-fast: a non-zero exit (network outage, auth rejection,
+    /// missing remote) surfaces as `Err` so Execute records the init
+    /// failure and the next cycle retries. A stale local `main` is
+    /// far less recoverable than a failed fetch — silently swallowing
+    /// the failure here would defeat the entire purpose of the call.
+    fn fetch(&self) -> Result<()>;
+
     /// Create a new git worktree at `path`, checked out on a freshly created
     /// `branch` that points at `start_point`.
     ///
@@ -29,6 +49,12 @@ pub trait GitWorktree: Send + Sync {
     /// already exists or if `branch` already exists; T4.2's caller relies on
     /// the freshly-created semantics so existing-path re-use is left to the
     /// resume slices that introduce it.
+    ///
+    /// `start_point` accepts any ref the underlying `git` resolves —
+    /// callers typically pass a remote-tracking ref like `origin/main`
+    /// so the worktree is anchored to the published tip and not to a
+    /// stale local branch. See [`Self::fetch`] for the contract a
+    /// caller should pair with this when freshness matters.
     fn create_worktree(&self, path: &Path, branch: &str, start_point: &str) -> Result<()>;
 
     /// Create `branch` inside an existing `worktree_path` and check it out.

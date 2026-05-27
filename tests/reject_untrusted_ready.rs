@@ -64,6 +64,10 @@ use tempfile::TempDir;
 struct StubWorktree;
 
 impl GitWorktree for StubWorktree {
+    fn fetch(&self) -> Result<()> {
+        panic!("StubWorktree::fetch must not be reached from this test");
+    }
+
     fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
         panic!("StubWorktree::create_worktree must not be reached from this test");
     }

@@ -94,6 +94,9 @@ impl Tracker for TrustedTracker {
 struct PermissiveGitWorktree;
 
 impl GitWorktree for PermissiveGitWorktree {
+    fn fetch(&self) -> Result<()> {
+        Ok(())
+    }
     fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
         Ok(())
     }

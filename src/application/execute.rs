@@ -367,11 +367,13 @@ where
 ///
 /// `repo_root` is the absolute repository root the worktree adapter
 /// operates against; `start_point` is the git ref new
-/// `cupola/{feature_name}/main` branches are created off (typically
-/// `Config.tracker.default_branch`). Both flow in from the cycle wiring
-/// rather than being read off the [`Issue`] because `Issue` is the
-/// pure-domain projection — the filesystem context belongs to the
-/// composition root, not the row.
+/// `cupola/{feature_name}/main` branches are created off (production
+/// callers pass `"origin/{Config.tracker.default_branch}"` so the branch
+/// is anchored to the latest published tip — see issue #253 and the
+/// cycle-side computation in [`crate::application::cycle::cycle`]).
+/// Both flow in from the cycle wiring rather than being read off the
+/// [`Issue`] because `Issue` is the pure-domain projection — the
+/// filesystem context belongs to the composition root, not the row.
 pub async fn execute_local_actions<W, R>(
     worktree: &W,
     issue_repo: &R,
@@ -705,6 +707,10 @@ mod tests {
     struct PanickingWorktree;
 
     impl GitWorktree for PanickingWorktree {
+        fn fetch(&self) -> Result<()> {
+            panic!("PanickingWorktree::fetch must not be reached");
+        }
+
         fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
             panic!("PanickingWorktree::create_worktree must not be reached");
         }
@@ -1002,6 +1008,10 @@ mod tests {
     struct FailingWorktree;
 
     impl GitWorktree for FailingWorktree {
+        fn fetch(&self) -> Result<()> {
+            Err(anyhow!("simulated git failure"))
+        }
+
         fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
             Err(anyhow!("simulated git failure"))
         }
@@ -1060,6 +1070,9 @@ mod tests {
     }
 
     impl GitWorktree for RecordingCheckoutWorktree {
+        fn fetch(&self) -> Result<()> {
+            panic!("RecordingCheckoutWorktree::fetch must not be reached");
+        }
         fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
             panic!("RecordingCheckoutWorktree::create_worktree must not be reached");
         }

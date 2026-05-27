@@ -166,6 +166,25 @@ impl GitCli {
 }
 
 impl GitWorktree for GitCli {
+    fn fetch(&self) -> Result<()> {
+        // `git fetch origin` run at the repo root: refreshes every
+        // remote-tracking ref under `refs/remotes/origin/` so a
+        // subsequent `git worktree add -b {b} {p} origin/main` resolves
+        // against the latest published tip rather than a stale local
+        // `main` (issue #253). `--prune` is intentionally omitted —
+        // workspace init only needs `origin/main` to be current, and a
+        // prune side effect on every cycle would surprise an operator
+        // who is using the same repo interactively.
+        //
+        // The remote is hard-coded to `origin`; the cupola init flow
+        // is the only path that creates the remote, so there is
+        // exactly one valid name in the MVP. Same rationale as
+        // `push`'s hard-coded `origin`.
+        let repo_root = self.repo_root.clone();
+        self.run_git_in(&repo_root, &["fetch", "origin"])
+            .with_context(|| format!("failed to fetch origin in {}", self.repo_root.display(),))
+    }
+
     fn create_worktree(&self, path: &Path, branch: &str, start_point: &str) -> Result<()> {
         // Worktree paths come from the use case, which builds them by
         // joining the repo root with `.cupola/worktrees/{feature_name}`.

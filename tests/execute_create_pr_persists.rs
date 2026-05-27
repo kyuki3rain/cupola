@@ -119,6 +119,10 @@ impl Tracker for CannedTracker {
 struct PanickingWorktree;
 
 impl cupola::application::port::git_worktree::GitWorktree for PanickingWorktree {
+    fn fetch(&self) -> Result<()> {
+        panic!("PanickingWorktree::fetch must not be reached");
+    }
+
     fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
         panic!("PanickingWorktree::create_worktree must not be reached");
     }

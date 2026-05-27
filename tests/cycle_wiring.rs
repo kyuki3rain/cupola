@@ -421,6 +421,10 @@ impl TrustedReviewSnapshotRepository for CountingSnapshotRepository {
 struct PanickingGitWorktree;
 
 impl GitWorktree for PanickingGitWorktree {
+    fn fetch(&self) -> Result<()> {
+        panic!("PanickingGitWorktree::fetch must not be reached");
+    }
+
     fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
         panic!("PanickingGitWorktree::create_worktree must not be reached from cycle wiring test");
     }

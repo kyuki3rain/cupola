@@ -117,11 +117,20 @@ pub struct InitializedWorkspace {
 /// Create the worktree and the main / design branches for one feature.
 ///
 /// `start_point` is the git ref the `cupola/{feature_name}/main` branch is
-/// created from. Callers pass a plain ref name — typically the repository's
-/// default branch (e.g. `"main"`) or its remote-tracking equivalent
-/// (e.g. `"origin/main"`). Computing that value from `Config` is the
-/// caller's responsibility so this use case stays decoupled from the config
-/// layer.
+/// created from. Production callers pass a remote-tracking ref
+/// (`"origin/main"`) so the branch is anchored to the latest published
+/// tip; the use case calls [`GitWorktree::fetch`] as its first step to
+/// guarantee that remote-tracking ref is current (issue #253). The
+/// production [`GitCli`] adapter shells out to `git fetch origin`, so a
+/// repo with no `origin` remote configured will surface as an init
+/// failure here — passing a plain local ref like `"main"` does not opt
+/// out of the fetch. Test-only `GitWorktree` fakes are free to make
+/// `fetch` a no-op and accept a plain ref, which is how the use case's
+/// unit tests cover the non-fetch path. Computing the ref value from
+/// `Config` is the caller's responsibility so this use case stays
+/// decoupled from the config layer.
+///
+/// [`GitCli`]: crate::adapter::outbound::git_worktree::GitCli
 ///
 /// On success the worktree exists at
 /// `{repo_root}/.cupola/worktrees/{feature_name}` with
@@ -150,6 +159,17 @@ where
     let worktree_path = worktree_path_for(repo_root, feature_name);
     let main_branch = format!("cupola/{feature_name}/main");
     let design_branch = format!("cupola/{feature_name}/design");
+
+    // Step 0: refresh remote-tracking refs so the subsequent
+    // `create_worktree` resolves a `start_point` like `"origin/main"`
+    // against the latest published tip (issue #253). A long-running
+    // daemon whose local `main` is days behind would otherwise seed
+    // every new feature worktree at a stale base and re-introduce the
+    // GitHub-side rebase loop described in the issue. A fetch failure
+    // (network outage, auth rejection, missing remote) propagates as
+    // `Err` — silently swallowing it here would defeat the entire
+    // point of the call.
+    worktree.fetch()?;
 
     // Step 1: create the worktree on the new main branch. `git worktree
     // add -b` both creates the branch off `start_point` and checks it out
@@ -353,6 +373,7 @@ mod tests {
         calls: Mutex<Vec<String>>,
         fail_create_branch: bool,
         fail_create_worktree: bool,
+        fail_fetch: bool,
         fail_push: bool,
     }
 
@@ -366,6 +387,16 @@ mod tests {
     }
 
     impl GitWorktree for RecordingWorktree {
+        fn fetch(&self) -> Result<()> {
+            if let Ok(mut guard) = self.calls.lock() {
+                guard.push("fetch".to_string());
+            }
+            if self.fail_fetch {
+                return Err(anyhow!("simulated fetch failure"));
+            }
+            Ok(())
+        }
+
         fn create_worktree(&self, path: &Path, branch: &str, start_point: &str) -> Result<()> {
             if let Ok(mut guard) = self.calls.lock() {
                 guard.push(format!(
@@ -477,6 +508,7 @@ mod tests {
         assert_eq!(
             worktree.calls(),
             vec![
+                "fetch".to_string(),
                 format!(
                     "create_worktree:{}:cupola/issue-7/main:main",
                     expected_wt.display(),
@@ -487,9 +519,12 @@ mod tests {
                 ),
                 format!("push:{}:cupola/issue-7/main", expected_wt.display(),),
             ],
-            "main branch must be created via worktree add first, design branch second, \
-             then the main branch must be pushed (issue #230) so the S05 spec assertion \
-             that both feature branches exist on origin at DesignReviewWaiting holds",
+            "fetch must run first so a remote-tracking start_point like \
+             `origin/main` resolves against the latest published tip (issue \
+             #253), then the worktree+main branch (issue #230), then the \
+             design branch, then the push of the main branch so the S05 spec \
+             assertion that both feature branches exist on origin at \
+             DesignReviewWaiting holds",
         );
     }
 
@@ -520,12 +555,39 @@ mod tests {
         let calls = worktree.calls();
         assert_eq!(
             calls.len(),
-            3,
-            "push must run after a successful create_worktree + create_branch pair: {calls:?}",
+            4,
+            "push must run after a successful fetch + create_worktree + create_branch trio: {calls:?}",
         );
         assert!(
-            calls[2].starts_with("push:"),
-            "third call must be the push attempt that just failed: {calls:?}",
+            calls[3].starts_with("push:"),
+            "fourth call must be the push attempt that just failed: {calls:?}",
+        );
+    }
+
+    /// Issue #253 regression guard: a failure to fetch must propagate so
+    /// `create_worktree` never runs against a stale remote-tracking ref.
+    /// Silently swallowing it would mean an offline / mis-authed runner
+    /// would anchor every new feature worktree at whatever its local
+    /// `main` happened to be — the exact daemon-drift scenario this
+    /// change exists to prevent.
+    #[test]
+    fn surfaces_fetch_error_before_attempting_worktree_creation() {
+        let worktree = RecordingWorktree {
+            fail_fetch: true,
+            ..RecordingWorktree::default()
+        };
+
+        let result = initialize_workspace(&worktree, Path::new("/repo"), "issue-7", "origin/main");
+
+        assert!(
+            result.is_err(),
+            "fetch failure must propagate as Err so Execute records init failure",
+        );
+        let calls = worktree.calls();
+        assert_eq!(
+            calls,
+            vec!["fetch".to_string()],
+            "create_worktree must NOT be attempted when fetch fails: {calls:?}",
         );
     }
 
@@ -545,8 +607,12 @@ mod tests {
         let calls = worktree.calls();
         assert_eq!(
             calls.len(),
-            1,
+            2,
             "design branch must NOT be attempted when worktree creation fails: {calls:?}",
+        );
+        assert_eq!(
+            calls[0], "fetch",
+            "fetch must precede create_worktree: {calls:?}"
         );
     }
 
@@ -566,8 +632,8 @@ mod tests {
         let calls = worktree.calls();
         assert_eq!(
             calls.len(),
-            2,
-            "create_branch must run after a successful create_worktree: {calls:?}",
+            3,
+            "create_branch must run after a successful fetch + create_worktree: {calls:?}",
         );
     }
 

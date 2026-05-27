@@ -297,6 +297,9 @@ impl RecordingGit {
 }
 
 impl GitWorktree for RecordingGit {
+    fn fetch(&self) -> anyhow::Result<()> {
+        panic!("RecordingGit::fetch must not be called from reset --hard");
+    }
     fn create_worktree(
         &self,
         _path: &Path,
