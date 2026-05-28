@@ -126,7 +126,20 @@ struct PermissiveGitWorktree;
 
 impl GitWorktree for PermissiveGitWorktree {
     fn fetch(&self) -> Result<()> {
-        unreachable!();
+        // Issue #254: ImplFix spawns refresh `origin/{default}`
+        // before admission. The "budget remains" assertion below
+        // drives row 5 of `decide_impl_review_waiting`, so the
+        // dispatcher reaches this fake. Permissive so the
+        // assertion surface (the admitted ImplFix row) is what
+        // gets exercised.
+        Ok(())
+    }
+    fn merge(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        // Issue #254: see the `fetch` arm above. The dedicated
+        // adapter test (tests/git_worktree_merge.rs) covers the
+        // real `git merge` semantics; this stub only needs to
+        // not block the spawn path.
+        Ok(())
     }
     fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
         unreachable!();

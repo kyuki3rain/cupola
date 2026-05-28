@@ -397,6 +397,14 @@ mod tests {
             Ok(())
         }
 
+        fn merge(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+            // The workspace init use case never calls `merge`; only the
+            // ImplFix pre-spawn dispatcher (issue #254) does. No-op so a
+            // future test that shares this mock with a fix-spawn flow
+            // does not crash.
+            Ok(())
+        }
+
         fn create_worktree(&self, path: &Path, branch: &str, start_point: &str) -> Result<()> {
             if let Ok(mut guard) = self.calls.lock() {
                 guard.push(format!(

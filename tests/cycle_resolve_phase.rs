@@ -92,6 +92,9 @@ impl GitWorktree for PanickingGitWorktree {
     fn fetch(&self) -> Result<()> {
         unreachable!("fetch must not be reached this cycle");
     }
+    fn merge(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        unreachable!("merge must not be reached this cycle");
+    }
     fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
         unreachable!("create_worktree must not be reached this cycle");
     }

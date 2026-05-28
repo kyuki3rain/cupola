@@ -711,6 +711,10 @@ mod tests {
             panic!("PanickingWorktree::fetch must not be reached");
         }
 
+        fn merge(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+            panic!("PanickingWorktree::merge must not be reached");
+        }
+
         fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
             panic!("PanickingWorktree::create_worktree must not be reached");
         }
@@ -1012,6 +1016,10 @@ mod tests {
             Err(anyhow!("simulated git failure"))
         }
 
+        fn merge(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+            Err(anyhow!("simulated git failure"))
+        }
+
         fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
             Err(anyhow!("simulated git failure"))
         }
@@ -1072,6 +1080,9 @@ mod tests {
     impl GitWorktree for RecordingCheckoutWorktree {
         fn fetch(&self) -> Result<()> {
             panic!("RecordingCheckoutWorktree::fetch must not be reached");
+        }
+        fn merge(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+            panic!("RecordingCheckoutWorktree::merge must not be reached");
         }
         fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
             panic!("RecordingCheckoutWorktree::create_worktree must not be reached");

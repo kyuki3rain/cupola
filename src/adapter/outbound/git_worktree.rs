@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 
-use crate::application::port::git_worktree::GitWorktree;
+use crate::application::port::git_worktree::{GitWorktree, MergeConflictError};
 
 /// Default upper bound on a single `git` invocation. Worktree creation
 /// against a clean local checkout completes in well under a second; the
@@ -183,6 +183,66 @@ impl GitWorktree for GitCli {
         let repo_root = self.repo_root.clone();
         self.run_git_in(&repo_root, &["fetch", "origin"])
             .with_context(|| format!("failed to fetch origin in {}", self.repo_root.display(),))
+    }
+
+    fn merge(&self, worktree_path: &Path, branch: &str) -> Result<()> {
+        // Reject the `origin/` prefix up-front. The caller contract is
+        // a plain branch name; this adapter prepends `origin/`.
+        // Passing a pre-prefixed `origin/main` would run
+        // `git merge origin/origin/main`, which fails with exit code
+        // 1 — the same code as a real merge conflict — and would
+        // surface as a spurious `MergeConflictError` in the
+        // fixing-spawn path (cupola-old issue #248 regression).
+        //
+        // We deliberately do **not** broaden the check to every
+        // possible remote prefix (`upstream/`, `fork/`, etc.). Cupola
+        // hard-codes `origin` as the only valid remote (see
+        // `fetch` / `push` / `delete_remote_branch` above), so a
+        // misuse via any other prefix would either resolve to a
+        // remote that does not exist (exit code 128, classified as a
+        // fatal error not a conflict) or, if the operator
+        // hand-configured an extra remote, behave as the operator
+        // explicitly asked. The narrow check is what defeats the
+        // documented `origin/origin/...` footgun without entangling
+        // the adapter with arbitrary multi-remote semantics.
+        if branch.starts_with("origin/") {
+            return Err(anyhow!(
+                "GitWorktree::merge expects a plain branch name, got {branch:?} \
+                 (callers must not include the 'origin/' prefix)",
+            ));
+        }
+
+        let remote_branch = format!("origin/{branch}");
+        // Use `run_git_raw` (not `run_git_in`) so we can pattern-match
+        // on the exit code. `run_git_in` collapses any non-zero exit
+        // into one `anyhow::Error`, which would erase the
+        // conflict-vs-fatal distinction the caller needs.
+        let (exit_code, stderr) = self
+            .run_git_raw(worktree_path, &["merge", "--no-edit", &remote_branch])
+            .with_context(|| {
+                format!(
+                    "failed to spawn git merge {remote_branch} in {}",
+                    worktree_path.display(),
+                )
+            })?;
+        match exit_code {
+            Some(0) => Ok(()),
+            // Exit 1 is git's documented "merge conflict" code. Surface
+            // it as the typed sentinel so the fix-spawn path can
+            // downcast and treat it as "leave markers, delegate to
+            // the agent" without conflating it with fatal failures.
+            Some(1) => Err(anyhow::Error::from(MergeConflictError)),
+            Some(code) => Err(anyhow!(
+                "git merge {remote_branch} (in {}) exited with status {code}: {}",
+                worktree_path.display(),
+                stderr.trim(),
+            )),
+            None => Err(anyhow!(
+                "git merge {remote_branch} (in {}) was terminated by signal: {}",
+                worktree_path.display(),
+                stderr.trim(),
+            )),
+        }
     }
 
     fn create_worktree(&self, path: &Path, branch: &str, start_point: &str) -> Result<()> {

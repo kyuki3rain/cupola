@@ -117,6 +117,9 @@ impl cupola::application::port::git_worktree::GitWorktree for PanickingWorktree 
     fn fetch(&self) -> anyhow::Result<()> {
         panic!("PanickingWorktree::fetch must not be called");
     }
+    fn merge(&self, _path: &Path, _branch: &str) -> anyhow::Result<()> {
+        panic!("PanickingWorktree::merge must not be called");
+    }
     fn create_worktree(
         &self,
         _path: &Path,

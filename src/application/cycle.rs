@@ -91,12 +91,13 @@ use tracing::{info, warn};
 use crate::application::ci_errors_input;
 use crate::application::collect;
 use crate::application::config::Config;
+use crate::application::conflict_info_input;
 use crate::application::discover;
 use crate::application::execute;
 use crate::application::fix_input;
 use crate::application::persist;
 use crate::application::port::agent_runner::InputBundle;
-use crate::application::port::git_worktree::GitWorktree;
+use crate::application::port::git_worktree::{GitWorktree, MergeConflictError};
 use crate::application::port::issue_repository::IssueRepository;
 use crate::application::port::process_run_repository::ProcessRunRepository;
 use crate::application::port::tracker::Tracker;
@@ -508,6 +509,30 @@ async fn build_inputs_for_spawn(
                 ProcessRunKind::ImplFix => PrKind::Impl,
                 _ => unreachable!("guarded by outer match"),
             };
+
+            // Issue #254: ImplFix spawns refresh `origin/{default}` and
+            // try to merge it into the worktree before the agent runs.
+            // The fix-skill (`src/application/init/assets/fix.md` Step 2)
+            // resolves any markers the merge leaves behind, so a clean
+            // fast-forward becomes a no-op and a conflicting merge
+            // hands the agent a worktree it can actually act on.
+            //
+            // DesignFix is intentionally skipped per
+            // `docs/architecture/state-machine.md`'s "Design PR
+            // CI/conflict are intentionally ignored" rule — the
+            // design-side `*Fixing` rows only ever trigger on review
+            // comments, so a pre-merge would be wasted work and could
+            // surface conflicts Decide is documented to ignore.
+            if matches!(kind, ProcessRunKind::ImplFix)
+                && let Some(worktree_path) = prev.worktree_path.as_ref()
+            {
+                prepare_impl_fix_worktree(
+                    deps.worktree.as_ref(),
+                    std::path::Path::new(worktree_path),
+                    &deps.config.tracker.default_branch,
+                );
+            }
+
             let snapshots = deps
                 .snapshot_repo
                 .list_by_issue_and_pr_kind(prev.id, pr_kind)?;
@@ -548,9 +573,124 @@ async fn build_inputs_for_spawn(
                 let bytes = ci_errors_input::materialize_ci_errors_txt(&entries);
                 files.insert(std::path::PathBuf::from("ci_errors.txt"), bytes);
             }
+
+            // Issue #254: when Decide attached `Conflict` to the
+            // causes set, surface the head/base/default refs so the
+            // fix-skill can describe the merge it is about to resolve.
+            // Gated on `ImplFix` because DesignFix never carries the
+            // `Conflict` cause per
+            // `docs/architecture/state-machine.md`'s "Design PR
+            // CI/conflict are intentionally ignored" rule (the guard
+            // on the cause is the practical check; the kind check is
+            // belt-and-suspenders so a future Decide row that
+            // accidentally attached `Conflict` to a DesignFix spawn
+            // would not silently slip through).
+            if matches!(kind, ProcessRunKind::ImplFix)
+                && causes.iter().any(|c| matches!(c, FixingCause::Conflict))
+            {
+                let default_branch = &deps.config.tracker.default_branch;
+                let info = conflict_info_input::ConflictInfo {
+                    head_branch: format!("cupola/{}/main", prev.feature_name),
+                    base_branch: default_branch.clone(),
+                    default_branch: default_branch.clone(),
+                };
+                let bytes = conflict_info_input::materialize_conflict_info_txt(&info);
+                files.insert(std::path::PathBuf::from("conflict_info.txt"), bytes);
+            }
         }
     }
     Ok(InputBundle { files })
+}
+
+/// Pre-spawn worktree refresh for an [`ProcessRunKind::ImplFix`] run.
+///
+/// Issue #254 wires `git fetch origin` + `git merge --no-edit
+/// origin/{default}` into the cycle dispatcher so the worktree the
+/// ImplFix agent sees carries either the latest merged tip or
+/// conflict markers it can resolve via the `impl-fix` skill's Step 2
+/// (`src/application/init/assets/fix.md`).
+///
+/// Both calls are **best-effort** by design:
+///
+/// - A `fetch` failure (network outage, auth rejection) drops to a
+///   warn log and the merge still runs against whatever
+///   `origin/{default}` the local repo currently resolves. The agent
+///   is still useful on a stale base, and a transient network blip
+///   must not block the fix-spawn from progressing.
+/// - A `merge` failure that downcasts to [`MergeConflictError`] is
+///   the **expected** path when the PR conflicts with `origin/main`.
+///   The function logs at warn and returns — the in-progress merge
+///   state (conflict markers + index entries) stays in the worktree
+///   so the agent can resolve it. cupola-old `spawn_process_executor`'s
+///   "delegating resolution to Claude" log line is preserved verbatim
+///   so existing log dashboards / runbooks keep matching.
+/// - Any other `merge` failure (fatal git error, bad ref) also drops
+///   to a warn log and continues — the agent may still be able to
+///   drive the fix on the un-merged HEAD, and surfacing the error as
+///   a hard stop would force the operator to intervene on every
+///   transient blip.
+///
+/// `default_branch` is the plain branch name from
+/// `Config.tracker.default_branch`. The adapter prepends `origin/`
+/// itself (see [`GitWorktree::merge`]); passing the prefixed form
+/// would surface as a non-`MergeConflictError` adapter error
+/// (cupola-old issue #248).
+///
+/// ## Deferred-admission edge case
+///
+/// This refresh runs during input-bundle assembly, **before**
+/// `execute_spawn` reaches the runner pool. If admission later
+/// returns [`PoolAdmissionOutcome::Deferred`] (every runner refused
+/// with a capacity / rate-limit / health signal), the worktree has
+/// already been fetched + merged but no agent will run this cycle.
+/// We accept the trade-off rather than peek at pool capacity first,
+/// for three reasons:
+///
+/// 1. The same behaviour shipped in cupola-old's
+///    `spawn_process_executor.rs:152-176`, so production telemetry
+///    already reflects it. Changing the ordering would silently
+///    alter the observable runtime sequence operators rely on.
+/// 2. The cost per deferred cycle is bounded: one `git fetch` (cheap)
+///    plus one `git merge` that either becomes a no-op (worktree
+///    already at the latest tip) or surfaces as the non-conflict
+///    warn arm above (subsequent `git merge` against an existing
+///    `MERGE_HEAD` exits with a non-`1` "you have not concluded your
+///    merge" code, classified as fatal and logged-then-skipped).
+/// 3. The system is **self-healing**: the next cycle re-enters
+///    `decide_impl_review_waiting` row 5/6 and re-emits the same
+///    `ImplFix` spawn. Once a runner slot opens up, admission
+///    succeeds with the worktree in exactly the state Decide
+///    originally observed, and the agent runs against the conflict
+///    markers it would have seen on the first cycle.
+///
+/// A future slice could acquire-and-hold a runner slot *before*
+/// preparing the worktree to eliminate the wasted git work during
+/// extended capacity outages, but doing so would entangle the
+/// dispatcher with [`RunnerPool`]'s lease lifetime semantics in a
+/// way that is out of scope here.
+fn prepare_impl_fix_worktree<W>(worktree: &W, worktree_path: &std::path::Path, default_branch: &str)
+where
+    W: GitWorktree + ?Sized,
+{
+    if let Err(error) = worktree.fetch() {
+        tracing::warn!(
+            error = %error,
+            "ImplFix: fetch failed before merge, proceeding with stale origin",
+        );
+    }
+    if let Err(error) = worktree.merge(worktree_path, default_branch) {
+        if error.downcast_ref::<MergeConflictError>().is_some() {
+            tracing::warn!(
+                error = %error,
+                "ImplFix: merge conflict detected before fixing spawn, delegating resolution to Claude",
+            );
+        } else {
+            tracing::warn!(
+                error = %error,
+                "ImplFix: merge failed before fixing spawn (non-conflict), proceeding anyway",
+            );
+        }
+    }
 }
 
 /// Build the [`AdmissionContext`] from the persisted Issue plus the

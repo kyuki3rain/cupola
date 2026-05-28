@@ -156,7 +156,20 @@ struct PermissiveGitWorktree;
 
 impl GitWorktree for PermissiveGitWorktree {
     fn fetch(&self) -> Result<()> {
-        unreachable!();
+        // Issue #254 wires `fetch + merge` into the ImplFix spawn path.
+        // This test exercises that very path (ImplFix spawn with a
+        // CI-failure cause), so the cycle now calls `fetch` before
+        // admitting the spawn. The fake is permissive — the assertion
+        // surface this test pins is the `InputBundle` contents, not the
+        // pre-spawn git plumbing (covered by tests/git_worktree_merge.rs
+        // and tests/cycle_impl_fix_calls_fetch_and_merge.rs).
+        Ok(())
+    }
+    fn merge(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        // Issue #254: ImplFix spawns now pre-merge `origin/main`. See
+        // the `fetch` arm above for the rationale on swallowing this
+        // here.
+        Ok(())
     }
     fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
         unreachable!();

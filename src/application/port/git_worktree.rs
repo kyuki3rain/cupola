@@ -12,10 +12,33 @@
 //! and `delete_{local,remote}_branch`. Issue #253 adds `fetch` so the
 //! worktree-init step can anchor `cupola/{feature}/main` to the latest
 //! published `origin/main` instead of a possibly-stale local `main`.
+//! Issue #254 adds `merge` so the ImplFix pre-spawn step can re-base
+//! the worktree onto the latest `origin/{default}` and either complete
+//! cleanly or leave conflict markers in place for the agent to resolve.
 
 use std::path::Path;
 
 use anyhow::Result;
+
+/// Returned by [`GitWorktree::merge`] when `git merge` exits with status
+/// 1 — the canonical "merge conflict" exit code.
+///
+/// Other merge failures (fatal errors, missing ref, signal-termination,
+/// exit code ≥ 2) are represented as plain [`anyhow::Error`] values so
+/// callers can pattern-match on this distinct type via
+/// [`anyhow::Error::downcast_ref`] / [`anyhow::Error::is`] and treat
+/// conflict-on-merge as "expected, leave markers for the agent" while
+/// surfacing other failures as genuine errors.
+///
+/// Ported from `cupola-old/src/application/port/git_worktree.rs`'s
+/// `MergeConflictError`; per `docs/architecture/state-machine.md`'s
+/// `ImplementationReviewWaiting -> ImplementationFixing` row, conflict
+/// is one of the three causes for that transition and the Execute
+/// layer is responsible for getting the worktree into a state the
+/// fix-skill can act on.
+#[derive(Debug, thiserror::Error)]
+#[error("merge conflict detected")]
+pub struct MergeConflictError;
 
 /// Local git operations needed by the workspace initialization use case.
 ///
@@ -40,6 +63,38 @@ pub trait GitWorktree: Send + Sync {
     /// far less recoverable than a failed fetch — silently swallowing
     /// the failure here would defeat the entire purpose of the call.
     fn fetch(&self) -> Result<()>;
+
+    /// Merge `origin/{branch}` into the worktree's current HEAD.
+    ///
+    /// `branch` must be a plain branch name (e.g. `"main"`); the
+    /// adapter prepends `origin/` itself. Passing a pre-prefixed name
+    /// (`"origin/main"`) is rejected up-front with an error that is
+    /// **not** a [`MergeConflictError`] — without the guard,
+    /// `git merge origin/origin/main` would fail with exit code 1 and
+    /// be indistinguishable from a real conflict (cupola-old issue
+    /// #248 regression).
+    ///
+    /// Mirrors `git merge --no-edit origin/{branch}` run inside
+    /// `worktree_path`. Used by Execute right before an ImplFix spawn
+    /// (issue #254) so the worktree carries either the merged tip
+    /// (clean fast-forward or merge commit) or conflict markers the
+    /// fix-skill resolves. DesignFix does **not** call this — per
+    /// `docs/architecture/state-machine.md`'s "Design PR CI/conflict
+    /// are intentionally ignored" rule, the design PR has no
+    /// conflict-driven `*Fixing` row.
+    ///
+    /// Error contract:
+    /// - exit 0 → `Ok(())` (merge applied or already up-to-date).
+    /// - exit 1 → `Err` whose root cause downcasts to
+    ///   [`MergeConflictError`]. Callers treat this as "expected,
+    ///   delegate to the agent" and leave the in-progress merge state
+    ///   in the worktree (markers + index entries) for the fix-skill
+    ///   to resolve.
+    /// - exit ≥ 2 / signal / spawn failure → plain `Err`. Callers log
+    ///   and continue per the best-effort contract — a fatal `git`
+    ///   error must not block the spawn, since the agent may still be
+    ///   able to drive the fix on the un-merged HEAD.
+    fn merge(&self, worktree_path: &Path, branch: &str) -> Result<()>;
 
     /// Create a new git worktree at `path`, checked out on a freshly created
     /// `branch` that points at `start_point`.

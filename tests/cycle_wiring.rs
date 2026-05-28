@@ -425,6 +425,10 @@ impl GitWorktree for PanickingGitWorktree {
         panic!("PanickingGitWorktree::fetch must not be reached");
     }
 
+    fn merge(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        panic!("PanickingGitWorktree::merge must not be reached");
+    }
+
     fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
         panic!("PanickingGitWorktree::create_worktree must not be reached from cycle wiring test");
     }

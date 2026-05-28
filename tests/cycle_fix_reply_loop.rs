@@ -156,6 +156,14 @@ impl GitWorktree for PermissiveGitWorktree {
     fn fetch(&self) -> Result<()> {
         unreachable!("fetch must not be reached this cycle");
     }
+    fn merge(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        // DesignFix spawns must NOT trigger fetch+merge per issue
+        // #254 / `docs/architecture/state-machine.md`'s "Design PR
+        // CI/conflict are intentionally ignored" rule. This stub
+        // panics so a regression that wired the pre-merge into
+        // every fix spawn would surface here.
+        unreachable!("merge must not be reached this cycle (DesignFix must not pre-merge)");
+    }
     fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
         unreachable!("create_worktree must not be reached this cycle");
     }

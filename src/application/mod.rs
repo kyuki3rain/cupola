@@ -1,6 +1,7 @@
 pub mod ci_errors_input;
 pub mod collect;
 pub mod config;
+pub mod conflict_info_input;
 pub mod cycle;
 pub mod daemon_gate;
 pub mod discover;

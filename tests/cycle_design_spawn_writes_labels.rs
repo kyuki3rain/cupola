@@ -97,6 +97,9 @@ impl GitWorktree for PermissiveGitWorktree {
     fn fetch(&self) -> Result<()> {
         Ok(())
     }
+    fn merge(&self, _worktree_path: &Path, _branch: &str) -> Result<()> {
+        Ok(())
+    }
     fn create_worktree(&self, _path: &Path, _branch: &str, _start_point: &str) -> Result<()> {
         Ok(())
     }
