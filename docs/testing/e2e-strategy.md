@@ -824,15 +824,110 @@ Tags: `init`. Budget: 30 s. Anchors: none (regression net).
   the golden file as part of the same PR — this scenario is the
   forcing function that prevents accidental migrations.
 
+### S19 — Fetch `origin/main` before worktree creation
+
+Tags: `polling`, `tracker`. Budget: ~8 min (fake-claude paced;
+polling-interval dominates). Anchors: `R-DM.18`, the
+fetch-before-create requirement from issue #253 (PR #256).
+
+End-to-end smoke for issue #253's "fetch `origin/main` before
+resolving `start_point="origin/main"`" guarantee: even when
+`origin/main` advances outside the daemon's local view during the
+Design phase, the Design squash-merge still lands on the externally
+pushed commit and the subsequent Impl PR opens against that fresh tip.
+
+- **Preconditions**: ephemeral repo + `cupola init`; daemon started
+  with `polling_interval_secs=30` and
+  `path_prefix=install_fake_claude_shim(env, "fake_claude_success.sh")`
+  (mirrors S06 / S07 setup); a trusted `agent:ready,weight:light`
+  issue created; wait for `state=DesignReviewWaiting`.
+- **Operations**
+  1. Push a fresh commit onto `origin/main` from outside the
+     daemon's worktree (the scenario uses `gh api PUT /repos/{owner}/{repo}/contents/...`
+     to commit without a second clone). Capture its SHA as
+     `LATEST_MAIN_OID`.
+  2. `gh pr merge $DESIGN_PR --squash --auto=false`.
+  3. Wait up to ~5 min for `state=ImplementationReviewWaiting`.
+- **Expected**
+  - `gh pr view $IMPL_PR --json baseRefOid` does **not** equal
+    `LATEST_MAIN_OID` — the design squash produced a fresh commit on
+    top of it, and the impl PR was opened against that fresh tip.
+  - `gh api .../compare/$LATEST_MAIN_OID...$BASE_REF_OID` returns
+    `merge_base_commit.sha == LATEST_MAIN_OID`. Restated: the
+    competing commit is an ancestor of the impl PR's base ref,
+    which is what "the worktree was created off the fetched
+    `origin/main`, not the stale local ref" means in terms of
+    observable git topology.
+
+**Real `claude` is intentionally NOT a prereq** — the assertion is on
+git ref topology, not Claude output content, so
+`fake_claude_success.sh` is sufficient and no new fixture is needed.
+
+### S20 — Pre-spawn `fetch + merge` resolves a real merge conflict
+
+Tags: `polling`, `runner`, `tracker`. Budget: ~12 min (fake-claude
+paced; polling-interval dominates). Anchors: `R-SM.11`, `R-SM.12`,
+`R-SM.13`.
+
+End-to-end smoke for issue #254's "ImplFix spawns refresh
+`origin/{default}` and try to merge it into the worktree before the
+agent runs" guarantee. The new
+`scripts/e2e/fixtures/fake_claude_conflict_resolver.sh` shim drives
+the Impl phase to write a known file (`feature.txt`) so a competing
+commit on the same path produces a real merge conflict; the same
+shim resolves the conflict markers on the subsequent ImplFix run.
+
+- **Preconditions**: ephemeral repo + `cupola init`; daemon started
+  with `polling_interval_secs=30` and
+  `path_prefix=install_fake_claude_shim(env, "fake_claude_conflict_resolver.sh")`;
+  a trusted `agent:ready,weight:light` issue created; the daemon
+  walked all the way to `state=ImplementationReviewWaiting` so the
+  impl PR is open against `feature.txt` with the shim's
+  `IMPL_VERSION_FROM_FAKE_CLAUDE` payload.
+- **Operations**
+  1. Push a competing commit on `origin/main` that overwrites
+     `feature.txt` with a different payload (the scenario uses
+     `gh api PUT /repos/{owner}/{repo}/contents/feature.txt`
+     with the existing file's blob SHA so the contents API treats
+     it as an update). The blob diverges from the impl branch's
+     `feature.txt`, so GitHub's mergeability check flips to
+     `CONFLICTING` on the next observe cycle.
+  2. Wait up to ~8 min for the daemon to observe the conflict,
+     admit an `ImplFix` spawn with `FixingCause::Conflict`, run
+     the pre-spawn `fetch + merge` (which leaves conflict markers
+     in `feature.txt`), invoke the conflict-resolver shim
+     (overwrites with a `RESOLVED_BY_FAKE_CLAUDE_CONFLICT_RESOLVER`
+     blob + `git commit` to finalise the merge), and push the
+     resolved branch back to `origin`. `gh pr view --json mergeable`
+     then flips to `MERGEABLE` once GitHub recomputes.
+- **Expected**
+  - At least one `process_runs` row with `kind=ImplFix,
+    state=Succeeded` for the issue.
+  - `gh pr view $IMPL_PR --json mergeable` returns `MERGEABLE` after
+    the shim's resolution is pushed.
+  - `issues.ci_fix_count` incremented by exactly 1 over the
+    pre-conflict snapshot — the Conflict-cause ImplFix is the only
+    counter-touching event in the scenario (R-SM.11).
+  - Daemon log file exists and is non-empty (smoke-level only — no
+    exact-string assertion, per §7 S05 "log strings are not part of
+    Cupola's public contract").
+
+**Real `claude` is intentionally NOT a prereq** — the new
+`fake_claude_conflict_resolver.sh` shim covers both the Impl phase
+(writes `feature.txt`) and the ImplFix conflict resolution
+(detects `<<<<<<<` markers, writes a resolved blob, commits). The
+shim falls back to the empty-commit path for Design / DesignFix
+phases so the post-processing chain still has something to push.
+
 ### Coverage by tag
 
 | Tag | Scenarios |
 |-----|-----------|
 | `init` | S01, S01b, S17, S18 |
 | `doctor` | S01, S02 |
-| `polling` | S03, S04, S05, S06, S07, S08, S11 |
-| `runner` | S05, S08, S14 |
-| `tracker` | S03, S04, S05, S06, S07, S10, S11 |
+| `polling` | S03, S04, S05, S06, S07, S08, S11, S19, S20 |
+| `runner` | S05, S08, S14, S20 |
+| `tracker` | S03, S04, S05, S06, S07, S10, S11, S19, S20 |
 | `lifecycle` | S09, S10, S12, S13, S15, S16 |
 
 ---

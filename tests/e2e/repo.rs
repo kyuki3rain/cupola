@@ -313,6 +313,228 @@ impl EphemeralRepo {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
+    /// Create or update a file on the repo's default branch via the
+    /// GitHub contents API and return the resulting commit SHA.
+    ///
+    /// Used by S19 / S20 to land a "competing" commit on `origin/main`
+    /// without spinning up a second local clone: `gh api -X PUT
+    /// /repos/{owner}/{repo}/contents/{path}` creates or updates a
+    /// file on the default branch, returning a JSON envelope whose
+    /// `.commit.sha` field is the post-commit tip of `origin/main`.
+    ///
+    /// `content` is base64-encoded via the system `base64` CLI so the
+    /// helper can ship arbitrary bytes (UTF-8 text or otherwise)
+    /// without worrying about shell quoting. `path` is the file path
+    /// within the repo. `existing_sha` is the blob SHA the file
+    /// currently resolves to on the default branch — required when
+    /// updating an existing file (pass `None` to create a new one;
+    /// the contents API rejects writes that touch existing files
+    /// without it).
+    pub fn push_default_branch_file(
+        &self,
+        path: &str,
+        message: &str,
+        content: &[u8],
+        existing_sha: Option<&str>,
+    ) -> E2eResult<String> {
+        // Shell out to `base64` rather than pulling a base64 crate
+        // into [dev-dependencies] for one E2E call. `base64` is in
+        // POSIX core utilities on Linux/macOS/BSD; if it's missing
+        // the harness surfaces the real failure rather than a quiet
+        // skip.
+        let mut child = Command::new("base64")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .context("failed to spawn `base64`")?;
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            stdin
+                .write_all(content)
+                .context("failed to write to `base64` stdin")?;
+        }
+        let b64_out = child
+            .wait_with_output()
+            .context("failed to wait on `base64`")?;
+        if !b64_out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`base64` exited {}; stderr=`{}`",
+                b64_out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&b64_out.stderr),
+            )));
+        }
+        // GitHub's contents API expects a single-line base64 payload
+        // per JSON-on-the-wire — strip the newlines `base64` (default
+        // line-wrap) splatters every 76 chars.
+        let b64: String = String::from_utf8_lossy(&b64_out.stdout)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let endpoint = format!("/repos/{}/{}/contents/{}", self.owner, self.name, path);
+        let message_arg = format!("message={message}");
+        let content_arg = format!("content={b64}");
+        let sha_arg = existing_sha.map(|s| format!("sha={s}"));
+        let mut args: Vec<&str> = vec![
+            "api",
+            "-X",
+            "PUT",
+            &endpoint,
+            "-f",
+            &message_arg,
+            "-f",
+            &content_arg,
+        ];
+        if let Some(ref sha) = sha_arg {
+            args.push("-f");
+            args.push(sha);
+        }
+        args.push("--jq");
+        args.push(".commit.sha");
+        let out = run_gh_with_retry("gh api PUT contents", &args)?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh api PUT {endpoint}` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+        let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if sha.is_empty() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh api PUT {endpoint}` returned an empty commit sha"
+            )));
+        }
+        Ok(sha)
+    }
+
+    /// Read the blob SHA of `path` on the repo's default branch via
+    /// `gh api /repos/{owner}/{repo}/contents/{path}`. Returns `None`
+    /// if the file does not exist (HTTP 404). Used by S20 to look up
+    /// the existing `feature.txt` SHA before overwriting it via
+    /// [`Self::push_default_branch_file`].
+    ///
+    /// The contents API defaults to the default branch when no
+    /// `?ref=` is supplied; S20 only ever reads from the default
+    /// branch, so the parameter is intentionally omitted.
+    pub fn get_default_branch_file_sha(&self, path: &str) -> E2eResult<Option<String>> {
+        let endpoint = format!("/repos/{}/{}/contents/{}", self.owner, self.name, path);
+        // Same retry behaviour as every other `gh` call in the
+        // harness — a transient 5xx between `gh repo create` and the
+        // first observe must not poison the scenario. `run_gh_with_retry`
+        // only retries on 5xx markers, so the 404 path below still
+        // collapses to `Ok(None)` on the first attempt.
+        let out = run_gh_with_retry("gh api contents", &["api", &endpoint, "--jq", ".sha"])?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if stderr.contains("Not Found") || stderr.contains("HTTP 404") {
+                return Ok(None);
+            }
+            return Err(E2eError::Fail(anyhow!(
+                "`gh api {endpoint}` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                stderr,
+            )));
+        }
+        let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if sha.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(sha))
+        }
+    }
+
+    /// Read the `merge_base_commit.sha` of `gh api compare/A...B`.
+    /// Used by S19 to verify the impl PR's base SHA descends from a
+    /// known competing commit on `origin/main`.
+    pub fn merge_base_sha(&self, base: &str, head: &str) -> E2eResult<String> {
+        let endpoint = format!(
+            "/repos/{}/{}/compare/{}...{}",
+            self.owner, self.name, base, head,
+        );
+        let out = run_gh_with_retry(
+            "gh api compare",
+            &["api", &endpoint, "--jq", ".merge_base_commit.sha"],
+        )?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh api {endpoint}` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+        let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if sha.is_empty() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh api {endpoint}` returned an empty merge_base sha"
+            )));
+        }
+        Ok(sha)
+    }
+
+    /// Read `gh pr view --json baseRefOid` for `pr_number`. Used by
+    /// S19 to capture the impl PR's base SHA so the test can assert
+    /// it descends from the competing commit pushed mid-flight.
+    pub fn pr_base_ref_oid(&self, pr_number: u64) -> E2eResult<String> {
+        let out = run_gh_with_retry(
+            "gh pr view --json baseRefOid",
+            &[
+                "pr",
+                "view",
+                &pr_number.to_string(),
+                "--repo",
+                &self.full(),
+                "--json",
+                "baseRefOid",
+                "--jq",
+                ".baseRefOid",
+            ],
+        )?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh pr view {pr_number} --json baseRefOid` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+        let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if sha.is_empty() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh pr view {pr_number} --json baseRefOid` returned an empty SHA"
+            )));
+        }
+        Ok(sha)
+    }
+
+    /// Read `gh pr view --json mergeable` for `pr_number`. GitHub
+    /// returns `"MERGEABLE"`, `"CONFLICTING"`, or `"UNKNOWN"` here.
+    /// Used by S20 to wait for the impl PR's mergeable status to flip
+    /// to `CONFLICTING` after the competing commit, then back to
+    /// `MERGEABLE` after the conflict-resolver shim runs.
+    pub fn pr_mergeable(&self, pr_number: u64) -> E2eResult<String> {
+        let out = run_gh_with_retry(
+            "gh pr view --json mergeable",
+            &[
+                "pr",
+                "view",
+                &pr_number.to_string(),
+                "--repo",
+                &self.full(),
+                "--json",
+                "mergeable",
+                "--jq",
+                ".mergeable",
+            ],
+        )?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh pr view {pr_number} --json mergeable` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
     /// Seed the three labels that `cupola start` looks for. Idempotent
     /// because `--force` re-applies an existing label without error.
     pub fn create_default_labels(&self) -> E2eResult<()> {

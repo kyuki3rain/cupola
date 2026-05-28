@@ -4,7 +4,11 @@
 //! removed), S05 (initialize workspace + spawn Design), S06 (Design PR
 //! merged → smart-route Implementation), S07 (Impl PR merged →
 //! Completed), S08 (retry exhaustion → Paused via fake_claude shim),
-//! and S11 (issue closed by human → terminal Closed).
+//! S11 (issue closed by human → terminal Closed), S19 (fetch
+//! origin/main before worktree creation — external main commit during
+//! Design phase still produces a coherent impl PR atop the fetched
+//! tip), and S20 (pre-spawn fetch+merge drives the ImplFix
+//! conflict-resolution path via a fake conflict-resolver shim).
 //!
 //! Per `docs/testing/e2e-strategy.md §7`, every scenario in this file
 //! drives the daemon end-to-end against a real ephemeral repo. Without
@@ -1314,6 +1318,429 @@ fn s11_issue_closed_by_human_is_terminal() -> Result<(), Box<dyn std::error::Err
             return Err(E2eError::Fail(anyhow!(
                 "post-reopen state expected to stay `Closed`; got {:?} (R-SM.10: only `cupola reset` re-enters the loop)",
                 state_after_reopen,
+            )));
+        }
+        Ok(())
+    })
+}
+
+/// S19 — Fetch `origin/main` before worktree creation keeps the impl
+/// PR base aligned with a competing commit landed mid-flight.
+///
+/// Per `docs/testing/e2e-strategy.md §7 S19`: drive an issue to
+/// `DesignReviewWaiting`, land an external commit on `origin/main`
+/// (the "competing" commit — captured as `LATEST_MAIN_OID`), merge
+/// the design PR (`gh pr merge --squash` produces a new commit on
+/// top of `LATEST_MAIN_OID`), and let the daemon walk to
+/// `ImplementationReviewWaiting`. The assertion is on the GitHub-side
+/// shape of the new impl PR:
+///
+/// - `gh pr view $IMPL_PR --json baseRefOid` returns the post-merge
+///   `origin/main` tip, **not** the pre-merge SHA — proving the impl
+///   PR was anchored against the live remote tip rather than the
+///   daemon's pre-fetch local view.
+/// - `gh api .../compare/$LATEST_MAIN_OID...$BASE_REF_OID` returns
+///   `merge_base_commit.sha == LATEST_MAIN_OID`: the competing commit
+///   is an ancestor of the impl PR's base, which is the
+///   spec's "the worktree was created off the fetched `origin/main`,
+///   not the stale local ref" guarantee restated in terms of the
+///   observable PR shape.
+///
+/// **Real `claude` is intentionally NOT a prereq** — the body uses
+/// `fake_claude_success.sh` (mirrors S06's pattern). The assertion is
+/// on git ref topology, not on agent output content.
+#[test]
+#[ignore = "E2E scenario; run via `devbox run -- e2e --tag polling`"]
+fn s19_fetch_origin_main_before_worktree_creation() -> Result<(), Box<dyn std::error::Error>> {
+    run_scenario("S19.fetch_origin_main_before_worktree", || {
+        prereqs::require_gh_authenticated()?;
+        prereqs::require_delete_repo_scope()?;
+
+        let mut env = TestEnv::with_ephemeral_repo()?;
+        let (owner, name) = {
+            let repo = env
+                .ephemeral_repo()
+                .ok_or_else(|| anyhow!("with_ephemeral_repo returned env without repo"))?;
+            repo.create_default_labels()?;
+            (repo.owner().to_owned(), repo.name().to_owned())
+        };
+
+        if let Err(e) = ensure_success(&env.run_cupola(&["init"])?, "cupola init") {
+            env.preserve_repo();
+            return Err(e);
+        }
+        let cfg = e2e::render::cupola_toml(&owner, &name, 30, 1, None);
+        fs::write(env.work_dir().join(".cupola/cupola.toml"), cfg)
+            .context("write rendered cupola.toml")?;
+
+        let shim_bin_dir = e2e::driver::install_fake_claude_shim(&env, "fake_claude_success.sh")?;
+
+        let token = gh_auth_token()?;
+        let mut daemon = DaemonSupervisor::start(
+            &env,
+            DaemonOpts {
+                polling_interval_secs: Some(30),
+                github_token: Some(token),
+                path_prefix: Some(shim_bin_dir),
+                ..Default::default()
+            },
+        )?;
+
+        let issue_number = env
+            .ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone mid-scenario"))?
+            .create_issue(
+                "S19 fetch-origin smoke",
+                "fake-claude smoke for S19",
+                "agent:ready,weight:light",
+            )?;
+
+        // Phase 1: walk to DesignReviewWaiting.
+        let wait_design = e2e::wait::poll_until(
+            "S19 DesignReviewWaiting",
+            Duration::from_secs(5 * 60),
+            || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_number)?;
+                Ok(if state.as_deref() == Some("DesignReviewWaiting") {
+                    Some(())
+                } else {
+                    None
+                })
+            },
+        );
+        if let Err(e) = wait_design {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(e);
+        }
+
+        // Phase 2: land the competing commit on origin/main via the
+        // GitHub contents API. This sidesteps the second-clone dance
+        // and gives us the resulting commit SHA in one round-trip.
+        let competing_path = format!("e2e-s19-competing-{issue_number}.txt");
+        let latest_main_oid = env
+            .ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone before competing-commit push"))?
+            .push_default_branch_file(
+                &competing_path,
+                "S19 competing commit on origin/main",
+                b"S19 competing commit landed mid-flight\n",
+                None,
+            )?;
+
+        // Phase 3: merge the Design PR via `gh pr merge --squash
+        // --auto=false`. GitHub produces a new commit on top of
+        // `LATEST_MAIN_OID` (the squash merge's parent), so the post-
+        // merge `origin/main` tip carries `LATEST_MAIN_OID` as an
+        // ancestor.
+        let design_pr_number = {
+            let conn = e2e::sqlite::open_ro(env.work_dir())?;
+            e2e::sqlite::latest_pr_number(&conn, issue_number, "Design")?
+                .ok_or_else(|| anyhow!("Design PR number missing from process_runs row"))?
+        };
+        env.ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone before Design merge"))?
+            .merge_pr(design_pr_number)?;
+
+        // Phase 4: wait for the smart-route walk all the way to
+        // ImplementationReviewWaiting so we know an Impl PR has been
+        // opened.
+        let wait_impl = e2e::wait::poll_until(
+            "S19 ImplementationReviewWaiting",
+            Duration::from_secs(7 * 60),
+            || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_number)?;
+                Ok(if state.as_deref() == Some("ImplementationReviewWaiting") {
+                    Some(())
+                } else {
+                    None
+                })
+            },
+        );
+        let _ = daemon.stop();
+        if let Err(e) = wait_impl {
+            env.preserve_repo();
+            return Err(e);
+        }
+
+        // Spec assertion: the new impl PR's base SHA must descend
+        // from `LATEST_MAIN_OID`. We assert this two ways:
+        //
+        // 1. `gh pr view --json baseRefOid` returns the post-merge
+        //    `origin/main` tip, which is **not** `LATEST_MAIN_OID`
+        //    itself (the squash-merge commit sits on top of it).
+        // 2. `gh api .../compare/$LATEST_MAIN_OID...$BASE_REF_OID`
+        //    returns `merge_base_commit.sha == LATEST_MAIN_OID` —
+        //    i.e. `LATEST_MAIN_OID` is an ancestor of the impl PR's
+        //    base ref. This is the precise restating of "the
+        //    worktree was created off the fetched `origin/main`,
+        //    not the stale local ref" in terms of git topology.
+        let conn = e2e::sqlite::open_ro(env.work_dir())?;
+        let impl_pr_number = e2e::sqlite::latest_pr_number(&conn, issue_number, "Impl")?
+            .ok_or_else(|| anyhow!("Impl PR number missing from process_runs row"))?;
+        let base_ref_oid = env
+            .ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone before impl baseRefOid read"))?
+            .pr_base_ref_oid(impl_pr_number)?;
+        if base_ref_oid == latest_main_oid {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "impl PR's baseRefOid equals LATEST_MAIN_OID (`{latest_main_oid}`); expected the \
+                 squash-merge commit sitting on top of it. The daemon may have routed against a \
+                 stale main ref.",
+            )));
+        }
+        let merge_base = env
+            .ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone before compare API call"))?
+            .merge_base_sha(&latest_main_oid, &base_ref_oid)?;
+        if merge_base != latest_main_oid {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "expected `compare LATEST_MAIN_OID...baseRefOid` merge_base to equal \
+                 LATEST_MAIN_OID (`{latest_main_oid}`); got `{merge_base}`. The impl PR's base \
+                 does not descend from the competing commit, which means the daemon's \
+                 fetch-before-create did not surface the live origin/main.",
+            )));
+        }
+        Ok(())
+    })
+}
+
+/// S20 — Pre-spawn fetch+merge resolves a real merge conflict via the
+/// fake conflict-resolver shim.
+///
+/// Per `docs/testing/e2e-strategy.md §7 S20`: drive an issue to
+/// `ImplementationReviewWaiting` with the impl branch carrying a
+/// known file (`feature.txt`), land a competing commit on
+/// `origin/main` that also touches `feature.txt`, and let the daemon
+/// observe `mergeable=CONFLICTING` on the impl PR. The dispatcher
+/// then emits an `ImplFix` spawn with `FixingCause::Conflict`; the
+/// pre-spawn `fetch + merge(origin/main)` plumbing leaves conflict
+/// markers in the worktree, and the fake conflict-resolver shim
+/// resolves them, commits, and the post-processing push surfaces a
+/// `MERGEABLE` impl PR.
+///
+/// **Real `claude` is intentionally NOT a prereq** — the body uses
+/// the bundled `fake_claude_conflict_resolver.sh` shim. The
+/// assertion is on git ref topology and DB state, not on agent
+/// output content.
+///
+/// Assertions:
+/// - A `process_runs` row for the issue exists with
+///   `kind=ImplFix, state=Succeeded` post-resolution.
+/// - `gh pr view $IMPL_PR --json mergeable` returns `MERGEABLE` once
+///   the conflict has been resolved and pushed.
+/// - `issues.ci_fix_count` was incremented by the Conflict-cause
+///   ImplFix run (`R-SM.11`).
+#[test]
+#[ignore = "E2E scenario; run via `devbox run -- e2e --tag polling`"]
+fn s20_impl_fix_resolves_real_conflict() -> Result<(), Box<dyn std::error::Error>> {
+    run_scenario("S20.impl_fix_resolves_conflict", || {
+        prereqs::require_gh_authenticated()?;
+        prereqs::require_delete_repo_scope()?;
+
+        let mut env = TestEnv::with_ephemeral_repo()?;
+        let (owner, name) = {
+            let repo = env
+                .ephemeral_repo()
+                .ok_or_else(|| anyhow!("with_ephemeral_repo returned env without repo"))?;
+            repo.create_default_labels()?;
+            (repo.owner().to_owned(), repo.name().to_owned())
+        };
+
+        if let Err(e) = ensure_success(&env.run_cupola(&["init"])?, "cupola init") {
+            env.preserve_repo();
+            return Err(e);
+        }
+        let cfg = e2e::render::cupola_toml(&owner, &name, 30, 1, None);
+        fs::write(env.work_dir().join(".cupola/cupola.toml"), cfg)
+            .context("write rendered cupola.toml")?;
+
+        let shim_bin_dir =
+            e2e::driver::install_fake_claude_shim(&env, "fake_claude_conflict_resolver.sh")?;
+
+        let token = gh_auth_token()?;
+        let mut daemon = DaemonSupervisor::start(
+            &env,
+            DaemonOpts {
+                polling_interval_secs: Some(30),
+                github_token: Some(token),
+                path_prefix: Some(shim_bin_dir),
+                ..Default::default()
+            },
+        )?;
+
+        let issue_number = env
+            .ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone mid-scenario"))?
+            .create_issue(
+                "S20 conflict-resolution smoke",
+                "fake-claude smoke for S20",
+                "agent:ready,weight:light",
+            )?;
+
+        // Walk to DesignReviewWaiting → merge Design → walk to
+        // ImplementationReviewWaiting. Mirrors S06's two-phase wait.
+        let wait_design = e2e::wait::poll_until(
+            "S20 DesignReviewWaiting",
+            Duration::from_secs(5 * 60),
+            || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_number)?;
+                Ok(if state.as_deref() == Some("DesignReviewWaiting") {
+                    Some(())
+                } else {
+                    None
+                })
+            },
+        );
+        if let Err(e) = wait_design {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(e);
+        }
+        let design_pr_number = {
+            let conn = e2e::sqlite::open_ro(env.work_dir())?;
+            e2e::sqlite::latest_pr_number(&conn, issue_number, "Design")?
+                .ok_or_else(|| anyhow!("Design PR number missing from process_runs row"))?
+        };
+        env.ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone before Design merge"))?
+            .merge_pr(design_pr_number)?;
+
+        let wait_impl = e2e::wait::poll_until(
+            "S20 ImplementationReviewWaiting",
+            Duration::from_secs(7 * 60),
+            || {
+                let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                let state = e2e::sqlite::issue_state(&conn, issue_number)?;
+                Ok(if state.as_deref() == Some("ImplementationReviewWaiting") {
+                    Some(())
+                } else {
+                    None
+                })
+            },
+        );
+        if let Err(e) = wait_impl {
+            let _ = daemon.stop();
+            env.preserve_repo();
+            return Err(e);
+        }
+
+        // Resolve the impl PR number that the daemon's post-
+        // processing opened against `cupola/issue-N/main`. The
+        // mergeability assertion below polls this PR; if the row
+        // is missing here, the smart-route walk to
+        // `ImplementationReviewWaiting` succeeded without a PR,
+        // which is itself a regression worth surfacing loudly.
+        let impl_pr_number = {
+            let conn = e2e::sqlite::open_ro(env.work_dir())?;
+            e2e::sqlite::latest_pr_number(&conn, issue_number, "Impl")?
+                .ok_or_else(|| anyhow!("Impl PR number missing from process_runs row"))?
+        };
+
+        // Snapshot the pre-conflict ci_fix_count so we can assert
+        // the Conflict-cause ImplFix incremented it.
+        let ci_fix_before = {
+            let conn = e2e::sqlite::open_ro(env.work_dir())?;
+            e2e::sqlite::issue_row(&conn, issue_number)?
+                .ok_or_else(|| anyhow!("issue row missing pre-competing-commit"))?
+                .ci_fix_count
+        };
+
+        // Land the competing commit on `feature.txt` on origin/main.
+        // The impl branch's `feature.txt` (written by the conflict-
+        // resolver shim's Impl path) carries a different blob, so
+        // GitHub's mergeability check flips to `CONFLICTING` on the
+        // next observe cycle.
+        let competing_sha = env
+            .ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone before competing-commit push"))?
+            .get_default_branch_file_sha("feature.txt")?;
+        let _latest_main_oid = env
+            .ephemeral_repo()
+            .ok_or_else(|| anyhow!("ephemeral repo gone before competing-commit push"))?
+            .push_default_branch_file(
+                "feature.txt",
+                "S20 competing commit (touches feature.txt to force conflict)",
+                b"COMPETING_VERSION_FROM_ORIGIN_MAIN\n",
+                competing_sha.as_deref(),
+            )?;
+
+        // Wait for the daemon to observe CONFLICTING on the impl
+        // PR's `mergeable` field and admit an ImplFix spawn. The
+        // ImplFix walk then resolves via the shim, post-processing
+        // pushes, and the impl PR's mergeable flips back to
+        // MERGEABLE.
+        //
+        // Budget: per-cycle ~30 s × (one observe to flip + one cycle
+        // to admit + one cycle to push + one observe to settle) plus
+        // padding for GitHub's mergeability recompute, which the API
+        // explicitly warns can lag.
+        //
+        // Two-phase wait gate: GitHub's mergeability recompute lags
+        // behind the contents-API write, so the impl PR can still
+        // report a stale `MERGEABLE` immediately after
+        // `push_default_branch_file` returns. Accepting that as the
+        // exit condition would skip the entire conflict → ImplFix →
+        // resolution chain the scenario is meant to exercise. Require
+        // an explicit `CONFLICTING` observation first; only then does
+        // a subsequent `MERGEABLE` count as "daemon resolved + pushed".
+        let mut saw_conflicting = false;
+        let wait_mergeable = e2e::wait::poll_until(
+            "S20 impl PR mergeable flips CONFLICTING then back to MERGEABLE",
+            Duration::from_secs(8 * 60),
+            || {
+                let mergeable = env
+                    .ephemeral_repo()
+                    .ok_or_else(|| anyhow!("ephemeral repo gone mid-wait"))?
+                    .pr_mergeable(impl_pr_number)?;
+                if mergeable == "CONFLICTING" {
+                    saw_conflicting = true;
+                }
+                Ok(if saw_conflicting && mergeable == "MERGEABLE" {
+                    Some(())
+                } else {
+                    None
+                })
+            },
+        );
+        let _ = daemon.stop();
+        if let Err(e) = wait_mergeable {
+            env.preserve_repo();
+            return Err(e);
+        }
+
+        // Spec assertions.
+        //
+        // 1. An `ImplFix` row exists for the issue and is Succeeded
+        //    (the conflict-resolver shim returned the success
+        //    envelope and post-processing pushed cleanly).
+        let conn = e2e::sqlite::open_ro(env.work_dir())?;
+        let impl_fix_count =
+            e2e::sqlite::count_process_runs(&conn, issue_number, "ImplFix", "Succeeded", false)?;
+        if impl_fix_count == 0 {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "expected at least one ImplFix/Succeeded process_runs row for issue \
+                 #{issue_number} after the conflict-resolution flow; got 0",
+            )));
+        }
+
+        // 2. `issues.ci_fix_count` advanced by exactly 1 — the
+        //    Conflict-cause ImplFix run is the only thing in this
+        //    scenario that increments the counter (R-SM.11).
+        let ci_fix_after = e2e::sqlite::issue_row(&conn, issue_number)?
+            .ok_or_else(|| anyhow!("issue row missing post-conflict-resolution"))?
+            .ci_fix_count;
+        if ci_fix_after != ci_fix_before + 1 {
+            env.preserve_repo();
+            return Err(E2eError::Fail(anyhow!(
+                "expected ci_fix_count to advance by exactly 1 after the conflict-cause ImplFix \
+                 (R-SM.11); before={ci_fix_before}, after={ci_fix_after}",
             )));
         }
         Ok(())
