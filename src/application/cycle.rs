@@ -502,6 +502,26 @@ async fn build_inputs_for_spawn(
         ProcessRunKind::Impl => {
             // No inputs copied per the per-skill contract; the spec
             // files in the worktree are the agent's input.
+            //
+            // Issue #267: the initial Impl spawn refreshes the worktree
+            // against `origin/{default}` first. The impl worktree is
+            // branched off the design at design time, so `origin/main`
+            // may have advanced before implementation starts — without
+            // this the agent builds on a stale base and the
+            // implementation PR conflicts on merge. The preceding
+            // `LocalAction::CheckoutBranch` has already moved the
+            // worktree onto `cupola/{feature_name}/main`, so a clean
+            // merge fast-forwards (no-op) and a conflicting merge hands
+            // the agent a worktree it can resolve, mirroring ImplFix.
+            if let Some(worktree_path) = prev.worktree_path.as_ref() {
+                prepare_impl_worktree_merge(
+                    deps.worktree.as_ref(),
+                    std::path::Path::new(worktree_path),
+                    &deps.config.tracker.default_branch,
+                    "Impl",
+                    "implementation spawn",
+                );
+            }
         }
         ProcessRunKind::DesignFix | ProcessRunKind::ImplFix => {
             let pr_kind = match kind {
@@ -526,10 +546,12 @@ async fn build_inputs_for_spawn(
             if matches!(kind, ProcessRunKind::ImplFix)
                 && let Some(worktree_path) = prev.worktree_path.as_ref()
             {
-                prepare_impl_fix_worktree(
+                prepare_impl_worktree_merge(
                     deps.worktree.as_ref(),
                     std::path::Path::new(worktree_path),
                     &deps.config.tracker.default_branch,
+                    "ImplFix",
+                    "fixing spawn",
                 );
             }
 
@@ -602,13 +624,27 @@ async fn build_inputs_for_spawn(
     Ok(InputBundle { files })
 }
 
-/// Pre-spawn worktree refresh for an [`ProcessRunKind::ImplFix`] run.
+/// Pre-spawn worktree refresh for a [`ProcessRunKind::Impl`] /
+/// [`ProcessRunKind::ImplFix`] run.
 ///
 /// Issue #254 wires `git fetch origin` + `git merge --no-edit
 /// origin/{default}` into the cycle dispatcher so the worktree the
 /// ImplFix agent sees carries either the latest merged tip or
 /// conflict markers it can resolve via the `impl-fix` skill's Step 2
-/// (`src/application/init/assets/fix.md`).
+/// (`src/application/init/assets/fix.md`). Issue #267 extends the same
+/// refresh to the *initial* `Impl` spawn: the impl worktree is branched
+/// off the design at design time, so by the time implementation starts
+/// `origin/{default}` may have advanced — without this the agent builds
+/// on a stale base and the implementation PR conflicts on merge. The
+/// preceding `LocalAction::CheckoutBranch` (`decide.rs`) has already
+/// moved the worktree onto `cupola/{feature_name}/main`, so the merge
+/// lands on the impl branch.
+///
+/// `phase` is the human-readable run label used in the warn lines below
+/// (`"ImplFix"` / `"Impl"`); `spawn_noun` names the spawn the refresh
+/// precedes (`"fixing spawn"` / `"implementation spawn"`). The ImplFix
+/// wording is byte-identical to the cupola-old log lines so existing
+/// dashboards / runbooks keep matching (see the verbatim note below).
 ///
 /// Both calls are **best-effort** by design:
 ///
@@ -668,26 +704,31 @@ async fn build_inputs_for_spawn(
 /// extended capacity outages, but doing so would entangle the
 /// dispatcher with [`RunnerPool`]'s lease lifetime semantics in a
 /// way that is out of scope here.
-fn prepare_impl_fix_worktree<W>(worktree: &W, worktree_path: &std::path::Path, default_branch: &str)
-where
+fn prepare_impl_worktree_merge<W>(
+    worktree: &W,
+    worktree_path: &std::path::Path,
+    default_branch: &str,
+    phase: &str,
+    spawn_noun: &str,
+) where
     W: GitWorktree + ?Sized,
 {
     if let Err(error) = worktree.fetch() {
         tracing::warn!(
             error = %error,
-            "ImplFix: fetch failed before merge, proceeding with stale origin",
+            "{phase}: fetch failed before merge, proceeding with stale origin",
         );
     }
     if let Err(error) = worktree.merge(worktree_path, default_branch) {
         if error.downcast_ref::<MergeConflictError>().is_some() {
             tracing::warn!(
                 error = %error,
-                "ImplFix: merge conflict detected before fixing spawn, delegating resolution to Claude",
+                "{phase}: merge conflict detected before {spawn_noun}, delegating resolution to Claude",
             );
         } else {
             tracing::warn!(
                 error = %error,
-                "ImplFix: merge failed before fixing spawn (non-conflict), proceeding anyway",
+                "{phase}: merge failed before {spawn_noun} (non-conflict), proceeding anyway",
             );
         }
     }
