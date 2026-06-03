@@ -237,6 +237,8 @@ enum ParsedOutput {
 }
 ```
 
+For the PR-draft skills (`design` / `impl`), the Claude Code adapter passes `--json-schema '{"type":"object","properties":{"pr_title":{"type":"string"},"pr_body":{"type":"string"}},"required":["pr_title","pr_body"]}'` at spawn so the agent's `result` field is a structured `{ "pr_title", "pr_body" }` object rather than free-form markdown. `parse_pr_draft` reads `pr_title` verbatim from that object. If the `result` is not a `{pr_title, pr_body}` object (older agents, schema not honoured), it falls back to a heuristic that takes the first non-empty, non-horizontal-rule line of the markdown — stripping any leading `#` heading markers — as the title. The fix skills (`design-fix` / `impl-fix`) keep their own fenced-`{"threads": []}` contract and request no schema. (Issue #264 — without the schema the fallback heuristic surfaced the agent's first section heading as the PR title.)
+
 If the adapter cannot produce a valid typed `ParsedOutput`, Resolve marks the run `Failed` with a parse-related `error_message`. Parse failure is a normal retry-consuming failure; it is not converted into synthetic success output.
 
 ## Model parameter

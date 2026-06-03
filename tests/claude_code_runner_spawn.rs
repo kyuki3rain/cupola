@@ -467,3 +467,75 @@ exit 0
     );
     Ok(())
 }
+
+/// Issue #264: PR-draft skills (Design / Impl) must pass `--json-schema`
+/// with the `{pr_title, pr_body}` shape right after the slash command so
+/// the agent emits a structured `result` instead of free-form markdown.
+/// Fix / steering skills carry no schema (asserted by the DesignFix argv
+/// test above). Pin the flag + value with the same argv-dump fake.
+#[tokio::test]
+async fn spawn_passes_json_schema_for_pr_draft_skill() -> TestResult {
+    let scripts_dir = TempDir::new()?;
+    let logs_dir = TempDir::new()?;
+    let worktree = TempDir::new()?;
+
+    let script_body = r#"#!/bin/sh
+for arg in "$@"; do
+    printf '%s\n' "$arg" >> argv-dump.txt
+done
+cat <<'JSON'
+{"type":"result","subtype":"success","is_error":false,"session_id":"argv-schema","result":"{\"pr_title\":\"t\",\"pr_body\":\"b\"}"}
+JSON
+exit 0
+"#;
+    let script_path = scripts_dir.path().join("fake-claude-schema.sh");
+    std::fs::write(&script_path, script_body)?;
+    let mut perms = std::fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script_path, perms)?;
+
+    let mut cfg = RunnerConfig::new("primary", 1, logs_dir.path().to_path_buf());
+    cfg.executable = script_path;
+    let runner = ClaudeCodeRunner::new(cfg);
+
+    let slot = runner
+        .try_acquire_slot()
+        .map_err(|u| anyhow::anyhow!("acquire failed: {u:?}"))?;
+    let request = AgentRequest {
+        skill: SkillName::Design,
+        worktree: worktree.path().to_path_buf(),
+        inputs: InputBundle {
+            files: BTreeMap::new(),
+        },
+        model: Some("claude-sonnet-4-6".to_string()),
+        session: SessionMode::New,
+        language: "en".to_string(),
+    };
+    let handle = runner
+        .spawn(slot, request)
+        .await
+        .map_err(|e| anyhow::anyhow!("spawn failed: {e}"))?;
+    let exit = handle.wait().await?;
+    assert!(matches!(exit.exit_status, AgentExitStatus::Code(0)));
+
+    let argv = std::fs::read_to_string(worktree.path().join("argv-dump.txt"))?;
+    let args: Vec<&str> = argv.lines().collect();
+
+    assert_eq!(
+        args,
+        vec![
+            "--print",
+            "--output-format",
+            "json",
+            "--model",
+            "claude-sonnet-4-6",
+            "--append-system-prompt",
+            "Respond in en.",
+            "/cupola:spec-design",
+            "--json-schema",
+            r#"{"type":"object","properties":{"pr_title":{"type":"string"},"pr_body":{"type":"string"}},"required":["pr_title","pr_body"]}"#,
+        ],
+        "issue #264: Design spawn must append --json-schema after the slash command",
+    );
+    Ok(())
+}

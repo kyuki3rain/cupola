@@ -284,6 +284,15 @@ impl AgentRunner for ClaudeCodeRunner {
         // `Design → spec-design`, `DesignFix → fix`).
         command.arg(format!("/cupola:{}", req.skill.command_file_stem()));
 
+        // Issue #264 — constrain PR-draft skills (Design/Impl) to emit a
+        // structured `{pr_title, pr_body}` object in the `result` field
+        // so `parse_pr_draft` reads the title verbatim instead of
+        // scraping the agent's first markdown heading. Fix / steering
+        // skills carry their own output contract and request no schema.
+        if let Some(schema) = req.skill.structured_output_schema() {
+            command.arg("--json-schema").arg(schema);
+        }
+
         // Worktree must exist for both the agent's CWD and the inputs
         // bundle path it materialises. Failure to chdir is a hard
         // SpawnError::Other — the agent has nothing to do without a

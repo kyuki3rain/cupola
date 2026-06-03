@@ -103,6 +103,30 @@ impl SkillName {
             Self::Steering => "steering",
         }
     }
+
+    /// JSON Schema to pass via the Claude CLI `--json-schema` flag so the
+    /// agent's `result` envelope carries a structured
+    /// `{ "pr_title", "pr_body" }` object instead of free-form markdown
+    /// (issue #264).
+    ///
+    /// Only the PR-draft-producing skills (`Design` / `Impl`) request a
+    /// schema. Without it the runner had to scrape the PR title from the
+    /// first markdown heading of the agent's prose, which surfaced the
+    /// agent's leading section heading as the PR title. `cupola-old`
+    /// constrained the output the same way (see
+    /// `claude_code_process.rs::build_command`'s `--json-schema`).
+    ///
+    /// `DesignFix` / `ImplFix` keep their own fenced-JSON `{"threads": []}`
+    /// contract (parsed from prose by `parse_thread_replies`), and
+    /// `Steering` has no PR / structured surface, so both return `None`.
+    pub const fn structured_output_schema(&self) -> Option<&'static str> {
+        match self {
+            Self::Design | Self::Impl => Some(
+                r#"{"type":"object","properties":{"pr_title":{"type":"string"},"pr_body":{"type":"string"}},"required":["pr_title","pr_body"]}"#,
+            ),
+            Self::DesignFix | Self::ImplFix | Self::Steering => None,
+        }
+    }
 }
 
 impl std::fmt::Display for SkillName {
@@ -442,6 +466,7 @@ pub trait AgentRunner: Send + Sync {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -455,6 +480,38 @@ mod tests {
         assert_eq!(SkillName::DesignFix.as_str(), "design-fix");
         assert_eq!(SkillName::ImplFix.as_str(), "impl-fix");
         assert_eq!(SkillName::Steering.as_str(), "steering");
+    }
+
+    /// Issue #264: only the PR-draft skills request the structured
+    /// `{pr_title, pr_body}` schema; the others must stay schema-less so
+    /// their own output contracts are not constrained. The schema must
+    /// also be valid JSON declaring both required fields.
+    #[test]
+    fn structured_output_schema_only_for_pr_draft_skills() {
+        for skill in [SkillName::Design, SkillName::Impl] {
+            let Some(schema) = skill.structured_output_schema() else {
+                panic!("PR-draft skill {skill} must request a schema");
+            };
+            let parsed: serde_json::Value = match serde_json::from_str(schema) {
+                Ok(v) => v,
+                Err(e) => panic!("schema must be valid JSON: {e}"),
+            };
+            let Some(required) = parsed.get("required").and_then(|v| v.as_array()) else {
+                panic!("schema must declare required fields");
+            };
+            assert!(required.iter().any(|v| v == "pr_title"));
+            assert!(required.iter().any(|v| v == "pr_body"));
+        }
+        for skill in [
+            SkillName::DesignFix,
+            SkillName::ImplFix,
+            SkillName::Steering,
+        ] {
+            assert!(
+                skill.structured_output_schema().is_none(),
+                "{skill} must not request a PR-draft schema",
+            );
+        }
     }
 
     #[test]
