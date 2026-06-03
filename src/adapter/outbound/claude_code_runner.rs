@@ -282,7 +282,29 @@ impl AgentRunner for ClaudeCodeRunner {
         // `req.skill.command_file_stem()` maps `SkillName` to the
         // matching file name under `.claude/commands/cupola/` (e.g.
         // `Design → spec-design`, `DesignFix → fix`).
-        command.arg(format!("/cupola:{}", req.skill.command_file_stem()));
+        //
+        // Issue #266 — spec skills (`Design` / `Impl`) take the feature
+        // name (`issue-{n}`) as their `$1` positional argument so
+        // `spec-design` / `spec-impl` operate on the right
+        // `.cupola/specs/{feature}/` instead of guessing among every spec
+        // on `main`. It rides in the same prompt string as the slash
+        // command (`/cupola:spec-impl issue-42`), matching `cupola-old`'s
+        // `build_implementation_prompt()`. `fix` / `steering` skills
+        // don't consume it (`takes_feature_name_arg() == false`).
+        let mut prompt = format!("/cupola:{}", req.skill.command_file_stem());
+        if req.skill.takes_feature_name_arg() {
+            match req.feature_name.as_deref() {
+                Some(feature_name) => {
+                    use std::fmt::Write as _;
+                    let _ = write!(prompt, " {feature_name}");
+                }
+                None => tracing::warn!(
+                    skill = %req.skill,
+                    "spec skill spawned without a feature_name; agent will pick a spec itself",
+                ),
+            }
+        }
+        command.arg(prompt);
 
         // Issue #264 — constrain PR-draft skills (Design/Impl) to emit a
         // structured `{pr_title, pr_body}` object in the `result` field

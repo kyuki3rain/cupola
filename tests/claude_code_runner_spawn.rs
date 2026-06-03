@@ -59,6 +59,7 @@ fn sample_request(worktree: PathBuf) -> AgentRequest {
         model: Some("claude-sonnet-4-6".to_string()),
         session: SessionMode::New,
         language: "en".to_string(),
+        feature_name: None,
     }
 }
 
@@ -176,6 +177,7 @@ exit 0
         model: None,
         session: SessionMode::New,
         language: "en".to_string(),
+        feature_name: None,
     };
     let handle = runner
         .spawn(slot, request)
@@ -437,6 +439,7 @@ exit 0
         model: Some("claude-sonnet-4-6".to_string()),
         session: SessionMode::Continue("prior-session-id".to_string()),
         language: "ja".to_string(),
+        feature_name: None,
     };
     let handle = runner
         .spawn(slot, request)
@@ -510,6 +513,7 @@ exit 0
         model: Some("claude-sonnet-4-6".to_string()),
         session: SessionMode::New,
         language: "en".to_string(),
+        feature_name: None,
     };
     let handle = runner
         .spawn(slot, request)
@@ -536,6 +540,82 @@ exit 0
             r#"{"type":"object","properties":{"pr_title":{"type":"string"},"pr_body":{"type":"string"}},"required":["pr_title","pr_body"]}"#,
         ],
         "issue #264: Design spawn must append --json-schema after the slash command",
+    );
+    Ok(())
+}
+
+/// Issue #266: spec skills (`Design` / `Impl`) must pass the feature name
+/// as the slash command's `$1` positional argument so `spec-design` /
+/// `spec-impl` operate on the right `.cupola/specs/{feature}/` instead of
+/// guessing among every spec on `main` (the PR #265 failure). The feature
+/// name rides in the same argv entry as the slash command
+/// (`/cupola:spec-impl issue-262`), matching `cupola-old`. Pin the exact
+/// argv with the same argv-dump fake.
+#[tokio::test]
+async fn spawn_passes_feature_name_as_positional_arg_for_spec_skill() -> TestResult {
+    let scripts_dir = TempDir::new()?;
+    let logs_dir = TempDir::new()?;
+    let worktree = TempDir::new()?;
+
+    let script_body = r#"#!/bin/sh
+for arg in "$@"; do
+    printf '%s\n' "$arg" >> argv-dump.txt
+done
+cat <<'JSON'
+{"type":"result","subtype":"success","is_error":false,"session_id":"argv-feature","result":"{\"pr_title\":\"t\",\"pr_body\":\"b\"}"}
+JSON
+exit 0
+"#;
+    let script_path = scripts_dir.path().join("fake-claude-feature.sh");
+    std::fs::write(&script_path, script_body)?;
+    let mut perms = std::fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script_path, perms)?;
+
+    let mut cfg = RunnerConfig::new("primary", 1, logs_dir.path().to_path_buf());
+    cfg.executable = script_path;
+    let runner = ClaudeCodeRunner::new(cfg);
+
+    let slot = runner
+        .try_acquire_slot()
+        .map_err(|u| anyhow::anyhow!("acquire failed: {u:?}"))?;
+    let request = AgentRequest {
+        skill: SkillName::Impl,
+        worktree: worktree.path().to_path_buf(),
+        inputs: InputBundle {
+            files: BTreeMap::new(),
+        },
+        model: Some("claude-sonnet-4-6".to_string()),
+        session: SessionMode::New,
+        language: "en".to_string(),
+        feature_name: Some("issue-262".to_string()),
+    };
+    let handle = runner
+        .spawn(slot, request)
+        .await
+        .map_err(|e| anyhow::anyhow!("spawn failed: {e}"))?;
+    let exit = handle.wait().await?;
+    assert!(matches!(exit.exit_status, AgentExitStatus::Code(0)));
+
+    let argv = std::fs::read_to_string(worktree.path().join("argv-dump.txt"))?;
+    let args: Vec<&str> = argv.lines().collect();
+
+    assert_eq!(
+        args,
+        vec![
+            "--print",
+            "--output-format",
+            "json",
+            "--model",
+            "claude-sonnet-4-6",
+            "--append-system-prompt",
+            "Respond in en.",
+            "/cupola:spec-impl issue-262",
+            "--json-schema",
+            r#"{"type":"object","properties":{"pr_title":{"type":"string"},"pr_body":{"type":"string"}},"required":["pr_title","pr_body"]}"#,
+        ],
+        "issue #266: Impl spawn must pass the feature name as the spec \
+         skill's $1 positional argument in the slash-command prompt",
     );
     Ok(())
 }

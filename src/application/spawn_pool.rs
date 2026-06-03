@@ -109,6 +109,12 @@ pub struct AdmissionContext {
     /// review snapshots before calling admission; the runner adapter is
     /// responsible for writing it under `{worktree}/.cupola/inputs/`.
     pub inputs: InputBundle,
+    /// Per-issue feature identifier (`issue-{n}`, from
+    /// `Issue.feature_name`) forwarded to
+    /// [`AgentRequest::feature_name`] so spec skills receive it as their
+    /// `$1` positional argument (issue #266). `None` only for callers
+    /// that pre-date the field; Execute always populates it.
+    pub feature_name: Option<String>,
 }
 
 /// Successful admission. The DB row is in `state = Running` and the
@@ -216,6 +222,7 @@ pub async fn admit_spawn(
         model: ctx.model,
         session,
         language: ctx.language,
+        feature_name: ctx.feature_name,
     };
 
     for runner in runners {

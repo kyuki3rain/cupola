@@ -127,6 +127,24 @@ impl SkillName {
             Self::DesignFix | Self::ImplFix | Self::Steering => None,
         }
     }
+
+    /// Whether the slash-command consumes the feature name (`issue-{n}`)
+    /// as its `$1` positional argument (issue #266).
+    ///
+    /// `Design` / `Impl` (`spec-design` / `spec-impl`) operate on
+    /// `.cupola/specs/{feature}/` and must be told which spec to run —
+    /// without `$1` the agent guesses among every spec on `main` and can
+    /// implement the wrong feature (the PR #265 failure). `cupola-old`'s
+    /// `build_implementation_prompt()` passed `/cupola:spec-impl
+    /// {feature_name}` for exactly this reason.
+    ///
+    /// `DesignFix` / `ImplFix` share `fix.md`, whose `$1` is the *phase*
+    /// (`design` / `impl`), not the feature name — the runner derives that
+    /// from the [`SkillName`] itself, so neither consumes the feature
+    /// name. `Steering` takes no positional argument.
+    pub const fn takes_feature_name_arg(&self) -> bool {
+        matches!(self, Self::Design | Self::Impl)
+    }
 }
 
 impl std::fmt::Display for SkillName {
@@ -164,6 +182,13 @@ pub struct AgentRequest {
     pub model: Option<String>,
     pub session: SessionMode,
     pub language: String,
+    /// Per-issue feature identifier (`issue-{n}`) the runner appends as
+    /// the slash-command's `$1` positional argument for skills where
+    /// [`SkillName::takes_feature_name_arg`] is true (`Design` / `Impl`).
+    /// `None` falls back to invoking the command without `$1` — the
+    /// pre-#266 behaviour — so non-feature skills and test doubles that
+    /// don't set it keep compiling.
+    pub feature_name: Option<String>,
 }
 
 /// One-shot capacity-return callback fired when a [`Slot`] is dropped
@@ -512,6 +537,18 @@ mod tests {
                 "{skill} must not request a PR-draft schema",
             );
         }
+    }
+
+    /// Issue #266: only the spec skills (`Design` / `Impl`) take the
+    /// feature name as `$1`; the fix skills use `$1` for the phase and
+    /// `Steering` takes no argument, so none of them consume it.
+    #[test]
+    fn takes_feature_name_arg_only_for_spec_skills() {
+        assert!(SkillName::Design.takes_feature_name_arg());
+        assert!(SkillName::Impl.takes_feature_name_arg());
+        assert!(!SkillName::DesignFix.takes_feature_name_arg());
+        assert!(!SkillName::ImplFix.takes_feature_name_arg());
+        assert!(!SkillName::Steering.takes_feature_name_arg());
     }
 
     #[test]

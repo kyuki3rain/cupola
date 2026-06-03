@@ -55,6 +55,7 @@ fn sample_request(worktree: PathBuf) -> AgentRequest {
         model: None,
         session: SessionMode::New,
         language: "en".to_string(),
+        feature_name: None,
     }
 }
 

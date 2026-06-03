@@ -286,6 +286,7 @@ fn sample_request() -> AgentRequest {
         model: Some("claude-sonnet-4-6".to_string()),
         session: SessionMode::New,
         language: "en".to_string(),
+        feature_name: None,
     }
 }
 

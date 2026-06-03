@@ -268,6 +268,7 @@ fn sample_context(issue_id: i64) -> AdmissionContext {
         language: "en".to_string(),
         model: Some("claude-sonnet-4-6".to_string()),
         inputs: sample_inputs(),
+        feature_name: None,
     }
 }
 

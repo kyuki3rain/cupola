@@ -276,6 +276,7 @@ async fn status_renders_pid_alive_after_admit_spawn_seeds_running_row() -> TestR
         language: "en".to_string(),
         model: Some("claude-sonnet-4-6".to_string()),
         inputs: sample_inputs(),
+        feature_name: None,
     };
     let action = SpawnAction::Process {
         kind: ProcessRunKind::Design,

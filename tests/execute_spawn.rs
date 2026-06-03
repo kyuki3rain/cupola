@@ -222,6 +222,9 @@ fn sample_context(issue_id: i64) -> AdmissionContext {
         language: "en".to_string(),
         model: Some("claude-sonnet-4-6".to_string()),
         inputs: sample_inputs(),
+        // Issue #266: the admission context carries the feature name so
+        // it reaches the runner via `AgentRequest.feature_name`.
+        feature_name: Some("issue-266".to_string()),
     }
 }
 
@@ -305,6 +308,9 @@ async fn execute_spawn_admits_design_fix_through_pool() -> TestResult {
     assert_eq!(recorded.skill, SkillName::DesignFix);
     assert!(matches!(recorded.session, SessionMode::New));
     assert_eq!(recorded.inputs.files.len(), 1);
+    // Issue #266: the feature name set on the AdmissionContext must reach
+    // the runner so spec skills can pass it as their `$1` argument.
+    assert_eq!(recorded.feature_name.as_deref(), Some("issue-266"));
 
     Ok(())
 }

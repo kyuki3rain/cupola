@@ -722,5 +722,9 @@ fn build_admission_context(
         // though we always pass the same model id today.
         model: Some("claude-sonnet-4-6".to_string()),
         inputs,
+        // Issue #266: forward the persisted feature name so spec skills
+        // receive it as `$1` and run against the right
+        // `.cupola/specs/{feature}/` instead of guessing.
+        feature_name: Some(prev.feature_name.clone()),
     })
 }

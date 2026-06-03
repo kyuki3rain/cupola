@@ -311,6 +311,7 @@ fn admission_context(issue_id: i64) -> AdmissionContext {
         language: "ja".to_string(),
         model: Some("claude-sonnet-4-6".to_string()),
         inputs: InputBundle { files },
+        feature_name: None,
     }
 }
 
