@@ -1681,27 +1681,39 @@ fn s20_impl_fix_resolves_real_conflict() -> Result<(), Box<dyn std::error::Error
         // padding for GitHub's mergeability recompute, which the API
         // explicitly warns can lag.
         //
-        // Two-phase wait gate: GitHub's mergeability recompute lags
-        // behind the contents-API write, so the impl PR can still
-        // report a stale `MERGEABLE` immediately after
-        // `push_default_branch_file` returns. Accepting that as the
-        // exit condition would skip the entire conflict → ImplFix →
-        // resolution chain the scenario is meant to exercise. Require
-        // an explicit `CONFLICTING` observation first; only then does
-        // a subsequent `MERGEABLE` count as "daemon resolved + pushed".
-        let mut saw_conflicting = false;
-        let wait_mergeable = e2e::wait::poll_until(
-            "S20 impl PR mergeable flips CONFLICTING then back to MERGEABLE",
+        // Wait gate: poll on the daemon's own evidence — a Succeeded
+        // `ImplFix` row plus an observed `MERGEABLE` impl PR — rather
+        // than re-observing the `CONFLICTING` transition ourselves.
+        // The daemon and the resolver shim can close the conflict
+        // window in well under one test-poll interval (15 s), and
+        // GitHub's mergeability recompute can lag by a similar amount,
+        // so any test-side poll that *requires* a `CONFLICTING` sample
+        // races a non-deterministic resolution timeline. The
+        // `ImplFix/Succeeded` row is exactly the daemon's record that
+        // the Conflict → fix-spawn → push chain ran end-to-end — which
+        // is what the strategy doc lists under §7 S20 "Expected".
+        let wait_resolved = e2e::wait::poll_until(
+            "S20 ImplFix/Succeeded row and impl PR mergeable=MERGEABLE",
             Duration::from_secs(8 * 60),
             || {
+                let impl_fix_count = {
+                    let conn = e2e::sqlite::open_ro(env.work_dir())?;
+                    e2e::sqlite::count_process_runs(
+                        &conn,
+                        issue_number,
+                        "ImplFix",
+                        "Succeeded",
+                        false,
+                    )?
+                };
+                if impl_fix_count == 0 {
+                    return Ok(None);
+                }
                 let mergeable = env
                     .ephemeral_repo()
                     .ok_or_else(|| anyhow!("ephemeral repo gone mid-wait"))?
                     .pr_mergeable(impl_pr_number)?;
-                if mergeable == "CONFLICTING" {
-                    saw_conflicting = true;
-                }
-                Ok(if saw_conflicting && mergeable == "MERGEABLE" {
+                Ok(if mergeable == "MERGEABLE" {
                     Some(())
                 } else {
                     None
@@ -1709,7 +1721,7 @@ fn s20_impl_fix_resolves_real_conflict() -> Result<(), Box<dyn std::error::Error
             },
         );
         let _ = daemon.stop();
-        if let Err(e) = wait_mergeable {
+        if let Err(e) = wait_resolved {
             env.preserve_repo();
             return Err(e);
         }
