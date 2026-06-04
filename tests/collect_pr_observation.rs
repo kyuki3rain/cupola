@@ -540,6 +540,76 @@ async fn collect_emits_none_when_pr_observation_returns_not_found() -> TestResul
 }
 
 #[tokio::test]
+async fn collect_drops_closed_pr_to_none() -> TestResult {
+    // Issue #274: a Closed PR is not resumable. `find_latest_pr_numbers`
+    // is deliberately cross-generation, so a prior-generation impl PR the
+    // operator closed keeps surfacing. If Collect passed it through as
+    // `Some(Closed)`, Decide's `*Running`-succeeded "closed PR → re-spawn"
+    // row would loop forever instead of creating a fresh PR from the new
+    // run's draft (the run 15–49 loop on issue #262). Collect must drop a
+    // Closed observation to `None` — even one carrying a trusted comment,
+    // so review-snapshot gathering is skipped too.
+    let tmp = TempDir::new()?;
+    let db_path = tmp.path().join(".cupola/cupola.db");
+    let conn = bootstrap(&db_path)?;
+    let repo = SqliteIssueRepository::new(conn);
+    let process_run_repo = SqliteProcessRunRepository::new(bootstrap(&db_path)?);
+
+    discover::insert_new_ready_issues(&repo, &[ready_record(ISSUE_NUMBER)])?;
+    let conn = Connection::open(&db_path)?;
+    let issue_id: i64 = conn.query_row(
+        "SELECT id FROM issues WHERE tracker_issue_number = ?1",
+        params![i64::try_from(ISSUE_NUMBER)?],
+        |r| r.get(0),
+    )?;
+    drop(conn);
+    insert_process_run_with_pr(&db_path, issue_id, "Impl", IMPL_PR_NUMBER)?;
+
+    // Closed PR with an unresolved trusted comment — must still become
+    // None (the trusted comment must not keep it alive).
+    let closed_with_trusted =
+        observation_with_one_comment(PrState::Closed, "alice", "MEMBER", false)?;
+    let tracker = MockTracker::new().with_observation(IMPL_PR_NUMBER, closed_with_trusted);
+
+    let trusted_associations = vec!["MEMBER".into()];
+    let trusted_reviewers: Vec<String> = vec![];
+    let trust = collect::TrustFilter {
+        trusted_associations: &trusted_associations,
+        trusted_reviewers: &trusted_reviewers,
+    };
+    let output = collect::build_world_snapshots(
+        &repo,
+        &tracker,
+        &process_run_repo,
+        &[unready_open_record(ISSUE_NUMBER)],
+        trust,
+        3,
+    )
+    .await?;
+    let (_, world) = &output.snapshots[0];
+    assert!(
+        world.impl_pr.is_none(),
+        "issue #274: a Closed PR must surface as impl_pr = None so Decide creates a fresh PR",
+    );
+    // The dropped Closed PR must also skip review-snapshot gathering — its
+    // trusted comment must NOT be frozen, since a closed PR cannot drive a
+    // fix run.
+    assert!(
+        output.trusted_review_snapshot_candidates.is_empty(),
+        "issue #274: a Closed PR must not contribute trusted-review snapshot \
+         candidates, got {:?}",
+        output.trusted_review_snapshot_candidates,
+    );
+    // observe_pr was still called (closed-ness is only knowable post-observe).
+    assert_eq!(
+        tracker.observe_calls(),
+        vec![IMPL_PR_NUMBER],
+        "Collect must observe the PR before deciding it is Closed",
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn collect_marks_has_review_comments_regardless_of_pr_state() -> TestResult {
     // Per `docs/architecture/world-snapshot.md`, `has_review_comments`
     // is defined purely by unresolved + trusted comments — the PR's

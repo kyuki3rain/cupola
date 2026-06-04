@@ -37,7 +37,7 @@ use crate::domain::issue::Issue;
 use crate::domain::process_run::ProcessRunKind;
 use crate::domain::review_snapshot::{NewTrustedReviewSnapshot, PrKind};
 use crate::domain::snapshot::{
-    IssueSnapshot, PrSnapshot, ProcessSnapshot, ProcessesSnapshot, WorldSnapshot,
+    IssueSnapshot, PrSnapshot, PrState, ProcessSnapshot, ProcessesSnapshot, WorldSnapshot,
 };
 use crate::domain::state::State;
 use crate::domain::tracker::{
@@ -447,6 +447,33 @@ where
 {
     match tracker.observe_pr(pr_number).await {
         Ok(Some(observation)) => {
+            // Issue #274: a Closed PR is not resumable. `find_latest_pr_numbers`
+            // is deliberately cross-generation (so a soft reset can resume from
+            // an existing *open* PR), but that means a prior-generation impl PR
+            // the operator closed keeps surfacing here. If Decide saw it as
+            // `Some(Closed)` it would take the `*Running`-succeeded "closed PR →
+            // re-spawn" row (Row 6) forever instead of creating a fresh PR from
+            // the new run's `PrDraft` (Row 5) — the infinite re-spawn loop
+            // observed on issue #262 (runs 15–49). Drop a Closed PR to `None` so
+            // Decide takes the "no PR" path and the succeeded run's draft becomes
+            // a new PR. `Merged` is kept (Decide needs it for the `Completed`
+            // transition); `Open` is kept as the normal review/fix surface.
+            //
+            // Returning early here means a Closed PR never reaches
+            // `into_pr_snapshot`, so its `has_review_comments` verdict and any
+            // trusted-review snapshots are dropped too. That is intentional: a
+            // closed PR cannot drive a fix run, so there is no reviewer signal
+            // worth freezing. (This is why `into_pr_snapshot`'s "state is not a
+            // guard" note now applies only to the `Open` / `Merged` PRs that
+            // reach it — a Closed PR is filtered out one level up.)
+            if observation.state == PrState::Closed {
+                tracing::debug!(
+                    pr_number,
+                    pr_kind,
+                    "observed PR is Closed; treating as absent so Decide creates a fresh PR (issue #274)",
+                );
+                return Ok(None);
+            }
             // `pr_number` is set on the snapshot here (rather than in
             // `into_pr_snapshot`) because it travels through Collect
             // alongside the observation and Decide needs it on the
@@ -517,13 +544,17 @@ fn gather_trusted_review_snapshot_candidates(
 ///
 /// `has_review_comments` is computed purely from the unresolved /
 /// trusted-comment rule per `docs/architecture/world-snapshot.md` —
-/// the PR's `state` is intentionally NOT a guard here. A merged or
-/// closed PR with an unresolved trusted thread still reports the
-/// thread; whether `decide` should act on that is the routing
-/// layer's concern, not Collect's. Folding the state check in here
-/// would silently zero the field for `Merged` / `Closed` rows and
-/// hide diagnostic signal that future Decide rows (e.g. post-merge
-/// follow-up review surfacing) may still want to consume.
+/// the PR's `state` is intentionally NOT a guard here. A `Merged` PR
+/// with an unresolved trusted thread still reports the thread; whether
+/// `decide` should act on that is the routing layer's concern, not
+/// Collect's. Folding the state check in here would silently zero the
+/// field for `Merged` rows and hide diagnostic signal that future
+/// Decide rows (e.g. post-merge follow-up review surfacing) may still
+/// want to consume.
+///
+/// Note: `Closed` PRs never reach this function — `observe_pr_for_collect`
+/// drops them to `None` upstream (issue #274), so the only states that
+/// arrive here are `Open` and `Merged`.
 fn into_pr_snapshot(observation: &PrObservation, trust: TrustFilter<'_>) -> PrSnapshot {
     let has_review_comments = trust.has_trusted_review_comments(&observation.review_threads);
     PrSnapshot::new(observation.state, has_review_comments)
