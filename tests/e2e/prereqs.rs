@@ -36,10 +36,24 @@ pub fn require_gh_authenticated() -> E2eResult<()> {
     Ok(())
 }
 
+/// Returns `true` when the keep-repo flag is enabled.
+/// Accepts the raw value of `CUPOLA_E2E_KEEP_REPO` so callers can be
+/// tested without touching global process state.
+pub(crate) fn keep_repo_enabled_from(val: Option<&str>) -> bool {
+    val == Some("1")
+}
+
 /// Confirm the active `gh` token has the `delete_repo` scope so the
 /// runner can drop ephemeral repos on success. Without it, repos
 /// would leak after every E2E session.
+///
+/// Skipped when `CUPOLA_E2E_KEEP_REPO=1` because the runner will not
+/// delete the repo, so the scope is not required.
 pub fn require_delete_repo_scope() -> E2eResult<()> {
+    if keep_repo_enabled_from(std::env::var("CUPOLA_E2E_KEEP_REPO").as_deref().ok()) {
+        return Ok(());
+    }
+
     let out = Command::new("gh")
         .args(["auth", "status"])
         .output()
@@ -167,5 +181,27 @@ pub fn require_faketime() -> E2eResult<()> {
              distro's package manager. Needed by S16's date-rotation half."
                 .into(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keep_repo_enabled_from_true_when_one() {
+        assert!(keep_repo_enabled_from(Some("1")));
+    }
+
+    #[test]
+    fn keep_repo_enabled_from_false_when_absent() {
+        assert!(!keep_repo_enabled_from(None));
+    }
+
+    #[test]
+    fn keep_repo_enabled_from_false_when_other_value() {
+        assert!(!keep_repo_enabled_from(Some("0")));
+        assert!(!keep_repo_enabled_from(Some("true")));
+        assert!(!keep_repo_enabled_from(Some("")));
     }
 }

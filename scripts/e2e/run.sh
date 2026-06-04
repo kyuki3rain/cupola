@@ -33,6 +33,11 @@ while [[ $# -gt 0 ]]; do
     cargo_passthrough+=("$1"); shift; continue
   fi
   case "$1" in
+    --keep-repo)
+      export CUPOLA_E2E_KEEP_REPO=1; shift ;;
+    --reuse-repo)
+      [[ $# -ge 2 ]] || { echo "error: --reuse-repo requires a value" >&2; exit 2; }
+      export CUPOLA_E2E_REUSE_REPO="$2"; shift 2 ;;
     --tag)
       [[ $# -ge 2 ]] || { echo "error: --tag requires a value" >&2; exit 2; }
       tags+=("$2"); shift 2 ;;

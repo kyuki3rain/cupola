@@ -102,7 +102,13 @@ pub fn run_gh_with_retry(label: &str, args: &[&str]) -> E2eResult<Output> {
 pub struct EphemeralRepo {
     owner: String,
     name: String,
+    /// The HEAD SHA of the default branch immediately after `gh repo create`.
+    /// Used by `--reuse-repo` to reset the repo back to its initial state.
+    seed_sha: String,
     delete_on_drop: bool,
+    /// When true, Drop prints the repo identifier for `--reuse-repo` instead
+    /// of deleting. Set when `CUPOLA_E2E_KEEP_REPO=1`.
+    keep: bool,
 }
 
 impl EphemeralRepo {
@@ -139,10 +145,42 @@ impl EphemeralRepo {
             )));
         }
 
+        // Fetch the default branch name so we can read its HEAD SHA.
+        let out = run_gh_with_retry(
+            &format!("gh api repos/{full} (default_branch)"),
+            &["api", &format!("repos/{full}"), "--jq", ".default_branch"],
+        )?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh api repos/{full}` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+        let default_branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
+
+        // Fetch the seed SHA: HEAD of the default branch right after creation.
+        let refs_endpoint = format!("repos/{full}/git/refs/heads/{default_branch}");
+        let out = run_gh_with_retry(
+            &format!("gh api {refs_endpoint}"),
+            &["api", &refs_endpoint, "--jq", ".object.sha"],
+        )?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh api {refs_endpoint}` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+        let seed_sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+
+        let keep = std::env::var("CUPOLA_E2E_KEEP_REPO").as_deref() == Ok("1");
         Ok(Self {
             owner,
             name,
-            delete_on_drop: true,
+            seed_sha,
+            delete_on_drop: !keep,
+            keep,
         })
     }
 
@@ -566,10 +604,227 @@ impl EphemeralRepo {
         }
         Ok(())
     }
+
+    /// Reset an existing repo to its seed state. Steps:
+    /// 1. Force-push the default branch to `seed_sha` (unwinding prior test commits).
+    /// 2. Delete all non-default branches.
+    /// 3. Close all open issues.
+    /// 4. Close all open PRs.
+    fn reset(&self, seed_sha: &str) -> E2eResult<()> {
+        let full = self.full();
+
+        // 1. Get default branch name.
+        let out = run_gh_with_retry(
+            &format!("gh api repos/{full} (default_branch)"),
+            &["api", &format!("repos/{full}"), "--jq", ".default_branch"],
+        )?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh api repos/{full}` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+        let default_branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
+
+        // 2. Force-push default branch to seed_sha.
+        let refs_path = format!("repos/{full}/git/refs/heads/{default_branch}");
+        let out = run_gh_with_retry(
+            &format!("gh api PATCH {refs_path}"),
+            &[
+                "api",
+                "-X",
+                "PATCH",
+                &refs_path,
+                "-f",
+                &format!("sha={seed_sha}"),
+                "-F",
+                "force=true",
+            ],
+        )?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh api PATCH {refs_path}` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+
+        // 3. List all branches and delete non-default ones.
+        let out = run_gh_with_retry(
+            &format!("gh api repos/{full}/branches"),
+            &[
+                "api",
+                &format!("repos/{full}/branches"),
+                "--paginate",
+                "--jq",
+                ".[].name",
+            ],
+        )?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh api repos/{full}/branches` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+        let branches: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|b| !b.is_empty() && *b != default_branch.as_str())
+            .map(str::to_string)
+            .collect();
+        for branch in &branches {
+            let delete_path = format!("repos/{full}/git/refs/heads/{branch}");
+            match run_gh_with_retry(
+                &format!("gh api DELETE {delete_path}"),
+                &["api", "-X", "DELETE", &delete_path],
+            ) {
+                Ok(o) if o.status.success() => {}
+                Ok(o) => eprintln!(
+                    "WARN: `gh api DELETE {delete_path}` exited {}; stderr=`{}`",
+                    o.status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&o.stderr),
+                ),
+                Err(e) => eprintln!("WARN: failed to delete branch {branch}: {e}"),
+            }
+        }
+
+        // 4. Close all open issues.
+        let out = run_gh_with_retry(
+            "gh issue list (open)",
+            &[
+                "issue",
+                "list",
+                "-R",
+                &full,
+                "--state",
+                "open",
+                "--json",
+                "number",
+                "--jq",
+                ".[].number",
+                "--limit",
+                "1000",
+            ],
+        )?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh issue list -R {full}` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+        let issue_numbers: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .collect();
+        for number in &issue_numbers {
+            match run_gh_with_retry(
+                &format!("gh issue close #{number}"),
+                &["issue", "close", number, "-R", &full],
+            ) {
+                Ok(o) if o.status.success() => {}
+                Ok(o) => eprintln!(
+                    "WARN: `gh issue close {number}` exited {}; stderr=`{}`",
+                    o.status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&o.stderr),
+                ),
+                Err(e) => eprintln!("WARN: failed to close issue #{number}: {e}"),
+            }
+        }
+
+        // 5. Close all open PRs.
+        let out = run_gh_with_retry(
+            "gh pr list (open)",
+            &[
+                "pr",
+                "list",
+                "-R",
+                &full,
+                "--state",
+                "open",
+                "--json",
+                "number",
+                "--jq",
+                ".[].number",
+                "--limit",
+                "1000",
+            ],
+        )?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "`gh pr list -R {full}` exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+        let pr_numbers: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .collect();
+        for number in &pr_numbers {
+            match run_gh_with_retry(
+                &format!("gh pr close #{number}"),
+                &["pr", "close", number, "-R", &full],
+            ) {
+                Ok(o) if o.status.success() => {}
+                Ok(o) => eprintln!(
+                    "WARN: `gh pr close {number}` exited {}; stderr=`{}`",
+                    o.status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&o.stderr),
+                ),
+                Err(e) => eprintln!("WARN: failed to close PR #{number}: {e}"),
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Reuse an existing repo identified by `full` (`<owner>/<name>:<seed_sha>`).
+    /// Resets the repo to its seed state and returns an `EphemeralRepo`
+    /// that will not delete the repo on drop.
+    pub fn reuse(full: &str) -> E2eResult<Self> {
+        let (owner, name, seed_sha) = parse_reuse_spec(full)?;
+        let repo_path = format!("{owner}/{name}");
+
+        // Verify the repo exists.
+        let out = run_gh_with_retry(
+            &format!("gh api repos/{repo_path}"),
+            &["api", &format!("repos/{repo_path}")],
+        )?;
+        if !out.status.success() {
+            return Err(E2eError::Fail(anyhow!(
+                "repo `{repo_path}` not found (CUPOLA_E2E_REUSE_REPO): exited {}; stderr=`{}`",
+                out.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&out.stderr),
+            )));
+        }
+
+        let repo = Self {
+            owner,
+            name,
+            seed_sha: seed_sha.clone(),
+            delete_on_drop: false,
+            keep: true,
+        };
+
+        repo.reset(&seed_sha)?;
+
+        Ok(repo)
+    }
 }
 
 impl Drop for EphemeralRepo {
     fn drop(&mut self) {
+        if self.keep {
+            eprintln!("cupola-e2e: kept repo {}:{}", self.full(), self.seed_sha);
+            return;
+        }
         if !self.delete_on_drop {
             return;
         }
@@ -664,4 +919,102 @@ fn rand3(attempt: u32) -> String {
         out.push(alphabet[idx] as char);
     }
     out
+}
+
+/// Parse `<owner>/<name>:<seed_sha>` into its three components.
+/// Used by `EphemeralRepo::reuse()` to interpret `CUPOLA_E2E_REUSE_REPO`.
+/// All three components must be non-empty, and `seed_sha` must be a non-empty
+/// hex string to catch malformed values before they reach the GitHub API.
+fn parse_reuse_spec(full: &str) -> E2eResult<(String, String, String)> {
+    let (repo_part, seed_sha_raw) = full.split_once(':').ok_or_else(|| {
+        E2eError::Fail(anyhow!(
+            "CUPOLA_E2E_REUSE_REPO must be <owner>/<name>:<seed_sha>, got `{full}`"
+        ))
+    })?;
+    let (owner_raw, name_raw) = repo_part.split_once('/').ok_or_else(|| {
+        E2eError::Fail(anyhow!(
+            "CUPOLA_E2E_REUSE_REPO must be <owner>/<name>:<seed_sha>, got `{full}`"
+        ))
+    })?;
+
+    let owner = owner_raw.trim().to_string();
+    let name = name_raw.trim().to_string();
+    let seed_sha = seed_sha_raw.trim().to_string();
+
+    if owner.is_empty() {
+        return Err(E2eError::Fail(anyhow!(
+            "CUPOLA_E2E_REUSE_REPO: owner must not be empty, got `{full}`"
+        )));
+    }
+    if name.is_empty() {
+        return Err(E2eError::Fail(anyhow!(
+            "CUPOLA_E2E_REUSE_REPO: repo name must not be empty, got `{full}`"
+        )));
+    }
+    if seed_sha.is_empty() {
+        return Err(E2eError::Fail(anyhow!(
+            "CUPOLA_E2E_REUSE_REPO: seed_sha must not be empty, got `{full}`"
+        )));
+    }
+    if !seed_sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(E2eError::Fail(anyhow!(
+            "CUPOLA_E2E_REUSE_REPO: seed_sha must be a hex string, got `{seed_sha}`"
+        )));
+    }
+
+    Ok((owner, name, seed_sha))
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_reuse_spec_splits_correctly() {
+        let (owner, name, sha) = parse_reuse_spec("kyuki3rain/cupola-e2e-xyz:abc123def456")
+            .expect("valid spec should parse");
+        assert_eq!(owner, "kyuki3rain");
+        assert_eq!(name, "cupola-e2e-xyz");
+        assert_eq!(sha, "abc123def456");
+    }
+
+    #[test]
+    fn parse_reuse_spec_rejects_missing_colon() {
+        assert!(parse_reuse_spec("kyuki3rain/cupola-e2e-xyz").is_err());
+    }
+
+    #[test]
+    fn parse_reuse_spec_rejects_missing_slash() {
+        assert!(parse_reuse_spec("cupola-e2e-xyz:abc123").is_err());
+    }
+
+    #[test]
+    fn parse_reuse_spec_rejects_empty_owner() {
+        assert!(parse_reuse_spec("/cupola-e2e-xyz:abc123def456").is_err());
+    }
+
+    #[test]
+    fn parse_reuse_spec_rejects_empty_name() {
+        assert!(parse_reuse_spec("kyuki3rain/:abc123def456").is_err());
+    }
+
+    #[test]
+    fn parse_reuse_spec_rejects_empty_sha() {
+        assert!(parse_reuse_spec("kyuki3rain/cupola-e2e-xyz:").is_err());
+    }
+
+    #[test]
+    fn parse_reuse_spec_rejects_non_hex_sha() {
+        assert!(parse_reuse_spec("kyuki3rain/cupola-e2e-xyz:not-a-hex-sha!").is_err());
+    }
+
+    #[test]
+    fn parse_reuse_spec_trims_whitespace() {
+        let (owner, name, sha) =
+            parse_reuse_spec("kyuki3rain/cupola-e2e-xyz:abc123def456").expect("valid");
+        assert_eq!(owner, "kyuki3rain");
+        assert_eq!(name, "cupola-e2e-xyz");
+        assert_eq!(sha, "abc123def456");
+    }
 }

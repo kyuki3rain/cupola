@@ -66,6 +66,10 @@ impl TestEnv {
     /// Create an env with an ephemeral GitHub repo cloned into the
     /// working directory. Returns `Skip` when `gh` is not configured
     /// (see `prereqs`).
+    ///
+    /// When `CUPOLA_E2E_REUSE_REPO=<owner>/<name>:<seed_sha>` is set,
+    /// the existing repo is reused (reset to its seed state) instead of
+    /// creating a fresh one.
     pub fn with_ephemeral_repo() -> E2eResult<Self> {
         let tmp = TempDir::new().context("failed to create tempdir")?;
         let work_parent = tmp.path().join("clone_parent");
@@ -73,7 +77,10 @@ impl TestEnv {
         std::fs::create_dir_all(&work_parent).context("failed to create clone parent")?;
         std::fs::create_dir_all(&home).context("failed to create home dir")?;
 
-        let repo = EphemeralRepo::create()?;
+        let repo = match std::env::var("CUPOLA_E2E_REUSE_REPO").ok() {
+            Some(full) => EphemeralRepo::reuse(&full)?,
+            None => EphemeralRepo::create()?,
+        };
         let work = work_parent.join(repo.name());
 
         let out = run_gh_with_retry(

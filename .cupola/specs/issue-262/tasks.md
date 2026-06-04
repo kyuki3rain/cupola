@@ -1,6 +1,6 @@
 # Tasks: E2E --keep-repo / --reuse-repo フラグ実装
 
-## Task 1: run.sh に `--keep-repo` と `--reuse-repo` フラグを追加する
+## [x] Task 1: run.sh に `--keep-repo` と `--reuse-repo` フラグを追加する
 
 `scripts/e2e/run.sh` の引数パースループを拡張し、新しいフラグを環境変数に変換する。
 
@@ -12,7 +12,7 @@ _Requirements: 1.1, 2.1, 3.1_
 
 ---
 
-## Task 2: `prereqs.rs` で `delete_repo` スコープチェックを条件化する
+## [x] Task 2: `prereqs.rs` で `delete_repo` スコープチェックを条件化する
 
 `require_delete_repo_scope()` に環境変数チェックを追加し、`CUPOLA_E2E_KEEP_REPO=1` のときはスコープ検証をスキップして `Ok(())` を返すようにする。
 
@@ -20,7 +20,7 @@ _Requirements: 1.2_
 
 ---
 
-## Task 3: `EphemeralRepo` に `keep` フィールドを追加し、Drop 動作を変更する
+## [x] Task 3: `EphemeralRepo` に `keep` フィールドを追加し、Drop 動作を変更する
 
 ### 3.1 フィールド追加と keep 時の Drop 動作
 
@@ -38,7 +38,7 @@ _Requirements: 1.3, 1.4, 3.1_
 
 ---
 
-## Task 4: `EphemeralRepo::reset(seed_sha)` を実装する
+## [x] Task 4: `EphemeralRepo::reset(seed_sha)` を実装する
 
 既存リポジトリの状態をリセットするプライベートメソッドを実装する。引数 `seed_sha` はリポジトリ作成直後の seed コミット SHA。
 
@@ -62,7 +62,7 @@ _Requirements: 2.3, 3.2_
 
 ---
 
-## Task 5: `EphemeralRepo::reuse()` コンストラクタを実装する
+## [x] Task 5: `EphemeralRepo::reuse()` コンストラクタを実装する
 
 指定された既存リポジトリを使用するコンストラクタを実装する。引数 `full` は `<owner>/<name>:<seed_sha>` 形式（`CUPOLA_E2E_REUSE_REPO` の値をそのまま渡す）。`full` を `:` でスプリットして `<owner>/<name>` と `seed_sha` を取得し、さらに `/` でスプリットして owner / name を取得する。リポジトリの存在確認後、`reset(&seed_sha)` を呼んで状態をリセットし、`delete_on_drop = false` かつ `keep = true` の `EphemeralRepo` を返す。
 
@@ -70,7 +70,7 @@ _Requirements: 2.2, 2.5_
 
 ---
 
-## Task 6: `TestEnv::with_ephemeral_repo()` に reuse パスを追加する
+## [x] Task 6: `TestEnv::with_ephemeral_repo()` に reuse パスを追加する
 
 `CUPOLA_E2E_REUSE_REPO` の有無に応じて `EphemeralRepo::reuse()` と `EphemeralRepo::create()` を分岐する。クローン処理は両パス共通で引き続き動作させる。
 
@@ -78,7 +78,7 @@ _Requirements: 2.2, 2.4_
 
 ---
 
-## Task 7: E2E シナリオが引き続きパスすることを検証する
+## [x] Task 7: E2E シナリオが引き続きパスすることを検証する
 
 手動または CI で以下を確認する。
 
