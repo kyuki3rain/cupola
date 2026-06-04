@@ -130,6 +130,16 @@ pub struct PrSnapshot {
     /// Execute time. `None` is the safe default for callers (and row
     /// tests) that do not exercise PR-keyed actions.
     pub pr_number: Option<u64>,
+    /// Thread ids that `observe_pr` reported as **unresolved** on this PR
+    /// (issue #277). The fix-input builder
+    /// (`application::cycle::build_inputs_for_spawn`) intersects this with
+    /// the frozen `trusted_review_snapshots` so `review_threads.json`
+    /// carries only threads still open for discussion — a new comment on
+    /// one thread no longer drags every historically-frozen (and possibly
+    /// already-resolved) thread back into the fix run, which caused the
+    /// duplicate-reply loop observed on PR #276. Empty by default; Collect
+    /// populates it from the live observation.
+    pub unresolved_thread_ids: Vec<String>,
 }
 
 impl PrSnapshot {
@@ -149,6 +159,7 @@ impl PrSnapshot {
             ci_status: CiStatus::Unknown,
             has_conflict: false,
             pr_number: None,
+            unresolved_thread_ids: Vec::new(),
         }
     }
 
@@ -174,6 +185,15 @@ impl PrSnapshot {
     /// id Execute hands to `Tracker::reply_and_resolve_thread`.
     pub fn with_pr_number(mut self, pr_number: u64) -> Self {
         self.pr_number = Some(pr_number);
+        self
+    }
+
+    /// Override `unresolved_thread_ids` on a `PrSnapshot` built via
+    /// [`Self::new`] (issue #277). Collect sets this from the live
+    /// observation's `!is_resolved` threads so the fix-input builder can
+    /// drop already-resolved threads from `review_threads.json`.
+    pub fn with_unresolved_thread_ids(mut self, unresolved_thread_ids: Vec<String>) -> Self {
+        self.unresolved_thread_ids = unresolved_thread_ids;
         self
     }
 }

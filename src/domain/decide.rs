@@ -1403,6 +1403,7 @@ mod tests {
             ci_status: CiStatus::Unknown,
             has_conflict: false,
             pr_number: None,
+            unresolved_thread_ids: Vec::new(),
         }
     }
 
@@ -1781,6 +1782,7 @@ mod tests {
             ci_status: CiStatus::Unknown,
             has_conflict: false,
             pr_number: None,
+            unresolved_thread_ids: Vec::new(),
         }
     }
 
@@ -2842,6 +2844,7 @@ mod tests {
             ci_status,
             has_conflict,
             pr_number: None,
+            unresolved_thread_ids: Vec::new(),
         }
     }
 

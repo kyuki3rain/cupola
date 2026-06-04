@@ -540,6 +540,70 @@ async fn collect_emits_none_when_pr_observation_returns_not_found() -> TestResul
 }
 
 #[tokio::test]
+async fn collect_populates_unresolved_thread_ids_from_observation() -> TestResult {
+    // Issue #277: the PrSnapshot must carry the live observation's
+    // unresolved-thread set so the fix-input builder can drop already-
+    // resolved threads. A resolved thread must NOT appear in the set even
+    // though it is still a thread on the PR.
+    let tmp = TempDir::new()?;
+    let db_path = tmp.path().join(".cupola/cupola.db");
+    let conn = bootstrap(&db_path)?;
+    let repo = SqliteIssueRepository::new(conn);
+    let process_run_repo = SqliteProcessRunRepository::new(bootstrap(&db_path)?);
+
+    discover::insert_new_ready_issues(&repo, &[ready_record(ISSUE_NUMBER)])?;
+    let conn = Connection::open(&db_path)?;
+    let issue_id: i64 = conn.query_row(
+        "SELECT id FROM issues WHERE tracker_issue_number = ?1",
+        params![i64::try_from(ISSUE_NUMBER)?],
+        |r| r.get(0),
+    )?;
+    drop(conn);
+    insert_process_run_with_pr(&db_path, issue_id, "Impl", IMPL_PR_NUMBER)?;
+
+    // Two threads: one open, one resolved. Only the open one belongs in
+    // unresolved_thread_ids.
+    let open = ReviewThread::new("PRRT_open").with_resolved(false);
+    let resolved = ReviewThread::new("PRRT_resolved").with_resolved(true);
+    let observation = PrObservation::new(
+        PrState::Open,
+        true,
+        "abc123",
+        vec![open, resolved],
+        CiStatus::Ok,
+    );
+    let tracker = MockTracker::new().with_observation(IMPL_PR_NUMBER, observation);
+
+    let trusted_associations: Vec<String> = vec![];
+    let trusted_reviewers: Vec<String> = vec![];
+    let trust = collect::TrustFilter {
+        trusted_associations: &trusted_associations,
+        trusted_reviewers: &trusted_reviewers,
+    };
+    let snapshots = collect::build_world_snapshots(
+        &repo,
+        &tracker,
+        &process_run_repo,
+        &[unready_open_record(ISSUE_NUMBER)],
+        trust,
+        3,
+    )
+    .await?
+    .snapshots;
+    let (_, world) = &snapshots[0];
+    let impl_ = world
+        .impl_pr
+        .as_ref()
+        .ok_or("impl PR snapshot must be populated")?;
+    assert_eq!(
+        impl_.unresolved_thread_ids,
+        vec!["PRRT_open".to_string()],
+        "only the unresolved thread belongs in unresolved_thread_ids; resolved must be excluded",
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn collect_drops_closed_pr_to_none() -> TestResult {
     // Issue #274: a Closed PR is not resumable. `find_latest_pr_numbers`
     // is deliberately cross-generation, so a prior-generation impl PR the

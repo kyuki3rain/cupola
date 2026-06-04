@@ -73,12 +73,44 @@
 //!
 //! [port]: crate::application::port::trusted_review_snapshot_repository::TrustedReviewSnapshotRepository::list_by_issue_and_pr_kind
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};
 use serde::Serialize;
 
 use crate::domain::review_snapshot::TrustedReviewSnapshot;
+
+/// Keep only the snapshots whose `thread_id` is still **unresolved** per
+/// the live `observe_pr` observation (issue #277).
+///
+/// `trusted_review_snapshots` is an append-only frozen ledger — a row is
+/// never removed when its thread is resolved. Without this filter, a new
+/// review comment on a single thread re-triggers a fix run whose input
+/// (`list_by_issue_and_pr_kind`, which has no resolved/delivered
+/// predicate) contains every historically-frozen thread, so the agent
+/// re-replies to threads the reviewer already resolved. That was the
+/// duplicate-reply loop seen on PR #276 (ImplFix runs 52 and 53 both
+/// replied to the same four threads).
+///
+/// `unresolved_thread_ids` is the set Collect captured from the live
+/// observation's `!is_resolved` threads (see
+/// [`crate::domain::snapshot::PrSnapshot::unresolved_thread_ids`]). The
+/// frozen snapshots are already trust-filtered, so intersecting on
+/// thread id alone yields exactly "trusted comments on threads still open
+/// for discussion". An empty `unresolved_thread_ids` (no PR observed, or
+/// every thread resolved) collapses the result to empty — the correct
+/// shape for a CI-only fix run, where `materialize_review_threads_json`
+/// then emits the stable `[]`.
+pub fn filter_to_unresolved_threads(
+    snapshots: Vec<TrustedReviewSnapshot>,
+    unresolved_thread_ids: &[String],
+) -> Vec<TrustedReviewSnapshot> {
+    let unresolved: HashSet<&str> = unresolved_thread_ids.iter().map(String::as_str).collect();
+    snapshots
+        .into_iter()
+        .filter(|snapshot| unresolved.contains(snapshot.thread_id.as_str()))
+        .collect()
+}
 
 /// One thread entry in `review_threads.json`. The two fields together
 /// are everything the agent skill needs from a single review thread:
@@ -229,6 +261,47 @@ mod tests {
             value,
             serde_json::Value::Array(Vec::new()),
             "empty input must materialize as `[]` so callers that always write the file see a stable shape",
+        );
+        Ok(())
+    }
+
+    /// Issue #277: only snapshots whose thread is in the unresolved set
+    /// survive — resolved threads (here "B") are dropped even though they
+    /// are still in the frozen ledger, so the agent never re-replies to
+    /// them. Threads with multiple frozen comments ("A": two comments)
+    /// keep all of them as long as the thread is unresolved.
+    #[test]
+    fn filter_keeps_only_unresolved_thread_snapshots() -> Result<()> {
+        let snapshots = vec![
+            snap("A", "1", 10)?,
+            snap("B", "1", 5)?,
+            snap("A", "2", 20)?,
+            snap("C", "1", 15)?,
+        ];
+        // A and C are still open; B was resolved (absent from the set).
+        let unresolved = vec!["A".to_string(), "C".to_string()];
+        let kept = filter_to_unresolved_threads(snapshots, &unresolved);
+
+        let kept_threads: Vec<&str> = kept.iter().map(|s| s.thread_id.as_str()).collect();
+        assert_eq!(
+            kept_threads,
+            vec!["A", "A", "C"],
+            "resolved thread B must be dropped; both A comments and C survive",
+        );
+        Ok(())
+    }
+
+    /// An empty unresolved set (no PR observed, or every thread resolved)
+    /// drops everything — the correct shape for a CI-only fix run, which
+    /// `materialize_review_threads_json` then renders as `[]`.
+    #[test]
+    fn filter_with_empty_unresolved_set_drops_all() -> Result<()> {
+        let snapshots = vec![snap("A", "1", 10)?, snap("B", "1", 5)?];
+        let kept = filter_to_unresolved_threads(snapshots, &[]);
+        assert!(
+            kept.is_empty(),
+            "no unresolved threads must collapse the fix input to empty, got {:?}",
+            kept.iter().map(|s| &s.thread_id).collect::<Vec<_>>(),
         );
         Ok(())
     }

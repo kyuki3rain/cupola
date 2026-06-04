@@ -558,11 +558,29 @@ async fn build_inputs_for_spawn(
             let snapshots = deps
                 .snapshot_repo
                 .list_by_issue_and_pr_kind(prev.id, pr_kind)?;
+            // Issue #277: the frozen `trusted_review_snapshots` ledger is
+            // append-only, so a re-triggered fix run would otherwise carry
+            // every historically-frozen thread — including ones the
+            // reviewer already resolved — and the agent would re-reply to
+            // them (the PR #276 duplicate-reply loop). Intersect with the
+            // live observation's unresolved-thread set so only threads
+            // still open for discussion reach the agent. `unwrap_or(&[])`
+            // (no PR observed) collapses to empty, which is the correct
+            // shape for a CI-only fix run.
+            let unresolved_thread_ids = match kind {
+                ProcessRunKind::ImplFix => snap.impl_pr.as_ref(),
+                ProcessRunKind::DesignFix => snap.design_pr.as_ref(),
+                _ => unreachable!("guarded by outer match"),
+            }
+            .map(|pr| pr.unresolved_thread_ids.as_slice())
+            .unwrap_or(&[]);
+            let snapshots =
+                fix_input::filter_to_unresolved_threads(snapshots, unresolved_thread_ids);
             // Per `docs/architecture/agent-runner.md` the `*Fix`
             // skill's input contract requires at least one of
             // `review_threads.json` / `ci_errors.txt`. Always emit
             // `review_threads.json` (it may be `[]` when there are
-            // no persisted snapshots; that's the stable shape the
+            // no unresolved threads; that's the stable shape the
             // writer commits to). Emit `ci_errors.txt` only when the
             // spawn was triggered for a CI failure — non-CI fix runs
             // skip the extra tracker REST call entirely. See

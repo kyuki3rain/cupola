@@ -557,7 +557,20 @@ fn gather_trusted_review_snapshot_candidates(
 /// arrive here are `Open` and `Merged`.
 fn into_pr_snapshot(observation: &PrObservation, trust: TrustFilter<'_>) -> PrSnapshot {
     let has_review_comments = trust.has_trusted_review_comments(&observation.review_threads);
+    // Issue #277: carry the live unresolved-thread set so the fix-input
+    // builder can intersect it with the frozen `trusted_review_snapshots`
+    // and skip threads the reviewer already resolved. The frozen snapshots
+    // are append-only (never pruned on resolve), so without this filter a
+    // fresh comment on one thread re-drags every historical thread into the
+    // fix run and the agent re-replies to already-resolved threads.
+    let unresolved_thread_ids = observation
+        .review_threads
+        .iter()
+        .filter(|thread| !thread.is_resolved)
+        .map(|thread| thread.id.clone())
+        .collect();
     PrSnapshot::new(observation.state, has_review_comments)
         .with_ci_status(observation.ci_status)
         .with_has_conflict(!observation.mergeable)
+        .with_unresolved_thread_ids(unresolved_thread_ids)
 }
