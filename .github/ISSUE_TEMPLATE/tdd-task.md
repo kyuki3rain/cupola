@@ -47,4 +47,4 @@ assignees: ""
 
 ## Optional Notes
 
-<!-- Use for implementation hints, external API caveats, or prose references to cupola-old patterns. -->
+<!-- Use for implementation hints, external API caveats, or prose references to legacy patterns. -->

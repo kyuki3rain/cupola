@@ -1,6 +1,6 @@
 //! Ephemeral GitHub repository management for E2E scenarios.
 //!
-//! Mirrors the cupola-old pattern (`cupola-old/scripts/e2e/lib/repo.sh`):
+//! Mirrors the legacy pattern (`scripts/e2e/lib/repo.sh`):
 //! create a fresh `cupola-e2e-<ts>-<rand>` private repo, run a
 //! scenario against it, delete it on success.
 //!

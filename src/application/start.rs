@@ -953,7 +953,7 @@ fn spawn_signal_listener(shutdown_tx: watch::Sender<bool>) -> Result<(), StartEr
         // delivers. After the first signal we set shutdown=true and
         // exit; subsequent signals during graceful shutdown are
         // currently ignored by this slice. The "double-Ctrl-C =
-        // forced-shutdown" escape hatch from `cupola-old` is
+        // forced-shutdown" escape hatch from the legacy implementation is
         // intentionally deferred until the cycle body grows
         // in-flight spawns to clean up.
         let signal_name = tokio::select! {

@@ -14,7 +14,7 @@
 //! `CheckoutBranch` local action followed by the `Impl` spawn. The
 //! recording fake confirms fetch is called once and merge is called once
 //! with the plain `default_branch` name (the adapter prepends `origin/`
-//! itself — cupola-old issue #248 regression guard).
+//! itself — legacy issue #248 regression guard).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -391,7 +391,7 @@ async fn initial_impl_spawn_calls_fetch_then_merge_with_default_branch() -> Test
     assert_eq!(
         branch, "main",
         "merge must receive the plain default branch name; the adapter prepends `origin/` itself \
-         (cupola-old issue #248 regression guard)",
+         (legacy issue #248 regression guard)",
     );
 
     // The Impl spawn copies no input files per the per-skill contract —

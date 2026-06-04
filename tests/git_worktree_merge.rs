@@ -21,7 +21,7 @@
 //!    an error that is **not** a [`MergeConflictError`]. Without this
 //!    guard, `git merge origin/origin/main` would fail with exit code
 //!    1 — the same code as a real conflict — and the fix-spawn path
-//!    would mis-classify the misuse as a conflict (cupola-old issue
+//!    would mis-classify the misuse as a conflict (legacy issue
 //!    #248).
 
 use std::path::Path;
@@ -161,7 +161,7 @@ fn merge_fast_forwards_when_origin_advances_without_conflict() -> TestResult {
     Ok(())
 }
 
-/// Primary conflict guard (mirrors cupola-old's
+/// Primary conflict guard (mirrors the legacy
 /// `merge_conflict_returns_err`): when origin/main and the feature
 /// branch both modify the same line, `merge` must return an `Err`
 /// whose root downcasts to [`MergeConflictError`]. Without this typed
@@ -230,7 +230,7 @@ fn merge_returns_typed_conflict_error_when_origin_diverges() -> TestResult {
     Ok(())
 }
 
-/// Regression guard for the cupola-old issue #248 misuse: an
+/// Regression guard for the legacy issue #248 misuse: an
 /// `origin/`-prefixed branch name must be rejected with an error
 /// that is **not** a [`MergeConflictError`]. Without this up-front
 /// check, `git merge origin/origin/main` would fail with exit code 1

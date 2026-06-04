@@ -1,19 +1,19 @@
 //! Integration test for issue #160 (A-AR.2) — the byte-for-byte
-//! cupola-old `ci_errors.txt` format that
+//! legacy `ci_errors.txt` format that
 //! [`materialize_ci_errors_txt`] produces.
 //!
 //! Per `docs/architecture/agent-runner.md`'s per-skill input contract,
 //! `ci_errors.txt` is one of the two files the `*Fix` skill may
 //! consume from `{worktree}/.cupola/inputs/`. The skill prompt (and
 //! operators reading the file by hand during triage) expect the
-//! cupola-old markdown layout, so a regression that whitespace-mangled
+//! legacy markdown layout, so a regression that whitespace-mangled
 //! the framing would surface here rather than as a noisy agent
 //! prompt the next time a CI-failure fix actually fires.
 //!
 //! The unit tests inside the module (`src/application/ci_errors_input.rs`)
 //! pin the empty-input shape and the truncation suffix. This file
 //! pins the full happy-path frame so a future refactor of the writer
-//! cannot drift away from the cupola-old contract without an explicit
+//! cannot drift away from the legacy contract without an explicit
 //! test update.
 
 use anyhow::{Result, anyhow};
@@ -24,14 +24,14 @@ use cupola::application::ci_errors_input::{
 
 type TestResult = Result<()>;
 
-/// Byte-for-byte cupola-old layout for a two-entry payload that
+/// Byte-for-byte legacy layout for a two-entry payload that
 /// exercises every conditional section: entry 0 has both
 /// `output_summary` and `output_text`, entry 1 has only the conclusion.
-/// The expected string below is the literal cupola-old output, so a
+/// The expected string below is the literal legacy output, so a
 /// regression that dropped a blank line or reordered the Summary /
 /// Details headers would surface as a `!=` on the rendered bytes.
 #[test]
-fn materialize_ci_errors_txt_matches_cupola_old_format_byte_for_byte() -> TestResult {
+fn materialize_ci_errors_txt_matches_legacy_format_byte_for_byte() -> TestResult {
     let entries = vec![
         CiErrorEntry {
             check_run_name: "ci/lint".to_string(),
@@ -73,7 +73,7 @@ Conclusion: timed_out
 
     assert_eq!(
         actual, expected,
-        "rendered ci_errors.txt must match the cupola-old layout byte-for-byte; \
+        "rendered ci_errors.txt must match the legacy layout byte-for-byte; \
          drift here would change the prompt the *Fix skill consumes",
     );
     Ok(())

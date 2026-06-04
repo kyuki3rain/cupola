@@ -157,9 +157,9 @@ The snapshot table should enforce uniqueness on at least `(issue_id, pr_kind, co
 
 ## SQLite runtime policy
 
-Cupola v1 assumes a fresh SQLite DB created by `cupola init`; `cupola-old` DBs are not upgraded in place.
+Cupola v1 assumes a fresh SQLite DB created by `cupola init`; the legacy implementation's DBs are not upgraded in place.
 
-Schema bootstrap (`sqlite::bootstrap`) is applied idempotently by every write-capable command — `cupola init`, `cupola start`, and `cupola reset` (both soft and `--hard`) — not only by `start`. R-DM.14's "every `start`" wording is the inherited `cupola-old` baseline; v1 widens it so any write-capable entrypoint can run against a freshly initialized or recovered DB without a separate migration step.
+Schema bootstrap (`sqlite::bootstrap`) is applied idempotently by every write-capable command — `cupola init`, `cupola start`, and `cupola reset` (both soft and `--hard`) — not only by `start`. R-DM.14's "every `start`" wording is the inherited legacy baseline; v1 widens it so any write-capable entrypoint can run against a freshly initialized or recovered DB without a separate migration step.
 
 SQLite concurrency policy:
 

@@ -19,8 +19,8 @@
 //!
 //! ## Format
 //!
-//! Ported verbatim from cupola-old's `write_ci_errors_input`
-//! (`cupola-old/src/application/io.rs:135-173`):
+//! Ported verbatim from the legacy `write_ci_errors_input`
+//! (legacy `src/application/io.rs:135-173`):
 //!
 //! ```text
 //! # CI Failure Report
@@ -43,7 +43,7 @@
 //!
 //! ## Why a fetch-time pure function and not a write-time DB read
 //!
-//! cupola-old half-implemented this surface: the writer and shape were
+//! The legacy implementation half-implemented this surface: the writer and shape were
 //! there, but the GraphQL fetcher hard-coded `output_summary: None`,
 //! `output_text: None` and the writer was never wired into the spawn
 //! path. v1 closes that gap by:
@@ -74,7 +74,7 @@
 
 /// One failing check run, as the tracker port hands it to the writer.
 ///
-/// Field shapes mirror cupola-old's `CiErrorEntry` so the writer below
+/// Field shapes mirror the legacy `CiErrorEntry` so the writer below
 /// can stay a byte-for-byte port. `output_summary` and `output_text`
 /// are both `Option` because GitHub's check-run output object is
 /// itself optional and either field can be absent on a real run.
@@ -86,7 +86,7 @@ pub struct CiErrorEntry {
     pub output_text: Option<String>,
 }
 
-/// Per-entry cap on `output_text` bytes. ~50KB matches cupola-old's
+/// Per-entry cap on `output_text` bytes. ~50KB matches the legacy implementation's
 /// practical observation budget; the suffix below tells the agent the
 /// text is incomplete so it does not treat a clipped log tail as the
 /// authoritative end of the failing job's output.
@@ -176,7 +176,7 @@ mod tests {
     //! Narrow unit checks the integration test (`tests/ci_errors_input_format.rs`)
     //! cannot easily reach: the empty-input header shape, the truncation
     //! suffix attachment, and the char-boundary safety of the truncation
-    //! cut. The integration test pins the byte-for-byte cupola-old
+    //! cut. The integration test pins the byte-for-byte legacy
     //! format on the full happy-path.
     //!
     //! The tests return `anyhow::Result<()>` so the repo-wide

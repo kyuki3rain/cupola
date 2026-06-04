@@ -643,7 +643,7 @@ impl RunnerPool {
         // Wait up to `timeout` polling try_wait. The `Instant`-based
         // deadline keeps the wait bounded even if timeouts are short
         // and the polling cadence overshoots. 100 ms matches the
-        // session-manager poll cadence in cupola-old; tight enough to
+        // session-manager poll cadence in the legacy implementation; tight enough to
         // exit promptly when the agent honours SIGTERM, slack enough
         // to avoid spinning on processes mid-flush.
         let poll_interval = Duration::from_millis(100);

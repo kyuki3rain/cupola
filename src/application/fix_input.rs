@@ -54,7 +54,7 @@
 //!   trust; only trusted comments end up in `trusted_review_snapshots`
 //!   in the first place, so re-checking association/login here would
 //!   be a second filter against a table that no longer carries
-//!   untrusted rows. Compare with cupola-old's `write_review_threads_input`,
+//!   untrusted rows. Compare with the legacy `write_review_threads_input`,
 //!   which had to re-filter because it consumed live tracker text.
 //! - **`path` / `line` per comment.** The v1 schema persists neither
 //!   field on `trusted_review_snapshots` (per

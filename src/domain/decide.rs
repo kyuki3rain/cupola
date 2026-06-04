@@ -220,7 +220,7 @@ pub fn decide_idle(prev: &Issue, snap: &WorldSnapshot, max_retries: u32) -> Deci
     // `DesignRunning`. Rows 6–9 only fire on exact `Merged` / `Open`
     // matches; a `Closed` PR falls through to the next layer (e.g. a
     // closed design PR with no impl PR yet still routes to
-    // `DesignRunning`), which lines up with how cupola-old's
+    // `DesignRunning`), which lines up with how the legacy
     // `initialize_running` smart-route handled the same shape.
     if let Some(pr) = &snap.impl_pr {
         match pr.state {
@@ -1590,7 +1590,7 @@ mod tests {
     /// against (those rows fire only on `Merged` / `Open`). Per
     /// `state-machine.md` the row falls through to the default
     /// `DesignRunning` route, mirroring the same fall-through that
-    /// cupola-old's initialize-running smart-route used for closed PRs.
+    /// the legacy initialize-running smart-route used for closed PRs.
     #[test]
     fn idle_row_10_initialized_closed_prs_fall_through_to_design_running() {
         let prev = idle_issue(Some("/tmp/wt"), 0);

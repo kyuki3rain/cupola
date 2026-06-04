@@ -55,7 +55,7 @@ const REVIEW_THREADS_PAGE_CAP: u32 = 50;
 /// events, far above any realistic issue.
 const LABEL_TIMELINE_PAGE_CAP: u32 = 50;
 /// GraphQL query for `observe_pr`. The `first: 100` page size is ported
-/// from `cupola-old`; per `docs/architecture/world-snapshot.md`, v1
+/// from the legacy implementation; per `docs/architecture/world-snapshot.md`, v1
 /// starts from those practical fetch caps and only revisits them under
 /// measured pressure. Issue #119 widens the selection to every field
 /// the tracker-neutral `PrObservation` carries — `state`, `mergeable`,
@@ -65,7 +65,7 @@ const LABEL_TIMELINE_PAGE_CAP: u32 = 50;
 /// (`has_review_comments`) is computable from a single round-trip.
 ///
 /// Per-thread comments use a fixed `first: 100` cap matching
-/// `cupola-old`'s adapter constant. Per `world-snapshot.md`, v1 uses
+/// the legacy implementation's adapter constant. Per `world-snapshot.md`, v1 uses
 /// the same practical cap until measurement proves a busier PR needs
 /// per-comment cursoring.
 const OBSERVE_PR_QUERY: &str = r#"query($owner: String!, $repo: String!, $pr: Int!, $threadAfter: String) {
@@ -103,7 +103,7 @@ const OBSERVE_PR_QUERY: &str = r#"query($owner: String!, $repo: String!, $pr: In
 
 /// GraphQL mutation posting one reply to a review thread. The thread is
 /// addressed by node id, the same id `observe_pr` accumulates from
-/// `reviewThreads.nodes.id`. Ported from `cupola-old`'s
+/// `reviewThreads.nodes.id`. Ported from the legacy implementation's
 /// `reply_to_thread` mutation.
 const REPLY_THREAD_MUTATION: &str = r#"mutation($threadId: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: {
@@ -116,7 +116,7 @@ const REPLY_THREAD_MUTATION: &str = r#"mutation($threadId: ID!, $body: String!) 
 
 /// GraphQL mutation marking one review thread resolved. Idempotent on
 /// the GitHub side — a thread that is already resolved returns the same
-/// node without erroring. Ported from `cupola-old`'s `resolve_thread`
+/// node without erroring. Ported from the legacy implementation's `resolve_thread`
 /// mutation.
 const RESOLVE_THREAD_MUTATION: &str = r#"mutation($threadId: ID!) {
   resolveReviewThread(input: { threadId: $threadId }) {
@@ -133,7 +133,7 @@ const RESOLVE_THREAD_MUTATION: &str = r#"mutation($threadId: ID!) {
 /// payloads flat even on issues with long discussion histories.
 ///
 /// The `first: 100` page size mirrors `OBSERVE_PR_QUERY` and
-/// `cupola-old`'s timeline pagination, matching the practical
+/// the legacy implementation's timeline pagination, matching the practical
 /// per-cycle observation budget documented in
 /// `docs/architecture/world-snapshot.md` until measured pressure
 /// proves otherwise.
@@ -258,7 +258,7 @@ impl GithubTracker {
     /// permission API surfaces this as a hard error, but for trust
     /// purposes "non-collaborator" maps cleanly to the `read` level
     /// (which downstream becomes [`AuthorAssociationLevel::None`]).
-    /// This mirrors `cupola-old`'s `fetch_user_permission`.
+    /// This mirrors the legacy implementation's `fetch_user_permission`.
     async fn fetch_user_permission(&self, username: &str) -> Result<RepoPermission> {
         let route = format!(
             "/repos/{}/{}/collaborators/{}/permission",
@@ -676,7 +676,7 @@ impl Tracker for GithubTracker {
     /// Per-PR fields (`state`, `mergeable`, `headRefOid`, the
     /// `statusCheckRollup` aggregate) are parsed from the first page
     /// only; subsequent pages contribute additional review-thread
-    /// nodes. The page-1-vs-rest split mirrors `cupola-old`'s pattern
+    /// nodes. The page-1-vs-rest split mirrors the legacy pattern
     /// — re-deriving these constants on every page would burn the
     /// observation budget for no behavioural gain.
     ///
@@ -751,7 +751,7 @@ impl Tracker for GithubTracker {
             // Header fields land once on page 1. Subsequent pages share
             // the same selection set (so the JSON still carries them)
             // but parsing them again would just re-derive identical
-            // values; matching `cupola-old`'s page-1-only convention
+            // values; matching the legacy page-1-only convention
             // keeps the per-page parse cost flat.
             if header.is_none() {
                 header = Some(parse_pr_header(
@@ -1361,7 +1361,7 @@ fn map_issue(issue: Issue) -> OpenIssueRecord {
 /// `owner/repo#N`. Non-issue sentences like "this closes the gap" are left
 /// alone because they lack a `#number`.
 ///
-/// Ported from `cupola-old`'s `strip_closing_keywords`.
+/// Ported from the legacy implementation's `strip_closing_keywords`.
 fn strip_closing_keywords(body: &str) -> String {
     const VERBS: &[&str] = &[
         "closes", "closed", "close", "fixes", "fixed", "fix", "resolves", "resolved", "resolve",
@@ -1581,7 +1581,7 @@ fn parse_ci_status(pr_node: &Value) -> CiStatus {
 /// misconfigured `trusted_reviewers = [""]` allow-list and
 /// fabricated empty associations against the trust filter. Comments
 /// with any missing required field are now dropped via `filter_map`
-/// — the same pattern `cupola-old`'s `parse_review_thread` uses for
+/// — the same pattern the legacy `parse_review_thread` uses for
 /// its `author?` short-circuit. A skipped comment cannot drive
 /// `has_review_comments` and would have no usable body to freeze
 /// even if it did.
@@ -1690,7 +1690,7 @@ enum RepoPermission {
 /// but so do other admin-tier collaborators — so the mapping
 /// promotes to `OWNER` only when the actor login matches the
 /// configured repository owner. Otherwise admin/maintain/write all
-/// collapse to `COLLABORATOR`, matching `cupola-old`'s conservative
+/// collapse to `COLLABORATOR`, matching the legacy implementation's conservative
 /// permission-to-association projection.
 ///
 /// `triage` and `read` map to `NONE`. There is intentionally no
@@ -1735,7 +1735,7 @@ mod tests {
         assert_eq!(parse_weight(&labels), None);
     }
 
-    /// Pin the basic strip behaviour ported from `cupola-old`. The adapter
+    /// Pin the basic strip behaviour ported from the legacy implementation. The adapter
     /// test in `tests/github_tracker_create_pr.rs` covers the end-to-end
     /// path through `create_or_find_pr`; these unit tests guard the
     /// individual matching rules so a refactor that drops a verb or breaks

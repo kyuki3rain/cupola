@@ -112,7 +112,7 @@ impl SkillName {
     /// Only the PR-draft-producing skills (`Design` / `Impl`) request a
     /// schema. Without it the runner had to scrape the PR title from the
     /// first markdown heading of the agent's prose, which surfaced the
-    /// agent's leading section heading as the PR title. `cupola-old`
+    /// agent's leading section heading as the PR title. The legacy implementation
     /// constrained the output the same way (see
     /// `claude_code_process.rs::build_command`'s `--json-schema`).
     ///
@@ -134,7 +134,7 @@ impl SkillName {
     /// `Design` / `Impl` (`spec-design` / `spec-impl`) operate on
     /// `.cupola/specs/{feature}/` and must be told which spec to run —
     /// without `$1` the agent guesses among every spec on `main` and can
-    /// implement the wrong feature (the PR #265 failure). `cupola-old`'s
+    /// implement the wrong feature (the PR #265 failure). The legacy implementation's
     /// `build_implementation_prompt()` passed `/cupola:spec-impl
     /// {feature_name}` for exactly this reason.
     ///

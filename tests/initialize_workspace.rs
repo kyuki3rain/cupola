@@ -249,7 +249,7 @@ fn initialize_workspace_scaffolds_spec_directory_inside_worktree() -> TestResult
 
     // The scaffold lives inside the worktree (not at the parent repo root)
     // so that the design agent can commit it on `cupola/issue-7/design`
-    // and propagate it via the design PR. This mirrors the cupola-old
+    // and propagate it via the design PR. This mirrors the legacy
     // layout under `.cupola/worktrees/{feature}/.cupola/specs/{feature}/`.
     let expected_spec_dir = outcome
         .worktree_path

@@ -19,7 +19,7 @@ This document defines every workflow state and every transition. The transition 
 | `Paused` | no | command-only | Retry exhausted. Polling no longer advances it; restart only via `cupola reset <issue>` or `cupola reset <issue> --hard`. |
 | `Closed` | no | yes | The tracker issue was closed by a human. Reopen alone has no Cupola effect. |
 
-`cupola-old` had a single `Cancelled` state. The new design splits it into:
+The legacy implementation had a single `Cancelled` state. The new design splits it into:
 
 - `Paused` — retry exhausted while the tracker issue is still open.
 - `Closed` — tracker issue closed by a human.

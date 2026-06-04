@@ -95,7 +95,7 @@ levels.
 
 An earlier draft of this strategy used a `wiremock` GitHub fake plus a
 scripted agent stub. We replaced that with real APIs after observing
-what cupola-old learned:
+what the legacy implementation learned:
 
 - A fake will inevitably drift from `api.github.com`'s real
   pagination, error envelopes, secondary rate limits, and field
@@ -235,9 +235,9 @@ Two design choices worth calling out:
   (plus a known-tag-list validation so a typo'd `--tag inti` exits
   non-zero). Anything more substantial moves into the Rust harness.
 
-### 5.2 Ephemeral GitHub repositories (cupola-old pattern)
+### 5.2 Ephemeral GitHub repositories (legacy pattern)
 
-Borrowed verbatim from `cupola-old/docs/tests/e2e-plan.md §2.2`. Each
+Borrowed verbatim from the legacy `docs/tests/e2e-plan.md §2.2`. Each
 E2E session creates a new private repository under the test user's
 account, runs scenarios against it, then deletes it.
 
@@ -269,7 +269,7 @@ Scope of "one repo per session": the target model is that one
 runs all selected scenarios sequentially against it. Scenarios that
 mutate global repo state (e.g. issue-closed terminal in §7 S11)
 operate on their own issue numbers within the shared repo. This
-matches cupola-old's "narrative" pattern (one repo, many
+matches the legacy implementation's "narrative" pattern (one repo, many
 checkpoints) and keeps creation overhead amortised.
 
 **Today's impl is one repo per scenario** — each call to
@@ -355,7 +355,7 @@ ${tempdir}/
 
 The tempdir is removed when the `TestEnv` is dropped (cargo
 test-process exit). A persistent per-session run directory with a
-roll-up `result.json` (analogous to cupola-old's `RUN_DIR`) is on the
+roll-up `result.json` (analogous to the legacy `RUN_DIR`) is on the
 roadmap (§10 P5) — when daemon scenarios start producing log volumes
 worth preserving across cargo runs, the harness gains an opt-in
 `CUPOLA_E2E_RUN_DIR` env var and a result aggregator. Today the
@@ -397,7 +397,7 @@ directly beyond verifying file existence). The contract:
 
 ### 5.8 Process lifecycle management
 
-Lessons reused from cupola-old's `SessionManager` work and from
+Lessons reused from the legacy implementation's `SessionManager` work and from
 `tests/graceful_shutdown.rs`:
 
 - The daemon is started via `cupola start --daemon` and stopped via
@@ -431,7 +431,7 @@ consume real rate-limit budget. Mitigations:
 - **No nightly default.** `release-flow.md` ties E2E to release
   cadence. Nightly opt-in is on the roadmap once the suite is stable.
 - **Cost budget.** A full pre-release run is expected to consume
-  $1–$3 of Claude credit (mirrors cupola-old's measured baseline).
+  $1–$3 of Claude credit (mirrors the legacy implementation's measured baseline).
   If a future scenario inflates the budget, it gets called out in its
   catalogue entry.
 - **Secondary rate limit.** Operators are instructed not to run
@@ -932,13 +932,13 @@ phases so the post-processing chain still has something to push.
 
 ---
 
-## 8. Lessons reused from `cupola-old`
+## 8. Lessons reused from the legacy implementation
 
-cupola-old already proved most of the operational details we need.
+The legacy implementation already proved most of the operational details we need.
 Patterns adopted verbatim:
 
 1. **Ephemeral private repo per session** — naming, scopes, and
-   teardown flow are copied from `cupola-old/docs/tests/e2e-plan.md §2.2`.
+   teardown flow are copied from the legacy `docs/tests/e2e-plan.md §2.2`.
 2. **`gh auth token` → `GH_TOKEN` → `GITHUB_TOKEN` resolution order**
    — matches what the production `Tracker` adapter does, so the test
    path validates the same credential flow.
@@ -954,12 +954,12 @@ Patterns adopted verbatim:
    serial runs. Enforced by `--test-threads=1` in the runner
    wrapper.
 6. **Schema snapshot regression** — S18 is a direct port of
-   cupola-old's `tests/migrations/snapshots/current-schema.sql` test,
+   the legacy `tests/migrations/snapshots/current-schema.sql` test,
    relocated into E2E because cupola has no migration system yet and
    the schema is initialised by `cupola init` rather than by code-path
    migrations.
 
-Patterns from cupola-old we deliberately **do not** carry forward:
+Patterns from the legacy implementation we deliberately **do not** carry forward:
 
 - The pre-cupola-v1 `Cancelled → Idle` auto-transition on issue
   reopen (`R-X.1`). Reopening a closed issue has no Cupola effect
@@ -971,10 +971,10 @@ Patterns from cupola-old we deliberately **do not** carry forward:
   comment is posted.
 - `cupola compress` and per-phase manual commands (`R-NG.6`, `R-NG.7`).
 
-What changed from cupola-old's design:
+What changed from the legacy implementation's design:
 
 - **Tagged scenarios instead of a single linear narrative.**
-  cupola-old has one ~40-checkpoint story per repo. We split that into
+  The legacy implementation has one ~40-checkpoint story per repo. We split that into
   18 tagged scenarios so an operator can filter to the area they
   changed. Scenarios still share the ephemeral repo within a session,
   so the cost difference is negligible.
@@ -983,7 +983,7 @@ What changed from cupola-old's design:
   (`--tag init -- s01_init_creates_workspace` runs exactly one
   scenario). A `--reuse-repo` flag for cross-invocation debugging is
   on the roadmap (§10 P5) but not required for daily use.
-- **Rust harness, not bash.** cupola-old's runner is bash because
+- **Rust harness, not bash.** The legacy implementation's runner is bash because
   it pre-dated the Rust test pyramid that Cupola already has. We
   inherit the existing `tests/` plumbing
   (`env!("CARGO_BIN_EXE_cupola")`, `tempfile::TempDir`, the
@@ -1039,7 +1039,7 @@ answer.
   developer runs to `--foreground` except for S12 / S13. Settles
   in P3 when the first daemon scenario ships.
 - **O.2** Cost-and-time budget for the suite once S05 / S06 / S07
-  run on real Claude. The $1–$3 figure is inherited from cupola-old
+  run on real Claude. The $1–$3 figure is inherited from the legacy implementation
   and needs a fresh measurement after P2.
 - **O.3** Whether `cupola.toml::tracker.api_base` (or equivalent) is
   ever needed — for now the answer is "no, E2E talks to

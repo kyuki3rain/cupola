@@ -19,7 +19,7 @@ Without `--hard`, the command is a single transactional state reset (one DB writ
 
 ## Why this command exists
 
-cupola-old re-routed `Cancelled → Idle` automatically when the issue was reopened on the tracker (gated on `close_finished == true`). That mechanism was a frequent source of operational pain:
+The legacy implementation re-routed `Cancelled → Idle` automatically when the issue was reopened on the tracker (gated on `close_finished == true`). That mechanism was a frequent source of operational pain:
 
 - `close_finished` could deadlock if Cupola lacked permission to close the issue.
 - Reopening an issue for purely discussion purposes accidentally restarted the agent.
@@ -27,7 +27,7 @@ cupola-old re-routed `Cancelled → Idle` automatically when the issue was reope
 
 The new design removes that automation. **`Paused` and `Closed` are leave-only-by-explicit-command.**
 
-This command also absorbs cupola-old's `cupola cleanup` (filesystem/tracker scrub) under the `--hard` flag — there is no separate cleanup command in the new design.
+This command also absorbs the legacy implementation's `cupola cleanup` (filesystem/tracker scrub) under the `--hard` flag — there is no separate cleanup command in the new design.
 
 ## Preconditions
 

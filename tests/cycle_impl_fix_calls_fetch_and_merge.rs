@@ -494,7 +494,7 @@ async fn impl_fix_ci_failure_spawn_calls_fetch_then_merge_with_default_branch() 
     assert_eq!(
         branch, "main",
         "merge must receive the plain default branch name; the adapter prepends `origin/` itself \
-         (cupola-old issue #248 regression guard)",
+         (legacy issue #248 regression guard)",
     );
     Ok(())
 }

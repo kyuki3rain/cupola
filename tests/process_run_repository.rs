@@ -29,7 +29,7 @@
 //!
 //! - `kind = DesignFix` so the textual encoding (`as_str()`) is exercised
 //!   for one of the multi-word variants — a regression that mapped
-//!   `DesignFix` to `"design_fix"` (cupola-old's spelling) would surface
+//!   `DesignFix` to `"design_fix"` (the legacy spelling) would surface
 //!   here, not later.
 //! - `causes = [ReviewComments, CiFailure]` so the JSON encoding,
 //!   storage, and decoding all run on a non-empty, multi-element list.

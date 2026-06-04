@@ -661,7 +661,7 @@ async fn build_inputs_for_spawn(
 /// `phase` is the human-readable run label used in the warn lines below
 /// (`"ImplFix"` / `"Impl"`); `spawn_noun` names the spawn the refresh
 /// precedes (`"fixing spawn"` / `"implementation spawn"`). The ImplFix
-/// wording is byte-identical to the cupola-old log lines so existing
+/// wording is byte-identical to the legacy log lines so existing
 /// dashboards / runbooks keep matching (see the verbatim note below).
 ///
 /// Both calls are **best-effort** by design:
@@ -675,7 +675,7 @@ async fn build_inputs_for_spawn(
 ///   the **expected** path when the PR conflicts with `origin/main`.
 ///   The function logs at warn and returns — the in-progress merge
 ///   state (conflict markers + index entries) stays in the worktree
-///   so the agent can resolve it. cupola-old `spawn_process_executor`'s
+///   so the agent can resolve it. The legacy `spawn_process_executor`'s
 ///   "delegating resolution to Claude" log line is preserved verbatim
 ///   so existing log dashboards / runbooks keep matching.
 /// - Any other `merge` failure (fatal git error, bad ref) also drops
@@ -688,7 +688,7 @@ async fn build_inputs_for_spawn(
 /// `Config.tracker.default_branch`. The adapter prepends `origin/`
 /// itself (see [`GitWorktree::merge`]); passing the prefixed form
 /// would surface as a non-`MergeConflictError` adapter error
-/// (cupola-old issue #248).
+/// (legacy issue #248).
 ///
 /// ## Deferred-admission edge case
 ///
@@ -700,7 +700,7 @@ async fn build_inputs_for_spawn(
 /// We accept the trade-off rather than peek at pool capacity first,
 /// for three reasons:
 ///
-/// 1. The same behaviour shipped in cupola-old's
+/// 1. The same behaviour shipped in the legacy implementation's
 ///    `spawn_process_executor.rs:152-176`, so production telemetry
 ///    already reflects it. Changing the ordering would silently
 ///    alter the observable runtime sequence operators rely on.

@@ -35,7 +35,7 @@ pub const DEFAULT_TAIL_LINES: usize = 20;
 /// Documented poll interval for `--follow` mode. Exposed so the CLI
 /// adapter and tests share the same constant; the value is not
 /// load-bearing for correctness but matches the cadence used in
-/// `cupola-old` to keep operator muscle memory.
+/// the legacy implementation to keep operator muscle memory.
 pub const FOLLOW_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Failure modes for the logs use case. The two `*Missing` variants are

@@ -126,7 +126,7 @@ If `list_open_issues` fails, the cycle stops after Resolve. If `observe_pr` fail
 
 This budget assumes `observe_pr` is the batched unit for PR-side trust-sensitive data: review threads, comment authors / associations, CI, and mergeability are fetched together rather than via per-comment follow-up calls.
 
-For GitHub, v1 should start from the same practical GraphQL fetch caps used in `cupola-old` (for example per-thread comment caps) and carry them forward as adapter constants unless measurement proves they need adjustment.
+For GitHub, v1 should start from the same practical GraphQL fetch caps used in the legacy implementation (for example per-thread comment caps) and carry them forward as adapter constants unless measurement proves they need adjustment.
 
 ## What Collect does not do
 

@@ -29,7 +29,7 @@ use cupola::application::port::agent_runner::{AgentRunner, RateLimitKind};
 
 /// Minimal raw `tracing::Subscriber` that records every WARN+ event's
 /// fields as a flat string. Adapted from the
-/// `cupola-old/src/application/polling/resolve.rs` test helper — no
+/// legacy `src/application/polling/resolve.rs` test helper — no
 /// dependency on `tracing-subscriber`, no shared global state, so two
 /// tests in this binary can each install their own capturing
 /// subscriber via `tracing::subscriber::with_default`.

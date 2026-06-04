@@ -21,8 +21,8 @@
 //!
 //! ## Format
 //!
-//! Ported verbatim from cupola-old's `write_conflict_info_input`
-//! (`cupola-old/src/application/io.rs:181-196`):
+//! Ported verbatim from the legacy `write_conflict_info_input`
+//! (legacy `src/application/io.rs:181-196`):
 //!
 //! ```text
 //! # Conflict Information
@@ -40,7 +40,7 @@
 //! [cause]: crate::domain::process_run::FixingCause::Conflict
 
 /// Branch metadata the agent uses to describe the merge it is about
-/// to resolve. Mirrors `cupola-old`'s `ConflictInfo` so the field
+/// to resolve. Mirrors the legacy `ConflictInfo` so the field
 /// names line up with the rendered file's body.
 ///
 /// - `head_branch`: the PR's head ref (the branch the fix-skill is
@@ -94,7 +94,7 @@ mod tests {
         assert_eq!(
             s,
             "# Conflict Information\n\nhead_branch: cupola/issue-7/main\nbase_branch: main\ndefault_branch: main\n",
-            "rendered body must match the cupola-old format byte-for-byte",
+            "rendered body must match the legacy format byte-for-byte",
         );
         Ok(())
     }

@@ -12,7 +12,7 @@
 //!   refuses with `RateLimited { until, kind }` while the cooldown
 //!   has not elapsed
 //! - clears the inherited environment on every spawn and re-adds
-//!   only [`BASE_ALLOWLIST`] (mirrors the cupola-old safeguard the
+//!   only [`BASE_ALLOWLIST`] (mirrors the legacy safeguard the
 //!   architecture doc calls out under "Implementation safety notes")
 //! - launches `claude --print --output-format json` with the request's
 //!   skill / model / session, captures the child PID through the
@@ -56,7 +56,7 @@ use crate::application::port::agent_runner::{
 const FALLBACK_COOLDOWN: Duration = Duration::from_secs(60 * 60);
 
 /// Default base environment allowlist re-added after `env_clear`
-/// before spawn. Lifted from `cupola-old/src/domain/claude_code_env_config.rs`
+/// before spawn. Lifted from the legacy `src/domain/claude_code_env_config.rs`
 /// per the architecture doc's reference. Only fields the agent
 /// genuinely needs at runtime — `HOME` / `USER` for filesystem
 /// resolution, `PATH` for the agent's own subprocesses, locale for
@@ -288,7 +288,7 @@ impl AgentRunner for ClaudeCodeRunner {
         // `spec-design` / `spec-impl` operate on the right
         // `.cupola/specs/{feature}/` instead of guessing among every spec
         // on `main`. It rides in the same prompt string as the slash
-        // command (`/cupola:spec-impl issue-42`), matching `cupola-old`'s
+        // command (`/cupola:spec-impl issue-42`), matching the legacy implementation's
         // `build_implementation_prompt()`. `fix` / `steering` skills
         // don't consume it (`takes_feature_name_arg() == false`).
         let mut prompt = format!("/cupola:{}", req.skill.command_file_stem());

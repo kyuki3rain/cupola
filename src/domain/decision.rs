@@ -213,7 +213,7 @@ pub enum PostProcessingAction {
 ///
 /// Tracker actions intentionally run *before* `git_actions` because field
 /// order is authoritative; do not reintroduce numeric priorities to swap
-/// the order back to the legacy `cupola-old` behaviour.
+/// the order back to the legacy behaviour.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TrackerAction {

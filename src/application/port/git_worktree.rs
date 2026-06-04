@@ -30,7 +30,7 @@ use anyhow::Result;
 /// conflict-on-merge as "expected, leave markers for the agent" while
 /// surfacing other failures as genuine errors.
 ///
-/// Ported from `cupola-old/src/application/port/git_worktree.rs`'s
+/// Ported from the legacy `src/application/port/git_worktree.rs`'s
 /// `MergeConflictError`; per `docs/architecture/state-machine.md`'s
 /// `ImplementationReviewWaiting -> ImplementationFixing` row, conflict
 /// is one of the three causes for that transition and the Execute
@@ -71,7 +71,7 @@ pub trait GitWorktree: Send + Sync {
     /// (`"origin/main"`) is rejected up-front with an error that is
     /// **not** a [`MergeConflictError`] — without the guard,
     /// `git merge origin/origin/main` would fail with exit code 1 and
-    /// be indistinguishable from a real conflict (cupola-old issue
+    /// be indistinguishable from a real conflict (legacy issue
     /// #248 regression).
     ///
     /// Mirrors `git merge --no-edit origin/{branch}` run inside
@@ -181,7 +181,7 @@ pub trait GitWorktree: Send + Sync {
     /// `Completed` issues.
     ///
     /// Adapters mirror `git worktree remove --force {path}`. The
-    /// `--force` flag matches cupola-old's contract: a Completed-state
+    /// `--force` flag matches the legacy implementation's contract: a Completed-state
     /// cleanup must succeed even if the worktree carries
     /// agent-introduced uncommitted changes that would otherwise block
     /// `git worktree remove`. Adapters must treat a missing path as

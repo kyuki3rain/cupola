@@ -149,7 +149,7 @@ The important security rule is: trust-check failure never degrades to "untrusted
 
 - REST for `list_open_issues`, label/close operations, and `close_pr`
 - GraphQL for `observe_pr`, including review-thread data and comment-author association data in the same observation pass
-- review threads are paginated to completion; v1 should start from the same practical page/cap constants used in `cupola-old`
+- review threads are paginated to completion; v1 should start from the same practical page/cap constants used in the legacy implementation
 - authentication via `gh auth token`
 
 ### GitLab adapter

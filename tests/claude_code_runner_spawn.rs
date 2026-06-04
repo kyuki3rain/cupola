@@ -549,7 +549,7 @@ exit 0
 /// `spec-impl` operate on the right `.cupola/specs/{feature}/` instead of
 /// guessing among every spec on `main` (the PR #265 failure). The feature
 /// name rides in the same argv entry as the slash command
-/// (`/cupola:spec-impl issue-262`), matching `cupola-old`. Pin the exact
+/// (`/cupola:spec-impl issue-262`), matching the legacy implementation. Pin the exact
 /// argv with the same argv-dump fake.
 #[tokio::test]
 async fn spawn_passes_feature_name_as_positional_arg_for_spec_skill() -> TestResult {

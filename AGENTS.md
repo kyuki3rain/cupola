@@ -68,9 +68,9 @@ devbox run -- cupola --help
 
 ## Notes for Future Work
 
-- `cupola-old` is the reference for CI shape, devbox ergonomics, and some testing patterns.
+- The legacy implementation is the reference for CI shape, devbox ergonomics, and some testing patterns.
 - Do not link local filesystem paths outside this repository in issue bodies or permanent docs.
-- When adapter work starts, carry forward the important runtime safety properties from `cupola-old`:
+- When adapter work starts, carry forward the important runtime safety properties from the legacy implementation:
   - stdout/stderr drain
   - environment allowlisting / `env_clear`
   - child-process cleanup behavior

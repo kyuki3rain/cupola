@@ -134,7 +134,7 @@ enum PostProcessingAction {
 
 `Push`, `CreatePr`, and review-thread replies live in `post_processing` because they need fail-fast ordering.
 
-Compared to cupola-old, some effective action ordering is intentionally different: `tracker_actions` now run before `git_actions` because field order, not numeric priorities, is authoritative.
+Compared to the legacy implementation, some effective action ordering is intentionally different: `tracker_actions` now run before `git_actions` because field order, not numeric priorities, is authoritative.
 
 ## Fail-fast vs best-effort
 

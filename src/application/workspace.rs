@@ -10,7 +10,7 @@
 //! ## Branch naming
 //!
 //! Branch names follow the `cupola/{feature_name}/{role}` convention used
-//! by `cupola-old` and re-affirmed by the docs:
+//! by the legacy implementation and re-affirmed by the docs:
 //!
 //! - `cupola/{feature}/main`  — the integration branch for this feature,
 //!   created off `start_point` (typically the repo's default branch ref).

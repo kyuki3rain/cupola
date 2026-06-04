@@ -6,7 +6,7 @@
 //! handful of well-defined porcelain commands, and shelling out lets us
 //! match the exact behaviour an operator would see on the command line.
 //!
-//! Runtime safety properties carried forward from the `cupola-old`
+//! Runtime safety properties carried forward from the legacy
 //! reference adapter, per `AGENTS.md`'s "Notes for Future Work":
 //!
 //! - **stdout/stderr drain.** Stderr is captured into a background thread
@@ -192,7 +192,7 @@ impl GitWorktree for GitCli {
         // `git merge origin/origin/main`, which fails with exit code
         // 1 — the same code as a real merge conflict — and would
         // surface as a spurious `MergeConflictError` in the
-        // fixing-spawn path (cupola-old issue #248 regression).
+        // fixing-spawn path (legacy issue #248 regression).
         //
         // We deliberately do **not** broaden the check to every
         // possible remote prefix (`upstream/`, `fork/`, etc.). Cupola
@@ -373,8 +373,8 @@ impl GitWorktree for GitCli {
         // operator-side `git status` / `git pull` from the same worktree
         // does not require manual `--set-upstream` plumbing.
         //
-        // The remote is hard-coded to `origin` to mirror cupola-old's
-        // contract; the cupola init flow is the only path that creates the
+        // The remote is hard-coded to `origin` to mirror the legacy
+        // implementation's contract; the cupola init flow is the only path that creates the
         // remote, so there is exactly one valid name in the MVP.
         self.run_git_in(worktree_path, &["push", "-u", "origin", branch])
             .with_context(|| format!("failed to push branch {branch}"))
@@ -384,7 +384,7 @@ impl GitWorktree for GitCli {
         // `git worktree remove --force {path}` is run from the repo
         // root rather than the worktree itself: `git` refuses to remove
         // the worktree it is currently executing in, so the parent
-        // checkout is the only safe cwd here. This matches cupola-old's
+        // checkout is the only safe cwd here. This matches the legacy
         // `remove` adapter.
         //
         // Idempotent on a missing path: if the worktree directory was

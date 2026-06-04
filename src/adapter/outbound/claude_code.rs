@@ -517,8 +517,8 @@ fn parse_skill_output(skill: SkillName, result_event: &Value) -> Option<ParsedOu
 ///    [`SkillName::structured_output_schema`]), the Claude CLI puts the
 ///    schema-conformant `{"pr_title", "pr_body"}` object in the envelope's
 ///    **`structured_output`** field and leaves **`result` empty** (the
-///    layout `cupola-old`'s `application/io.rs::parse_pr_creation_output`
-///    read, and the one `cupola-old`'s `research.md` documents). #268
+///    layout the legacy `application/io.rs::parse_pr_creation_output`
+///    read, and the one the legacy `research.md` documents). #268
 ///    added `--json-schema` but the parser still read `result`, so every
 ///    Design / Impl run failed to parse — this arm is the fix.
 /// 2. **Structured-in-`result` (legacy / fake-driven).** Some outputs put

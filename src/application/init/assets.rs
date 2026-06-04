@@ -126,7 +126,7 @@ pub const SETTINGS_RULES: &[BundledFile] = &[
 /// All bundled template files installed under
 /// `.cupola/settings/templates/`. Paths are intentionally nested
 /// (`specs/...`, `steering/...`, `steering-custom/...`) so they
-/// materialise under the same layout `cupola-old` shipped and the
+/// materialise under the same layout the legacy implementation shipped and the
 /// design/impl skills already expect.
 pub const SETTINGS_TEMPLATES: &[BundledFile] = &[
     BundledFile {
