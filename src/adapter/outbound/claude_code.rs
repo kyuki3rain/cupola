@@ -510,20 +510,25 @@ fn parse_skill_output(skill: SkillName, result_event: &Value) -> Option<ParsedOu
 
 /// Extract a [`ParsedOutput::PrDraft`] from a `result` envelope.
 ///
-/// Two paths, tried in order:
+/// Three paths, tried in order:
 ///
-/// 1. **Structured (issue #264, preferred).** When the Design / Impl
-///    spawn passed `--json-schema` (see
-///    [`SkillName::structured_output_schema`]), the agent's `result`
-///    string is a JSON object `{"pr_title": "...", "pr_body": "..."}`.
-///    [`parse_pr_draft_structured`] reads `pr_title` verbatim — no
-///    heading-scraping — so the PR title is exactly what the agent
-///    chose rather than its first markdown heading. `pr_body` falls back
-///    to `pr_title` when the agent emitted an empty body. This mirrors
-///    `cupola-old`'s `parse_pr_creation_output`.
-/// 2. **Heuristic fallback.** When the `result` text is not a
-///    `{pr_title, pr_body}` object (older agents, schema not honoured,
-///    plain markdown), the original first-heading heuristic below runs.
+/// 1. **Top-level `structured_output` (issue #272, preferred).** When the
+///    Design / Impl spawn passed `--json-schema` (see
+///    [`SkillName::structured_output_schema`]), the Claude CLI puts the
+///    schema-conformant `{"pr_title", "pr_body"}` object in the envelope's
+///    **`structured_output`** field and leaves **`result` empty** (the
+///    layout `cupola-old`'s `application/io.rs::parse_pr_creation_output`
+///    read, and the one `cupola-old`'s `research.md` documents). #268
+///    added `--json-schema` but the parser still read `result`, so every
+///    Design / Impl run failed to parse — this arm is the fix.
+/// 2. **Structured-in-`result` (legacy / fake-driven).** Some outputs put
+///    the `{pr_title, pr_body}` JSON *into* the `result` string instead.
+///    [`parse_pr_draft_object`] reads `pr_title` verbatim — no
+///    heading-scraping. `pr_body` falls back to `pr_title` when the agent
+///    emitted an empty body.
+/// 3. **Heuristic fallback.** When `result` is plain markdown (older
+///    agents, schema not honoured), the first-heading heuristic below
+///    runs.
 ///
 /// Heuristic contract:
 ///
@@ -541,27 +546,44 @@ fn parse_skill_output(skill: SkillName, result_event: &Value) -> Option<ParsedOu
 ///   agent's verbatim output when the title was synthesised from a
 ///   heading further down.
 ///
-/// Returns `None` when the `result` field is absent, not a string,
-/// trims to empty, or carries nothing but separators / blanks. The
-/// caller treats that as a parse failure so Resolve can mark the run
-/// `Failed` rather than silently materialising an empty PR draft.
+/// Returns `None` when neither `structured_output` nor `result` yields a
+/// usable draft (no `structured_output`, `result` absent / not a string /
+/// trims to empty / carries nothing but separators). The caller treats
+/// that as a parse failure so Resolve can mark the run `Failed` rather
+/// than silently materialising an empty PR draft.
 fn parse_pr_draft(result_event: &Value) -> Option<ParsedOutput> {
+    // Path 1 (issue #272): the `--json-schema` framing puts the object in
+    // the top-level `structured_output` field and empties `result`. Prefer
+    // it verbatim — this is the production layout for Design / Impl spawns.
+    if let Some(draft) = result_event
+        .get("structured_output")
+        .and_then(Value::as_object)
+        .and_then(parse_pr_draft_object)
+    {
+        return Some(draft);
+    }
+
     let raw = result_event.get("result").and_then(Value::as_str)?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    // Preferred path: the `--json-schema` framing makes `result` a
-    // `{pr_title, pr_body}` object (issue #264). Use it verbatim when
-    // present; otherwise fall through to the heading heuristic.
-    if let Some(draft) = parse_pr_draft_structured(trimmed) {
+    // Path 2: some outputs carry the `{pr_title, pr_body}` JSON inside the
+    // `result` string instead. Use it verbatim when present; otherwise
+    // fall through to the heading heuristic.
+    if let Some(draft) = serde_json::from_str::<Value>(trimmed)
+        .ok()
+        .as_ref()
+        .and_then(Value::as_object)
+        .and_then(parse_pr_draft_object)
+    {
         return Some(draft);
     }
-    // Skip blanks and horizontal-rule lines so a leading `---` (which
-    // is what Claude Code agents emit between their internal monologue
-    // and the rendered output) does not become the PR title. The body
-    // still carries the original separators verbatim — only the title
-    // extraction looks past them.
+    // Path 3: skip blanks and horizontal-rule lines so a leading `---`
+    // (which is what Claude Code agents emit between their internal
+    // monologue and the rendered output) does not become the PR title.
+    // The body still carries the original separators verbatim — only the
+    // title extraction looks past them.
     let title_line = trimmed
         .lines()
         .map(str::trim)
@@ -576,23 +598,20 @@ fn parse_pr_draft(result_event: &Value) -> Option<ParsedOutput> {
     })
 }
 
-/// Parse the structured `{pr_title, pr_body}` object the `--json-schema`
-/// framing asks Design / Impl agents to emit (issue #264).
+/// Build a [`ParsedOutput::PrDraft`] from an already-parsed JSON object
+/// carrying the schema-conformant `{pr_title, pr_body}` shape (issue #264
+/// / #272). Used for both the top-level `structured_output` object and a
+/// `{...}` payload embedded in the `result` string.
 ///
-/// Returns `Some(PrDraft)` only when `trimmed` parses as a JSON object
-/// carrying a non-empty string `pr_title`. `pr_body` is taken from the
-/// `pr_body` string when non-empty and falls back to `pr_title`
-/// otherwise — once we know this is a structured payload, scraping a
-/// "body" out of the raw JSON text would be nonsense, so the fix-skill
-/// `None`-means-fall-through contract does not apply here.
+/// Returns `Some(PrDraft)` only when the object has a non-empty string
+/// `pr_title`. `pr_body` is taken from the `pr_body` string when non-empty
+/// and falls back to `pr_title` otherwise — once we know this is a
+/// structured payload, scraping a "body" out of the raw JSON would be
+/// nonsense.
 ///
-/// Returns `None` (so [`parse_pr_draft`] falls back to its heading
-/// heuristic) when `trimmed` is not a JSON object, is a JSON value that
-/// is not an object, or lacks a usable `pr_title` — the markdown the
-/// pre-#264 agents emit lands here.
-fn parse_pr_draft_structured(trimmed: &str) -> Option<ParsedOutput> {
-    let obj = serde_json::from_str::<Value>(trimmed).ok()?;
-    let obj = obj.as_object()?;
+/// Returns `None` (so [`parse_pr_draft`] falls back to the next path) when
+/// the object lacks a usable `pr_title`.
+fn parse_pr_draft_object(obj: &serde_json::Map<String, Value>) -> Option<ParsedOutput> {
     let pr_title = obj
         .get("pr_title")
         .and_then(Value::as_str)
@@ -1173,6 +1192,20 @@ mod tests {
         })
     }
 
+    /// Build the envelope the Claude CLI actually emits for a `--json-schema`
+    /// run (issue #272): the schema-conformant object rides in the top-level
+    /// `structured_output` field and `result` is an **empty string**.
+    fn result_event_with_structured_output(structured: Value) -> Value {
+        serde_json::json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "session_id": "session-parser-test",
+            "result": "",
+            "structured_output": structured,
+        })
+    }
+
     #[test]
     fn strip_markdown_heading_strips_one_or_more_hashes_and_space() {
         assert_eq!(strip_markdown_heading("# title"), "title");
@@ -1248,6 +1281,72 @@ mod tests {
         }
     }
 
+    /// Issue #272 regression guard: the **production** `--json-schema`
+    /// layout puts the `{pr_title, pr_body}` object in the top-level
+    /// `structured_output` field and leaves `result` an empty string. The
+    /// parser must read `structured_output` — reading `result` (as the
+    /// pre-#272 code did) yields `""` → parse failure → the run is wrongly
+    /// marked `Failed` even though the agent succeeded (run id=12).
+    #[test]
+    fn parse_skill_output_reads_top_level_structured_output_with_empty_result() {
+        let event = result_event_with_structured_output(serde_json::json!({
+            "pr_title": "feat: add --keep-repo and --reuse-repo flags",
+            "pr_body": "## Summary\n\n- adds flags\n\nCloses #262.",
+        }));
+        for skill in [SkillName::Design, SkillName::Impl] {
+            let parsed = parse_skill_output(skill, &event)
+                .expect("top-level structured_output must parse despite empty result");
+            match parsed {
+                ParsedOutput::PrDraft { pr_title, pr_body } => {
+                    assert_eq!(pr_title, "feat: add --keep-repo and --reuse-repo flags");
+                    assert!(
+                        pr_body.starts_with("## Summary"),
+                        "body must be the verbatim structured pr_body, got {pr_body:?}",
+                    );
+                    assert!(pr_body.contains("Closes #262."));
+                }
+                other => panic!("expected ParsedOutput::PrDraft for {skill}, got {other:?}"),
+            }
+        }
+    }
+
+    /// `structured_output` with an empty `pr_body` reuses the title as the
+    /// body (same fallback as the in-`result` structured path), rather than
+    /// surfacing an empty body.
+    #[test]
+    fn parse_pr_draft_top_level_structured_empty_body_falls_back_to_title() {
+        let event = result_event_with_structured_output(serde_json::json!({
+            "pr_title": "fix: bug",
+            "pr_body": "",
+        }));
+        let parsed = parse_skill_output(SkillName::Impl, &event).expect("structured must parse");
+        match parsed {
+            ParsedOutput::PrDraft { pr_title, pr_body } => {
+                assert_eq!(pr_title, "fix: bug");
+                assert_eq!(pr_body, "fix: bug");
+            }
+            other => panic!("expected ParsedOutput::PrDraft, got {other:?}"),
+        }
+    }
+
+    /// A `structured_output` object lacking a usable `pr_title` is not a
+    /// valid draft, so the parser falls through to the `result` paths. Here
+    /// `result` carries plain markdown, so the heuristic produces the draft
+    /// — proving the fall-through from a malformed `structured_output`.
+    #[test]
+    fn parse_pr_draft_malformed_structured_output_falls_back_to_result() {
+        let mut event = result_event_with_text("# Heading From Result\n\nbody");
+        event["structured_output"] = serde_json::json!({ "pr_body": "no title here" });
+        let parsed =
+            parse_skill_output(SkillName::Design, &event).expect("must fall back to result");
+        match parsed {
+            ParsedOutput::PrDraft { pr_title, .. } => {
+                assert_eq!(pr_title, "Heading From Result");
+            }
+            other => panic!("expected ParsedOutput::PrDraft, got {other:?}"),
+        }
+    }
+
     /// Structured path with an empty `pr_body`: the title is reused as
     /// the body rather than falling through to the heading heuristic
     /// (which would otherwise scrape garbage out of the raw JSON text).
@@ -1281,7 +1380,7 @@ mod tests {
     }
 
     /// A JSON object that parses but lacks a usable `pr_title` is not
-    /// structured PR output — `parse_pr_draft_structured` returns `None`
+    /// structured PR output — `parse_pr_draft_object` returns `None`
     /// and the heuristic runs on the raw JSON text, treating its single
     /// line as both title and body. This guards the fall-through branch
     /// for malformed structured output (vs. the plain-markdown case

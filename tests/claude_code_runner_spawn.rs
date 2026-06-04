@@ -619,3 +619,72 @@ exit 0
     );
     Ok(())
 }
+
+/// Issue #272 regression guard at the adapter boundary: the real
+/// `--json-schema` envelope carries the `{pr_title, pr_body}` object in the
+/// top-level `structured_output` field with an **empty `result`**. The
+/// runner must surface a `ParsedOutput::PrDraft` from it — the pre-#272
+/// parser read `result` (empty) and produced `None`, so the run was marked
+/// `Failed` even though the agent succeeded (run id=12 against issue-262).
+#[tokio::test]
+async fn spawn_round_trip_parses_top_level_structured_output() -> TestResult {
+    let scripts_dir = TempDir::new()?;
+    let logs_dir = TempDir::new()?;
+    let worktree = TempDir::new()?;
+
+    // Mirror the production envelope: empty `result`, data in
+    // `structured_output`. (Matches the captured pid-81196 stdout.)
+    let envelope = serde_json::json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": false,
+        "session_id": "fake-structured",
+        "result": "",
+        "structured_output": {
+            "pr_title": "feat: add --keep-repo and --reuse-repo flags",
+            "pr_body": "## Summary\n\n- adds flags\n\nCloses #262.",
+        },
+    })
+    .to_string();
+    let script = write_fake_claude(scripts_dir.path(), &envelope)?;
+
+    let mut cfg = RunnerConfig::new("primary", 1, logs_dir.path().to_path_buf());
+    cfg.executable = script;
+    let runner = ClaudeCodeRunner::new(cfg);
+
+    let slot = runner
+        .try_acquire_slot()
+        .map_err(|u| anyhow::anyhow!("acquire failed: {u:?}"))?;
+    let request = AgentRequest {
+        skill: SkillName::Impl,
+        worktree: worktree.path().to_path_buf(),
+        inputs: InputBundle {
+            files: BTreeMap::new(),
+        },
+        model: Some("claude-sonnet-4-6".to_string()),
+        session: SessionMode::New,
+        language: "en".to_string(),
+        feature_name: Some("issue-262".to_string()),
+    };
+    let handle = runner
+        .spawn(slot, request)
+        .await
+        .map_err(|e| anyhow::anyhow!("spawn failed: {e}"))?;
+    let exit = handle.wait().await?;
+
+    assert!(matches!(exit.exit_status, AgentExitStatus::Code(0)));
+    match exit.parsed_output {
+        Some(ParsedOutput::PrDraft { pr_title, pr_body }) => {
+            assert_eq!(pr_title, "feat: add --keep-repo and --reuse-repo flags");
+            assert!(
+                pr_body.starts_with("## Summary") && pr_body.contains("Closes #262."),
+                "body must be the verbatim structured pr_body, got {pr_body:?}",
+            );
+        }
+        other => panic!(
+            "issue #272: runner must surface PrDraft from top-level \
+             structured_output, got {other:?}",
+        ),
+    }
+    Ok(())
+}
