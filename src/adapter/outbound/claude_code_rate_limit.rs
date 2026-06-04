@@ -29,8 +29,11 @@
 //!
 //! The 401 envelope was captured end-to-end by running
 //! `claude --bare -p --output-format json "say hi"` with an intentionally
-//! invalid `ANTHROPIC_API_KEY`. The 429 envelopes are synthesised from
-//! verbatim user-reported strings in
+//! invalid `ANTHROPIC_API_KEY`. The `result_429_hit_your_limit.json`
+//! envelope is a **real headless 429 capture** contributed via issue #113
+//! (`claude --print --output-format json "say hi"` once past quota,
+//! `"You've hit your limit · resets 1:10pm (Asia/Tokyo)"`). The remaining
+//! 429 envelopes are synthesised from verbatim user-reported strings in
 //! [`anthropics/claude-code#6457`](https://github.com/anthropics/claude-code/issues/6457)
 //! (5-hour window) and
 //! [`anthropics/claude-code#53922`](https://github.com/anthropics/claude-code/issues/53922)
@@ -38,20 +41,22 @@
 //! please try again after <time>" wording from Anthropic's support docs
 //! (weekly quota). See `tests/fixtures/claude_code/README.md` for the
 //! provenance table and the re-verification path that replaces the
-//! synthetic fixtures with real captures once a live quota hit is
-//! observed under headless mode.
+//! remaining synthetic fixtures with real captures once a live quota hit
+//! is observed under headless mode.
 //!
 //! # Why this is a spike, not production code
 //!
 //! - The bounded tail buffer that replaces [`tokio::io::sink`] in the
 //!   `claude_code` adapter is not yet implemented — the production
 //!   integration depends on that buffer being merged.
-//! - Three of the four 429-class fixture `result` strings (5-hour window,
-//!   server-side burst limit, weekly quota) are documented in public
-//!   Anthropic-owned sources but not yet captured live in headless JSON;
-//!   only the 401 envelope is a real headless capture. The matcher
-//!   contract holds against the documented strings today; the production
-//!   slice should re-verify all three 429 cases against live captures.
+//! - Three of the 429-class fixture `result` strings (older 5-hour
+//!   window wording, server-side burst limit, weekly quota) are
+//!   documented in public Anthropic-owned sources but not yet captured
+//!   live in headless JSON. The 401 envelope and the
+//!   `result_429_hit_your_limit.json` envelope (issue #113) are real
+//!   headless captures. The matcher contract holds against the
+//!   documented strings today; the production slice should re-verify the
+//!   remaining synthetic 429 cases against live captures.
 //! - No reset-time parser is locked here — the architecture doc allows a
 //!   conservative 1-hour fallback when an adapter cannot extract a
 //!   precise `until`, so this matcher returns `until: None` for the
@@ -113,6 +118,12 @@ const HTTP_STATUS_RATE_LIMITED: i64 = 429;
 ///      explicitly *not* a window/quota, per the verbatim text in
 ///      issue #53922 — but the polling loop's three-paths-one-outcome
 ///      handling is uniform, so it still surfaces as a rate-limit hit
+///    - contains `"hit your limit"` → [`RateLimitKind::FiveHourWindow`].
+///      This is the real headless capture from issue #113
+///      (`"You've hit your limit · resets 1:10pm (Asia/Tokyo)"`), the
+///      generic wording newer Claude Code releases emit for the 5-hour
+///      rolling window; its same-day clock-time reset distinguishes it
+///      from the weekly cap (which resets on a weekday/date)
 ///    - contains `"weekly"` *or* `"usage limit"` →
 ///      [`RateLimitKind::WeeklyQuota`] (covers both the literal
 ///      `"weekly limit reached"` form and the documented `"Claude AI
@@ -142,10 +153,22 @@ pub fn detect_rate_limit(result_event: &Value) -> Option<RateLimitHit> {
     } else if lower.contains("server is temporarily limiting")
         || lower.contains("not your usage limit")
     {
-        // Must precede the "usage limit" branch — the verbatim issue
-        // #53922 message includes "(not your usage limit)" and would
-        // otherwise mis-classify as WeeklyQuota.
+        // Must precede the "usage limit" / "hit your limit" branches —
+        // the verbatim issue #53922 message includes "(not your usage
+        // limit)" and would otherwise mis-classify as a quota/window.
         RateLimitKind::Other("server_burst_limit".to_string())
+    } else if lower.contains("hit your limit") {
+        // Real headless capture (issue #113):
+        // "You've hit your limit · resets 1:10pm (Asia/Tokyo)". Newer
+        // Claude Code releases emit this generic wording in place of the
+        // older "5-hour limit reached" string. The reset hint is a
+        // same-day *clock time* ("resets 1:10pm"), which denotes the
+        // 5-hour rolling window — the weekly cap instead resets on a
+        // weekday/date. The informal clock time is not RFC3339, so
+        // `until` stays `None` and the runner applies its 1-hour
+        // fallback cooldown (same cooldown a WeeklyQuota mislabel would
+        // produce, since neither carries a parseable timestamp here).
+        RateLimitKind::FiveHourWindow
     } else if lower.contains("weekly") || lower.contains("usage limit") {
         // "weekly" covers any "weekly limit reached" wording; "usage
         // limit" covers the documented `"Claude AI usage limit
@@ -262,6 +285,26 @@ mod tests {
     }
 
     #[test]
+    fn hit_your_limit_429_classifies_as_five_hour_window() {
+        // Real headless capture wording (issue #113). The matcher must
+        // recognise this generic "you've hit your limit" phrasing — the
+        // older "5-hour" literal is absent — and bucket it as the 5-hour
+        // rolling window based on its same-day clock-time reset.
+        let v = result_with(
+            true,
+            Some(429),
+            "You've hit your limit · resets 1:10pm (Asia/Tokyo)",
+        );
+        let hit = detect_rate_limit(&v).expect("expected rate-limit classification");
+        assert_eq!(hit.kind, RateLimitKind::FiveHourWindow);
+        assert!(
+            hit.until.is_none(),
+            "informal 'resets 1:10pm (Asia/Tokyo)' must not be parsed — \
+             the runner uses the 1-hour fallback cooldown",
+        );
+    }
+
+    #[test]
     fn unclassified_429_falls_back_to_other_unclassified_label() {
         // No window / quota / burst signature in the text, but the HTTP
         // status is 429. The matcher must still report a rate-limit hit
@@ -299,6 +342,8 @@ mod tests {
             include_str!("../../../tests/fixtures/claude_code/result_429_server_burst_limit.json");
         const SYNTH_429_WEEKLY_QUOTA: &str =
             include_str!("../../../tests/fixtures/claude_code/result_429_weekly_quota.json");
+        const REAL_429_HIT_YOUR_LIMIT: &str =
+            include_str!("../../../tests/fixtures/claude_code/result_429_hit_your_limit.json");
         const SYNTH_200_SUCCESS: &str =
             include_str!("../../../tests/fixtures/claude_code/result_200_success.json");
 
@@ -376,6 +421,26 @@ mod tests {
             assert_eq!(
                 until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                 "2026-05-08T16:00:00Z",
+            );
+        }
+
+        /// Real headless capture (issue #113): the verbatim stdout from
+        /// `claude --print --output-format json "say hi"` once the
+        /// account is past quota — `"You've hit your limit · resets
+        /// 1:10pm (Asia/Tokyo)"`. This is the load-bearing real-world
+        /// validation of the matcher contract: unlike the synthetic
+        /// strings sourced from interactive-mode reports, this envelope
+        /// actually flowed through the headless adapter path. It must
+        /// classify as the 5-hour rolling window (same-day clock-time
+        /// reset) with no precise `until` (the clock time is not
+        /// RFC3339, so the runner falls back to its 1-hour cooldown).
+        #[test]
+        fn real_hit_your_limit_classifies_as_five_hour_window() {
+            let hit = classify(REAL_429_HIT_YOUR_LIMIT);
+            assert_eq!(hit.kind, RateLimitKind::FiveHourWindow);
+            assert!(
+                hit.until.is_none(),
+                "informal 'resets 1:10pm (Asia/Tokyo)' must not be parsed into a precise until",
             );
         }
 

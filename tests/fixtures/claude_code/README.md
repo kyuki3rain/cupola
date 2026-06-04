@@ -26,6 +26,7 @@ plus pattern-matching on `result` text for window kind.
 | `result_429_five_hour_limit.json` | **Synthetic**, `result` field text `"5-hour limit reached ∙ resets 12pm"` is the verbatim string reported in [anthropics/claude-code#6457](https://github.com/anthropics/claude-code/issues/6457) by the issue author with screenshots; surrounding fields adapted from the captured 401 envelope | Positive case — `RateLimitKind::FiveHourWindow` |
 | `result_429_server_burst_limit.json` | **Synthetic**, `result` text `"API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited"` is the verbatim string from [anthropics/claude-code#53922](https://github.com/anthropics/claude-code/issues/53922) (reproduced by the issue author across many sessions) | Positive case — `RateLimitKind::Other("server_burst_limit")`. **Distinct from window/quota**: per the issue, the message itself states "not your usage limit", so this is a transient server-side burst limiter, not a workflow-level cooldown |
 | `result_429_weekly_quota.json` | **Synthetic**, `result` text `"Claude AI usage limit reached, please try again after 2026-05-08T16:00:00Z"` is the documented format from the Anthropic support docs ("How do usage and length limits work?") | Positive case — `RateLimitKind::WeeklyQuota` |
+| `result_429_hit_your_limit.json` | **Real capture** from `claude --print --output-format json "say hi"` once past quota, contributed via [issue #113](https://github.com/kyuki3rain/cupola/issues/113) (2026-06-04). `result` text `"You've hit your limit · resets 1:10pm (Asia/Tokyo)"` is the verbatim headless stdout | Positive case — `RateLimitKind::FiveHourWindow`. The first end-to-end headless 429 capture; the same-day clock-time reset denotes the 5-hour rolling window |
 | `result_200_success.json` | **Synthetic**, mimics a successful run envelope | Negative case — non-error `result` events must classify as `None` |
 
 The synthetic fixtures keep their `result` text **byte-for-byte** identical to
@@ -35,16 +36,25 @@ behavior, which keys exclusively off `api_error_status` + `result`.
 
 ## Re-verification path
 
-The 5-hour-window, server-burst-limit, and weekly-quota strings are sourced
-from public Anthropic-owned issue trackers and support docs but have not
-been captured end-to-end through `--print --output-format json` in this
-spike — the original reporters were running interactive Claude Code, not
-headless. All three 429 fixtures (`result_429_five_hour_limit.json`,
-`result_429_server_burst_limit.json`, `result_429_weekly_quota.json`)
-therefore still need a live headless capture. To close that gap, a
-follow-up spike (or natural occurrence during dogfooding) should capture
-the real headless JSON emitted on each error class and replace the
-synthetic samples here with verbatim captures. The current matcher tests
-will continue to pass against verbatim captures so long as the documented
-`result` text remains stable; if Anthropic changes the wording, the matcher
-needs to be updated and the new sample replaces the synthetic one.
+The first end-to-end headless 429 capture has landed:
+`result_429_hit_your_limit.json` is verbatim stdout from
+`claude --print --output-format json` once past quota (issue #113). Its
+wording — `"You've hit your limit · resets 1:10pm (Asia/Tokyo)"` — differs
+from the older synthetic `"5-hour limit reached ∙ resets 12pm"` string, so
+the matcher gained a dedicated `"hit your limit"` branch to classify it as
+`FiveHourWindow`.
+
+The remaining 5-hour-window, server-burst-limit, and weekly-quota strings
+are still sourced from public Anthropic-owned issue trackers and support
+docs and have not been captured end-to-end through
+`--print --output-format json` — the original reporters were running
+interactive Claude Code, not headless. The three synthetic 429 fixtures
+(`result_429_five_hour_limit.json`, `result_429_server_burst_limit.json`,
+`result_429_weekly_quota.json`) therefore still need a live headless
+capture. To close that gap, a follow-up spike (or natural occurrence
+during dogfooding) should capture the real headless JSON emitted on each
+error class and replace the synthetic samples here with verbatim captures.
+The current matcher tests will continue to pass against verbatim captures
+so long as the documented `result` text remains stable; if Anthropic
+changes the wording, the matcher needs to be updated and the new sample
+replaces the synthetic one.
