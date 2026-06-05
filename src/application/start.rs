@@ -325,6 +325,7 @@ where
     // admission walks higher-priority runners first per R-PL.7.
     let configured_runners = cli::build_runners(
         &config.agent.runners,
+        &config.agent.permissions,
         logs_dir,
         Some(Arc::clone(&child_registry)),
     );

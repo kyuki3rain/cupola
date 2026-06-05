@@ -27,5 +27,9 @@ kind = "claude-code"
 priority = 50
 max_concurrent = 1
 
+[agent.permissions]
+allowed_tools = ["Bash(cargo test*)", "Bash(cargo build*)"]
+disallowed_tools = ["Bash(rm*)"]
+
 [log]
 level = "debug"

@@ -71,6 +71,91 @@ pub const BASE_ALLOWLIST: &[&str] = &["HOME", "PATH", "USER", "LANG", "LC_ALL", 
 /// or a test stub.
 pub const DEFAULT_CLAUDE_EXECUTABLE: &str = "claude";
 
+/// Baseline `--allowedTools` patterns passed to every spawn (R-AR.7).
+///
+/// These are the tools an autonomous Cupola agent legitimately needs:
+/// file reads/writes/edits and the read-mostly local git plumbing the
+/// skill prompts drive. This baseline is what the agent is allowed to use
+/// out of the box; operators widen it for their project via
+/// `[agent.permissions].allowed_tools`, whose entries are merged on top
+/// (see `merge_tools`). Kept in lockstep with the `[agent.permissions]`
+/// documentation in `cupola.toml`'s init template.
+pub const DEFAULT_ALLOWED_TOOLS: &[&str] = &[
+    "Read",
+    "Write",
+    "Edit",
+    "Bash(git status*)",
+    "Bash(git diff*)",
+    "Bash(git log*)",
+    "Bash(git add*)",
+    "Bash(git commit*)",
+    "Bash(git checkout*)",
+    "Bash(git branch*)",
+    "Bash(git fetch*)",
+    "Bash(git pull*)",
+    "Bash(git stash*)",
+    "Bash(git show*)",
+    "Bash(git rm*)",
+    "Bash(ls*)",
+    "Bash(find*)",
+    "Bash(grep*)",
+    "Bash(cat*)",
+    "Bash(echo*)",
+    "Bash(mkdir*)",
+    "Bash(cp*)",
+    "Bash(mv*)",
+    "Bash(touch*)",
+];
+
+/// Baseline `--disallowedTools` patterns passed to every spawn (R-AR.7).
+///
+/// A deny entry wins over an allow entry in Claude Code, so this list is
+/// the hard floor of the spawn policy: it forbids pushing to the remote,
+/// any tracker / GitHub CLI use, arbitrary network egress, the built-in
+/// web tools, and recursive force-deletes — the operations Cupola's
+/// architecture reserves for itself (`gh` / push happen on the host side,
+/// never inside the agent). Both Bash and PowerShell spellings are listed
+/// so the floor holds on Windows hosts too. Operators can append to this
+/// via `[agent.permissions].disallowed_tools` but cannot drop entries.
+pub const DEFAULT_DISALLOWED_TOOLS: &[&str] = &[
+    "Bash(git push*)",
+    "PowerShell(git push*)",
+    "Bash(gh*)",
+    "PowerShell(gh*)",
+    "Bash(curl*)",
+    "Bash(wget*)",
+    "Bash(ssh*)",
+    "PowerShell(curl*)",
+    "PowerShell(wget*)",
+    "PowerShell(ssh*)",
+    "PowerShell(Invoke-WebRequest*)",
+    "PowerShell(Invoke-RestMethod*)",
+    "WebFetch",
+    "WebSearch",
+    "Bash(rm -rf*)",
+    "PowerShell(Remove-Item -Recurse -Force*)",
+];
+
+/// Merge a hardcoded default tool list with the operator-supplied extras
+/// from `[agent.permissions]`, preserving order (defaults first) and
+/// dropping duplicates so a tool the operator re-lists does not appear
+/// twice in the CSV. Returns the merged patterns ready to `join(",")`.
+fn merge_tools(defaults: &[&str], extra: &[String]) -> Vec<String> {
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut out: Vec<String> = Vec::with_capacity(defaults.len() + extra.len());
+    for d in defaults {
+        if seen.insert(*d) {
+            out.push((*d).to_string());
+        }
+    }
+    for e in extra {
+        if seen.insert(e.as_str()) {
+            out.push(e.clone());
+        }
+    }
+    out
+}
+
 /// Construction parameters for [`ClaudeCodeRunner`]. Bundled into a
 /// struct rather than a long argument list because (a) the field set
 /// will grow as later slices land per-runner permission templates and
@@ -103,6 +188,16 @@ pub struct RunnerConfig {
     /// supported for unit tests that want to exercise the runner
     /// without instantiating a registry.
     pub child_registry: Option<Arc<ChildProcessRegistry>>,
+    /// Operator-supplied `--allowedTools` patterns from
+    /// `[agent.permissions].allowed_tools`, merged on top of
+    /// [`DEFAULT_ALLOWED_TOOLS`] at spawn (R-AR.7). Empty by default so
+    /// a runner with no `[agent.permissions]` section ships the
+    /// defaults alone.
+    pub extra_allowed_tools: Vec<String>,
+    /// Operator-supplied `--disallowedTools` patterns from
+    /// `[agent.permissions].disallowed_tools`, merged on top of
+    /// [`DEFAULT_DISALLOWED_TOOLS`] at spawn (R-AR.7).
+    pub extra_disallowed_tools: Vec<String>,
 }
 
 impl RunnerConfig {
@@ -118,6 +213,8 @@ impl RunnerConfig {
             executable: PathBuf::from(DEFAULT_CLAUDE_EXECUTABLE),
             logs_dir,
             child_registry: None,
+            extra_allowed_tools: Vec::new(),
+            extra_disallowed_tools: Vec::new(),
         }
     }
 }
@@ -258,6 +355,23 @@ impl AgentRunner for ClaudeCodeRunner {
         // are unchanged.
         let mut command = Command::new(&self.cfg.executable);
         command.arg("--print").arg("--output-format").arg("json");
+
+        // Issue #293 (R-AR.7) — constrain the agent's tool surface at
+        // spawn. The hardcoded [`DEFAULT_ALLOWED_TOOLS`] /
+        // [`DEFAULT_DISALLOWED_TOOLS`] are the baseline; the operator's
+        // `[agent.permissions]` extras are merged on top (defaults first,
+        // duplicates dropped). Both lists are always non-empty (the
+        // defaults guarantee it), so the flags are unconditionally
+        // present and the agent never silently falls back to the host's
+        // unconstrained `~/.claude/settings.json` policy.
+        let allowed = merge_tools(DEFAULT_ALLOWED_TOOLS, &self.cfg.extra_allowed_tools);
+        if !allowed.is_empty() {
+            command.arg("--allowedTools").arg(allowed.join(","));
+        }
+        let disallowed = merge_tools(DEFAULT_DISALLOWED_TOOLS, &self.cfg.extra_disallowed_tools);
+        if !disallowed.is_empty() {
+            command.arg("--disallowedTools").arg(disallowed.join(","));
+        }
 
         if let Some(model) = req.model.as_deref() {
             command.arg("--model").arg(model);
@@ -654,6 +768,35 @@ mod tests {
         // The runner only needs the dir to exist if a spawn fires;
         // these unit tests don't spawn, so a placeholder is fine.
         PathBuf::from("/tmp/cupola-tests-logs-dir-does-not-need-to-exist")
+    }
+
+    #[test]
+    fn merge_tools_appends_extras_and_dedupes_preserving_order() {
+        let defaults = &["Read", "Write", "Edit"];
+        let extra = vec![
+            "Bash(cargo test*)".to_string(),
+            // `Read` is already a default — must not be duplicated.
+            "Read".to_string(),
+            "Bash(cargo build*)".to_string(),
+        ];
+        let merged = merge_tools(defaults, &extra);
+        assert_eq!(
+            merged,
+            vec![
+                "Read",
+                "Write",
+                "Edit",
+                "Bash(cargo test*)",
+                "Bash(cargo build*)",
+            ],
+        );
+    }
+
+    #[test]
+    fn merge_tools_with_no_extras_is_just_defaults() {
+        let merged = merge_tools(DEFAULT_ALLOWED_TOOLS, &[]);
+        assert_eq!(merged.len(), DEFAULT_ALLOWED_TOOLS.len());
+        assert_eq!(merged.first().map(String::as_str), Some("Read"));
     }
 
     #[test]

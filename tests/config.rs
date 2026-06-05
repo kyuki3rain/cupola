@@ -41,6 +41,11 @@ fn loads_valid_minimal_config_with_defaults() -> Result<(), ConfigError> {
     assert_eq!(runner.priority, 100);
     assert_eq!(runner.max_concurrent, 2);
 
+    // No `[agent.permissions]` section → empty extra lists, so the
+    // runner ships its hardcoded tool defaults alone.
+    assert!(cfg.agent.permissions.allowed_tools.is_empty());
+    assert!(cfg.agent.permissions.disallowed_tools.is_empty());
+
     Ok(())
 }
 
@@ -67,6 +72,14 @@ fn loads_valid_full_config_overrides() -> Result<(), ConfigError> {
     assert_eq!(cfg.agent.runners[0].max_concurrent, 2);
     assert_eq!(cfg.agent.runners[1].id, "claude-code-secondary");
     assert_eq!(cfg.agent.runners[1].priority, 50);
+
+    // Issue #293 (R-AR.7): `[agent.permissions]` parses into the extra
+    // allow/deny lists layered on top of the runner's tool defaults.
+    assert_eq!(
+        cfg.agent.permissions.allowed_tools,
+        vec!["Bash(cargo test*)", "Bash(cargo build*)"],
+    );
+    assert_eq!(cfg.agent.permissions.disallowed_tools, vec!["Bash(rm*)"]);
 
     assert_eq!(cfg.log.level, "debug");
 

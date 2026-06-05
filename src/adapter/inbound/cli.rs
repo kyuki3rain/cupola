@@ -19,7 +19,7 @@ use crate::adapter::outbound::git_worktree::GitCli;
 use crate::adapter::outbound::github::GithubTracker;
 use crate::adapter::outbound::process_alive::NixProcessAlive;
 use crate::adapter::outbound::signal_sender::NixSignalSender;
-use crate::application::config::{Config, RunnerConfig};
+use crate::application::config::{AgentPermissions, Config, RunnerConfig};
 use crate::application::doctor;
 use crate::application::init::{
     self, CONFIG_FILE, CUPOLA_DIR, InitError, InitOutcome, ItemStatus, assets,
@@ -1229,6 +1229,7 @@ const BUNDLED_ASSETS_VERSION: &str = assets::BUNDLED_VERSION;
 /// `{repo_root}/.cupola/logs/process-runs/`.
 pub(crate) fn build_runners(
     runners: &[RunnerConfig],
+    permissions: &AgentPermissions,
     logs_dir: PathBuf,
     child_registry: Option<Arc<ChildProcessRegistry>>,
 ) -> Vec<ConfiguredRunner> {
@@ -1256,6 +1257,11 @@ pub(crate) fn build_runners(
                     ClaudeCodeRunnerConfig::new(r.id.clone(), max_concurrent, logs_dir.clone());
                 cfg.executable = PathBuf::from(DEFAULT_CLAUDE_EXECUTABLE);
                 cfg.child_registry = child_registry.clone();
+                // Issue #293 (R-AR.7) — every claude-code runner shares the
+                // repo-wide `[agent.permissions]` extras, layered on top of
+                // the adapter's hardcoded tool defaults at spawn.
+                cfg.extra_allowed_tools = permissions.allowed_tools.clone();
+                cfg.extra_disallowed_tools = permissions.disallowed_tools.clone();
                 Some(ConfiguredRunner {
                     runner: Arc::new(ClaudeCodeRunner::new(cfg)) as Arc<dyn AgentRunner>,
                     priority: r.priority,
@@ -1306,6 +1312,7 @@ fn run_doctor_from_cwd() -> ExitCode {
         .map(|c| {
             build_runners(
                 &c.agent.runners,
+                &c.agent.permissions,
                 logs_dir.clone(),
                 Some(Arc::clone(&child_registry)),
             )
@@ -1662,7 +1669,12 @@ max_concurrent = 1
         )?;
 
         let cfg = Config::load(&config_path)?;
-        let configured = build_runners(&cfg.agent.runners, PathBuf::from("/tmp/cupola-logs"), None);
+        let configured = build_runners(
+            &cfg.agent.runners,
+            &cfg.agent.permissions,
+            PathBuf::from("/tmp/cupola-logs"),
+            None,
+        );
 
         assert_eq!(
             configured.len(),

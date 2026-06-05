@@ -68,6 +68,30 @@ pub struct TrackerConfig {
 pub struct AgentConfig {
     #[serde(default)]
     pub runners: Vec<RunnerConfig>,
+    /// Per-spawn tool-permission policy (R-AR.7). The lists here are
+    /// *added* to the runner's hardcoded defaults — they widen or
+    /// tighten the baseline rather than replacing it. Omitting the
+    /// `[agent.permissions]` section applies the defaults alone.
+    #[serde(default)]
+    pub permissions: AgentPermissions,
+}
+
+/// Extra `--allowedTools` / `--disallowedTools` entries the operator
+/// layers on top of the Claude Code runner's hardcoded defaults
+/// (R-AR.7). Both lists are merged with the defaults (defaults first,
+/// duplicates dropped) before being passed to `claude` at spawn.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPermissions {
+    /// Tool patterns added to the default allow-list, e.g.
+    /// `"Bash(cargo test*)"`.
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
+    /// Tool patterns added to the default deny-list. A deny entry wins
+    /// over an allow entry in Claude Code, so this can also be used to
+    /// claw back something the default allow-list would otherwise permit.
+    #[serde(default)]
+    pub disallowed_tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

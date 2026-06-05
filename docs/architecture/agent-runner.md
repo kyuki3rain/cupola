@@ -263,7 +263,16 @@ The v1 Claude Code adapter should preserve several operational safeguards from t
 - keep draining stdout/stderr even if log-file creation fails, so the child cannot block on a full pipe
 - maintain a child-process registry so unexpected process teardown can still issue best-effort termination to live children — see `polling-loop.md` Graceful shutdown step 6.
 
-In v1, Cupola does not pass `--permission-mode` / `--allowed-tools` / `--disallowed-tools` to `claude`. The agent runs under whatever permission policy the host `~/.claude/settings.json` configures. Per-runner permission / policy templates (with pre-spawn serialization validation) are deferred to a later slice once a second runner adapter forces the abstraction.
+### Tool permissions (R-AR.7)
+
+On every spawn the Claude Code adapter passes `--allowedTools` and `--disallowedTools` to `claude` (issue #293), so the agent never silently inherits the host `~/.claude/settings.json` policy. Each flag's value is the comma-separated merge of:
+
+1. a hardcoded baseline (`DEFAULT_ALLOWED_TOOLS` / `DEFAULT_DISALLOWED_TOOLS` in `adapter/outbound/claude_code_runner.rs`), and
+2. the operator's `[agent.permissions].allowed_tools` / `.disallowed_tools` from `cupola.toml`.
+
+The merge keeps the defaults first, in order, and drops duplicates. The defaults are always non-empty, so both flags are unconditionally present. The allow baseline covers file read/write/edit plus the read-mostly local git plumbing the skills drive; the deny baseline forbids remote push, `gh` / tracker CLIs, network egress (`curl` / `wget` / `ssh`), the built-in `WebFetch` / `WebSearch` tools, and recursive force-deletes — both Bash and PowerShell spellings — so the **Forbidden operations** below hold as a mechanical floor rather than relying on skill-prompt discipline alone. A deny entry wins over an allow entry in Claude Code, so operators can only widen the allow-list and tighten the deny-list; they cannot drop a default deny entry.
+
+`--permission-mode` is still not passed. Per-runner (rather than repo-wide) permission templates remain deferred to a later slice once a second runner adapter forces the abstraction.
 
 ## Forbidden operations
 

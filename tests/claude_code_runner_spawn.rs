@@ -23,7 +23,7 @@ use tempfile::TempDir;
 
 use cupola::adapter::outbound::child_process_registry::ChildProcessRegistry;
 use cupola::adapter::outbound::claude_code_runner::{
-    BASE_ALLOWLIST, ClaudeCodeRunner, RunnerConfig,
+    BASE_ALLOWLIST, ClaudeCodeRunner, DEFAULT_ALLOWED_TOOLS, DEFAULT_DISALLOWED_TOOLS, RunnerConfig,
 };
 use cupola::application::port::agent_runner::{
     AgentExitStatus, AgentRequest, AgentRunner, InputBundle, ParsedOutput, SessionMode, SkillName,
@@ -451,12 +451,18 @@ exit 0
     let argv = std::fs::read_to_string(worktree.path().join("argv-dump.txt"))?;
     let args: Vec<&str> = argv.lines().collect();
 
+    let allowed = DEFAULT_ALLOWED_TOOLS.join(",");
+    let disallowed = DEFAULT_DISALLOWED_TOOLS.join(",");
     assert_eq!(
         args,
         vec![
             "--print",
             "--output-format",
             "json",
+            "--allowedTools",
+            allowed.as_str(),
+            "--disallowedTools",
+            disallowed.as_str(),
             "--model",
             "claude-sonnet-4-6",
             "--resume",
@@ -525,12 +531,18 @@ exit 0
     let argv = std::fs::read_to_string(worktree.path().join("argv-dump.txt"))?;
     let args: Vec<&str> = argv.lines().collect();
 
+    let allowed = DEFAULT_ALLOWED_TOOLS.join(",");
+    let disallowed = DEFAULT_DISALLOWED_TOOLS.join(",");
     assert_eq!(
         args,
         vec![
             "--print",
             "--output-format",
             "json",
+            "--allowedTools",
+            allowed.as_str(),
+            "--disallowedTools",
+            disallowed.as_str(),
             "--model",
             "claude-sonnet-4-6",
             "--append-system-prompt",
@@ -600,12 +612,18 @@ exit 0
     let argv = std::fs::read_to_string(worktree.path().join("argv-dump.txt"))?;
     let args: Vec<&str> = argv.lines().collect();
 
+    let allowed = DEFAULT_ALLOWED_TOOLS.join(",");
+    let disallowed = DEFAULT_DISALLOWED_TOOLS.join(",");
     assert_eq!(
         args,
         vec![
             "--print",
             "--output-format",
             "json",
+            "--allowedTools",
+            allowed.as_str(),
+            "--disallowedTools",
+            disallowed.as_str(),
             "--model",
             "claude-sonnet-4-6",
             "--append-system-prompt",
@@ -686,5 +704,85 @@ async fn spawn_round_trip_parses_top_level_structured_output() -> TestResult {
              structured_output, got {other:?}",
         ),
     }
+    Ok(())
+}
+
+/// Issue #293 (R-AR.7): the runner must pass `--allowedTools` /
+/// `--disallowedTools` on every spawn. Operator-supplied extras from
+/// `[agent.permissions]` are merged on top of the hardcoded defaults —
+/// defaults first, in order, with a re-listed pattern deduplicated so it
+/// appears once. Pin the exact CSV values with the argv-dump fake.
+#[tokio::test]
+async fn spawn_passes_merged_allowed_and_disallowed_tools() -> TestResult {
+    let scripts_dir = TempDir::new()?;
+    let logs_dir = TempDir::new()?;
+    let worktree = TempDir::new()?;
+
+    let script_body = r#"#!/bin/sh
+for arg in "$@"; do
+    printf '%s\n' "$arg" >> argv-dump.txt
+done
+cat <<'JSON'
+{"type":"result","subtype":"success","is_error":false,"session_id":"argv-perms","result":"ok"}
+JSON
+exit 0
+"#;
+    let script_path = scripts_dir.path().join("fake-claude-perms.sh");
+    std::fs::write(&script_path, script_body)?;
+    let mut perms = std::fs::metadata(&script_path)?.permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script_path, perms)?;
+
+    let mut cfg = RunnerConfig::new("primary", 1, logs_dir.path().to_path_buf());
+    cfg.executable = script_path;
+    // `Read` is already a default — re-listing it must not duplicate it.
+    cfg.extra_allowed_tools = vec!["Bash(cargo test*)".to_string(), "Read".to_string()];
+    cfg.extra_disallowed_tools = vec!["Bash(npm*)".to_string()];
+    let runner = ClaudeCodeRunner::new(cfg);
+
+    let slot = runner
+        .try_acquire_slot()
+        .map_err(|u| anyhow::anyhow!("acquire failed: {u:?}"))?;
+    let handle = runner
+        .spawn(slot, sample_request(worktree.path().to_path_buf()))
+        .await
+        .map_err(|e| anyhow::anyhow!("spawn failed: {e}"))?;
+    let exit = handle.wait().await?;
+    assert!(matches!(exit.exit_status, AgentExitStatus::Code(0)));
+
+    let argv = std::fs::read_to_string(worktree.path().join("argv-dump.txt"))?;
+    let args: Vec<&str> = argv.lines().collect();
+
+    // Locate each flag's value (the entry immediately after the flag).
+    let value_after = |flag: &str| -> Option<String> {
+        args.iter()
+            .position(|a| *a == flag)
+            .and_then(|i| args.get(i + 1))
+            .map(|s| (*s).to_string())
+    };
+
+    let mut expected_allowed: Vec<String> = DEFAULT_ALLOWED_TOOLS
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    // Only the genuinely new pattern is appended; the re-listed `Read`
+    // is dropped as a duplicate of the default.
+    expected_allowed.push("Bash(cargo test*)".to_string());
+    assert_eq!(
+        value_after("--allowedTools").as_deref(),
+        Some(expected_allowed.join(",").as_str()),
+        "allowed tools must be defaults + deduped extras, in order",
+    );
+
+    let mut expected_disallowed: Vec<String> = DEFAULT_DISALLOWED_TOOLS
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    expected_disallowed.push("Bash(npm*)".to_string());
+    assert_eq!(
+        value_after("--disallowedTools").as_deref(),
+        Some(expected_disallowed.join(",").as_str()),
+        "disallowed tools must be defaults + extras",
+    );
     Ok(())
 }

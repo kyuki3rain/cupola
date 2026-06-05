@@ -361,6 +361,7 @@ fn build_test_config() -> Config {
                 priority: 100,
                 max_concurrent: 2,
             }],
+            permissions: Default::default(),
         },
         log: LogConfig {
             level: "info".into(),
