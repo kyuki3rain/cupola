@@ -388,6 +388,44 @@ phases so each piece can ship and be verified independently.
 P4 is genuinely optional — `cargo install --git` is acceptable for
 v0.x. Revisit when v1.0 is on the horizon.
 
+### P4 design constraints
+
+**Job ordering** — When the cross-compile matrix lands, the GitHub
+Release object must be created *after* all `build-upload` matrix jobs
+succeed, not before. The correct dependency graph is:
+
+```
+build-upload (matrix: linux-x86_64, linux-aarch64, macos-universal)
+       │  all must succeed
+       ▼
+aggregate-checksums
+       │
+       ▼
+create-release    ← uploads sha256sums.txt and all binaries in one step
+```
+
+Creating the release before builds finish risks publishing a release
+with missing platform binaries if any matrix leg fails.
+`aggregate-checksums` already depends on `needs: [build-upload]` (all
+legs), so `create-release` must declare `needs: [aggregate-checksums]`
+rather than `needs: [build-upload]` alone.
+
+**TLS backend for musl targets** — `reqwest` defaults to `native-tls`
+(OpenSSL), which does not link against the musl libc used by
+`cross`-based static builds. Before implementing the cross-compile
+matrix, switch `reqwest` to the `rustls-tls` backend:
+
+```toml
+# Cargo.toml
+[dependencies]
+reqwest = { version = "...", default-features = false, features = ["json", "rustls-tls"] }
+```
+
+The `openssl` `vendored` feature is an alternative but adds a
+substantial C build step and compile-time dependency; `rustls-tls` is
+the preferred path. This change must land before Task 3 of P4 to
+avoid a cross-compile link error blocking the matrix.
+
 ---
 
 ## 9. Open questions
