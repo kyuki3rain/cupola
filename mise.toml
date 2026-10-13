@@ -7,3 +7,4 @@
 #   GH_CONFIG_DIR = "{{env.HOME}}/.config/gh"
 [tools]
 gh = "2.102.0"
+node = "24.21.0"
