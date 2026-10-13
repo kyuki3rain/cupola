@@ -1,6 +1,8 @@
-/target
-.local/
-.env
-
-# macOS
+node_modules/
+dist/
+coverage/
+*.log
 .DS_Store
+
+# Per-person mise settings (e.g. GH_CONFIG_DIR for the gh account)
+mise.local.toml
