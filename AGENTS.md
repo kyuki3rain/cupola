@@ -1,7 +1,8 @@
 # AGENTS.md
 
 Cupola is being rebuilt as a skill distribution for an AI-native development
-workflow on top of cc-sdd. See [README.md](README.md).
+workflow on top of cc-sdd. See [README.md](README.md) and the design in
+[docs/design.md](docs/design.md) (Japanese: [docs/design.ja.md](docs/design.ja.md)).
 
 ## Current state
 
@@ -14,7 +15,9 @@ workflow on top of cc-sdd. See [README.md](README.md).
 
 ## Decisions so far
 
-- Distribution: an npm package run via `npx` (installer and CLI in one package).
+- Distribution: the npm package `@kyuki3rain/cupola` run via `npx` (installer and
+  CLI in one package). The unscoped `cupola` name on npm belongs to an
+  unrelated project.
 - cc-sdd is an upstream dependency, not vendored. Cupola applies only its own
   additions on top.
 - English is the source of truth for skills and docs; Japanese is provided

@@ -22,12 +22,15 @@
 Both single-repository projects and multi-repository projects coordinated from
 a hub repository are supported.
 
+See the [design](docs/design.md) for details.
+
 ## 日本語
 
 > **作り直し中です。** Cupola は、[cc-sdd](https://github.com/gotalab/cc-sdd)
 > を土台にした AI ネイティブな開発手法のスキル配布システムとして作り直しています。
 > 以前の実装（GitHub の issue から Claude Code を動かす Rust のデーモン）は
 > `legacy-v0.1.0` タグと `legacy` ブランチに残しています。
+> 設計は [docs/design.ja.md](docs/design.ja.md) を参照してください。
 
 ## License
 
