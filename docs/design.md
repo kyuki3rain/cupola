@@ -60,7 +60,7 @@ alone.
 | **G1 Agreement** | epic *awaiting agreement* | Agrees on the epic — its use cases, examples, requirements, contracts, and external assumptions — by merging the `epic` change. Also for every revision. |
 | **G2 Decision** | spec *awaiting decision* | Answers decision cards with `cupola-decide`. Only when there are cards; otherwise the run passes straight through. |
 | **G3 Acceptance** | spec *awaiting acceptance* | Reads the needs-confirmation items and merges the `spec` change. |
-| **G4 Release** | epic *awaiting release* | Merges the `release` changes, which puts the epic on `main` and so into production. |
+| **G4 Release** | epic *awaiting release* | Merges the `release` changes, which puts the epic on `main` and so into production. For an epic with one spec, G3 is the release and there is no separate G4. |
 | **G5 Resolution** | case *awaiting resolution* | Decides whether the problem is gone, and closes the case or sends it back. |
 
 - **A decision card** states the question, explains the relevant context first,
@@ -130,8 +130,7 @@ lists that the AI works from are derived from them.
 | **Contracts** (`C1`, `C2`, …) | One set per component, written only in terms of that component's interface, as **assumptions** (what it relies on) and **guarantees** (what it promises when the assumptions hold). |
 | **Composition** | For each requirement, which contracts together imply it, and which guarantee discharges each assumption. The sequence diagrams are its main form; the list is derived from them. |
 | External assumptions | Assumptions no contract discharges — external services, payment providers, the clock. A human accepts them explicitly at G1. |
-| Integration | `epic-branch` (default) or `trunk` ([2.13](#213-branches-and-release)). |
-| Specs | One spec per component, with the contracts it implements and the order between specs. |
+| Specs | One spec per component, with the contracts it implements and the order between specs. The number of specs decides how the epic is integrated ([2.13](#213-branches-and-release)). |
 | Out of scope | Cases or criteria left out, with reasons. |
 | Method version | The version of the method the epic was written under. |
 
@@ -179,7 +178,7 @@ code host).
 | Kind | Produced by | Targets | Contents |
 |------|-------------|---------|----------|
 | `epic` | `cupola-epic-create`, `cupola-epic-revise` | hub `main` | The epic document (G1) |
-| `spec` | `cupola-spec-design` … `cupola-doc` | the epic branch (or `main` for `trunk`) | Everything for one spec: `brief.md`, `requirements.md` with decisions and assumptions, `design.md`, `research.md`, `tasks.md`, code, tests, the catalog, and developer docs (G3) |
+| `spec` | `cupola-spec-design` … `cupola-doc` | the epic branch (`main` when the epic has one spec) | Everything for one spec: `brief.md`, `requirements.md` with decisions and assumptions, `design.md`, `research.md`, `tasks.md`, code, tests, the catalog, and developer docs (G3) |
 | `release` | `cupola-epic-accept` | `main` of each repository | The epic branch, after its acceptance check passed (G4) |
 | `fix` | `cupola-fix` | `main` | A change that makes the system meet its catalog again, or a change with no behavior change (G3) |
 | `adr` | `cupola-adr` | hub `main` | A decision record, under `adr/` only |
@@ -399,12 +398,9 @@ epic. When an epic is aborted:
 
 - the epic is closed as *aborted* (not *done*), with the reason;
 - its open specs and changes are closed;
-- **with `epic-branch` integration, nothing reached `main`.** The epic branches
-  are kept for reference and not merged. Nothing needs reverting;
-- with `trunk` integration, merged work is already on `main` and released. A
-  case is opened to decide whether to revert it, listing what each spec merged.
-  Removing released behavior is checked against unacceptable failures, and its
-  catalog entries are marked *known issue* referring to that case;
+- **nothing has reached `main`**: an unfinished epic lives only on its epic
+  branches, or on its one spec's branch. They are kept for reference and not
+  merged. Nothing needs reverting;
 - the original cases stay open, with the reason appended, so the next epic
   learns why this approach failed;
 - split-off cases stay; provisional fixes are listed in the epic's report;
@@ -437,15 +433,21 @@ visible instead of hiding them:
 **`main` is deployed.** Whatever is on `main` is, or is about to be, in
 production. **The release unit is the epic.**
 
-Each epic chooses its integration at G1:
+How an epic is integrated follows from its number of specs. Nobody chooses
+it.
 
-| Integration | How it works | Chosen when |
-|-------------|--------------|-------------|
-| **`epic-branch`** (default) | Each repository the epic touches gets a branch `epic/<id>` from `main`. Spec changes target it. When all specs are done, the acceptance check runs on the epic branches together. When it passes, a `release` change per repository brings the epic branch into `main`; merging them is the release (G4), in dependency order. | Always, unless `trunk` clearly fits |
-| **`trunk`** | Spec changes target `main` directly; each merge is released. | One spec, no unacceptable failure touched, and safe to release on its own |
+| Specs | How it works |
+|-------|--------------|
+| **One** | **The epic and its spec are treated as one.** No separate spec work item and no epic branch: the spec's own branch isolates the work. The acceptance check runs on that branch before G3, and merging the `spec` change into `main` is the release — G3 and G4 are one gate. |
+| **Two or more** | **Always on epic branches.** Each repository the epic touches gets a branch `epic/<id>` from `main`. Spec changes target it (G3). When all specs are done, the acceptance check runs on the epic branches together. When it passes, a `release` change per repository brings the epic branch into `main`; merging them is the release (G4), in dependency order. |
 
-- **Only finished, accepted epics reach `main`** under `epic-branch`. Aborting
-  costs nothing on `main`.
+- **Only finished, accepted epics reach `main`.** Aborting costs nothing on
+  `main`.
+- **Specs that could each be released on their own belong to separate epics.**
+  The release unit is the epic; an epic with several specs is released as one.
+- **An epic that grows from one spec to two** before its merge gets an epic
+  branch at that point, and the running spec is retargeted to it. After the
+  merge the epic is done, and further work is a new case.
 - **Fixes go straight to `main`** and are released on their own. They do not
   wait for epics.
 - **Epic branches take in `main` regularly.** The AI merges `main` into each
@@ -455,8 +457,8 @@ Each epic chooses its integration at G1:
 - **When the acceptance check fails**, `cupola-epic-accept` diagnoses it: a
   broken contract becomes a `cupola-fix` on the epic branch, a wrong
   composition goes to `cupola-epic-revise`.
-- Epics that touch an **unacceptable failure** always use `epic-branch`, and
-  their G4 also confirms the cases' "solved" criteria.
+- For epics that touch an **unacceptable failure**, the release gate (G4, or
+  G3 for a one-spec epic) also confirms the cases' "solved" criteria.
 
 Some loss of quality is accepted in exchange for speed, as long as failures
 would be noticed and can be reverted. Releasing fast requires being able to
@@ -552,7 +554,7 @@ stateDiagram-v2
 | *in progress* | per spec | Specs are being worked on; see each spec's status |
 | *accepting* | AI | All specs are done; the acceptance check is running or being fixed |
 | *awaiting release* | human (G4) | The check passed; `release` changes are open |
-| *done* | — | Released (`trunk`: the check passed) |
+| *done* | — | Released |
 | *aborted* | — | A human aborted it |
 
 ```mermaid
@@ -567,6 +569,11 @@ stateDiagram-v2
     done --> [*]
     note right of in_progress: any status → aborted by a human
 ```
+
+**An epic with one spec** has no spec of its own to track: after *awaiting
+agreement*, it takes the spec statuses directly — *waiting*, *AI working*,
+*awaiting decision*, *awaiting acceptance* (G3, which is also the release),
+*done*. Its acceptance check is part of *AI working*.
 
 **Case**
 
@@ -746,7 +753,7 @@ It is re-runnable: on later runs it checks what exists and fills only the gaps.
 | Skill | Kind | Role |
 |-------|------|------|
 | `cupola-intake` | dialogue | The single entry point for anything noticed or wanted. Routes it using the catalog: violates a cataloged behavior → `cupola-fix`; a requirement or contract problem in a running epic → `cupola-epic-revise`; a new problem → files a case (removing solutions); no behavior change involved → nothing, with the reason shown to the human. |
-| `cupola-epic-create` | dialogue | Creates one epic from cases: decides what to bundle and what to split, draws use cases and interactions, agrees on examples, writes requirements, contracts, composition, and external assumptions, recommends the integration, has the composition checked, and opens the `epic` change (G1). |
+| `cupola-epic-create` | dialogue | Creates one epic from cases: decides what to bundle and what to split, draws use cases and interactions, agrees on examples, writes requirements, contracts, composition, and external assumptions, has the composition checked, and opens the `epic` change (G1). |
 | `cupola-epic-revise` | dialogue | Changes a running epic. States what happens to each affected spec and opens the `epic` change (G1). |
 | `cupola-decide` | dialogue | Presents the open decision cards of a spec, records the answers, and reports what runs next (G2). |
 | `cupola-spec-design` | execution | Writes the blind acceptance tests from the epic's examples, then runs the spec engine from brief to design. Classifies open points; ends with cards when there are any. |
@@ -941,12 +948,10 @@ method above. Gaps found there become cases in this repository.
 Decided to be useful, and left out of the first version so that the basic flow
 is proven first, however strict.
 
-- **A lighter path for small work.** An epic with a single component, no
-  contract change, and no unacceptable failure would be implemented directly
-  from the epic, with no spec work item (spec files are still produced
-  internally for the engine), and would follow the spec statuses itself. When
-  it comes, a human chooses it at G1, like the integration. In the first
-  version, small work is an epic with one spec.
+- **Putting a one-spec epic's document into its spec change** in
+  single-repository mode, so that small work needs one change instead of two.
+  G1 would then be agreed in dialogue, and recorded only when the change is
+  merged.
 - **Confirming a catalog entry during intake.** Agreeing on the expected
   behavior with a human in `cupola-intake` and routing straight to
   `cupola-fix`, including overriding an *assumed* entry, so that bugs in
