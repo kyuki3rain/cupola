@@ -10,14 +10,22 @@
 
 ## What Cupola will be
 
-- **A method**: three issue types (`case` → `epic` → `spec`) and four PR types
-  (`adr`, `design`, `impl`, `doc`). Humans do not review code; they read the
-  AI's summaries and test results, and realign premises when something feels
-  off. Specs are written to match what was actually implemented.
+Humans define how the system should behave; AI builds it.
+
+- **A method**: three work item types (`case` → `epic` → `spec`), where an
+  epic holds the whole-system requirements, the contract of each component,
+  and how the contracts compose. Humans act only at a few gates — agreeing on
+  the epic, answering decision cards, and accepting changes — and the AI works
+  through to the next gate without stopping. Humans do not review code; they
+  read behavior changes, assumed requirements, and verification results, kept
+  in a **behavior catalog** that maps requirements to tests and their latest
+  results.
 - **Skills** that run the method on Claude Code, delegating spec generation and
-  implementation to cc-sdd.
+  implementation to cc-sdd, including skills that build and run end-to-end
+  verification for each repository.
 - **A small CLI**, distributed via `npx`, that installs the skills and handles
-  the deterministic parts (status tracking, PR lookup, configuration checks).
+  the deterministic parts (status derivation, traceability, self-checks, and
+  access to the code host and tracker). GitHub is supported but not required.
 
 Both single-repository projects and multi-repository projects coordinated from
 a hub repository are supported.
