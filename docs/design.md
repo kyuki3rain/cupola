@@ -24,9 +24,10 @@ It has four parts.
 | CLI | `npx @kyuki3rain/cupola`. Installs and updates everything, and performs the deterministic operations the skills need (status derivation, traceability, self-checks, access to the code host, the tracker, and the spec engine). |
 | Templates | Steering templates, the epic template, and ADR scaffolding. |
 
-The method and skills come from a multi-repository product team where they are
-in daily use. This rewrite removes everything specific to that team, including
-its dependence on one code host.
+The method generalizes a set of skills that one multi-repository product team
+ran in trial operation. That trial — its flow, its skills, and what it showed —
+is recorded separately in [origin.md](origin.md); everything in this document
+describes Cupola, not the trial.
 
 ## 2. The method
 
@@ -51,9 +52,11 @@ made by adopting the recommended option as an assumption ([2.8](#28-deciding-wit
 and reported at the gate. **If a run cannot proceed without asking, the gate is
 in the wrong place** — that is a defect of the method, not a reason to ask.
 
-Humans act only at gates. **Each gate is exactly one "your turn" status**
+Humans judge only at gates. **Each gate is exactly one "your turn" status**
 ([4.1](#41-status)), so whether a human is needed can be read from the status
-alone.
+alone. The only other thing humans do is start work: turning a case into an
+epic, and choosing when a spec that can start is started. Nothing is waiting
+for a judgment there, so these are not gates.
 
 | Gate | Status | What the human does |
 |------|--------|---------------------|
@@ -103,10 +106,11 @@ for moving it forward. Skills support this with status and reports
 |------|-----------|----------|
 | `case` | A problem worth solving. **Never contains a solution.** Has observable criteria for "solved". | hub |
 | `epic` | An approach that solves one or more cases ([2.4](#24-epics)). | hub |
-| `spec` | A unit of execution that implements the contracts of one component. Belongs to one epic. | the implementing repository |
+| `spec` | A unit of execution that implements the contracts of one component ([3](#3-components-and-repositories)). Belongs to one epic. | the component's repository |
 
 - case ↔ epic is many-to-many. An epic lists its cases.
-- A spec has exactly one parent epic, and may live in a different repository.
+- A spec has exactly one parent epic, and may live in a different repository
+  from it.
 - **A case is not closed when its epics are done.** Whether the problem is gone
   is a separate judgment, made by a human (G5).
 - Only problems with actual impact become cases.
@@ -159,7 +163,8 @@ component.
 A single-component epic writes requirements and contracts as one list and
 omits the composition section.
 
-When an epic's change is merged, its specs are created. Contract and
+When an epic's change is merged, its specs are created; an epic with one spec
+is its own spec ([2.13](#213-branches-and-release)). Contract and
 requirement entries enter the behavior catalog as the work lands
 ([2.7](#27-behavior-catalog)); after that, the catalog is the living record and
 the epic document is history.
@@ -178,12 +183,16 @@ code host).
 | Kind | Produced by | Targets | Contents |
 |------|-------------|---------|----------|
 | `epic` | `cupola-epic-create`, `cupola-epic-revise` | hub `main` | The epic document (G1) |
-| `spec` | `cupola-spec-design` … `cupola-doc` | the epic branch (`main` when the epic has one spec) | Everything for one spec: `brief.md`, `requirements.md` with decisions and assumptions, `design.md`, `research.md`, `tasks.md`, code, tests, the catalog, and developer docs (G3) |
-| `release` | `cupola-epic-accept` | `main` of each repository | The epic branch, after its acceptance check passed (G4) |
-| `fix` | `cupola-fix` | `main` | A change that makes the system meet its catalog again, or a change with no behavior change (G3) |
+| `spec` | `cupola-spec-design` … `cupola-e2e-test` | the epic branch of its repository (`main` when the epic has one spec) | Everything for one spec: `brief.md`, `requirements.md` with decisions and assumptions, `design.md`, `research.md`, `tasks.md`, code, tests, the catalog, and developer docs (G3) |
+| `release` | `cupola-epic-accept` | `main` of each repository the epic touches | The epic branch, after its acceptance check passed (G4) |
+| `fix` | `cupola-fix` | `main`, or an epic branch when its acceptance check found the break | A change that makes the system meet its catalog again, or a change with no behavior change |
 | `adr` | `cupola-adr` | hub `main` | A decision record, under `adr/` only |
 | `doc` | `cupola-doc` run on its own | `main` | Developer documentation only |
 | `e2e` | `cupola-e2e-setup` | `main` | The verification environment and the e2e profile |
+
+`fix`, `adr`, `doc`, and `e2e` changes are not work items. A human accepts
+them by merging them, as at G3, and `cupola status` lists them as changes
+awaiting a merge.
 
 **A spec is delivered as one change.** Design is internal to the AI; the human
 judges direction through G2 cards and the result at G3. Developer docs are
@@ -256,7 +265,7 @@ living counterpart: it describes how the system behaves now.
 | Level | Lives in | Contents |
 |-------|----------|----------|
 | System | `behavior/` in the hub | Requirements of the whole that span components (from epics' `E#`) |
-| Component | `behavior/` in each implementing repository | Contracts (from epics' `C#`) and the finer behavior decided in specs |
+| Component | `behavior/` under each component's path | Contracts (from epics' `C#`) and the finer behavior decided in specs |
 
 - One file per area (`behavior/<area>.md`).
 - Each entry has a **stable ID** (`<area>.<n>`, never reused), the expected
@@ -267,7 +276,7 @@ living counterpart: it describes how the system behaves now.
   for the proper one) or **known issue** (with its case).
 - Tests carry the IDs they verify with a language-neutral marker in a comment
   or in the test name: `@req <area>.<n>`. Contract tests on the consumer's
-  assumptions run in the provider's repository and carry the provider's IDs.
+  assumptions run with the provider component and carry the provider's IDs.
 - `cupola trace` builds the map *requirement → tests → latest result* from the
   markers and from test reports (JUnit XML). Entries without a test are
   **unverified**; tagged tests that refer to no entry are **orphaned**.
@@ -285,8 +294,10 @@ may read the code to explain what probably happens, but labels that answer as
 unverified. Marks are reported as they are ("this is a known issue, handled in
 case X").
 
-Existing repositories start with an empty catalog; specs grow it as they touch
-each area.
+When a component lives at the root of the hub — always so with one
+component — its catalog and the system catalog share the hub's `behavior/`;
+each entry's origin (`E#` or `C#`) tells its level. Existing repositories start with an empty catalog; specs grow it
+as they touch each area.
 
 ### 2.8 Deciding without asking
 
@@ -419,7 +430,7 @@ visible instead of hiding them:
   ([2.6](#26-specs-follow-the-implementation--within-their-contract)).
 - **Composition.** Specs passing does not mean the components work together.
   The composition is checked when the epic is written and verified by the
-  acceptance check on the epic branch.
+  acceptance check before release.
 - **Properties functional tests do not cover** — performance, security,
   integration with real external services. These are checked in a real
   environment by `cupola-e2e-test` ([6.2](#62-end-to-end-verification)) or
@@ -438,9 +449,11 @@ it.
 
 | Specs | How it works |
 |-------|--------------|
-| **One** | **The epic and its spec are treated as one.** No separate spec work item and no epic branch: the spec's own branch isolates the work. The acceptance check runs on that branch before G3, and merging the `spec` change into `main` is the release — G3 and G4 are one gate. |
-| **Two or more** | **Always on epic branches.** Each repository the epic touches gets a branch `epic/<id>` from `main`. Spec changes target it (G3). When all specs are done, the acceptance check runs on the epic branches together. When it passes, a `release` change per repository brings the epic branch into `main`; merging them is the release (G4), in dependency order. |
+| **One** | **The epic and its spec are treated as one.** No separate spec work item: the epic work item stands for its spec and takes the spec statuses ([4.1](#41-status)). No epic branch: the spec's own branch isolates the work. The acceptance check runs on that branch before G3, and merging the `spec` change into `main` is the release — G3 and G4 are one gate. |
+| **Two or more** | **Always on epic branches.** Each repository the epic touches gets one branch `epic/<id>` from `main`, shared by all of its components. Spec changes target it (G3). When all specs are done, the acceptance check runs on the epic branches together. When it passes, a `release` change per repository brings the epic branch into `main`; merging them is the release (G4), in dependency order. |
 
+- **Specs count components, not repositories.** An epic across two components
+  of a monorepo has two specs, one epic branch, and one `release` change.
 - **Only finished, accepted epics reach `main`.** Aborting costs nothing on
   `main`.
 - **Specs that could each be released on their own belong to separate epics.**
@@ -448,7 +461,7 @@ it.
 - **An epic that grows from one spec to two** before its merge gets an epic
   branch at that point, and the running spec is retargeted to it. After the
   merge the epic is done, and further work is a new case.
-- **Fixes go straight to `main`** and are released on their own. They do not
+- **Fixes of released behavior go straight to `main`** and are released on their own. They do not
   wait for epics.
 - **Epic branches take in `main` regularly.** The AI merges `main` into each
   running epic branch after every release and fix, and resolves textual
@@ -466,19 +479,42 @@ roll back quickly, notice failures, and open a case with little effort.
 `cupola init` asks how each of these is done, and how deployment and the order
 of repositories work, and records it in the operations profile.
 
-## 3. Topology
+## 3. Components and repositories
 
-Every project has a **hub** — the repository that holds cases, epics, ADRs,
-the system-level catalog, and project-wide steering — and one or more
-**implementing repositories** that hold specs, the component catalog, and
-code.
+**The method works in components; repositories are only where they live.**
+A component is a part of the system with its own interface and its own
+contracts — an API, a web UI, an SDK. Epics, specs, contracts, and catalogs are
+all per component. Configuration declares the components and where each one
+lives: a repository and a path in it ([5](#5-configuration)).
 
-- **Single-repository mode**: the hub is the implementing repository.
-- **Hub mode**: a separate hub repository, with implementing repositories
-  cloned under it (plain clones, not submodules).
+| Shape | Components and repositories |
+|-------|-----------------------------|
+| One repository, one component | The base case. The component is the whole repository. |
+| Monorepo | Several components in one repository, each under its own path. |
+| Several repositories | Components in different repositories, usually one per repository. |
 
-Skills do not branch on the mode. They ask "is the hub this repository or
-another one?" and resolve paths and repository names from configuration.
+Every project has a **hub**: the repository that holds cases, epics, ADRs, the
+system-level catalog, and project-wide steering. In a single repository the
+hub is that repository. With several repositories the hub is any one of them,
+or a repository of its own; the other repositories are cloned under it (plain
+clones, not submodules) by `cupola workspace setup`.
+
+**Skills see only components.** They never ask how many repositories there
+are. Resolving a component to a repository, a path, and a branch is the CLI's
+job, and what differs with several repositories is handled there:
+
+| | One repository (including a monorepo) | Several repositories |
+|---|---|---|
+| Epic branch | One | One per repository the epic touches |
+| `release` changes | One | One per repository, in dependency order |
+| Component catalog | `behavior/` under the component's path | `behavior/` under the component's path in its repository |
+| Workspace | Nothing to set up | `cupola workspace setup` clones the repositories |
+| Configuration | One file | Distributed to every repository; `cupola doctor` reports copies that differ |
+
+The single repository is the shape Cupola is built and proven on first. Several
+repositories are a placement of components, not a different method: the
+CLI's fan-out across repositories comes right after, and no skill changes for
+it.
 
 ## 4. Code host, tracker, and state
 
@@ -492,7 +528,7 @@ three adapter layers.
 | Spec engine | Knows where specs live and how far a spec has progressed | `cc-sdd` |
 
 - **`files`** stores work items as Markdown with front matter under
-  `.cupola/work/` in the hub (and specs in their implementing repository). It
+  `.cupola/work/` in the hub (and specs in their component's repository). It
   needs nothing beyond git, and is the simplest choice for a single
   repository.
 - **`github-issues`** stores them as issues with `type:case`, `type:epic`, and
@@ -503,7 +539,8 @@ three adapter layers.
   and the catalog is the current behavior.
 
 The link between a spec work item and its feature directory is kept in both:
-the work item records the feature name, and `spec.json` records the work item.
+the work item records the feature name, and `spec.json` records the work item
+(the epic, for an epic with one spec).
 
 A GitHub Projects board is optional and only a display. When configured, the
 CLI writes the derived status to a field on the board; nothing reads it back.
@@ -514,7 +551,9 @@ Status is **derived, never stored as the source of truth**: the CLI computes it
 from the repository, the work items, changes on the code host, and the
 progress record. Three rules keep it small:
 
-1. **Each "your turn" status is exactly one gate.**
+1. **Each "your turn" status is exactly one gate.** Statuses that wait for a
+   human to start work (a case *open*, a spec *waiting* with *can start*)
+   are not judgments, and are not counted as your turn.
 2. **Housekeeping is not a status.** Closing a work item after its change is
    merged happens whenever the next skill runs; the work is already *done*.
 3. **Reasons are annotations, not statuses.** There is one *waiting* status,
@@ -573,13 +612,14 @@ stateDiagram-v2
 **An epic with one spec** has no spec of its own to track: after *awaiting
 agreement*, it takes the spec statuses directly — *waiting*, *AI working*,
 *awaiting decision*, *awaiting acceptance* (G3, which is also the release),
-*done*. Its acceptance check is part of *AI working*.
+*done*. Its acceptance check is part of *AI working*: `cupola-epic-accept`
+runs it on the spec's branch before G3.
 
 **Case**
 
 | Status | Whose turn | Meaning |
 |--------|-----------|---------|
-| *open* | human (whether and when to make an epic) | No agreed epic yet |
+| *open* | — (a human starts an epic when they choose) | No agreed epic yet |
 | *in progress* | — | An agreed epic exists and is not finished |
 | *awaiting resolution* | human (G5) | All related epics are done |
 | *resolved* | — | A human closed it |
@@ -607,17 +647,18 @@ resumes, and how reports say exactly where the work is.
 
 ## 5. Configuration
 
-`.cupola/config.json`, committed. In hub mode the same file is distributed to
-every repository, and `cupola doctor` reports repositories whose copy differs.
+`.cupola/config.json`, committed. With several repositories the same file is
+distributed to every repository, and `cupola doctor` reports repositories whose
+copy differs.
 
 ```json
 {
   "version": 1,
   "language": "ja",
-  "hub": "acme/acme-project",
-  "repos": [
-    { "name": "core", "repo": "acme/acme-core", "role": "API and infrastructure" },
-    { "name": "web",  "repo": "acme/acme-web",  "role": "Web UI" }
+  "hub": "acme/acme",
+  "components": [
+    { "name": "api", "path": "services/api", "role": "API and infrastructure" },
+    { "name": "web", "path": "apps/web",     "role": "Web UI" }
   ],
   "host": { "kind": "github" },
   "tracker": { "kind": "github-issues" },
@@ -637,8 +678,8 @@ every repository, and `cupola doctor` reports repositories whose copy differs.
 | Key | Meaning |
 |-----|---------|
 | `language` | Language of generated work items, changes, specs, the catalog, and docs. Passed to the spec engine. |
-| `hub` | The hub repository. In single-repository mode it is the repository itself. |
-| `repos` | Implementing repositories. `name` is the clone directory under the hub and the short name used in messages. `role` is used when deciding where a spec goes. In single-repository mode there is one entry. |
+| `hub` | The hub repository. In a single repository it is the repository itself. |
+| `components` | The components ([3](#3-components-and-repositories)). `name` is the short name used in epics, specs, and messages. `role` is used when deciding which components an epic touches. `repo` is the repository the component lives in, defaulting to the hub; `path` is where it lives in that repository, defaulting to its root. A component that shares a repository with others has its own `path`. |
 | `host`, `tracker`, `engine` | Adapters ([4](#4-code-host-tracker-and-state)). |
 | `board` | Optional display of the derived status. Omit for none. IDs are never stored; they are looked up by name at run time. |
 | `review.reviewer` | `subagent` (a Claude subagent reviews the diff) or a host reviewer such as `copilot` on GitHub. |
@@ -646,6 +687,18 @@ every repository, and `cupola doctor` reports repositories whose copy differs.
 | `review.confirm_mode` | When true, more open points become G2 cards instead of assumptions. Can be overridden per run. |
 | `verification.test_reports` | Where `cupola trace` finds test reports. |
 | `models.subagent` | Model passed to subagents. Omit to inherit. |
+
+With several repositories, components name their repository, and each
+repository is cloned under the hub in a directory named after its last path
+segment:
+
+```json
+  "hub": "acme/acme-project",
+  "components": [
+    { "name": "core", "repo": "acme/acme-core", "role": "API and infrastructure" },
+    { "name": "web",  "repo": "acme/acme-web",  "role": "Web UI" }
+  ],
+```
 
 `cupola doctor` validates this file. Skills stop when it is missing; they never
 fall back to defaults, to avoid writing to the wrong tracker or repository.
@@ -661,11 +714,10 @@ afterward.
 | `product.md`, `tech.md`, `structure.md` | cc-sdd's standard steering | drafted by `kiro-steering`, confirmed by a human |
 | `operations.md` | Operations profile ([6.1](#61-operations-profile)) | **interview with a human during `init`**; grows from G2 answers |
 | `principles.md` | Design principles and their priority | Cupola's defaults, editable |
-| `e2e.md` | E2E profile of the repository ([6.2](#62-end-to-end-verification)) | **built by `cupola-e2e-setup`** |
+| `e2e.md` | E2E profile of the repository, one section per component ([6.2](#62-end-to-end-verification)) | **built by `cupola-e2e-setup`** |
 
-In hub mode, project-wide steering (`operations.md`, `principles.md`) lives in
-the hub and repository-specific steering (including `e2e.md`) lives in each
-repository. A spec inherits the project's operations profile and overrides
+Project-wide steering (`operations.md`, `principles.md`) lives in the hub, and
+repository-specific steering (including `e2e.md`) lives in each repository. A spec inherits the project's operations profile and overrides
 only what differs.
 
 Skills reference steering instead of restating its content.
@@ -693,7 +745,7 @@ about an operational property is added to it.
 ### 6.2 End-to-end verification
 
 End-to-end verification is split into a fixed procedure that Cupola
-distributes and facts that each repository owns.
+distributes and facts that each component owns.
 
 **`cupola-e2e-test`** (distributed, updated by `cupola update`) runs the
 procedure without asking:
@@ -723,9 +775,9 @@ acceptance check on the epic branches across components
 (`cupola-epic-accept`).
 
 **`cupola-e2e-setup`** is a dialogue skill. It builds the verification
-environment of one repository, in dialogue with a human:
+environment of one component, in dialogue with a human:
 
-1. **Survey** the repository: infrastructure definitions, deploy scripts,
+1. **Survey** the component: infrastructure definitions, deploy scripts,
    connection settings, existing tests and e2e scripts, what CI covers, and
    external dependencies.
 2. **Choose the tier** that is just enough — local (containers, emulators),
@@ -762,14 +814,14 @@ It is re-runnable: on later runs it checks what exists and fills only the gaps.
 | `cupola-e2e-test` | execution | Verifies the change in a real environment ([6.2](#62-end-to-end-verification)). |
 | `cupola-doc` | execution | Updates developer docs affected by the change. Within a spec it adds to the `spec` change; run on its own it opens a `doc` change. |
 | `cupola-complete` | execution | Housekeeping after a merge: closes the work item, merges `main` into running epic branches, and moves the epic forward. |
-| `cupola-epic-accept` | execution | When all specs are done: runs the acceptance check on the epic branches, diagnoses failures, opens the `release` changes, and reports split-off problems and provisional fixes. |
+| `cupola-epic-accept` | execution | Runs the acceptance check — on the epic branches when all specs are done, or on the spec's branch before G3 for an epic with one spec — diagnoses failures, opens the `release` changes (two or more specs), and reports split-off problems and provisional fixes. |
 | `cupola-fix` | execution | Makes the system meet its catalog again, or makes a change with no behavior change. Adds a reproducing test tagged with the requirement ID. |
 | `cupola-abort` | execution | Carries out an abort a human decided ([2.11](#211-abort)). |
 | `cupola-adr` | execution | Records a decision if a human chose among options and gave reasons that generalize. Never asks for the reasons; without them, records nothing. |
 | `cupola-next` | execution | Runs the next phases of a work item up to the next gate ([7.2](#72-cupola-next)). |
 | `cupola-ask` | dialogue | Answers questions about behavior from the catalog and verification results ([2.7](#27-behavior-catalog)). |
 | `cupola-steering` | dialogue | Maintains `operations.md` and `principles.md`. |
-| `cupola-e2e-setup` | dialogue | Builds the verification environment of one repository ([6.2](#62-end-to-end-verification)). |
+| `cupola-e2e-setup` | dialogue | Builds the verification environment of one component ([6.2](#62-end-to-end-verification)). |
 
 No skill merges. Humans merge.
 
@@ -780,12 +832,15 @@ record, and runs the individual skills in order until the next gate:
 
 | Status | What runs | Stops at |
 |--------|-----------|----------|
-| spec *waiting* (can start), or *AI working* | the remaining phases of design → impl → doc → review → e2e-test | G2 or G3 |
-| spec *awaiting decision*, cards answered | impl → doc → review → e2e-test | G3 |
-| spec *done*, housekeeping pending | complete; if it was the epic's last spec, epic-accept | G4 |
-| epic *in progress*, specs not created | creates the specs and the epic branches | — (reports the specs) |
+| spec *waiting* (can start), or *AI working* | the remaining phases of design → impl → doc → review → e2e-test (for an epic with one spec, then epic-accept) | G2 or G3 |
+| spec *awaiting decision*, cards answered | impl → doc → review → e2e-test (for an epic with one spec, then epic-accept) | G3 |
+| spec *done*, housekeeping pending | complete; if it was the last spec of an epic with two or more, epic-accept | G4 (none for one spec) |
+| epic *in progress*, specs not created (two or more specs) | creates the specs and the epic branches | — (reports the specs) |
 | epic *accepting* | epic-accept | G4 |
 | epic *done* | complete for its cases | G5 |
+
+An epic with one spec is driven by the spec rows above: `cupola-next` on it
+runs its spec.
 
 Each individual skill can also be run on its own — to rerun a phase, to debug,
 or to stop after one phase. `cupola-next` adds no behavior of its own; it only
@@ -816,33 +871,6 @@ Real identifiers are always filled in; placeholders are never printed. When a
 run ends early (external blocker, early gate), the report says what is missing
 and the command that resumes.
 
-### 7.4 Changes from the original skills
-
-- Organization, repository, and tracker names come from configuration.
-- Code host, tracker, and spec engine access goes through the CLI; GitHub and
-  cc-sdd are adapters.
-- Status is derived, has one "your turn" status per gate, and is not kept on a
-  board.
-- Branch names, diff scopes, and templates are internal; the CI guard and
-  `.github/` templates are gone.
-- Execution skills never ask in the middle of a run.
-- Epics hold use cases, interactions, examples, requirements, contracts, and
-  composition, and are agreed by merging an `epic` change.
-- Acceptance tests are written blind from the examples before implementation.
-- A spec is one change: design, implementation, catalog, and docs together.
-  Design passes through without a human unless there are G2 cards.
-- Epics are integrated on epic branches and released by merging them into
-  `main`.
-- The review loop runs without a human before it, with a budget, and cannot
-  change direction.
-- `epic-update` is split into `cupola-intake`, `cupola-epic-revise`, and
-  `cupola-fix`. `cupola-decide`, `cupola-epic-accept`, `cupola-abort`,
-  `cupola-next`, and `cupola-ask` are new.
-- Problems found during work are fixed, provisionally fixed, or split off by
-  default instead of stopping.
-- `cupola-e2e-test` becomes a distributed procedure with a per-repository
-  profile, built by `cupola-e2e-setup`.
-
 ## 8. Package and CLI
 
 Package `@kyuki3rain/cupola`, binary `cupola`, written in TypeScript for the
@@ -853,7 +881,7 @@ current Node.js LTS.
 | `cupola init` | Interactive setup ([9](#9-init)) |
 | `cupola update` | Update Cupola-managed files and re-apply the spec engine |
 | `cupola doctor` | Validate configuration and its copies, authentication, host and tracker setup, and drift of managed files |
-| `cupola workspace setup` | Hub mode: clone repositories and write `additionalDirectories` to each `.claude/settings.local.json` |
+| `cupola workspace setup` | Several repositories: clone them under the hub and write `additionalDirectories` to each `.claude/settings.local.json` |
 | `cupola status <item> [--sync-board]` | Derive the status, whose turn it is, the gate, and the next step; optionally write the status to the board |
 | `cupola work <subcommand>` | Create, read, update, and close work items through the tracker adapter |
 | `cupola change <subcommand>` | Open, find, and read changes through the code host adapter |
@@ -915,8 +943,10 @@ auto-approve options; in Cupola, approval is G1 and G2. `kiro-discovery` and
 
 1. **Detect**: git remote, code host, existing cc-sdd or Cupola installation,
    host authentication, language.
-2. **Topology**: single-repository or hub mode. In hub mode, the list of
-   implementing repositories and their roles.
+2. **Components**: proposes the components from the code (workspace
+   manifests, top-level directories, deploy units) and asks a human to confirm
+   them, their roles, and where each lives. A repository that is one component
+   needs only a confirmation.
 3. **Host, tracker, and reviewer**: which tracker, whether to display status on
    a board, and which reviewer.
 4. **Install**: cc-sdd, skills, templates, configuration.
@@ -930,12 +960,14 @@ auto-approve options; in Cupola, approval is G1 and G2. `kiro-discovery` and
    installed with defaults.
 7. **Dry run**: validates that a case can be turned into an epic with the
    current configuration, without creating anything.
-8. **Next steps**: suggests running `cupola-e2e-setup` in each implementing
-   repository, then `cupola-intake` to start.
+8. **Next steps**: suggests running `cupola-e2e-setup` for each component,
+   then `cupola-intake` to start.
 
 ## 10. Migration of the original project
 
-The original project becomes the first adopter: it replaces its own
+The original project ([origin.md](origin.md)) becomes the first adopter. It
+uses several repositories, one component each, so the CLI's fan-out across
+repositories has to be ready before it switches. It replaces its own
 distribution scripts with `cupola update` and `cupola workspace setup`, its
 configuration with the schema above, its CI guard with `cupola check`, and its
 per-repository e2e skills with `cupola-e2e-test` and profiles. Its existing
@@ -948,8 +980,8 @@ method above. Gaps found there become cases in this repository.
 Decided to be useful, and left out of the first version so that the basic flow
 is proven first, however strict.
 
-- **Putting a one-spec epic's document into its spec change** in
-  single-repository mode, so that small work needs one change instead of two.
+- **Putting a one-spec epic's document into its spec change** when the
+  component lives in the hub, so that small work needs one change instead of two.
   G1 would then be agreed in dialogue, and recorded only when the change is
   merged.
 - **Confirming a catalog entry during intake.** Agreeing on the expected
