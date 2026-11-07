@@ -62,7 +62,7 @@ for a judgment there, so these are not gates.
 |------|--------|---------------------|
 | **G1 Agreement** | epic *awaiting agreement* | Agrees on the epic — its use cases, examples, requirements, contracts, and external assumptions — by merging the `epic` change. Also for every revision. |
 | **G2 Decision** | spec *awaiting decision* | Answers decision cards with `cupola-decide`. Only when there are cards; otherwise the run passes straight through. |
-| **G3 Acceptance** | spec *awaiting acceptance* | Reads the needs-confirmation items and merges the `spec` change. |
+| **G3 Acceptance** | spec *awaiting acceptance* | Reads the needs-confirmation items and merges the `spec` change, or sends it back with `cupola-decide`. |
 | **G4 Release** | epic *awaiting release* | Merges the `release` changes, which puts the epic on `main` and so into production. For an epic with one spec, G3 is the release and there is no separate G4. |
 | **G5 Resolution** | case *awaiting resolution* | Decides whether the problem is gone, and closes the case or sends it back. |
 
@@ -70,6 +70,10 @@ for a judgment there, so these are not gates.
   lists the options with their consequences, and marks one as recommended.
   Cards are files on the spec's branch; answers are written into them by
   `cupola-decide` and read by the next run.
+- **Sending back at G3 is also a card.** The human states what is wrong in
+  `cupola-decide`, which records it as an answered card on the spec's branch.
+  The next run reads it like any other answer. Comments on the change are not
+  read; there is no review thread to answer.
 - **A run may reach a gate early.** When the AI finds that the work has become
   pointless ([2.11](#211-abort)), or the spec engine stops for a human, it does
   not ask; it ends the run with cards.
@@ -129,11 +133,12 @@ lists that the AI works from are derived from them.
 | Cases | The cases it addresses, and how each "solved" criterion maps to the requirements. Unmapped criteria are listed. |
 | **Use cases** | A use case diagram: who can do what once the epic is done. |
 | **Interactions** | For each use case, a sequence diagram across components. Each message is labeled with the contract it belongs to; failure and empty paths are drawn as alternatives. Where an interaction is visible in a diagram, its details — the shape of the data, how emptiness and failure are represented — are decided here. A state diagram is added for anything with meaningful states. |
-| **Examples** | For each use case, concrete examples: given, when, then. They define the expected behavior and are the source of acceptance tests ([2.6](#26-specs-follow-the-implementation--within-their-contract)). |
-| **Requirements** (`E1`, `E2`, …) | Behavior of the whole, as users see it, including current behavior that must not break. Each refers to its use case and examples, and states how it is verified: by acceptance tests, by the specs' tests, or not by tests (with what is done instead). |
+| **Examples** | For each use case, concrete examples: given, when, then. They define the expected behavior. Each example names where it is verified: an example within one component becomes an acceptance test of that component's spec; an example across components becomes an item of the epic's acceptance check ([2.6](#26-specs-follow-the-implementation--within-their-contract)). |
+| **Requirements** (`E1`, `E2`, …) | Behavior of the whole, as users see it, including current behavior that must not break. Each refers to its use case and examples, and states how it is verified: by acceptance tests, by the acceptance check, by the specs' tests, or not by tests (with what is done instead). |
 | **Contracts** (`C1`, `C2`, …) | One set per component, written only in terms of that component's interface, as **assumptions** (what it relies on) and **guarantees** (what it promises when the assumptions hold). |
 | **Composition** | For each requirement, which contracts together imply it, and which guarantee discharges each assumption. The sequence diagrams are its main form; the list is derived from them. |
 | External assumptions | Assumptions no contract discharges — external services, payment providers, the clock. A human accepts them explicitly at G1. |
+| Compatibility | `required` or `not-required`, defaulting to the operations profile ([6.1](#61-operations-profile)). A deviation from the default, with its reason, is accepted explicitly at G1. With `required`, every changed boundary serves both the old and the new form, and removing the old form is drafted here as a case, agreed with the epic and filed when the epic is done ([2.13](#213-branches-and-release)). |
 | Specs | One spec per component, with the contracts it implements and the order between specs. The number of specs decides how the epic is integrated ([2.13](#213-branches-and-release)). |
 | Out of scope | Cases or criteria left out, with reasons. |
 | Method version | The version of the method the epic was written under. |
@@ -143,9 +148,11 @@ text. Mermaid has no use case diagram; a flowchart is used instead.
 
 Before the epic change is opened, a separate agent checks the composition:
 every requirement follows from the contracts, no assumption is left
-undischarged, no contract promises more than its component can deliver, and
-no contract conflicts with contracts of other running epics on the same
-component.
+undischarged, no contract promises more than its component can deliver, no
+contract conflicts with contracts of other running epics on the same
+component, and — with compatibility `required` — every guarantee still holds
+for consumers that are on the previous version, so that releasing the
+repositories one by one breaks nothing in between.
 
 **Details are decided at three levels.**
 
@@ -164,10 +171,17 @@ A single-component epic writes requirements and contracts as one list and
 omits the composition section.
 
 When an epic's change is merged, its specs are created; an epic with one spec
-is its own spec ([2.13](#213-branches-and-release)). Contract and
-requirement entries enter the behavior catalog as the work lands
-([2.7](#27-behavior-catalog)); after that, the catalog is the living record and
-the epic document is history.
+is its own spec ([2.13](#213-branches-and-release)). Entries enter the
+behavior catalog ([2.7](#27-behavior-catalog)) as the work lands: contracts
+and finer behavior with each `spec` change, and the epic's requirements with
+the release. After that, the catalog is the living record and the epic
+document is history.
+
+**Where the epic's own files go.** The system catalog entries (`E#`) and the
+acceptance-check scripts belong to the hub. When the epic already has a branch
+in the hub — an epic branch, or the branch of its one spec — they go there.
+Otherwise `cupola-epic-accept` opens a `system` change to the hub's `main`,
+merged at the release gate together with the epic's other changes.
 
 **Revising a running epic** (`cupola-epic-revise`) produces an `epic` change
 that states, for every spec affected: continue, redesign, add a follow-up
@@ -185,6 +199,7 @@ code host).
 | `epic` | `cupola-epic-create`, `cupola-epic-revise` | hub `main` | The epic document (G1) |
 | `spec` | `cupola-spec-design` … `cupola-e2e-test` | the epic branch of its repository (`main` when the epic has one spec) | Everything for one spec: `brief.md`, `requirements.md` with decisions and assumptions, `design.md`, `research.md`, `tasks.md`, code, tests, the catalog, and developer docs (G3) |
 | `release` | `cupola-epic-accept` | `main` of each repository the epic touches | The epic branch, after its acceptance check passed (G4) |
+| `system` | `cupola-epic-accept` | hub `main` | The epic's system catalog entries and acceptance-check scripts, when the epic has no branch in the hub ([2.4](#24-epics)). Merged at the release gate (G4, or G3 for an epic with one spec) |
 | `fix` | `cupola-fix` | `main`, or an epic branch when its acceptance check found the break | A change that makes the system meet its catalog again, or a change with no behavior change |
 | `adr` | `cupola-adr` | hub `main` | A decision record, under `adr/` only |
 | `doc` | `cupola-doc` run on its own | `main` | Developer documentation only |
@@ -197,8 +212,8 @@ awaiting a merge.
 **A spec is delivered as one change.** Design is internal to the AI; the human
 judges direction through G2 cards and the result at G3. Developer docs are
 updated in the same change, since the implementation is settled by then. The
-change is a draft while the run is in progress and is marked ready when it
-reaches G3.
+change is a draft while the run is in progress, is marked ready when it
+reaches G3, and goes back to draft when it is sent back.
 
 **Branch names and diff scopes are internal conventions of the skills, not
 rules imposed on the repository.** Skills name their branches consistently so
@@ -240,10 +255,21 @@ cards, and the change goes to `cupola-epic-revise` (G1).
 The same AI could misread a requirement and write a wrong test and wrong code
 that agree with each other. To keep that from passing every gate:
 
-- **Acceptance tests come first and blind.** Before implementation, a separate
-  agent that cannot see the implementation writes acceptance tests from the
-  epic's examples. The implementation must pass them. Changing one of them is
-  always a behavior change, listed with a reason.
+- **Acceptance comes first and blind.** Before implementation, a separate
+  agent that cannot see the implementation turns the epic's examples into
+  tests. Two kinds are written, following where each example says it is
+  verified ([2.4](#24-epics)):
+  - **acceptance tests** — examples within one component, written by
+    `cupola-spec-design` into that component, run with the spec's tests;
+  - **the acceptance check** — examples across components, written as
+    e2e scripts tagged with `E#` when the specs are created, kept in the hub
+    ([2.4](#24-epics)), and run by `cupola-epic-accept` on all components
+    together ([6.2](#62-end-to-end-verification)). An epic with one spec has
+    no examples across components; its acceptance check runs its acceptance
+    tests and e2e checks together.
+
+  The implementation must pass them. Changing one of them is always a
+  behavior change, listed with a reason.
 - **The summary is independent.** A separate agent derives the behavior
   changes from the epic and the diff only, and then compares them with the
   catalog diff the implementer wrote. A mismatch is reported as drift.
@@ -264,16 +290,18 @@ living counterpart: it describes how the system behaves now.
 
 | Level | Lives in | Contents |
 |-------|----------|----------|
-| System | `behavior/` in the hub | Requirements of the whole that span components (from epics' `E#`) |
+| System | `behavior/` in the hub | Requirements of the whole that span components (from epics' `E#`), written by `cupola-epic-accept` |
 | Component | `behavior/` under each component's path | Contracts (from epics' `C#`) and the finer behavior decided in specs |
 
 - One file per area (`behavior/<area>.md`).
 - Each entry has a **stable ID** (`<area>.<n>`, never reused), the expected
   behavior in natural language, its origin (the epic and `E#`/`C#`, or *assumed*
-  by the AI), and how it is verified (*acceptance*, *test*, *e2e*, *manual*,
-  or *not verifiable by tests*, with what is done instead).
+  by the AI), and how it is verified (*acceptance*, *acceptance check*,
+  *test*, *e2e*, *manual*, or *not verifiable by tests*, with what is done
+  instead).
 - An entry may carry a mark: **provisional** (a temporary fix, with the case
-  for the proper one) or **known issue** (with its case).
+  for the proper one), **known issue** (with its case), or **deprecated** (an
+  old form kept for compatibility, with the case that removes it).
 - Tests carry the IDs they verify with a language-neutral marker in a comment
   or in the test name: `@req <area>.<n>`. Contract tests on the consumer's
   assumptions run with the provider component and carry the provider's IDs.
@@ -430,7 +458,7 @@ visible instead of hiding them:
   ([2.6](#26-specs-follow-the-implementation--within-their-contract)).
 - **Composition.** Specs passing does not mean the components work together.
   The composition is checked when the epic is written and verified by the
-  acceptance check before release.
+  acceptance check, from the examples across components, before release.
 - **Properties functional tests do not cover** — performance, security,
   integration with real external services. These are checked in a real
   environment by `cupola-e2e-test` ([6.2](#62-end-to-end-verification)) or
@@ -467,6 +495,15 @@ it.
   running epic branch after every release and fix, and resolves textual
   conflicts. Semantic conflicts between epics are prevented earlier, by the
   contract conflict check at G1.
+- **Releasing one repository at a time passes through partial states**, where
+  only the upstream repositories are released. How they are handled follows
+  from the epic's compatibility ([2.4](#24-epics)):
+
+  | Compatibility | Partial states | A release that fails midway |
+  |---------------|----------------|-----------------------------|
+  | `required` (the base) | Break nothing: every changed boundary serves the old form too. The old form is marked *deprecated* in the catalog, and its removal is a case filed when the epic is done | The remaining `release` changes wait and the epic stays *awaiting release*. Nothing released is reverted; the cause goes to `cupola-fix` or `cupola-epic-revise` |
+  | `not-required` (for example, before the first release) | May break. The G4 report states the order and the window in which the system is broken. No old form is kept and no removal case is drafted | The report points to the rollback in the operations profile; whether to roll back or fix forward is the human's decision |
+
 - **When the acceptance check fails**, `cupola-epic-accept` diagnoses it: a
   broken contract becomes a `cupola-fix` on the epic branch, a wrong
   composition goes to `cupola-epic-revise`.
@@ -566,7 +603,7 @@ progress record. Three rules keep it small:
 | *waiting* | depends on the reason | Not started or not able to move. Reason: *can start*, *another spec must finish first*, or *epic revision pending* |
 | *AI working* | AI | Somewhere in design, implementation, review, docs, or e2e. The progress record says which phase and whether a run is active |
 | *awaiting decision* | human (G2) | Unanswered cards, including revise and abort cards |
-| *awaiting acceptance* | human (G3) | The change is ready |
+| *awaiting acceptance* | human (G3) | The change is ready. Sending it back records an answered card and returns the spec to *AI working* |
 | *done* | — | The change is merged |
 | *dropped* | — | The epic was aborted, or a revision dropped the spec |
 
@@ -592,7 +629,7 @@ stateDiagram-v2
 | *awaiting agreement* | human (G1) | An `epic` change — new or a revision — is open |
 | *in progress* | per spec | Specs are being worked on; see each spec's status |
 | *accepting* | AI | All specs are done; the acceptance check is running or being fixed |
-| *awaiting release* | human (G4) | The check passed; `release` changes are open |
+| *awaiting release* | human (G4) | The check passed; `release` changes (and a `system` change, if any) are open |
 | *done* | — | Released |
 | *aborted* | — | A human aborted it |
 
@@ -730,8 +767,10 @@ Items:
   effects, irreversibility, impact of failure, concurrency, constraints;
 - **exposure**: who can reach the system, and from where;
 - **deployment and release**: how `main` is deployed, the order of
-  repositories, how releases are rolled back, and how long old clients must
-  keep working;
+  repositories, how releases are rolled back, how long old clients must
+  keep working, and whether backward compatibility is required by default
+  (`compatibility`: `required` or `not-required`, with the reason — for
+  example, nothing is released yet);
 - **unacceptable failures**.
 
 Each item is marked *confirmed*, *estimated*, or *unset*. Estimated and unset
@@ -772,7 +811,9 @@ retrying.
 
 The same procedure, given an epic instead of a spec, runs the epic's
 acceptance check on the epic branches across components
-(`cupola-epic-accept`).
+(`cupola-epic-accept`): the acceptance-check scripts written from the
+examples across components ([2.6](#26-specs-follow-the-implementation--within-their-contract)),
+then the checks derived from the epic's requirements.
 
 **`cupola-e2e-setup`** is a dialogue skill. It builds the verification
 environment of one component, in dialogue with a human:
@@ -807,14 +848,14 @@ It is re-runnable: on later runs it checks what exists and fills only the gaps.
 | `cupola-intake` | dialogue | The single entry point for anything noticed or wanted. Routes it using the catalog: violates a cataloged behavior → `cupola-fix`; a requirement or contract problem in a running epic → `cupola-epic-revise`; a new problem → files a case (removing solutions); no behavior change involved → nothing, with the reason shown to the human. |
 | `cupola-epic-create` | dialogue | Creates one epic from cases: decides what to bundle and what to split, draws use cases and interactions, agrees on examples, writes requirements, contracts, composition, and external assumptions, has the composition checked, and opens the `epic` change (G1). |
 | `cupola-epic-revise` | dialogue | Changes a running epic. States what happens to each affected spec and opens the `epic` change (G1). |
-| `cupola-decide` | dialogue | Presents the open decision cards of a spec, records the answers, and reports what runs next (G2). |
-| `cupola-spec-design` | execution | Writes the blind acceptance tests from the epic's examples, then runs the spec engine from brief to design. Classifies open points; ends with cards when there are any. |
+| `cupola-decide` | dialogue | Presents the open decision cards of a spec, records the answers, and reports what runs next (G2). At G3, records a send-back as an answered card. |
+| `cupola-spec-design` | execution | Writes the blind acceptance tests from the epic's examples within its component, then runs the spec engine from brief to design. Classifies open points; ends with cards when there are any. |
 | `cupola-spec-impl` | execution | Runs the spec engine's tasks and implementation, tags tests, writes contract tests, runs the mutation check, updates the spec and the catalog, and handles problems found ([2.10](#210-problems-found-during-work)). |
 | `cupola-review` | execution | Drives the configured reviewer within its budget, fixes derivable findings, escalates direction-changing ones, and confirms CI is green. |
 | `cupola-e2e-test` | execution | Verifies the change in a real environment ([6.2](#62-end-to-end-verification)). |
 | `cupola-doc` | execution | Updates developer docs affected by the change. Within a spec it adds to the `spec` change; run on its own it opens a `doc` change. |
 | `cupola-complete` | execution | Housekeeping after a merge: closes the work item, merges `main` into running epic branches, and moves the epic forward. |
-| `cupola-epic-accept` | execution | Runs the acceptance check — on the epic branches when all specs are done, or on the spec's branch before G3 for an epic with one spec — diagnoses failures, opens the `release` changes (two or more specs), and reports split-off problems and provisional fixes. |
+| `cupola-epic-accept` | execution | Runs the acceptance check — on the epic branches when all specs are done, or on the spec's branch before G3 for an epic with one spec — diagnoses failures, writes the system catalog entries, opens the `release` changes (two or more specs) and the `system` change when needed ([2.4](#24-epics)), and reports split-off problems, provisional fixes, and, with compatibility `required`, the removal cases to file. |
 | `cupola-fix` | execution | Makes the system meet its catalog again, or makes a change with no behavior change. Adds a reproducing test tagged with the requirement ID. |
 | `cupola-abort` | execution | Carries out an abort a human decided ([2.11](#211-abort)). |
 | `cupola-adr` | execution | Records a decision if a human chose among options and gave reasons that generalize. Never asks for the reasons; without them, records nothing. |
@@ -834,8 +875,9 @@ record, and runs the individual skills in order until the next gate:
 |--------|-----------|----------|
 | spec *waiting* (can start), or *AI working* | the remaining phases of design → impl → doc → review → e2e-test (for an epic with one spec, then epic-accept) | G2 or G3 |
 | spec *awaiting decision*, cards answered | impl → doc → review → e2e-test (for an epic with one spec, then epic-accept) | G3 |
+| spec *AI working*, sent back from G3 | the phases the send-back touches, then the rest in order | G2 or G3 |
 | spec *done*, housekeeping pending | complete; if it was the last spec of an epic with two or more, epic-accept | G4 (none for one spec) |
-| epic *in progress*, specs not created (two or more specs) | creates the specs and the epic branches | — (reports the specs) |
+| epic *in progress*, specs not created (two or more specs) | creates the specs, the epic branches, and the blind acceptance-check scripts | — (reports the specs) |
 | epic *accepting* | epic-accept | G4 |
 | epic *done* | complete for its cases | G5 |
 
@@ -956,7 +998,8 @@ auto-approve options; in Cupola, approval is G1 and G2. `kiro-discovery` and
 6. **Steering**: `kiro-steering` drafts `product.md`, `tech.md`, and
    `structure.md` from the existing code. Then an interview fills
    `operations.md` — above all, the unacceptable failures, exposure, how `main`
-   is deployed, and how releases are rolled back — and `principles.md` is
+   is deployed, how releases are rolled back, and whether backward
+   compatibility is required by default — and `principles.md` is
    installed with defaults.
 7. **Dry run**: validates that a case can be turned into an epic with the
    current configuration, without creating anything.
