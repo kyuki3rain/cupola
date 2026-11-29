@@ -1,0 +1,13 @@
+{
+  "$comment": "Content of the lock ref `refs/cupola/locks/<component>.<environment>` pushed to the component's repository. The first push wins. Fields: `kind`, `method`, then the progress record's `active` marker (`id`, `phase`, `who`, `session`, `since`, `cli`) plus `environment` and `work` (the work item's id). Take-over names the exact `id`.",
+  "kind": "lock",
+  "method": 1,
+  "id": "{{random id}}",
+  "environment": "{{component.environment}}",
+  "work": "{{work id}}",
+  "phase": "e2e",
+  "who": "{{git user.email}}",
+  "session": "{{Claude Code session id}}",
+  "since": "{{RFC 3339 timestamp}}",
+  "cli": "{{@kyuki3rain/cupola version}}"
+}

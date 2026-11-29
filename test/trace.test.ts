@@ -1,0 +1,534 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { parseArea } from "../src/catalog.js";
+import { main } from "../src/main.js";
+import { buildTrace, type Marker, type TestResult } from "../src/trace.js";
+
+const area = `---
+kind: behavior-area
+method: 1
+area: sharing
+component: api
+summary: Owners share lists by email
+---
+
+# Sharing
+
+## What users do here
+A list owner shares a list by email address.
+
+<!-- precise layer -->
+
+## Entries
+
+### sharing.owner-shares-by-email
+When a list's owner shares it with an email address, the API creates one share
+and answers \`201\`.
+- origin: catalog catalog-api-sharing
+- verified: test
+
+### sharing.only-owner-can-share
+When anyone other than the owner tries to share a list, the API answers \`404\`.
+- origin: catalog catalog-api-sharing
+- verified: test
+
+### sharing.invites-expire
+Invitations expire after 14 days.
+- origin: catalog catalog-api-sharing
+- verified: none
+- mark: known-issue invitations-never-expire
+
+### sharing.audited-by-hand
+Sharing is reviewed by support each month.
+- origin: catalog catalog-api-sharing
+- verified: manual: monthly support review
+
+## Retired
+- \`sharing.old-share\` → \`sharing.owner-shares-by-email\` (catalog-api-sharing)
+`;
+
+describe("parseArea", () => {
+  it("reads entries after the precise layer, with multi-line statements and fields", () => {
+    const a = parseArea("services/api/behavior/sharing.md", "services/api/behavior", area);
+    expect(a).toMatchObject({
+      area: "sharing",
+      component: "api",
+      summary: "Owners share lists by email",
+    });
+    expect(a.entries.map((e) => e.id)).toEqual([
+      "sharing.owner-shares-by-email",
+      "sharing.only-owner-can-share",
+      "sharing.invites-expire",
+      "sharing.audited-by-hand",
+    ]);
+    expect(a.entries[0]).toMatchObject({
+      statement:
+        "When a list's owner shares it with an email address, the API creates one share and answers `201`.",
+      origin: "catalog catalog-api-sharing",
+      verified: "test",
+      line: 18,
+    });
+    expect(a.entries[2]?.mark).toBe("known-issue invitations-never-expire");
+    expect(a.retired).toEqual([{ id: "sharing.old-share", line: 41 }]);
+  });
+});
+
+describe("parseArea, with the forms real files take", () => {
+  const head =
+    "---\nkind: behavior-area\nmethod: 1\narea: s\ncomponent: api\nsummary: x\n---\n\n<!-- precise layer -->\n\n";
+  const parse = (body: string) => parseArea("behavior/s.md", "behavior", head + body);
+
+  it("reads CRLF files", () => {
+    const a = parseArea(
+      "behavior/s.md",
+      "behavior",
+      `${head}### s.a\nStatement.\n- origin: spec x\n- verified: test\n`.replaceAll("\n", "\r\n"),
+    );
+    expect(a.entries[0]).toMatchObject({
+      statement: "Statement.",
+      origin: "spec x",
+      verified: "test",
+    });
+  });
+
+  it("skips fenced code and keeps fields after it", () => {
+    const a = parse(
+      "### s.a\nStatement:\n```sh\n# not a heading\n- origin: fake\n```\n- origin: spec x\n- verified: test\n",
+    );
+    expect(a.entries.map((e) => e.id)).toEqual(["s.a"]);
+    expect(a.entries[0]).toMatchObject({ origin: "spec x", verified: "test" });
+    expect(a.entries[0]?.statement).toContain("# not a heading");
+  });
+
+  it("keeps an entry open across indented lines, sub-bullets, and later prose", () => {
+    const a = parse(
+      "### s.a\nStatement.\n\n- verified: test\n  - a sub-bullet\nSome prose.\n- See also: - `s.b`\n- origin: spec x\n",
+    );
+    expect(a.entries[0]).toMatchObject({
+      statement: "Statement.",
+      origin: "spec x",
+      verified: "test",
+    });
+    expect(a.retired).toEqual([]);
+  });
+
+  it("takes retired IDs only from retirement bullets outside entries", () => {
+    const a = parse(
+      "### s.a\nS.\n- origin: o\n- verified: test\n\n## Retired\n- `s.old` → `s.a` (spec x)\n- `s.older`\n",
+    );
+    expect(a.retired.map((r) => r.id)).toEqual(["s.old", "s.older"]);
+  });
+
+  it("notes a missing precise-layer marker", () => {
+    expect(parseArea("behavior/s.md", "behavior", "---\narea: s\n---\n### s.a\nS.\n").precise).toBe(
+      false,
+    );
+  });
+});
+
+describe("tests tagged with an epic's IDs", () => {
+  it("count for the entry that came from the epic's requirement, through its examples", () => {
+    const system = parseArea(
+      "behavior/sharing.md",
+      "behavior",
+      "---\narea: sharing\ncomponent: system\n---\n<!-- precise layer -->\n### sharing.by-email\nS.\n- origin: epic shared-lists E1\n- verified: acceptance\n",
+    );
+    const tag = (ref: string): Marker => ({ ref, file: "a.test.ts", line: 1, test: ref });
+    const epics = new Map([["shared-lists", new Map([["E1", ["X1", "X2"]]])]]);
+    const t = buildTrace(
+      [system],
+      [tag("shared-lists#X1"), tag("shared-lists#E1"), tag("shared-lists#X3"), tag("lists#X1")],
+      [],
+      [],
+      epics,
+    );
+    expect(t.entries[0]?.tests.map((x) => x.test)).toEqual(["shared-lists#X1", "shared-lists#E1"]);
+    expect(t.orphans).toEqual([]);
+  });
+});
+
+describe("matching JUnit results to tagged tests", () => {
+  const m = (file: string, test: string): Marker => ({ ref: "s.a", file, line: 1, test });
+  const area = parseArea(
+    "behavior/s.md",
+    "behavior",
+    "---\narea: s\n---\n<!-- precise layer -->\n### s.a\nS.\n- origin: o\n- verified: test\n",
+  );
+  const status = (marker: Marker, results: TestResult[]) =>
+    buildTrace([area], [marker], results).entries[0]?.status;
+
+  it("matches pytest, surefire, and go-junit-report names", () => {
+    expect(
+      status(m("svc/tests/test_share.py", "test_share_twice"), [
+        {
+          name: "test_share_twice[case1]",
+          file: undefined,
+          classname: "tests.test_share",
+          result: "passed",
+        },
+      ]),
+    ).toBe("passing");
+    expect(
+      status(m("src/test/java/com/ex/ShareTest.java", "sharesOnce"), [
+        { name: "sharesOnce", file: undefined, classname: "com.ex.ShareTest", result: "failed" },
+      ]),
+    ).toBe("failing");
+    expect(
+      status(m("share/share_test.go", "TestShare"), [
+        {
+          name: "TestShare/twice",
+          file: undefined,
+          classname: "example.com/app/share",
+          result: "passed",
+        },
+      ]),
+    ).toBe("passing");
+  });
+
+  it("matches pytest classes, JUnit5 nested classes, Go root packages and t.Run subtests", () => {
+    expect(
+      status(m("svc/tests/test_share.py", "test_twice"), [
+        {
+          name: "test_twice",
+          file: undefined,
+          classname: "tests.test_share.TestShare",
+          result: "passed",
+        },
+      ]),
+    ).toBe("passing");
+    expect(
+      status(m("src/test/java/com/ex/ShareTest.java", "owner"), [
+        { name: "owner", file: undefined, classname: "com.ex.ShareTest$Owner", result: "passed" },
+      ]),
+    ).toBe("passing");
+    expect(
+      status(m("share_test.go", "TestShare"), [
+        { name: "TestShare", file: undefined, classname: "example.com/app", result: "passed" },
+      ]),
+    ).toBe("passing");
+    expect(
+      status(m("share/share_test.go", "shares twice"), [
+        {
+          name: "TestShare/shares_twice",
+          file: undefined,
+          classname: "example.com/app/share",
+          result: "failed",
+        },
+      ]),
+    ).toBe("failing");
+  });
+
+  it("reads Windows paths and bare file names, and does not take a file that only ends the same way", () => {
+    expect(
+      status(m("test/a.test.ts", "creates"), [
+        { name: "creates", file: "test\\a.test.ts", result: "passed" },
+      ]),
+    ).toBe("passing");
+    expect(
+      status(m("a.test.ts", "creates"), [
+        { name: "creates", file: undefined, classname: "a.test.ts", result: "passed" },
+      ]),
+    ).toBe("passing");
+    expect(
+      status(m("test/xa.test.ts", "creates"), [
+        { name: "creates", file: "a.test.ts", result: "failed" },
+      ]),
+    ).toBe("no-result");
+    expect(
+      status(m("test_share.py", "test_x"), [
+        { name: "test_x", file: undefined, classname: "test_share", result: "passed" },
+        { name: "test_x", file: undefined, classname: "test_other", result: "failed" },
+      ]),
+    ).toBe("passing");
+  });
+
+  it("does not take another test whose name ends the same way", () => {
+    expect(
+      status(m("a.test.ts", "shares"), [
+        { name: "share > also shares", file: "a.test.ts", result: "failed" },
+      ]),
+    ).toBe("no-result");
+  });
+
+  it("refuses a name shared across files when the report gives no file", () => {
+    const results: TestResult[] = [
+      { name: "creates", file: undefined, classname: "suite", result: "passed" },
+      { name: "creates", file: undefined, classname: "suite", result: "failed" },
+    ];
+    expect(status(m("a.test.ts", "creates"), results)).toBe("no-result");
+  });
+});
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+
+function repo(): string {
+  const dir = mkdtempSync(join(tmpdir(), "cupola-trace-"));
+  execFileSync("git", ["init", "-q", dir]);
+  mkdirSync(join(dir, ".cupola"));
+  writeFileSync(
+    join(dir, ".cupola", "config.json"),
+    JSON.stringify({
+      version: 1,
+      language: "en",
+      hub: "acme/app",
+      components: [{ name: "api", path: "services/api", role: "API" }],
+      host: { kind: "github" },
+      tracker: { kind: "files" },
+      engine: { kind: "cc-sdd" },
+      review: { reviewer: "subagent" },
+      verification: { test_reports: ["reports/*.xml"] },
+    }),
+  );
+  mkdirSync(join(dir, ".cupola/behavior/api"), { recursive: true });
+  writeFileSync(join(dir, ".cupola/behavior/api", "sharing.md"), area);
+  mkdirSync(join(dir, "services", "api", "test"), { recursive: true });
+  writeFileSync(
+    join(dir, "services", "api", "test", "share.test.ts"),
+    [
+      'describe("sharing", () => {',
+      "  // @req sharing.owner-shares-by-email",
+      '  it("creates one share", () => {});',
+      '  it("rejects strangers @req sharing.only-owner-can-share", () => {});',
+      "  // @req sharing.invites-expire @req sharing.audited-by-hand",
+      '  it("two refs on one line", () => {});',
+      "  // @req sharing.gone-entry",
+      '  it("does something else", () => {});',
+      "  // @req shared-lists#X3",
+      '  it("acceptance example", () => {});',
+      "});",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(dir, "services", "api", "test", "test_share.py"),
+    "# @req sharing.owner-shares-by-email\ndef test_share_twice():\n    pass\n",
+  );
+  mkdirSync(join(dir, "reports"));
+  writeFileSync(
+    join(dir, "reports", "junit.xml"),
+    `<?xml version="1.0"?>
+<testsuites><testsuite name="api">
+  <testcase classname="services/api/test/share.test.ts" name="sharing &gt; creates one share"/>
+  <testcase classname="services/api/test/share.test.ts" name="sharing &gt; rejects strangers @req sharing.only-owner-can-share"><failure message="404 expected"/></testcase>
+  <testcase classname="test_share" name="test_share_twice"/>
+</testsuite></testsuites>`,
+  );
+  git(dir, "add", ".");
+  return dir;
+}
+
+async function cupola(cwd: string, ...argv: string[]) {
+  const out: string[] = [];
+  const code = await main([...argv, "--json"], {
+    out: (l) => out.push(l),
+    err: () => {},
+    cwd,
+    env: {},
+  });
+  return { code, json: JSON.parse(out.join("\n")) };
+}
+
+describe("Cupola's places", () => {
+  it("follow the configuration, and markers are found in .cupola/ but in Cupola's records", async () => {
+    const dir = repo();
+    const config = JSON.parse(readFileSync(join(dir, ".cupola", "config.json"), "utf8"));
+    config.paths = { behavior: "docs/behavior" };
+    writeFileSync(join(dir, ".cupola", "config.json"), JSON.stringify(config));
+    mkdirSync(join(dir, "docs"));
+    git(dir, "mv", ".cupola/behavior", "docs/behavior");
+    mkdirSync(join(dir, ".cupola", "acceptance", "shared-lists"), { recursive: true });
+    writeFileSync(
+      join(dir, ".cupola", "acceptance", "shared-lists", "check.sh"),
+      "# @req sharing.audited-by-hand\necho ok\n",
+    );
+    mkdirSync(join(dir, ".cupola", "runs", "x"), { recursive: true });
+    writeFileSync(
+      join(dir, ".cupola", "runs", "x", "record.json"),
+      '{"note": "@req sharing.not-an-entry"}\n',
+    );
+    git(dir, "add", ".");
+    expect((await cupola(dir, "trace", "--index")).json).toEqual({
+      written: ["docs/behavior/api/README.md"],
+    });
+    const { json } = await cupola(dir, "trace");
+    const audited = json.entries.find((e: { id: string }) => e.id === "sharing.audited-by-hand");
+    expect(audited.tests.map((t: { file: string }) => t.file)).toContain(
+      ".cupola/acceptance/shared-lists/check.sh",
+    );
+    expect(json.orphans.map((o: { ref: string }) => o.ref)).toEqual(["sharing.gone-entry"]);
+  });
+});
+
+describe("the catalog directory", () => {
+  it("reports what no component reads: an area directly in it, a directory of no component", async () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".cupola", "behavior", "sharing.md"), area);
+    mkdirSync(join(dir, ".cupola", "behavior", "apy"));
+    git(dir, "add", ".");
+    const problems = (await cupola(dir, "check")).json.problems.map(
+      (p: { file: string; message: string }) => `${p.file}: ${p.message}`,
+    );
+    expect(problems).toEqual(
+      expect.arrayContaining([
+        ".cupola/behavior/apy: no component of this repository is apy: its areas are not read",
+        ".cupola/behavior/sharing.md: areas go in .cupola/behavior/<component>/: this one is not read",
+      ]),
+    );
+  });
+});
+
+describe("area names", () => {
+  it("are the repository's: a second area of the same name is reported", async () => {
+    const dir = repo();
+    const config = JSON.parse(readFileSync(join(dir, ".cupola", "config.json"), "utf8"));
+    config.components.push({ name: "web", path: "web", role: "Web" });
+    writeFileSync(join(dir, ".cupola", "config.json"), JSON.stringify(config));
+    mkdirSync(join(dir, ".cupola", "behavior", "web"), { recursive: true });
+    writeFileSync(
+      join(dir, ".cupola", "behavior", "web", "sharing.md"),
+      area.replace("component: api", "component: web"),
+    );
+    git(dir, "add", ".");
+    const messages = (await cupola(dir, "check")).json.problems.map(
+      (p: { message: string }) => p.message,
+    );
+    expect(messages).toContain(
+      "area sharing is also .cupola/behavior/api/sharing.md: name this one <component>-sharing",
+    );
+  });
+});
+
+describe("cupola trace", () => {
+  it("maps entries to tagged tests and their latest results", async () => {
+    const { json } = await cupola(repo(), "trace");
+    const byId = Object.fromEntries(json.entries.map((e: { id: string }) => [e.id, e]));
+    expect(byId["sharing.owner-shares-by-email"]).toMatchObject({
+      status: "passing",
+      tests: [
+        {
+          file: "services/api/test/share.test.ts",
+          line: 2,
+          test: "creates one share",
+          result: "passed",
+        },
+        {
+          file: "services/api/test/test_share.py",
+          line: 1,
+          test: "test_share_twice",
+          result: "passed",
+        },
+      ],
+    });
+    expect(byId["sharing.only-owner-can-share"].status).toBe("failing");
+    expect(byId["sharing.invites-expire"].tests).toHaveLength(1);
+    expect(byId["sharing.audited-by-hand"].tests).toHaveLength(1);
+    expect(byId["sharing.invites-expire"].status).toBe("no-result");
+    expect(json.orphans.map((o: { ref: string }) => o.ref)).toEqual(["sharing.gone-entry"]);
+    expect(json.epicRefs.map((o: { ref: string }) => o.ref)).toEqual(["shared-lists#X3"]);
+  });
+
+  it("writes the index, which check then finds up to date", async () => {
+    const dir = repo();
+    expect((await cupola(dir, "trace", "--index")).json).toEqual({
+      written: [".cupola/behavior/api/README.md"],
+    });
+    expect(readFileSync(join(dir, ".cupola/behavior/api", "README.md"), "utf8")).toContain(
+      "| [sharing](sharing.md) | api | Owners share lists by email |",
+    );
+  });
+});
+
+describe("cupola check", () => {
+  it("reports broken catalog rules, orphans, a stale index, and placeholders", async () => {
+    const dir = repo();
+    const broken = area
+      .replace("### sharing.only-owner-can-share", "### sharing.owner-shares-by-email")
+      .replace("- verified: none", "- verified: maybe")
+      .replace("### sharing.audited-by-hand", "### sharing.old-share")
+      .replace("A list owner shares", "{{who}} shares");
+    writeFileSync(join(dir, ".cupola/behavior/api", "sharing.md"), broken);
+    const { code, json } = await cupola(dir, "check");
+    expect(code).toBe(1);
+    const messages = json.problems.map((p: { message: string }) => p.message);
+    expect(messages).toEqual(
+      expect.arrayContaining([
+        "sharing.owner-shares-by-email is used twice; the later one is renamed",
+        'sharing.invites-expire: verified "maybe" is not one of the allowed values',
+        "sharing.old-share is retired and must not be used again",
+        "@req sharing.gone-entry names no catalog entry",
+        "out of date; run `cupola trace --index`",
+        "template placeholder left ({{…}})",
+      ]),
+    );
+  });
+
+  it("passes a clean catalog", async () => {
+    const dir = repo();
+    writeFileSync(
+      join(dir, "services", "api", "test", "share.test.ts"),
+      '// @req sharing.owner-shares-by-email\nit("creates one share", () => {});\n',
+    );
+    await cupola(dir, "trace", "--index");
+    expect(await cupola(dir, "check")).toEqual({
+      code: 0,
+      json: { ok: true, problems: [] },
+    });
+  });
+
+  it("checks that areas belong to their directory's component, and ignores braces in fenced code", async () => {
+    const dir = repo();
+    const wrong = area
+      .replace("component: api", "component: system")
+      .replace("A list owner shares", "```js\nconst t = `{{name}}`;\n```\nA list owner shares");
+    writeFileSync(join(dir, ".cupola/behavior/api", "sharing.md"), wrong);
+    const { json } = await cupola(dir, "check");
+    const messages = json.problems.map((p: { message: string }) => p.message);
+    expect(messages).toContain(
+      "component is system, but areas in .cupola/behavior/api/ belong to api",
+    );
+    expect(messages).not.toContain("template placeholder left ({{…}})");
+  });
+
+  it("warns about a report it cannot read, and goes on", async () => {
+    const dir = repo();
+    writeFileSync(join(dir, "reports", "broken.xml"), "<testsuite><testcase");
+    const { code, json } = await cupola(dir, "trace");
+    expect(code).toBe(0);
+    expect(json.warnings).toEqual([
+      expect.stringMatching(/^reports\/broken\.xml: not readable as JUnit XML/),
+    ]);
+  });
+
+  it("finds markers outside catalog directories even in a directory named behavior", async () => {
+    const dir = repo();
+    mkdirSync(join(dir, "src", "behavior"), { recursive: true });
+    writeFileSync(
+      join(dir, "src", "behavior", "a.test.ts"),
+      '// @req sharing.invites-expire\nit("expires", () => {});\n',
+    );
+    execFileSync("git", ["add", "."], { cwd: dir });
+    const { json } = await cupola(dir, "trace");
+    const entry = json.entries.find((e: { id: string }) => e.id === "sharing.invites-expire");
+    expect(entry.tests).toContainEqual({
+      file: "src/behavior/a.test.ts",
+      line: 1,
+      test: "expires",
+      result: null,
+    });
+  });
+
+  it("flags placeholders left in inline code, such as a retired ID", async () => {
+    const dir = repo();
+    writeFileSync(
+      join(dir, ".cupola/behavior/api", "sharing.md"),
+      `${area}- \`{{area}}.{{old-name}}\` → \`sharing.new\`\n`,
+    );
+    const { json } = await cupola(dir, "check");
+    expect(json.problems.map((p: { message: string }) => p.message)).toContain(
+      "template placeholder left ({{…}})",
+    );
+  });
+});

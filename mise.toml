@@ -1,0 +1,10 @@
+# Toolchain definition (mise)
+#
+# Per-person settings go in mise.local.toml (not committed). For example,
+# point gh at the account used for this repository:
+#
+#   [env]
+#   GH_CONFIG_DIR = "{{env.HOME}}/.config/gh"
+[tools]
+gh = "2.102.0"
+node = "24.21.0"

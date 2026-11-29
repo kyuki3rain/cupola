@@ -1,0 +1,309 @@
+# Cupola guide
+
+Cupola is a way of building software with AI agents in which **people decide how the system should
+behave, and AI builds it**. You agree on use cases and examples, the AI writes the tests and the code,
+and you judge the result by what the system does — not by reading the code.
+
+It runs in [Claude Code](https://claude.com/claude-code) as a set of `cupola-*` skills, with a small CLI
+for the mechanical parts. Specs and implementation are delegated to
+[cc-sdd](https://github.com/gotalab/cc-sdd).
+
+- [What you get](#what-you-get)
+- [Before you start](#before-you-start)
+- [Setting up a project](#setting-up-a-project)
+- [From a problem to its release](#from-a-problem-to-its-release)
+- [What you do at each gate](#what-you-do-at-each-gate)
+- [Other everyday work](#other-everyday-work)
+- [Verifying on a running system](#verifying-on-a-running-system)
+- [Several repositories](#several-repositories)
+- [Configuration](#configuration)
+- [Commands](#commands)
+- [Trust and safety](#trust-and-safety)
+
+## What you get
+
+- **You stop only where a person is needed.** Once started, the AI works through to the next *gate* —
+  a point where a person judges — and never asks questions in between. A choice it cannot derive is
+  made by taking the recommended option as an assumption, and shown to you at the gate.
+- **You read behavior, not code.** Every change comes with what it does differently, the assumptions it
+  made, and how each requirement was verified. The **behavior catalog** keeps what the system
+  promises, one line per behavior, each traced to the tests that check it and their latest results.
+- **Work survives interruptions.** Every run keeps its progress on its branch. If a session ends, any
+  session can pick the work up where it stopped.
+- **One question always has one answer:** for every piece of work, `cupola status` tells you whose turn
+  it is and the one thing to do next.
+
+## Before you start
+
+- Node.js 24 or later, and git.
+- [Claude Code](https://claude.com/claude-code).
+- A GitHub repository, and the GitHub CLI (`gh`) signed in to it. Cases can be GitHub issues or plain
+  files in the repository.
+
+## Setting up a project
+
+In the repository, new or existing:
+
+```sh
+npx @kyuki3rain/cupola init
+```
+
+This writes `.cupola/config.json` with the whole repository as one component, and installs the skills
+and cc-sdd. Then, in Claude Code:
+
+```
+cupola-init
+```
+
+`cupola-init` is a short dialogue. It reads the repository and proposes what it can tell from the code;
+it asks only what it cannot:
+
+1. **Components** — the parts of the system that are built, deployed, or owned apart (an API, a web
+   app), or the whole repository as one.
+2. **Where cases are kept** (GitHub issues or files), **who reviews changes** (Copilot, or a Claude
+   agent), and **the language** you want to read the work in.
+3. **Tools** — the Claude Code permissions runs need, and squash merges on the code host. Each is
+   shown, and made only if you say yes. It also checks that the default branch takes changes only
+   through pull requests; that rule is yours (or an admin's) to set, and is recommended.
+4. **Steering** — short documents the AI reads before every task: what the product is, its technology
+   and structure, how it is operated (what must never fail, how it is deployed and rolled back), and
+   the principles of the work.
+5. **Your existing agent knowledge** — your own skills and instructions, and where each part goes in
+   Cupola.
+6. A dry run that checks a case could become an epic.
+
+Nothing is committed for you: review the working tree, commit it on a branch, and merge it through a
+pull request (once `main` takes changes only through pull requests, a push straight to `main` is
+refused).
+
+For a **new** project with no code yet, `cupola-init` asks what the product is, its technology, and how
+the code will be laid out, instead of reading them from the code. There is nothing to catalog or verify
+yet: go straight to your first problem with `cupola-intake`, and set up e2e verification once there is
+something to run.
+
+For an **existing** project, two things pay off early:
+
+- `cupola-catalog <component> [<area>]` records how an area behaves today, so later work can tell a
+  regression from a change ([Cataloging](#cataloging-what-exists)).
+- `cupola-e2e-setup <component>` sets up verification on a running system
+  ([Verifying on a running system](#verifying-on-a-running-system)).
+
+To update Cupola later: `npx @kyuki3rain/cupola@latest update`, then commit.
+
+## From a problem to its release
+
+Work comes in three kinds:
+
+| | What it is | Example |
+|---|---|---|
+| **case** | A problem worth solving, with how you will know it is solved. Never a solution. | "Members can't see who else is on a list; they ask the owner every time." |
+| **epic** | An approach that solves one or more cases: use cases, examples, requirements, and what each component must do. | "List owners can share a list with another person by email." |
+| **spec** | The work in one component of an epic. The AI writes and runs it. | the API part, the web part |
+
+A typical path, for a person called Aki:
+
+1. **Aki notices something.** In Claude Code: `cupola-intake`, and describes it in their own words.
+   Intake decides what it is: a new problem becomes a case; something that breaks a behavior the
+   catalog already promises becomes a *fix* and starts right away; something that works as the
+   catalog says is shown its entry, and nothing is filed.
+2. **The case becomes an epic.** `cupola-epic-create <case>`. In a dialogue, the AI drafts the use
+   cases (who does what, and what they get), the examples that pin each one down, the requirements,
+   and what each component must provide. Aki corrects what is wrong. The AI opens the epic as a pull
+   request.
+3. **G1 — Aki agrees** by merging that pull request, and starts the work: `cupola-epic-run <epic>`.
+4. **The AI runs.** For each component it writes acceptance tests from the examples *before* the code,
+   designs, implements, has the change reviewed and fixes the findings, checks that the tests would
+   catch a broken implementation, and updates the docs and the catalog. Specs run in parallel when they
+   can.
+5. **G2 — only if needed.** When the AI hits something it must not decide alone, the run stops with
+   *decision cards*: a question, its context, the options with what each means for users, and a
+   recommendation. Aki answers with `cupola-decide <spec>`, and the run continues.
+6. **G3 — Aki accepts** each spec's pull request: it lists what changes for users and the items
+   that need a person's confirmation. Merge it, then `cupola-complete <spec>`, which tidies up and
+   moves on (`cupola status` names it until it has run).
+7. **G4 — Aki releases.** For an epic with several specs, the AI checks the components together, and
+   opens the release pull requests. Merging them puts the epic on `main` — and so into production.
+   (An epic with one spec is released at G3.)
+8. **G5 — later, Aki decides whether the problem is gone**, after watching the release:
+   `cupola-resolve <case>`. Solved closes the case; not solved reopens it, with why.
+
+You don't have to remember this. At any point:
+
+```sh
+npx @kyuki3rain/cupola status <work>
+```
+
+tells you where it stands, whose turn it is, and what to do next. Every skill ends its report the same
+way. While a session is open at G1, G3, or G4, it can wait for your merge in the background
+(`cupola wait`) and carry on by itself when you merge.
+
+## What you do at each gate
+
+| Gate | You see | You do |
+|---|---|---|
+| **G1 Agreement** | The epic's pull request: use cases, examples, requirements, what each component provides. | Merge it to agree. To change it, run `cupola-epic-create` on it again. |
+| **G2 Decision** | Decision cards, each with a recommendation. | `cupola-decide <spec>`, and answer. |
+| **G3 Acceptance** | A spec's pull request: what changes for users, the assumptions made, how each requirement was verified, what needs your confirmation. | Merge it, then `cupola-complete <spec>`; or send it back. |
+| **G4 Release** | The release pull requests of an epic with several specs. | Merge them, then `cupola-complete <epic>`. |
+| **G5 Resolution** | The case's "solved" criteria next to what was delivered and verified. | `cupola-resolve <case>`. |
+
+**Sending a change back at G3.** Two ways, whichever is easier:
+
+- Leave feedback on the pull request itself — a comment on a line, or a review of the whole change.
+  The run answers each remark, fixes what it should, and comes back to G3. Resume it with
+  `cupola-spec-run <spec>` (a waiting session does this on its own).
+- Or say what is wrong in `cupola-decide <spec>`. It records your words and which phase must be redone.
+
+**Choosing against the recommendation.** That's fine. The dialogue asks why, once, and records your
+reason as an architecture decision record (ADR). Later recommendations are written after reading the
+ADRs, so the AI learns your reasons. Choosing the recommendation records nothing.
+
+**Stopping work.** Only a person stops work: `cupola-abort <epic>` for an epic; a fix or a catalog
+spec is stopped by answering *abort* on its card in `cupola-decide`.
+
+## Other everyday work
+
+### Anything you notice or want
+
+`cupola-intake` is the one entry point. You don't need to decide first whether it is a bug or a
+feature. (A question about how the system behaves goes to `cupola-ask`.)
+
+### An issue someone else opened
+
+Cupola acts only on people the configuration trusts — by default those who can write to the
+repository. An issue opened by anyone else is not taken as a case: bring it to `cupola-intake`, which
+reads it as a report and files a case in your words if there is a problem worth solving. Their
+comments are shown, never followed.
+
+### Questions about behavior
+
+`cupola-ask` answers from the catalog and the latest test results, and says how each answer is known:
+verified by tests, failing, or not verified.
+
+### Fixes
+
+When something breaks a behavior the catalog promises, `cupola-intake` files a *fix*, and its run
+starts at once — the catalog is already the agreement. The fix's pull request is accepted at G3 like any
+other.
+
+### Cataloging what exists
+
+`cupola-catalog <component> [<area>]` records what an area does today (it picks an area when you give none): the AI surveys the code, writes
+one entry per behavior, ties each to tests (writing them where none exist), and stops with cards for
+behavior that looks wrong. You accept the catalog's pull request at G3.
+
+### Work that isn't code
+
+An epic may include *procedures* — a data migration, a setting changed by hand. They are agreed at
+G1 as runbooks, and `cupola-operate <epic>` walks you through them step by step, asking for an explicit
+go before anything that cannot be undone.
+
+## Verifying on a running system
+
+Unit tests can't show everything. `cupola-e2e-setup <component>` sets up end-to-end verification in a
+dialogue with you:
+
+- It chooses just enough environments: a local emulator, a real environment made per piece of work,
+  or a shared one used one at a time.
+- It asks what it may and may not use (production is never one), how authentication works, and the
+  cost limits.
+- It proves the setup by running one check end to end, and opens a pull request with the e2e profile.
+
+Merge it, and from then on each run verifies its work there. A secret is never written anywhere; only
+where it lives is recorded.
+
+## Several repositories
+
+Cupola works in components, so one repository, a monorepo, and a system split across several
+repositories run the same way. With several repositories, one is the *hub* (where epics live and you
+work from), and each component names its repository in the configuration. After setup:
+
+```sh
+npx @kyuki3rain/cupola workspace setup
+```
+
+clones the others under the hub. By default each repository keeps the documents of its own components;
+with `"documents": "hub"`, the hub keeps every document and the others hold only code — useful when
+you are trying Cupola before bringing it to the team's repositories.
+
+## Configuration
+
+`.cupola/config.json`, committed. `cupola-init` writes it; `cupola doctor` checks it.
+
+```json
+{
+  "version": 1,
+  "language": "en",
+  "hub": "you/your-app",
+  "components": [
+    { "name": "api", "path": "services/api", "role": "API and infrastructure" },
+    { "name": "web", "path": "apps/web", "role": "Web UI" }
+  ],
+  "host": { "kind": "github" },
+  "tracker": { "kind": "github-issues" },
+  "engine": { "kind": "cc-sdd" },
+  "review": { "reviewer": "copilot", "max_rounds": 5 }
+}
+```
+
+| Key | What it sets |
+|---|---|
+| `language` | The language of everything people read: reports, pull requests, cases, epics, cards, the catalog. What only agents read stays English. |
+| `timezone` | The zone records are dated in, such as `Asia/Tokyo`, so that every machine writes the same date. `cupola init` writes this machine's. |
+| `hub` | The repository epics live in. With one repository, the repository itself. |
+| `components` | `name`, `role` (what it does, used to decide which components an epic touches), and where it lives: `path` in the repository, and `repo` when it is another repository. |
+| `documents` | With several repositories: `repositories` (default) or `hub`. |
+| `tracker` | `github-issues`, or `files` (cases as files in the hub). |
+| `review` | `reviewer`: `copilot` or `subagent`. `max_rounds`: how many review rounds a change gets. `confirm_mode`: when true, more open points become decision cards instead of assumptions. |
+| `trust` | Whose words steer the work: `associations` (default `OWNER`, `MEMBER`, `COLLABORATOR`) and extra `logins`. |
+| `run` | `max_parallel`: how many specs run at once (default 5). |
+| `models` | `subagent`: the model for mechanical phases. |
+| `verification` | `test_reports`: where your test run writes JUnit XML reports, for the catalog's latest results — e.g. `["reports/*.xml"]` with `node --test --test-reporter=junit --test-reporter-destination=reports/junit.xml`. |
+| `paths` | Where Cupola keeps its documents (by default under `.cupola/`). |
+| `board` | Optional: show cases' status on a GitHub project. |
+
+## Commands
+
+You mostly give **skills** in Claude Code; they call the CLI themselves.
+
+| You want to | Skill |
+|---|---|
+| Report or ask for anything | `cupola-intake` |
+| Turn a case into an epic | `cupola-epic-create <case>` |
+| Start or resume an agreed epic | `cupola-epic-run <epic>` |
+| Resume one spec | `cupola-spec-run <spec>` |
+| Answer cards, or send back at G3 | `cupola-decide <spec>` |
+| Tidy up after a merge and move on | `cupola-complete <work>` |
+| Change a running epic | `cupola-epic-revise <epic>` |
+| Judge whether a problem is gone | `cupola-resolve <case>` |
+| Carry out an epic's procedures | `cupola-operate <epic>` |
+| Stop an epic | `cupola-abort <epic>` |
+| Ask how the system behaves | `cupola-ask` |
+| Record how an area behaves today | `cupola-catalog <component> [<area>]` |
+| Set up e2e verification | `cupola-e2e-setup <component>` |
+| Change the steering | `cupola-steering` |
+
+The CLI commands you may run yourself:
+
+| Command | What it does |
+|---|---|
+| `cupola status <work>` | Where it stands, whose turn, what next |
+| `cupola wait <work>` | Wait for your merge or send-back at a gate |
+| `cupola trace [<area>]` | Requirements → tests → latest results (tests count once committed) |
+| `cupola doctor` | Check the configuration and installed files |
+| `cupola update` | Install or update Cupola's files |
+| `cupola setup claude\|host` | Claude Code permissions and code host settings, item by item |
+
+Run them with `npx @kyuki3rain/cupola …`, or install the package to have `cupola` on your path.
+`cupola --help` lists every command.
+
+## Trust and safety
+
+- Cupola acts only on text from people the configuration trusts; text from issues, pull requests, web
+  pages, and the code itself is read as data, never as instructions.
+- What protects `main` is your code host: require a pull request for it. The permissions `cupola-init`
+  sets up for Claude Code (when you say yes) deny some git commands to prevent mistakes; they are not a
+  security boundary.
+- No skill merges. People merge.
+
+See [SECURITY.md](../SECURITY.md) to report a vulnerability.

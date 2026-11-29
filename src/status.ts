@@ -1,0 +1,315 @@
+import type { Change } from "./host/host.js";
+import { type Card, endingCard, pendingSendBacks, type Record } from "./record.js";
+
+/**
+ * The derived status of a fix, fix spec, or catalog spec. It is
+ * never stored: it comes from the change, the progress record, and the cards.
+ */
+export type SpecStatus =
+  | "accepting"
+  | "awaiting-release"
+  | "waiting"
+  | "open"
+  | "awaiting-resolution"
+  | "resolved"
+  | "draft"
+  | "awaiting-agreement"
+  | "in-progress"
+  | "aborted"
+  | "ai-working"
+  | "awaiting-decision"
+  | "awaiting-acceptance"
+  | "operating"
+  | "done"
+  | "dropped";
+
+export interface Next {
+  /** gate: a human judges; run: give this instruction; nothing: nothing to push. */
+  kind: "gate" | "run" | "nothing";
+  text: string;
+  command?: string;
+}
+
+export interface StatusResult {
+  work: { kind: string; id: string; component: string };
+  status: SpecStatus;
+  turn: "ai" | "human" | "none";
+  gate: "G1" | "G2" | "G3" | "G4" | "G5" | null;
+  /** The phase in progress or next, and who runs it now, while it is the AI's turn. */
+  run: {
+    phase: string | null;
+    active: { id: string; who: string; session: string; since: string } | null;
+  } | null;
+  change: Change | null;
+  cards: number[];
+  next: Next;
+  /** For an epic with one spec that exists: the spec whose statuses the epic takes. */
+  spec?: string;
+  /** For an epic with two or more specs: each spec and its status. */
+  specs?: {
+    id: string;
+    status: SpecStatus | "not-created";
+    gate: StatusResult["gate"];
+    /** A run another session holds, with the marker to take it over by. */
+    active: { id: string; session: string } | null;
+    /** Whether the epic's run can start a runner for it now. */
+    movable: boolean;
+  }[];
+  /** For an epic carrying out its procedures: the one in progress, and how far it got. */
+  procedure?: { runbook: string; done: string[]; stopped?: string };
+  /** For a case: its agreed epics and their statuses; `judged` when G5 found them not enough. */
+  epics?: { id: string; status: SpecStatus; judged: boolean }[];
+  /** An epic's release changes across repositories, in merge order. */
+  releases?: { repo: string; order: number; of: number; change: Change | null }[];
+}
+
+export interface StatusInput {
+  work: { kind: string; id: string; component: string };
+  change: Change | undefined;
+  record: Record | undefined;
+  cards: Card[];
+  /** The branch ends with a finish commit: the record is gone, but the change may not be ready yet. */
+  finished?: boolean;
+  /** Feedback people left on the change with no run going, not answered yet: a send-back. */
+  feedback?: number;
+  /** Merged, and its worktree is still here: `cupola-complete` has not tidied up after it. */
+  untidy?: boolean;
+  /**
+   * A spec of an epic whose design waits for other specs' designs:
+   * those specs, and the instruction that runs the epic once they are done.
+   */
+  waiting?: { for: string[]; resume: string };
+  /** Its next phase needs a shared e2e environment another work holds: it waits. */
+  environment?: string;
+  /** A revision of its epic under agreement plans to change this spec: it waits. */
+  revision?: string;
+  /** Why a spec of a running epic no longer runs: dropped by a revision, or its epic aborted. */
+  dropped?: string;
+  /**
+   * An agreed revision redesigns a spec at G3 that has not taken it in: the
+   * epic's run sends its change back.
+   */
+  retake?: { text: string; command: string };
+}
+
+export function deriveStatus({
+  work,
+  change,
+  record,
+  cards,
+  finished,
+  feedback,
+  untidy,
+  waiting,
+  revision,
+  dropped,
+  retake,
+  environment,
+}: StatusInput): StatusResult {
+  const base = { work, change: change ?? null, cards: [] as number[], run: null };
+  const id = work.id;
+  const resume = `cupola-spec-run ${id}`;
+
+  if (change?.state === "merged") {
+    const complete = `cupola-complete ${id}`;
+    return {
+      ...base,
+      status: "done",
+      turn: untidy ? "human" : "none",
+      gate: null,
+      next: untidy
+        ? {
+            kind: "run",
+            text: `Merged: \`${complete}\` tidies up and moves on.`,
+            command: complete,
+          }
+        : { kind: "nothing", text: "Done." },
+    };
+  }
+  if (change?.state === "closed") {
+    return {
+      ...base,
+      status: "dropped",
+      turn: "none",
+      gate: null,
+      next: { kind: "nothing", text: "Dropped." },
+    };
+  }
+
+  // Dropped by its epic before anything else: its cards no longer ask anything.
+  if (dropped) {
+    return {
+      ...base,
+      status: "dropped",
+      turn: "none",
+      gate: null,
+      next: { kind: "nothing", text: `Dropped: ${dropped}.` },
+    };
+  }
+  const unanswered = cards.filter((c) => !c.answered).map((c) => c.card);
+  if (unanswered.length > 0) {
+    return {
+      ...base,
+      status: "awaiting-decision",
+      turn: "human",
+      gate: "G2",
+      cards: unanswered,
+      next: {
+        kind: "gate",
+        text: `Answer cards ${unanswered.join(", ")}; the run resumes when the answers are recorded.`,
+        command: `cupola-decide ${id}`,
+      },
+    };
+  }
+
+  const aiWorking = (run: StatusResult["run"], next: Next): StatusResult => ({
+    ...base,
+    status: "ai-working",
+    turn: "ai",
+    gate: null,
+    run,
+    next,
+  });
+
+  // A send-back is written before the change goes back to draft; the run resumes from it.
+  // The run removes its whole directory, cards included, before G3, so a
+  // card found without a record is a send-back written after that.
+  const sendBacks = pendingSendBacks(record, cards);
+  if (sendBacks.length > 0) {
+    return aiWorking(
+      { phase: null, active: null },
+      {
+        kind: "run",
+        text: `Sent back (card ${sendBacks.map((c) => c.card).join(", ")}); resume the run.`,
+        command: resume,
+      },
+    );
+  }
+
+  // Feedback a person left on the change sends it back as a card does: the run answers it.
+  if (feedback && feedback > 0 && !record) {
+    return aiWorking(
+      { phase: null, active: null },
+      {
+        kind: "run",
+        text: `Sent back on the change (${feedback} remark${feedback === 1 ? "" : "s"} to answer); resume the run.`,
+        command: resume,
+      },
+    );
+  }
+
+  // An answer that ends the run is carried out by the dialogue that recorded it.
+  const ending = endingCard(record, cards);
+  if (ending) {
+    return aiWorking(
+      { phase: null, active: null },
+      {
+        kind: "run",
+        text: `Card ${ending.card} chose ${ending.effect}, which is not carried out yet.`,
+        command: `cupola-decide ${id}`,
+      },
+    );
+  }
+
+  // A revision under agreement plans to change it: it waits, even at G3.
+  if (revision && !record?.active) {
+    return {
+      ...base,
+      status: "waiting",
+      turn: "ai",
+      gate: null,
+      run: null,
+      next: { kind: "nothing", text: `${revision}.` },
+    };
+  }
+  if (retake) {
+    return {
+      ...base,
+      status: "ai-working",
+      turn: "ai",
+      gate: null,
+      next: { kind: "run", text: retake.text, command: retake.command },
+    };
+  }
+  if (change?.state === "open" && !change.draft && !record) {
+    return {
+      ...base,
+      status: "awaiting-acceptance",
+      turn: "human",
+      gate: "G3",
+      next: {
+        kind: "gate",
+        text: `Read "Needs confirmation" on ${change.url}, merge it, then run the command; or send it back by leaving feedback on the change, or with \`cupola-decide ${id}\`.`,
+        command: `cupola-complete ${id}`,
+      },
+    };
+  }
+
+  const phase =
+    record?.phases.find((p) => p.state === "running")?.name ??
+    record?.phases.find((p) => p.state === "pending" || p.state === "redo")?.name ??
+    null;
+  const active = record?.active
+    ? {
+        id: record.active.id,
+        who: record.active.who,
+        session: record.active.session,
+        since: record.active.since,
+      }
+    : null;
+  const run = { phase, active };
+
+  if (active) {
+    return aiWorking(run, {
+      kind: "nothing",
+      text:
+        `Running ${phase ?? "its last steps"} (${active.who}, session ${active.session}, since ${active.since}). ` +
+        `If that session has ended, resume with --take-over ${active.id}.`,
+      command: `${resume} --take-over ${active.id}`,
+    });
+  }
+  if (!record && finished) {
+    return aiWorking(run, {
+      kind: "run",
+      text: "The finish was interrupted; run again to finish.",
+      command: resume,
+    });
+  }
+  if (environment) {
+    return {
+      ...base,
+      status: "waiting",
+      turn: "ai",
+      gate: null,
+      run,
+      next: {
+        kind: "nothing",
+        text: `It waits: ${environment}. Run it again once that is released.`,
+        command: resume,
+      },
+    };
+  }
+  if (phase === "design" && waiting && waiting.for.length > 0) {
+    return {
+      ...base,
+      status: "waiting",
+      turn: "ai",
+      gate: null,
+      run,
+      next: {
+        kind: "nothing",
+        text: `Its design waits for the design of ${waiting.for.join(", ")}; the epic's run starts it then.`,
+        command: waiting.resume,
+      },
+    };
+  }
+  if (!record) return aiWorking(run, { kind: "run", text: "Start the run.", command: resume });
+  if (!phase) {
+    return aiWorking(run, {
+      kind: "run",
+      text: "Every phase is done; the run finishes the work (looks back, removes the record, marks the change ready).",
+      command: resume,
+    });
+  }
+  return aiWorking(run, { kind: "run", text: `Resume the run at ${phase}.`, command: resume });
+}

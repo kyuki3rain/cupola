@@ -1,0 +1,26 @@
+# Changelog
+
+Cupola follows [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may change
+behavior; a patch version only fixes. Documents Cupola writes record their format as `method`: work in
+flight keeps its method until done, and `cupola update` moves the rest forward.
+
+## 0.1.0
+
+First public release.
+
+- Skills and a CLI for the whole flow on top of cc-sdd: cases, epics, specs in three modes (full, fix,
+  catalog), gates G1–G5, one repository or several, in components.
+- A user guide (`docs/guide.md`, Japanese `docs/guide.ja.md`).
+- Every document can live in the hub (`documents: "hub"`): other repositories hold only code.
+- `cupola wait` follows an epic past its gates on its own.
+- Only trusted people are acted on: by default the repository's owners, members, and collaborators
+  (`trust` in `.cupola/config.json`). An issue someone else opened is not taken as a case; their
+  comments are counted, never followed.
+- At G3, a change can be sent back by leaving feedback on it; the run answers it in review.
+- `timezone` in `.cupola/config.json` (an IANA name) sets the day records and documents are dated in;
+  `cupola init` writes the machine's zone.
+- Writes stay inside the repository (symlinks, repository names, IDs are checked).
+- `cupola init` denies Claude Code the git commands only a human runs (force pushes, pushes to the
+  default branch, changing remotes).
+- cc-sdd is checked against a digest before it is installed; dependencies are pinned by
+  `npm-shrinkwrap.json`.

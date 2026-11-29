@@ -1,0 +1,41 @@
+---
+kind: card
+method: 1
+card: {{n}}                     # 1, 2, … within this work item; never reused
+type: decision                 # decision | direction | stop-fix | looks-wrong
+about: [{{E2 | X3 | C1 | <catalog-id> | operations.<item> | A4}}]
+because: {{requirement-meaning | unacceptable-failure | one-way-door | operations | contract | pointless | not-a-fix | looks-wrong}}
+recommended: A
+options:                       # id → what the CLI does when it is chosen
+  A: continue                  # continue | revise-epic | abort | to-case | keep-as-is | known-issue | leave-out
+  B: continue
+answer:                        # written by cupola-decide: an option id, or `other`
+explainer:                     # optional: URL of the explainer page
+adr:                           # written by cupola-decide when the answer is not `recommended` and a reason was given
+---
+
+<!--
+HUMAN layer: a person answers this without opening anything else.
+- The question is one real question ending in "?", in terms of what users do and see.
+- Context first: who is affected and how it shows up for them. At most five lines. No code, no corner cases.
+- 2–4 options, mutually exclusive. Each says what users will experience and what it costs. Exactly one is recommended.
+- cupola-decide writes `answer` and the "Answer" section; the author of that commit is who answered.
+- The PRECISE content (exact semantics adopted) is written by the next run into requirements.md as a D# entry,
+  not here.
+-->
+
+# {{Question, ending in "?"}}
+
+{{Context: who is affected, what they are doing, and why the AI cannot decide this on its own (one line, from `because`).}}
+
+## A {{option, short}} — recommended
+
+{{What users experience. What it costs or rules out later.}}
+
+## B {{option, short}}
+
+{{What users experience. What it costs or rules out later.}}
+
+## Answer
+
+<!-- Written by cupola-decide. The human's own words are quoted, not paraphrased. -->

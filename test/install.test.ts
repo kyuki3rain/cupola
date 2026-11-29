@@ -1,0 +1,320 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { main } from "../src/main.js";
+
+function repo(): string {
+  const dir = mkdtempSync(join(tmpdir(), "cupola-install-"));
+  execFileSync("git", ["init", "-q", dir]);
+  execFileSync("git", ["remote", "add", "origin", "git@github.com:Acme/shop-api.git"], {
+    cwd: dir,
+  });
+  return dir;
+}
+
+async function cupola(cwd: string, ...argv: string[]) {
+  const out: string[] = [];
+  const code = await main([...argv, "--json"], {
+    out: (l) => out.push(l),
+    err: () => {},
+    cwd,
+    env: {},
+    engine: fakeEngine,
+  });
+  return { code, json: JSON.parse(out.join("\n")) };
+}
+
+/** cc-sdd as it writes its files, without running npx. */
+const KIRO_IMPL = ".claude/skills/kiro-impl/SKILL.md";
+const ENGINE_RAW = "---\nname: kiro-impl\ndisable-model-invocation: true\n---\n\n# kiro-impl\n";
+async function fakeEngine(language: string) {
+  return [
+    { path: KIRO_IMPL, content: ENGINE_RAW },
+    {
+      path: ".claude/skills/kiro-discovery/SKILL.md",
+      content: "---\nname: kiro-discovery\ndisable-model-invocation: true\n---\n",
+    },
+    {
+      path: ".kiro/settings/templates/specs/design.md",
+      content: `# Design (${language})\n\n## Architecture\n`,
+    },
+    { path: ".kiro/settings/templates/specs/requirements.md", content: "# Requirements\n" },
+  ];
+}
+
+const SKILL = join(".claude", "skills", "cupola-spec-run", "SKILL.md");
+const read = (dir: string, path: string) => readFileSync(join(dir, path), "utf8");
+
+describe("cupola init", () => {
+  it("writes a configuration from origin and installs the skills, the CLAUDE.md section, and principles", async () => {
+    const dir = repo();
+    writeFileSync(join(dir, "CLAUDE.md"), "# Shop API\n\nOur own notes.\n");
+    const { code, json } = await cupola(
+      dir,
+      "init",
+      "--component",
+      "api:services/api:HTTP API",
+      "--language",
+      "ja",
+    );
+    expect(code).toBe(0);
+    expect(JSON.parse(read(dir, ".cupola/config.json"))).toMatchObject({
+      language: "ja",
+      hub: "acme/shop-api",
+      components: [{ name: "api", path: "services/api", role: "HTTP API" }],
+      review: { reviewer: "copilot" },
+    });
+    expect(json.written).toEqual(
+      expect.arrayContaining([SKILL, "CLAUDE.md", ".kiro/steering/principles.md"]),
+    );
+    expect(read(dir, "CLAUDE.md")).toMatch(
+      /^# Shop API\n\nOur own notes\.\n\n<!-- cupola:begin[\s\S]*<!-- cupola:end -->\n$/,
+    );
+    const manifest = JSON.parse(read(dir, ".cupola/manifest.json"));
+    expect(manifest.files[SKILL]).toMatchObject({ owner: "cupola" });
+    expect((await cupola(dir, "doctor")).json.ok).toBe(true);
+  });
+
+  it("names the default component in kebab case", async () => {
+    const base = mkdtempSync(join(tmpdir(), "cupola-install-"));
+    const dir = join(base, "My_Repo");
+    execFileSync("git", ["init", "-q", dir]);
+    await cupola(dir, "init", "--hub", "acme/my-repo");
+    expect(JSON.parse(read(dir, ".cupola/config.json")).components).toEqual([
+      { name: "my-repo", role: "the whole repository" },
+    ]);
+  });
+
+  it("installs the ADR template only in the hub", async () => {
+    const dir = repo(); // origin is acme/shop-api
+    mkdirSync(join(dir, ".cupola"));
+    writeFileSync(
+      join(dir, ".cupola", "config.json"),
+      JSON.stringify({
+        version: 1,
+        language: "en",
+        hub: "acme/shop-project",
+        components: [{ name: "api", repo: "acme/shop-api", role: "API" }],
+        host: { kind: "github" },
+        tracker: { kind: "github-issues" },
+        engine: { kind: "cc-sdd" },
+        review: { reviewer: "copilot" },
+      }),
+    );
+    expect((await cupola(dir, "update")).code).toBe(0);
+    expect(existsSync(join(dir, ".cupola/adr", "TEMPLATE.md"))).toBe(false);
+    expect(existsSync(join(dir, SKILL))).toBe(true);
+    const hub = repo();
+    await cupola(hub, "init");
+    expect(existsSync(join(hub, ".cupola/adr", "TEMPLATE.md"))).toBe(true);
+  });
+
+  it("refuses to overwrite a configuration", async () => {
+    const dir = repo();
+    await cupola(dir, "init");
+    expect((await cupola(dir, "init")).json.error).toMatch(/exists/);
+  });
+});
+
+describe("cupola update", () => {
+  it("is what doctor points to for a managed file edited here or removed", async () => {
+    const dir = repo();
+    await cupola(dir, "init");
+    expect(
+      ((await cupola(dir, "doctor")).json.warnings as string[]).filter((w) =>
+        /edited here|is missing/.test(w),
+      ),
+    ).toEqual([]);
+    writeFileSync(join(dir, SKILL), "Our own run.\n");
+    rmSync(join(dir, ".claude", "skills", "cupola-review", "SKILL.md"));
+    expect((await cupola(dir, "doctor")).json.warnings).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^\.claude\/skills\/cupola-spec-run\/SKILL\.md was edited here/),
+        expect.stringMatching(/^\.claude\/skills\/cupola-review\/SKILL\.md is missing/),
+      ]),
+    );
+  });
+
+  it("changes nothing on a second run", async () => {
+    const dir = repo();
+    await cupola(dir, "init");
+    expect((await cupola(dir, "update")).json).toMatchObject({ written: [], conflicts: [] });
+  });
+
+  it("keeps the project's steering and a local edit that Cupola did not also change", async () => {
+    const dir = repo();
+    await cupola(dir, "init");
+    writeFileSync(join(dir, ".kiro", "steering", "principles.md"), "ours\n");
+    writeFileSync(join(dir, SKILL), "edited here\n");
+    const r = (await cupola(dir, "update")).json;
+    expect(r.kept).toEqual(expect.arrayContaining([SKILL, ".kiro/steering/principles.md"]));
+    expect(read(dir, SKILL)).toBe("edited here\n");
+    expect(read(dir, ".kiro/steering/principles.md")).toBe("ours\n");
+  });
+
+  it("stops when a file changed both here and in Cupola, until the human chooses", async () => {
+    const dir = repo();
+    await cupola(dir, "init");
+    const path = join(dir, ".cupola", "manifest.json");
+    const manifest = JSON.parse(readFileSync(path, "utf8"));
+    manifest.files[SKILL].sha256 = "0".repeat(64); // as if an older Cupola had installed something else
+    writeFileSync(path, JSON.stringify(manifest));
+    writeFileSync(join(dir, SKILL), "edited here\n");
+
+    const stopped = await cupola(dir, "update");
+    expect(stopped.code).toBe(1);
+    expect(stopped.json).toMatchObject({ conflicts: [SKILL], written: [] });
+
+    expect((await cupola(dir, "update", "--keep", SKILL)).code).toBe(0);
+    expect(read(dir, SKILL)).toBe("edited here\n");
+    expect((await cupola(dir, "update")).code).toBe(0); // the choice holds on later updates
+    expect(read(dir, SKILL)).toBe("edited here\n");
+
+    writeFileSync(
+      path,
+      JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), files: { ...manifest.files } }),
+    );
+    expect((await cupola(dir, "update", "--take-new", SKILL)).code).toBe(0);
+    expect(read(dir, SKILL)).toMatch(/^---\nname: cupola-spec-run/);
+  });
+
+  it("takes a directory for the choice: every conflicting file under it", async () => {
+    const dir = repo();
+    await cupola(dir, "init");
+    const path = join(dir, ".cupola", "manifest.json");
+    const manifest = JSON.parse(readFileSync(path, "utf8"));
+    manifest.files[SKILL].sha256 = "0".repeat(64);
+    writeFileSync(path, JSON.stringify(manifest));
+    writeFileSync(join(dir, SKILL), "edited here\n");
+    expect((await cupola(dir, "update", "--take-new", ".claude/skill")).code).toBe(1); // not a prefix of a name
+    expect((await cupola(dir, "update", "--take-new", ".claude/skills/")).code).toBe(0);
+    expect(read(dir, SKILL)).toMatch(/^---\nname: cupola-spec-run/);
+  });
+
+  it("replaces only the marked section of CLAUDE.md", async () => {
+    const dir = repo();
+    await cupola(dir, "init");
+    const claude = read(dir, "CLAUDE.md");
+    writeFileSync(join(dir, "CLAUDE.md"), `${claude}\n## Ours\n\nkept\n`);
+    await cupola(dir, "update");
+    expect(read(dir, "CLAUDE.md")).toContain("## Ours\n\nkept");
+  });
+
+  it("asks for init first", async () => {
+    const dir = repo();
+    expect((await cupola(dir, "update")).json.error).toMatch(/cupola init/);
+    expect(existsSync(join(dir, ".cupola", "manifest.json"))).toBe(false);
+  });
+});
+
+describe("the cc-sdd engine", () => {
+  it("installs cc-sdd's skills and settings with Cupola's patch, in English whatever the language, and records the engine", async () => {
+    const dir = repo();
+    const { json } = await cupola(dir, "init", "--language", "ja");
+    expect(json.written).toEqual(
+      expect.arrayContaining([KIRO_IMPL, ".kiro/settings/templates/specs/design.md"]),
+    );
+    expect(read(dir, KIRO_IMPL)).toContain("disable-model-invocation: false");
+    const design = read(dir, ".kiro/settings/templates/specs/design.md");
+    expect(design).toMatch(/^# Design \(en\)\n\n<!-- cupola:begin design-contract-and-catalog -->/);
+    expect(design).toMatch(/<!-- cupola:end -->\n\n## Architecture\n$/);
+    expect(read(dir, ".kiro/settings/templates/specs/requirements.md")).toMatch(
+      /^# Requirements\n\n<!-- cupola:begin requirements-cupola-sections -->[\s\S]*## Assumptions/,
+    );
+    const manifest = JSON.parse(read(dir, ".cupola/manifest.json"));
+    expect(manifest.engine).toEqual({ kind: "cc-sdd", version: "3.1.0", language: "en" });
+    expect(manifest.files[KIRO_IMPL]).toMatchObject({
+      owner: "engine-patched",
+      patches: ["invoke-kiro-impl"],
+    });
+    expect((await cupola(dir, "update")).json).toMatchObject({ written: [], conflicts: [] });
+    expect((await cupola(dir, "doctor")).json.warnings).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/spec engine/)]),
+    );
+    expect((await cupola(dir, "spec", "path", "shared-lists-api")).json).toEqual({
+      spec: "shared-lists-api",
+      path: ".kiro/specs/shared-lists-api",
+      exists: false,
+    });
+  });
+
+  it("adopts a cc-sdd installed by hand, and keeps a real local edit as a conflict", async () => {
+    const dir = repo();
+    // As a project has it after running cc-sdd itself.
+    for (const f of await fakeEngine("en")) {
+      mkdirSync(join(dir, f.path, ".."), { recursive: true });
+      writeFileSync(join(dir, f.path), f.content);
+    }
+    writeFileSync(join(dir, ".kiro/settings/templates/specs/design.md"), "# Ours\n");
+    const first = await cupola(dir, "init");
+    // Nothing is written until every conflict is chosen.
+    expect(first.json.written).toEqual([]);
+    expect(first.json.conflicts).toEqual([".kiro/settings/templates/specs/design.md"]);
+    const kept = await cupola(dir, "update", "--keep", ".kiro/settings/templates/specs/design.md");
+    expect(kept.code).toBe(0);
+    // cc-sdd's own text is not a local edit: it is replaced by the patched one.
+    expect(kept.json.written).toContain(KIRO_IMPL);
+    expect(read(dir, KIRO_IMPL)).toContain("disable-model-invocation: false");
+    expect(read(dir, ".kiro/settings/templates/specs/design.md")).toBe("# Ours\n");
+  });
+
+  it("stops when a patch's anchor is gone", async () => {
+    const dir = repo();
+    const out: string[] = [];
+    await main(["init", "--json"], {
+      out: (l) => out.push(l),
+      err: () => {},
+      cwd: dir,
+      env: {},
+      engine: async (l) =>
+        (await fakeEngine(l)).map((f) =>
+          f.path === KIRO_IMPL ? { ...f, content: "# changed upstream\n" } : f,
+        ),
+    });
+    expect(JSON.parse(out.join("\n")).error).toMatch(
+      /patch invoke-kiro-impl: .*no longer contains/,
+    );
+  });
+});
+
+describe("the cc-sdd engine's edges", () => {
+  it("takes a language cc-sdd cannot write: the engine runs in English", async () => {
+    const dir = repo();
+    expect((await cupola(dir, "init", "--language", "pt-BR")).json.error).toBeUndefined();
+    expect(JSON.parse(read(dir, ".cupola/config.json")).language).toBe("pt-BR");
+  });
+
+  it("records no patch on a file kept against it, and doctor says the skill is not invocable", async () => {
+    const dir = repo();
+    mkdirSync(join(dir, ".claude/skills/kiro-impl"), { recursive: true });
+    writeFileSync(join(dir, KIRO_IMPL), `${ENGINE_RAW}\nOur notes.\n`);
+    expect((await cupola(dir, "init")).json.conflicts).toEqual([KIRO_IMPL]);
+    expect((await cupola(dir, "update", "--keep", KIRO_IMPL)).code).toBe(0);
+    const manifest = JSON.parse(read(dir, ".cupola/manifest.json"));
+    expect(manifest.files[KIRO_IMPL].patches).toBeUndefined();
+    expect((await cupola(dir, "doctor")).json.warnings).toEqual(
+      expect.arrayContaining([expect.stringMatching(/kiro-impl cannot be invoked/)]),
+    );
+  });
+
+  it("takes `$` in a replacement literally, and refuses a spec name that is not one", async () => {
+    const { applyPatch, specPath } = await import("../src/engine/cc-sdd.js");
+    expect(
+      applyPatch("cost x", { id: "p", file: "f", kind: "replace", from: "x", to: "$& and $$5" }),
+    ).toBe("cost $& and $$5");
+    expect(() => specPath("../../src")).toThrow(/not a spec name/);
+  });
+});
+
+describe("the cc-sdd engine's digest", () => {
+  it("depends on each file's path and content, not on their order", async () => {
+    const { digest } = await import("../src/engine/cc-sdd.js");
+    const a = { path: "a", content: "x" };
+    const b = { path: "b", content: "y" };
+    expect(digest([a, b])).toBe(digest([b, a]));
+    expect(digest([a, b])).not.toBe(digest([a, { ...b, content: "z" }]));
+    expect(digest([{ path: "ab", content: "" }])).not.toBe(digest([{ path: "a", content: "b" }]));
+  });
+});

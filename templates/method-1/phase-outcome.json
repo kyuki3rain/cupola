@@ -1,0 +1,29 @@
+{
+  "$comment": "What a phase agent hands to `cupola run record <spec> --outcome <file>`. The runner reads only `result` and `note`. `result`: done | redo (with `redo`: the phase to redo) | cards (with `cards`) | blocked (with `blocker`) | waiting | not-a-fix | needs-environment (with `environments`: the shared e2e environments, or `pool:<name>`, that the plan of an e2e or accept phase needs; `cupola run next` locks them and gives the phase again). Leave out the keys that do not apply (redo, cards, blocker, outside, drafts, skip, environments); empty lists are accepted too. Strict schema; unknown keys are rejected so that a phase cannot pass state outside the CLI's knowledge.",
+  "phase": "{{phase name of the work's mode}}",
+  "result": "{{done | redo | cards | blocked | waiting | not-a-fix | needs-environment}}",
+  "redo": "{{phase to redo, or null}}",
+  "cards": [
+    "{{card file names under cards/, when result is cards}}"
+  ],
+  "blocker": "{{what is missing and how to resume, or null}}",
+  "outside": [
+    {
+      "kind": "{{aws:cloudformation-stack}}",
+      "id": "{{stack name}}",
+      "where": "{{account/region or URL}}",
+      "credential": "{{profile or principal name — never a secret}}",
+      "cleanup": "{{done | pending | kept: reason}}"
+    }
+  ],
+  "drafts": [
+    "{{case draft file names under drafts/}}"
+  ],
+  "skip": [
+    "{{later pending phases that do not apply (e.g. doc, e2e of a fix); an empty list when none}}"
+  ],
+  "environments": [
+    "{{<component>.<environment> or pool:<name>, when result is needs-environment}}"
+  ],
+  "note": "{{one line}}"
+}

@@ -1,0 +1,1247 @@
+import { codeChanges } from "../code.js";
+import { type Config, epicPath, type Paths, resolveComponents } from "../config.js";
+import { E2E_PROFILE } from "../e2e.js";
+import { projectProfile } from "../e2e-project.js";
+import { EpicFront, parseEpic } from "../epic.js";
+import { fromPeople, trusted } from "../feedback.js";
+import { git, originDefaultBranch } from "../git.js";
+import { github } from "../host/github.js";
+import type { Author, Change, CodeHost } from "../host/host.js";
+import type { Io } from "../io.js";
+import { currentProcedure, procedureRecords } from "../procedure.js";
+import { endingCard, parseRecord, type Record as RunRecord } from "../record.js";
+import { releaseChanges, releasesOf } from "../release.js";
+import { epicBranchName, specName, specNamesOf } from "../spec.js";
+import { deriveStatus, type StatusResult } from "../status.js";
+import type { CaseDoc } from "../tracker/tracker.js";
+import { gitTree, type Tree } from "../tree.js";
+import { findSpecDocument, MissingWorkError, readCards, runDir, workBranchName } from "../work.js";
+import { locateWork, type Workspace, workspace } from "../workspace.js";
+import { recordsAbort } from "./epic.js";
+import { environmentsInUse } from "./locks.js";
+import { carriedOut, droppedBecause, pendingPlan, redesignToTakeIn } from "./revision.js";
+import { trackerOf } from "./work.js";
+
+/**
+ * Fetches a branch into its tracking ref. Runners of one epic fetch the same
+ * refs at once, and git refuses a ref another fetch has locked: the tracking
+ * ref that fetch is writing is then as fresh as this one would be.
+ */
+export async function fetchOrKeep(root: string, branch: string, tracking: string): Promise<void> {
+  try {
+    await git(root, ["fetch", "--quiet", "origin", `+${branch}:${tracking}`]);
+  } catch (error) {
+    if (!(await hasRef(root, tracking))) throw error;
+  }
+}
+
+async function hasRef(root: string, ref: string): Promise<boolean> {
+  try {
+    await git(root, ["rev-parse", "--verify", "--quiet", ref]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Where a work item's files are: its branch — origin's copy, or the local one
+ * when that holds everything origin has and more (a push that failed) — else
+ * the current commit, for a merged item whose branch is gone.
+ */
+export async function workTree(root: string, branch: string): Promise<{ tree: Tree; ref: string }> {
+  const local = `refs/heads/${branch}`;
+  const tracking = `refs/remotes/origin/${branch}`;
+  const remotes = (await git(root, ["remote"])).split("\n");
+  let onOrigin = false;
+  if (remotes.includes("origin")) {
+    try {
+      await git(root, ["ls-remote", "--exit-code", "--heads", "origin", local]);
+      onOrigin = true;
+    } catch (error) {
+      // Exit code 2: origin is reachable and the branch is not on it.
+      if ((error as { code?: number }).code !== 2) {
+        throw new Error(`cannot reach origin to read ${branch}; try again when it is reachable`);
+      }
+    }
+    if (onOrigin) await fetchOrKeep(root, local, tracking);
+  }
+  const hasLocal = await hasRef(root, local);
+  if (onOrigin) {
+    if (hasLocal) {
+      try {
+        await git(root, ["merge-base", "--is-ancestor", tracking, local]);
+        return { tree: gitTree(root, local), ref: local };
+      } catch {
+        // the local branch lacks origin's commits: origin is the newer account
+      }
+    }
+    return { tree: gitTree(root, tracking), ref: tracking };
+  }
+  if (hasLocal) return { tree: gitTree(root, local), ref: local };
+  return { tree: gitTree(root, "HEAD"), ref: "HEAD" };
+}
+
+export async function status(
+  io: Io,
+  id: string,
+  json: boolean,
+  /** Only a case: its name may also be a work item's. */
+  onlyCase = false,
+): Promise<number> {
+  // Cases and epics are the hub's: from another repository, read through it.
+  const ws = await workspace(io);
+  const root = ws.here.isHub ? ws.root : ws.hub.main;
+  const config = ws.config;
+  let result: StatusResult;
+  if (onlyCase) {
+    const found = await caseStatus(io, root, config, id);
+    if (!found) throw new MissingWorkError(`no case ${id} in the tracker`);
+    io.out(json ? JSON.stringify(found) : describe(found));
+    return 0;
+  }
+  try {
+    result = await workStatus(io, root, config, id);
+  } catch (error) {
+    if (!(error instanceof MissingWorkError)) throw error;
+    const found = await caseStatus(io, root, config, id);
+    if (!found) throw new MissingWorkError(`${error.message}, and no case ${id} in the tracker`);
+    result = found;
+  }
+  io.out(json ? JSON.stringify(result) : describe(result));
+  return 0;
+}
+
+/** Marks a Log line of a case found not solved at G5, naming the epics judged. */
+const NOT_SOLVED = /<!--\s*cupola:not-solved\s+(\{.*?\})\s*-->/g;
+
+/** The epics a case's Log says G5 already judged not enough. */
+export function judgedEpics(caseText: string): Set<string> {
+  const judged = new Set<string>();
+  for (const m of caseText.matchAll(NOT_SOLVED)) {
+    try {
+      const epics = (JSON.parse(m[1] ?? "{}") as { epics?: unknown }).epics;
+      if (Array.isArray(epics)) for (const e of epics) judged.add(String(e));
+    } catch {
+      // a marker someone edited by hand: it names nothing
+    }
+  }
+  return judged;
+}
+
+/** The marker that `cupola work reopen` appends to the Log line. */
+export function notSolvedMarker(epics: string[]): string {
+  return `<!-- cupola:not-solved ${JSON.stringify({ epics })} -->`;
+}
+
+/**
+ * A case's agreed epics — those on origin's default branch that list it —
+ * with their statuses. Undefined when the tracker has no such case.
+ */
+export async function caseEpics(
+  io: Io,
+  root: string,
+  config: Config,
+  id: string,
+): Promise<{ doc: CaseDoc; epics: NonNullable<StatusResult["epics"]> } | undefined> {
+  const doc = await (await trackerOf(io)).show(id);
+  if (!doc) return undefined;
+  // The tracker may find it by another name (an issue number): the epics list the case's id.
+  const caseId = doc.id;
+  const base = await originDefaultBranch(root);
+  if (!base) throw new Error("cannot tell origin's default branch, where agreed epics are");
+  const ref = `refs/remotes/origin/${base}`;
+  await git(root, ["fetch", "--quiet", "origin", `+refs/heads/${base}:${ref}`]);
+  const agreed = gitTree(root, ref);
+  const judged = judgedEpics(doc.text);
+  const epics: NonNullable<StatusResult["epics"]> = [];
+  for (const file of (await agreed.list(config.paths.epics))
+    .filter((f) => f.endsWith(".md"))
+    .sort()) {
+    const raw = (await agreed.read(`${config.paths.epics}/${file}`)) ?? "";
+    const front = EpicFront.safeParse(parseEpic(raw).front);
+    if (!front.success || !front.data.cases.includes(caseId)) continue;
+    const epic = file.slice(0, -3);
+    const of = await workStatus(io, root, config, epic);
+    epics.push({ id: epic, status: of.status, judged: judged.has(epic) });
+  }
+  return { doc, epics };
+}
+
+/**
+ * The status of a case: open until an agreed epic exists, in
+ * progress while one is not done, awaiting resolution (G5) when all are, and
+ * resolved once closed. Epics G5 found not enough, and aborted ones, no longer
+ * count, so the case is open again.
+ */
+export async function caseStatus(
+  io: Io,
+  root: string,
+  config: Config,
+  id: string,
+): Promise<StatusResult | undefined> {
+  const found = await caseEpics(io, root, config, id);
+  if (!found) return undefined;
+  const { doc, epics } = found;
+  id = doc.id;
+  const base = {
+    work: { kind: "case", id, component: "" },
+    change: null,
+    cards: [],
+    run: null,
+    epics,
+  };
+  if (!doc.open) {
+    return {
+      ...base,
+      status: "resolved",
+      turn: "none",
+      gate: null,
+      next: { kind: "nothing", text: "Resolved." },
+    };
+  }
+  const counted = epics.filter(
+    (e) => !e.judged && e.status !== "aborted" && e.status !== "dropped",
+  );
+  if (counted.length === 0) {
+    return {
+      ...base,
+      status: "open",
+      turn: "none",
+      gate: null,
+      next: {
+        kind: "nothing",
+        text: "No agreed epic works on it; turn it into one when you choose.",
+        command: `cupola-epic-create ${id}`,
+      },
+    };
+  }
+  const running = counted.filter((e) => e.status !== "done");
+  if (running.length > 0) {
+    return {
+      ...base,
+      status: "in-progress",
+      turn: "none",
+      gate: null,
+      next: {
+        kind: "nothing",
+        text: `It follows its epics: ${running.map((e) => `${e.id} (${e.status})`).join(", ")}.`,
+      },
+    };
+  }
+  return {
+    ...base,
+    status: "awaiting-resolution",
+    turn: "human",
+    gate: "G5",
+    next: {
+      kind: "gate",
+      text: `Its epics are done (${counted.map((e) => e.id).join(", ")}); judge whether the problem is gone.`,
+      command: `cupola-resolve ${id}`,
+    },
+  };
+}
+
+/**
+ * With every document in the hub, a work's documents and code are
+ * merged together, the code first. What is left when they are not: the
+ * change to act on and what to do, or undefined when nothing is.
+ */
+async function codeLeft(
+  io: Io,
+  ws: Workspace,
+  branch: string,
+  component: string,
+  hub: Change | undefined,
+): Promise<{ change: Change; text: string } | undefined> {
+  if (component === "system" || (hub?.state !== "merged" && hub?.state !== "closed"))
+    return undefined;
+  const codes = (await codeChanges(io, ws, branch, [component])).flatMap((c) =>
+    c.change ? [c.change] : [],
+  );
+  if (hub.state === "closed") {
+    // The code reached main while its documents did not: they have to follow it.
+    const merged = codes.find((c) => c.state === "merged");
+    return merged
+      ? {
+          change: hub,
+          text: `has its code change merged (${merged.url}), but its documents' change was closed (${hub.url}): reopen and merge it, then run the command.`,
+        }
+      : undefined;
+  }
+  const draft = codes.find((c) => c.state === "open" && c.draft);
+  if (draft)
+    return {
+      change: draft,
+      text: `is merged; its code change is still a draft (${draft.url}): mark it ready and merge it, then run the command.`,
+    };
+  const open = codes.find((c) => c.state === "open");
+  if (open)
+    return {
+      change: open,
+      text: `is merged; merge its code change too (${open.url}), then run the command.`,
+    };
+  const closed = codes.find((c) => c.state === "closed");
+  if (closed)
+    return {
+      change: closed,
+      text: `is merged, but its code change was closed without merging (${closed.url}): the documents describe code that is not there; reopen and merge it, then run the command.`,
+    };
+  return undefined;
+}
+
+/** The status of any work item: a spec, fix, or catalog spec, or else an epic. */
+export async function workStatus(
+  io: Io,
+  hubRoot: string,
+  config: Config,
+  id: string,
+): Promise<StatusResult> {
+  const branch = workBranchName(id);
+  // The work lives in its component's repository; epics, cases, and revisions in the hub.
+  const ws = await workspace({ ...io, cwd: hubRoot });
+  const hub = hubRoot;
+  const located = await locateWork(ws, id, { branch });
+  const root = located.slug === ws.here.slug ? hubRoot : located.main;
+  const rootOf = (component: string) => {
+    const slug = ws.repoOf(component);
+    return slug === located.slug ? root : ws.checkout(slug).main;
+  };
+  const { tree, ref } = await workTree(root, branch);
+  let doc: Awaited<ReturnType<typeof findSpecDocument>>;
+  try {
+    doc = await findSpecDocument(tree, config, id, located.slug);
+  } catch (error) {
+    if (!(error instanceof MissingWorkError)) throw error;
+    const epic = await epicStatus(io, hub, config, root === hub ? tree : gitTree(hub, "HEAD"), id);
+    if (epic) return epic;
+    // Only a document missing from the branch sends us to the current commit.
+    const missing = (e: unknown) =>
+      e instanceof MissingWorkError
+        ? new MissingWorkError(`${e.message}, and no ${epicPath(config.paths, id)}`)
+        : e;
+    // A merged item whose branch is gone is on origin's default branch, which the main
+    // checkout (the human's, never pulled by Cupola) may not have caught up with.
+    const trees = ref === "HEAD" ? [] : [gitTree(root, "HEAD")];
+    const base = await originDefaultBranch(root);
+    if (base) {
+      try {
+        await git(root, [
+          "fetch",
+          "--quiet",
+          "origin",
+          `+refs/heads/${base}:refs/remotes/origin/${base}`,
+        ]);
+        trees.push(gitTree(root, `refs/remotes/origin/${base}`));
+      } catch {
+        // origin unreachable: the current commit is all there is
+      }
+    }
+    // A spec of an epic with two or more specs is merged into its epic branch.
+    trees.push(...(await epicBranchTrees(root, id)));
+    let found: Awaited<ReturnType<typeof findSpecDocument>> | undefined;
+    let last: unknown = error;
+    for (const t of trees) {
+      try {
+        found = await findSpecDocument(t, config, id);
+        break;
+      } catch (e) {
+        if (!(e instanceof MissingWorkError)) throw e;
+        last = e;
+      }
+    }
+    if (!found) throw missing(last);
+    doc = found;
+  }
+  const raw = await tree.read(`${runDir(id)}/record.json`);
+  const record = raw === undefined ? undefined : parseRecord(raw);
+  const read = await readCards(tree, id);
+  const inEpic = doc.kind === "spec" && doc.epic ? doc.epic : undefined;
+  const cards = inEpic ? await carriedOut(io, hub, id, inEpic, read) : read;
+  const host = (io.host ?? github)(root);
+  const change = await host.findChange(branch);
+
+  // The only spec of an epic outside the hub is released with its `system` change:
+  // merged alone, it is not done until that one is merged too.
+  if (inEpic && change?.state === "merged" && located.slug !== ws.hub.slug) {
+    const system = await (io.host ?? github)(hub).findChange(workBranchName(`${inEpic}-system`));
+    if (system?.state === "open") {
+      return {
+        work: { kind: doc.kind, id, component: doc.component },
+        change: system,
+        cards: [],
+        run: null,
+        status: "awaiting-acceptance",
+        turn: "human",
+        gate: "G3",
+        next: {
+          kind: "gate",
+          text: `${id} is merged; merge its system change too (${system.url}), then run the command.`,
+          command: `cupola-complete ${id}`,
+        },
+      };
+    }
+  }
+  // With every document in the hub, its code change is merged with it.
+  const code =
+    ws.config.documents === "hub"
+      ? await codeLeft(io, ws, branch, doc.component, change)
+      : undefined;
+  if (code) {
+    return {
+      work: { kind: doc.kind, id, component: doc.component },
+      change: code.change,
+      cards: [],
+      run: null,
+      status: "awaiting-acceptance",
+      turn: "human",
+      gate: "G3",
+      next: {
+        kind: "gate",
+        text: `${id} ${code.text}`,
+        command: `cupola-complete ${id}`,
+      },
+    };
+  }
+  const subject = ref === "HEAD" ? "" : await git(root, ["log", "-1", "--format=%s", ref]);
+  // Outside the hub, the epic is read from the hub: the spec's branch has no epics.
+  const waitsFor = inEpic
+    ? await waitingFor(
+        rootOf,
+        ws.config.paths,
+        root === hub ? tree : await hubAgreed(hub),
+        inEpic,
+        doc.component,
+      )
+    : [];
+  const dropped = inEpic ? await droppedBecause(io, hub, inEpic, doc.component) : undefined;
+  const redesign = inEpic ? await redesignToTakeIn(hub, tree, id) : undefined;
+  const pending =
+    inEpic && change?.state !== "merged" && change?.state !== "closed"
+      ? await pendingPlan(io, hub, inEpic, doc.component)
+      : undefined;
+  const environment = await environmentWait(root, tree, record, id);
+  const people = await peopleFeedback(host, change, record, ws.config);
+  const left = change?.state === "merged" && (await untidy(root, branch));
+  const derived = deriveStatus({
+    work: { kind: doc.kind, id, component: doc.component },
+    change,
+    record,
+    cards,
+    ...(people > 0 ? { feedback: people } : {}),
+    ...(left ? { untidy: true } : {}),
+    ...(environment ? { environment } : {}),
+    finished: subject === `cupola: ${id}: finish`,
+    ...(doc.epic && waitsFor.length > 0
+      ? { waiting: { for: waitsFor, resume: `cupola-epic-run ${doc.epic}` } }
+      : {}),
+    ...(inEpic && change?.state !== "merged" && dropped ? { dropped } : {}),
+    ...(inEpic && redesign && change?.state === "open" && !change.draft && !record
+      ? {
+          retake: {
+            text: `R${redesign} of ${inEpic}, agreed, redesigns it: the epic's run sends its change back and runs it again.`,
+            command: `cupola-epic-run ${inEpic}`,
+          },
+        }
+      : {}),
+    ...(inEpic && pending
+      ? {
+          revision: `R${pending.revision} of ${inEpic} plans to ${pending.plan} it; it waits until the revision is agreed (G1)`,
+        }
+      : {}),
+  });
+  // At G3 with every document in the hub, its code change is merged first.
+  if (derived.gate === "G3" && change?.state === "open" && ws.config.documents === "hub") {
+    const codes = (await codeChanges(io, ws, branch, [doc.component])).flatMap((c) =>
+      c.change?.state === "open" ? [c.change.url] : [],
+    );
+    if (codes.length > 0)
+      return {
+        ...derived,
+        next: {
+          ...derived.next,
+          text: `Its code change goes first: ${codes.join(", ")}. ${derived.next.text.replace(/merge it,/, "merge both, the code change first,")}`,
+        },
+      };
+  }
+  return derived;
+}
+
+/**
+ * Why a run whose next phase needs shared e2e environments cannot take them
+ * now; undefined when it can, or when no phase needs any.
+ */
+async function environmentWait(
+  root: string,
+  tree: Tree,
+  record: RunRecord | undefined,
+  id: string,
+): Promise<string | undefined> {
+  if (!record || record.active) return undefined;
+  const phase =
+    record.phases.find((p) => p.state === "running") ??
+    record.phases.find((p) => p.state === "pending" || p.state === "redo");
+  if (!phase?.needs?.length) return undefined;
+  const ws = await workspace({ out: () => {}, err: () => {}, cwd: root });
+  const project = await projectProfile(ws, root, await tree.read(E2E_PROFILE));
+  if (!project.profile) return undefined;
+  return environmentsInUse(project.rootOf, project.profile, phase.needs, id);
+}
+
+/** Trees of the epic branches on origin whose epic a spec named `id` may belong to. */
+async function epicBranchTrees(root: string, id: string): Promise<Tree[]> {
+  let out: string;
+  try {
+    out = await git(root, ["ls-remote", "--heads", "origin", "refs/heads/epic/*"]);
+  } catch {
+    return [];
+  }
+  const trees: Tree[] = [];
+  for (const line of out.split("\n")) {
+    const epic = /refs\/heads\/epic\/(\S+)$/.exec(line)?.[1];
+    if (!epic || !id.startsWith(`${epic}-`)) continue;
+    const ref = `refs/remotes/origin/${epicBranchName(epic)}`;
+    await fetchOrKeep(root, `refs/heads/${epicBranchName(epic)}`, ref);
+    trees.push(gitTree(root, ref));
+  }
+  return trees;
+}
+
+/**
+ * The fix specs an epic's acceptance check added (`<epic>-<component>-fix-<n>`), found by their
+ * branches on origin. Merged ones are done and
+ * no longer have a branch.
+ */
+export async function fixSpecsOf(
+  root: string,
+  config: Config,
+  epic: string,
+  known: string[],
+): Promise<string[]> {
+  const ws = await workspace({ out: () => {}, err: () => {}, cwd: root });
+  if (ws.slugs.length === 1) return fixSpecsIn(root, config, epic, known);
+  const found: string[] = [];
+  for (const slug of ws.slugs) {
+    let main: string;
+    try {
+      main = ws.checkout(slug).main;
+    } catch {
+      continue;
+    }
+    found.push(...(await fixSpecsIn(main, config, epic, [...known, ...found])));
+  }
+  return found;
+}
+
+async function fixSpecsIn(
+  root: string,
+  config: Config,
+  epic: string,
+  known: string[],
+): Promise<string[]> {
+  let out: string;
+  try {
+    out = await git(root, ["ls-remote", "--heads", "origin", `refs/heads/cupola/${epic}-*`]);
+  } catch {
+    return [];
+  }
+  const found: string[] = [];
+  for (const line of out.split("\n")) {
+    const id = /refs\/heads\/cupola\/(\S+)$/.exec(line)?.[1];
+    if (!id || known.includes(id) || !/-fix-\d+$/.test(id)) continue;
+    try {
+      // Another epic's name may start the same way: the document says whose it is.
+      const doc = await findSpecDocument(
+        (await workTree(root, workBranchName(id))).tree,
+        config,
+        id,
+      );
+      if (doc.kind === "fix-spec" && doc.epic === epic) found.push(id);
+    } catch (error) {
+      if (error instanceof MissingWorkError) continue;
+      // A broken document named like another epic's fix spec is that epic's to report, not this
+      // one's.
+      const component = id.slice(epic.length + 1).replace(/-fix-\d+$/, "");
+      if (config.components.some((c) => c.name === component)) throw error;
+    }
+  }
+  return found;
+}
+
+/**
+ * An epic whose specs are all done: *accepting* while its own
+ * record on the epic branch runs the acceptance check and opens the release,
+ * *awaiting release* (G4) once the release change is ready, *done* once it is
+ * merged.
+ */
+async function acceptance(
+  io: Io,
+  root: string,
+  id: string,
+  specs: { component: string; after?: string[] | undefined }[],
+  result: (r: Pick<StatusResult, "status" | "turn" | "gate" | "next">) => StatusResult,
+): Promise<StatusResult> {
+  const branch = epicBranchName(id);
+  // With several repositories, one release per repository, merged in order.
+  const ws = await workspace({ ...io, cwd: root });
+  const each =
+    ws.repos.length > 1 ? await releaseChanges(io, ws, id, releasesOf(ws, specs)) : undefined;
+  const pendingRelease = each?.find((r) => r.change?.state !== "merged");
+  const release = each
+    ? ((pendingRelease ?? each.at(-1))?.change ?? null)
+    : ((await (io.host ?? github)(root).findChange(branch)) ?? null);
+  const releases = each?.map((r) => ({
+    repo: r.repo.slug,
+    order: r.order,
+    of: r.of,
+    change: r.change,
+  }));
+  const withRelease = (r: StatusResult): StatusResult => ({
+    ...r,
+    change: release,
+    ...(releases ? { releases } : {}),
+  });
+  if (release?.state === "merged") {
+    return withRelease(
+      result({
+        status: "done",
+        turn: "none",
+        gate: null,
+        next: { kind: "nothing", text: "Released." },
+      }),
+    );
+  }
+  const { tree } = await workTree(root, branch);
+  const raw = await tree.read(`${runDir(id)}/record.json`);
+  const record = raw === undefined ? undefined : parseRecord(raw);
+  // A wrong composition stops the check with a card: the human's turn, at G2.
+  const cards = await carriedOut(io, root, id, id, await readCards(tree, id));
+  const unanswered = cards.filter((c) => !c.answered).map((c) => c.card);
+  if (unanswered.length > 0) {
+    return {
+      ...withRelease(
+        result({
+          status: "awaiting-decision",
+          turn: "human",
+          gate: "G2",
+          next: {
+            kind: "gate",
+            text: `Answer cards ${unanswered.join(", ")} of the acceptance check.`,
+            command: `cupola-decide ${id}`,
+          },
+        }),
+      ),
+      cards: unanswered,
+    };
+  }
+  const ending = endingCard(record, cards);
+  if (ending) {
+    return withRelease(
+      result({
+        status: "accepting",
+        turn: "ai",
+        gate: null,
+        next: {
+          kind: "run",
+          text: `Card ${ending.card} chose ${ending.effect}, which is not carried out yet.`,
+          command: `cupola-decide ${id}`,
+        },
+      }),
+    );
+  }
+  if (release?.state === "closed" && !record) {
+    return withRelease(
+      result({
+        status: "in-progress",
+        turn: "human",
+        gate: null,
+        next: {
+          kind: "nothing",
+          text: `The release change ${release.url} was closed without merging. Reopen it to release the epic, or bring the reason to cupola-intake.`,
+        },
+      }),
+    );
+  }
+  if (release?.state === "open" && !release.draft && !record) {
+    const merged = each?.filter((r) => r.change?.state === "merged").length ?? 0;
+    const k = pendingRelease
+      ? `${pendingRelease.order} of ${pendingRelease.of} (${pendingRelease.repo.slug})`
+      : "";
+    return withRelease(
+      result({
+        status: "awaiting-release",
+        turn: "human",
+        gate: "G4",
+        next: {
+          kind: "gate",
+          text: each
+            ? `Read "Release" on ${release.url} and merge it, release ${k}${merged > 0 ? `, after the ${merged} merged before it are deployed` : ""}; merge the rest in order, then run the command.`
+            : `Read "Release" on ${release.url} and merge it to release the epic, then run the command.`,
+          command: `cupola-complete ${id}`,
+        },
+      }),
+    );
+  }
+  const active = record?.active;
+  const environment = await environmentWait(root, tree, record, id);
+  if (environment) {
+    return withRelease(
+      result({
+        status: "accepting",
+        turn: "ai",
+        gate: null,
+        next: {
+          kind: "nothing",
+          text: `The acceptance check waits: ${environment}. It resumes when that is released.`,
+          command: `cupola-epic-accept ${id}`,
+        },
+      }),
+    );
+  }
+  return withRelease(
+    result({
+      status: "accepting",
+      turn: "ai",
+      gate: null,
+      next: active
+        ? {
+            kind: "nothing",
+            text: `The acceptance check is running (${active.who}, session ${active.session}). If that session has ended, resume with --take-over ${active.id}.`,
+            command: `cupola-epic-accept ${id} --take-over ${active.id}`,
+          }
+        : {
+            kind: "run",
+            text: "Every spec is done; run the acceptance check across specs and open the release.",
+            command: `cupola-epic-accept ${id}`,
+          },
+    }),
+  );
+}
+
+/**
+ * Whether a spec's design is done (a consumer's design waits for
+ * its provider's design, not its merge): its tasks are approved in the
+ * engine's spec.json, on its branch or wherever it was merged.
+ */
+export async function specDesignDone(root: string, spec: string): Promise<boolean> {
+  const path = `.kiro/specs/${spec}/spec.json`;
+  const own = (await workTree(root, workBranchName(spec))).tree;
+  // A design that ended with G2 cards is settled only once they are answered; cards from
+  // later phases do not reopen it.
+  const raw = await own.read(`${runDir(spec)}/record.json`);
+  if (raw !== undefined) {
+    const fromDesign = new Set(
+      parseRecord(raw)
+        .events.filter((e) => e.phase === "design" && e.what === "card")
+        .flatMap((e) => (e.note ?? "").split(",").map((f) => f.trim())),
+    );
+    const cards = await readCards(own, spec);
+    if (cards.some((c) => !c.answered && fromDesign.has(c.file))) return false;
+  }
+  const trees = [own, ...(await epicBranchTrees(root, spec))];
+  for (const t of trees) {
+    const raw = await t.read(path);
+    if (raw === undefined) continue;
+    try {
+      const json = JSON.parse(raw) as { approvals?: { tasks?: { approved?: unknown } } };
+      if (json.approvals?.tasks?.approved === true) return true;
+    } catch {
+      // a spec.json being rewritten: not done
+    }
+  }
+  return false;
+}
+
+/** The specs whose design a spec of `epic` in `component` still waits for (its `after`). */
+export async function waitingFor(
+  rootOf: (component: string) => string,
+  /** The hub's paths: the epic is read from the hub's tree. */
+  paths: Paths,
+  tree: Tree,
+  epic: string,
+  component: string,
+): Promise<string[]> {
+  const raw = await tree.read(epicPath(paths, epic));
+  if (raw === undefined) return [];
+  const front = EpicFront.safeParse(parseEpic(raw).front);
+  if (!front.success) return [];
+  const after = front.data.specs.find((s) => s.component === component)?.after ?? [];
+  const waits: string[] = [];
+  for (const dep of after) {
+    const spec = specName(epic, dep);
+    if (!(await specDesignDone(rootOf(dep), spec))) waits.push(spec);
+  }
+  return waits;
+}
+
+/**
+ * Each spec of an epic with two or more specs, then the fix specs its
+ * acceptance check added, with its status and whether the epic's run can
+ * start it now.
+ */
+async function specsOfEpic(
+  io: Io,
+  root: string,
+  config: Config,
+  id: string,
+  specs: { component: string }[],
+): Promise<NonNullable<StatusResult["specs"]>> {
+  const each: NonNullable<StatusResult["specs"]> = [];
+  const named = specNamesOf(id, specs);
+  const names = named.map((s) => s.name);
+  const fixes = await fixSpecsOf(root, config, id, names);
+  const all = [...names, ...fixes];
+  // Each spec's status needs calls to its repository's origin and code host: the repositories
+  // are asked at once, and within one repository one spec after another (its refs are shared).
+  const repoOf = new Map(resolveComponents(config).map((c) => [c.name, c.repo.toLowerCase()]));
+  const componentOf = (spec: string, i: number) =>
+    named[i]?.component ?? spec.slice(id.length + 1).replace(/-fix-\d+$/, "");
+  const lanes = new Map<string, Promise<unknown>>();
+  const statuses = all.map((spec, i) => {
+    const lane = repoOf.get(componentOf(spec, i)) ?? "";
+    const run = (lanes.get(lane) ?? Promise.resolve()).then(() =>
+      workStatus(io, root, config, spec),
+    );
+    lanes.set(
+      lane,
+      run.catch(() => undefined),
+    );
+    return run.then(
+      (of) => ({ of }),
+      (error: unknown) => ({ error }),
+    );
+  });
+  for (const [i, spec] of all.entries()) {
+    try {
+      const got = await statuses[i];
+      if (!got) throw new Error(`no status for ${spec}`);
+      if ("error" in got) throw got.error;
+      const of = got.of;
+      const active = of.run?.active
+        ? { id: of.run.active.id, session: of.run.active.session }
+        : null;
+      each.push({
+        id: spec,
+        status: of.status,
+        gate: of.gate,
+        active,
+        movable: of.status === "ai-working" && active === null,
+      });
+    } catch (error) {
+      if (!(error instanceof MissingWorkError)) throw error;
+      const component = named[i]?.component ?? "";
+      // Not created: a dropped one never is; a follow-up waits for the earlier spec of its
+      // component.
+      const dropped = await droppedBecause(io, root, id, component);
+      // Nor is one a revision under agreement is about to change.
+      const pending = dropped ? undefined : await pendingPlan(io, root, id, component);
+      const earlier = named
+        .slice(0, i)
+        .filter((s) => s.component === component)
+        .at(-1);
+      const before = earlier ? each.find((e) => e.id === earlier.name) : undefined;
+      const ready = !before || before.status === "done" || before.status === "dropped";
+      each.push({
+        id: spec,
+        status: dropped ? "dropped" : "not-created",
+        gate: null,
+        active: null,
+        movable: !dropped && !pending && ready,
+      });
+    }
+  }
+  return each;
+}
+
+/**
+ * The status of an epic: awaiting agreement while its `epic`
+ * change is open; once merged, an epic with one spec takes its spec's
+ * statuses, and the run that creates the spec is `cupola-epic-run`.
+ */
+async function epicStatus(
+  io: Io,
+  root: string,
+  config: Config,
+  tree: Tree,
+  id: string,
+): Promise<StatusResult | undefined> {
+  const path = epicPath(config.paths, id);
+  const base = await originDefaultBranch(root);
+  let agreed: string | undefined;
+  if (base) {
+    try {
+      await git(root, [
+        "fetch",
+        "--quiet",
+        "origin",
+        `+refs/heads/${base}:refs/remotes/origin/${base}`,
+      ]);
+      agreed = await gitTree(root, `refs/remotes/origin/${base}`).read(path);
+    } catch {
+      agreed = undefined;
+    }
+  }
+  const draft = agreed ?? (await tree.read(path)) ?? (await gitTree(root, "HEAD").read(path));
+  if (draft === undefined) return undefined;
+  const front = EpicFront.safeParse(parseEpic(draft).front);
+  if (!front.success)
+    throw new Error(`${path}: its front matter is not an epic's (cupola check says why)`);
+  const specs = front.data.specs;
+  const procedures = front.data.procedures.map((r) => r.runbook);
+  // After G1, the instruction that moves the epic: its specs' run, or its procedures.
+  const start = specs.length > 0 ? `cupola-epic-run ${id}` : `cupola-operate ${id}`;
+  const work = {
+    kind: "epic",
+    id,
+    component:
+      specs.length === 1 ? (specs[0]?.component ?? "") : specs.map((s) => s.component).join(", "),
+  };
+  const change = (await (io.host ?? github)(root).findChange(workBranchName(id))) ?? null;
+  const result = (r: Pick<StatusResult, "status" | "turn" | "gate" | "next">): StatusResult => ({
+    work,
+    change,
+    cards: [],
+    run: null,
+    ...r,
+  });
+  // An open epic change — the first one, or a revision of an agreed epic — is G1.
+  if (change?.state === "open") {
+    if (agreed === undefined) {
+      return result({
+        status: "awaiting-agreement",
+        turn: "human",
+        gate: "G1",
+        next: {
+          kind: "gate",
+          text: `Read the epic and merge its change to agree (${change.url}); to change the draft, run cupola-epic-create on it again.`,
+          command: start,
+        },
+      });
+    }
+    // A revision of a running epic: G1 again, while the specs it leaves alone go on.
+    const running = specs.length >= 2 ? await specsOfEpic(io, root, config, id, specs) : undefined;
+    return {
+      ...result({
+        status: "awaiting-agreement",
+        turn: "human",
+        gate: "G1",
+        next: {
+          kind: "gate",
+          text: `Read the revision and merge its change to agree (${change.url}); to change it, run cupola-epic-revise on it again. Specs it leaves alone go on with the command.`,
+          command: start,
+        },
+      }),
+      ...(running ? { specs: running } : {}),
+    };
+  }
+  // A merged change is agreement even when origin's default branch could not be read.
+  if (agreed === undefined && change?.state !== "merged") {
+    if (change?.state === "closed") {
+      return result({
+        status: "aborted",
+        turn: "none",
+        gate: null,
+        next: { kind: "nothing", text: "Aborted." },
+      });
+    }
+    // Written on its branch, but the dialogue has not opened its change yet.
+    return result({
+      status: "draft",
+      turn: "human",
+      gate: null,
+      next: {
+        kind: "run",
+        text: "The epic is a draft whose change is not open yet; finish the dialogue.",
+        command: `cupola-epic-create ${id}`,
+      },
+    });
+  }
+  // Aborted after G1: recorded on its cases, where its status comes from.
+  const tracker = await trackerOf(io);
+  const caseTexts: string[] = [];
+  for (const c of front.data.cases) {
+    const shown = await tracker.show(c);
+    if (shown) caseTexts.push(shown.text);
+    if (shown && recordsAbort(shown.text, id)) {
+      return result({
+        status: "aborted",
+        turn: "none",
+        gate: null,
+        next: { kind: "nothing", text: "Aborted." },
+      });
+    }
+  }
+  // Released, or nothing to release: its procedures run, in order.
+  const operate = (released: StatusResult): StatusResult => {
+    const now = currentProcedure(procedures, procedureRecords(caseTexts, id));
+    if (!now) return released;
+    const at = now.stopped
+      ? `It stopped at ${now.runbook} ${now.stopped}: resume it, or change the plan with cupola-epic-revise ${id}, or stop with cupola-abort ${id}.`
+      : now.done.length > 0
+        ? `Carry on with ${now.runbook} after ${now.done.at(-1)}.`
+        : `Carry out ${now.runbook}.`;
+    return {
+      ...released,
+      status: "operating",
+      turn: "human",
+      gate: null,
+      procedure: now,
+      next: { kind: "run", text: at, command: `cupola-operate ${id}` },
+    };
+  };
+  if (specs.length === 0) {
+    return operate(
+      result({
+        status: "done",
+        turn: "none",
+        gate: null,
+        next: { kind: "nothing", text: "Done." },
+      }),
+    );
+  }
+  // Agreed. An epic with one spec takes its spec's statuses, once the spec exists.
+  const only = specs.length === 1 ? specs[0] : undefined;
+  if (only) {
+    const spec = specName(id, only.component);
+    // Released: the spec's change is merged, and its branch may be gone.
+    // The spec's change is in its component's repository.
+    const ws = await workspace({ ...io, cwd: root });
+    const slug = ws.repoOf(only.component);
+    const specRoot = slug === ws.here.slug ? root : ws.checkout(slug).main;
+    const specChange = await (io.host ?? github)(specRoot).findChange(workBranchName(spec));
+    // Outside the hub, its system catalog entries came in a `system` change merged with it.
+    const system =
+      specChange?.state === "merged" && slug !== ws.hub.slug
+        ? await (io.host ?? github)(root).findChange(workBranchName(`${id}-system`))
+        : undefined;
+    if (system?.state === "open") {
+      return {
+        work,
+        spec,
+        change: system,
+        cards: [],
+        run: null,
+        status: "awaiting-acceptance",
+        turn: "human",
+        gate: "G3",
+        next: {
+          kind: "gate",
+          text: `${spec} is merged; merge its system change too (${system.url}), then run the command.`,
+          command: `cupola-complete ${spec}`,
+        },
+      };
+    }
+    const code =
+      ws.config.documents === "hub"
+        ? await codeLeft(io, ws, workBranchName(spec), only.component, specChange ?? undefined)
+        : undefined;
+    if (code) {
+      return {
+        work,
+        spec,
+        change: code.change,
+        cards: [],
+        run: null,
+        status: "awaiting-acceptance",
+        turn: "human",
+        gate: "G3",
+        next: {
+          kind: "gate",
+          text: `${spec} ${code.text}`,
+          command: `cupola-complete ${spec}`,
+        },
+      };
+    }
+    if (specChange?.state === "merged") {
+      // Merging it released the epic; `cupola-complete <spec>` tidies up and moves the cases on.
+      if (await untidy(ws.config.documents === "hub" ? root : specRoot, workBranchName(spec))) {
+        const complete = `cupola-complete ${spec}`;
+        return {
+          work,
+          spec,
+          change: specChange,
+          cards: [],
+          run: null,
+          status: "done",
+          turn: "human",
+          gate: null,
+          next: {
+            kind: "run",
+            text: `Merged: \`${complete}\` tidies up and moves on.`,
+            command: complete,
+          },
+        };
+      }
+      return operate({
+        work,
+        spec,
+        change: specChange,
+        cards: [],
+        run: null,
+        status: "done",
+        turn: "none",
+        gate: null,
+        next: { kind: "nothing", text: "Done." },
+      });
+    }
+    try {
+      const of = await workStatus(io, root, config, spec);
+      return { ...of, work, spec };
+    } catch (error) {
+      if (!(error instanceof MissingWorkError)) throw error;
+    }
+  }
+  if (!only) {
+    // Two or more specs: in progress, per spec.
+    const each = await specsOfEpic(io, root, config, id, specs);
+    const movable = each.filter((s) => s.movable);
+    const gates = each.filter((s) => s.gate).map((s) => `${s.id} at ${s.gate}`);
+    const running = each.filter((s) => s.active);
+    const finished = each.every((s) => s.status === "done" || s.status === "dropped");
+    if (finished) {
+      const accepted = await acceptance(io, root, id, specs, result);
+      return {
+        ...(accepted.status === "done" ? operate(accepted) : accepted),
+        specs: each,
+      };
+    }
+    let next: StatusResult["next"];
+    let turn: StatusResult["turn"];
+    if (movable.length > 0) {
+      turn = "ai";
+      next = {
+        kind: "run",
+        text: `Run ${movable.map((s) => s.id).join(", ")}${gates.length > 0 ? `; waiting for you: ${gates.join(", ")}` : ""}.`,
+        command: `cupola-epic-run ${id}`,
+      };
+    } else if (gates.length > 0) {
+      turn = "human";
+      next = {
+        kind: "gate",
+        text: `Waiting for you: ${gates.join(", ")}; see each spec's status.`,
+      };
+    } else if (running.length > 0) {
+      turn = "ai";
+      next = {
+        kind: "nothing",
+        text: `Running: ${running.map((s) => `${s.id} (session ${s.active?.session})`).join(", ")}. If a session has ended, resume its spec with \`cupola-spec-run <spec> --take-over <marker>\` (\`cupola status <spec>\` gives it).`,
+      };
+    } else if (each.some((s) => s.status === "waiting")) {
+      turn = "ai";
+      next = {
+        kind: "nothing",
+        text: "Its specs wait: for other specs' designs, or for a shared e2e environment; they move once that is done or released.",
+        command: `cupola-epic-run ${id}`,
+      };
+    } else {
+      turn = "none";
+      next = {
+        kind: "nothing",
+        text: `Nothing can move: ${each.map((s) => `${s.id} (${s.status})`).join(", ")}.`,
+      };
+    }
+    return { ...result({ status: "in-progress", turn, gate: null, next }), specs: each };
+  }
+  return result({
+    status: specs.length === 1 ? "ai-working" : "in-progress",
+    turn: "ai",
+    gate: null,
+    next: {
+      kind: "run",
+      text: only ? "Agreed; create its spec and run it." : "Agreed; run its specs.",
+      command: `cupola-epic-run ${id}`,
+    },
+  });
+}
+
+const LABELS: Record<StatusResult["status"], string> = {
+  accepting: "accepting",
+  "awaiting-release": "awaiting release (G4)",
+  waiting: "waiting",
+  open: "open",
+  "awaiting-resolution": "awaiting resolution (G5)",
+  resolved: "resolved",
+  "awaiting-agreement": "awaiting agreement (G1)",
+  "in-progress": "in progress",
+  draft: "draft",
+  aborted: "aborted",
+  "ai-working": "AI working",
+  "awaiting-decision": "awaiting decision (G2)",
+  "awaiting-acceptance": "awaiting acceptance (G3)",
+  operating: "operating",
+  done: "done",
+  dropped: "dropped",
+};
+
+export function describe(r: StatusResult): string {
+  const whose =
+    r.turn === "human"
+      ? r.gate
+        ? `your turn, at ${r.gate}`
+        : "your turn"
+      : r.turn === "ai"
+        ? "the AI's turn"
+        : "nobody's turn";
+  const lines = [
+    `${r.work.kind} ${r.work.id}${r.work.component ? ` (${r.work.component})` : ""}: ${LABELS[r.status]} — ${whose}`,
+  ];
+  if (r.spec) lines.push(`  spec: ${r.spec}`);
+  for (const e of r.epics ?? [])
+    lines.push(
+      `  epic: ${e.id} (${LABELS[e.status]}${e.judged ? ", judged not enough at G5" : ""})`,
+    );
+  if (r.procedure)
+    lines.push(
+      `  procedure: ${r.procedure.runbook}${r.procedure.stopped ? ` (stopped at ${r.procedure.stopped})` : r.procedure.done.length > 0 ? ` (done: ${r.procedure.done.join(", ")})` : ""}`,
+    );
+  if (r.change) lines.push(`  change: ${r.change.url}${r.change.draft ? " (draft)" : ""}`);
+  if (r.run?.phase)
+    lines.push(`  phase: ${r.run.phase}${r.run.active ? ` (running, ${r.run.active.who})` : ""}`);
+  lines.push(`  next: ${r.next.text}${r.next.command ? ` → ${r.next.command}` : ""}`);
+  return lines.join("\n");
+}
+
+/** The hub's agreed epics: origin's default branch, or this commit when it cannot be read. */
+async function hubAgreed(hub: string): Promise<Tree> {
+  const base = await originDefaultBranch(hub);
+  return base ? gitTree(hub, `refs/remotes/origin/${base}`) : gitTree(hub, "HEAD");
+}
+
+/**
+ * How much feedback people left on a change with no run going, that Cupola
+ * has not answered: the human sending it back on the change itself. Read only
+ * then, so that a run in progress costs no request.
+ */
+export async function peopleFeedback(
+  host: CodeHost,
+  change: Change | undefined,
+  record: unknown,
+  config: Config,
+): Promise<number> {
+  // At the gate: ready, with no run going. A draft with no record is a run finishing.
+  if (change?.state !== "open" || change.draft || record !== undefined) return 0;
+  const { reviewer } = config.review;
+  const ok = (a: Author) => trusted(a, reviewer, config.trust);
+  try {
+    const { feedback } = await host.feedback(change.number, ok);
+    return fromPeople(feedback, reviewer, config.trust).length;
+  } catch {
+    // Feedback that cannot be read (too much of it) sends nothing back; the dialogue still can.
+    return 0;
+  }
+}
+
+/**
+ * Whether a merged work's own worktree is still here: `cupola-complete` removes
+ * it last, so one left means it has not run. The main checkout is not the work's,
+ * even with the branch checked out there.
+ */
+async function untidy(cwd: string, branch: string): Promise<boolean> {
+  try {
+    await git(cwd, ["worktree", "prune"]);
+    const blocks = (await git(cwd, ["worktree", "list", "--porcelain"])).split("\n\n").slice(1);
+    return blocks.some((b) => b.split("\n").includes(`branch refs/heads/${branch}`));
+  } catch {
+    return false;
+  }
+}

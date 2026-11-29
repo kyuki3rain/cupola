@@ -1,0 +1,13 @@
+{
+  "$comment": "Read by the CLI, never installed. The method version this package writes, the versions it reads, where each version's served templates live, and the migrations between versions (none yet). Installed templates (install/) always follow `writes`.",
+  "writes": 1,
+  "reads": [
+    1
+  ],
+  "methods": {
+    "1": {
+      "templates": "method-1/"
+    }
+  },
+  "migrations": []
+}
