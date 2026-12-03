@@ -5,7 +5,7 @@ import { checkEpic, parseEpic } from "../src/epic.js";
 /** An example epic, which must pass as written. */
 const EXAMPLE = readFileSync(new URL("./fixtures/epic-example.md", import.meta.url), "utf8");
 const check = (text: string) =>
-  checkEpic("epics/shared-lists.md", text, ["api", "web"]).map((p) => p.message);
+  checkEpic("epics/shared-lists/epic.md", text, ["api", "web"]).map((p) => p.message);
 
 describe("the epic format", () => {
   it("reads the example epic, and finds nothing wrong in it", () => {
@@ -159,7 +159,7 @@ specs:
 describe("an epic's status", () => {
   it("is awaiting agreement while its change is open, and runs its spec once merged", async () => {
     const { execFileSync } = await import("node:child_process");
-    const { mkdirSync, mkdtempSync, writeFileSync } = await import("node:fs");
+    const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
     const { main } = await import("../src/main.js");
@@ -208,8 +208,8 @@ describe("an epic's status", () => {
     };
 
     const w = (await cupola(dir, "worktree", "shared-lists")).path as string;
-    mkdirSync(join(w, ".cupola/epics"));
-    writeFileSync(join(w, ".cupola/epics", "shared-lists.md"), EXAMPLE);
+    mkdirSync(join(w, ".cupola/epics", "shared-lists"), { recursive: true });
+    writeFileSync(join(w, ".cupola/epics", "shared-lists", "epic.md"), EXAMPLE);
     git(w, "add", ".");
     git(w, "commit", "-qm", "epic: shared-lists");
     expect((await cupola(w, "check")).ok).toBe(true);
@@ -237,6 +237,38 @@ describe("an epic's status", () => {
       turn: "human",
       gate: "G1",
       next: { command: "cupola-epic-run shared-lists" },
+    });
+
+    // A point left for G1 is a card in the epic's folder: G1 answers it before merging.
+    const cards = join(w, ".cupola/epics", "shared-lists", "cards");
+    mkdirSync(cards);
+    const card = (answer: string) =>
+      `---\nkind: card\nmethod: 1\ncard: 1\ntype: decision\nabout: [E1]\nbecause: one-way-door\nrecommended: A\noptions:\n  A: continue\n  B: continue\nanswer: ${answer}\n---\n\n# Who may see a shared list?\n`;
+    writeFileSync(join(cards, "1-who-sees.md"), card(""));
+    git(w, "add", ".");
+    git(w, "commit", "-qm", "epic: shared-lists card 1");
+    expect((await cupola(w, "check")).ok).toBe(true);
+    const open = await cupola(w, "status", "shared-lists");
+    expect(open).toMatchObject({ status: "awaiting-agreement", gate: "G1", cards: [1] });
+    expect(open.next.text).toMatch(/^Answer cards 1 with cupola-decide shared-lists/);
+    // An epic's card only continues, is numbered in its name, and the epic is a folder.
+    writeFileSync(join(cards, "3-stop.md"), card("").replace("B: continue", "B: abort"));
+    writeFileSync(join(w, ".cupola/epics", "old.md"), EXAMPLE);
+    expect((await cupola(w, "check")).problems.map((p: { message: string }) => p.message)).toEqual(
+      expect.arrayContaining([
+        "an epic is a folder: move it to .cupola/epics/old/epic.md",
+        "card 1: its file name starts with 1-",
+        "an epic's card only continues (its answer is reflected in the epic), not abort",
+      ]),
+    );
+    rmSync(join(cards, "3-stop.md"));
+    rmSync(join(w, ".cupola/epics", "old.md"));
+    writeFileSync(join(cards, "1-who-sees.md"), card("B"));
+    git(w, "commit", "-qam", "decide: shared-lists cards 1");
+    expect(await cupola(w, "status", "shared-lists")).toMatchObject({
+      status: "awaiting-agreement",
+      cards: [],
+      next: { text: expect.stringMatching(/^Read the epic and merge/) },
     });
 
     // Nothing happens within the time given: the wait says so, at the same status.

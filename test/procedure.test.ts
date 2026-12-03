@@ -99,7 +99,7 @@ describe("the runbook format", () => {
 
   it("lets an epic run procedures with or without specs, from runbooks that exist", () => {
     const check = (text: string, runbooks = new Set(["backfill-list-owners"])) =>
-      checkEpic("epics/list-owners.md", text, ["api"], runbooks).map((p) => p.message);
+      checkEpic("epics/list-owners/epic.md", text, ["api"], runbooks).map((p) => p.message);
     expect(check(EPIC("list-owners", ""))).toEqual([]);
     expect(check(EPIC("list-owners", "specs:\n  - component: api\n"))).toEqual([]);
     expect(check(EPIC("list-owners", ""), new Set())).toEqual([
@@ -235,9 +235,9 @@ describe("an epic with procedures", () => {
     // Its change open: G1, and what follows agreement is the procedure, not a run of specs.
     change("cupola/list-owners", "open");
     const w = (await cupola("worktree", "list-owners")).path as string;
-    mkdirSync(join(w, ".cupola/epics"));
+    mkdirSync(join(w, ".cupola/epics", "list-owners"), { recursive: true });
     mkdirSync(join(w, ".cupola/runbooks"));
-    writeFileSync(join(w, ".cupola/epics", "list-owners.md"), EPIC("list-owners", ""));
+    writeFileSync(join(w, ".cupola/epics", "list-owners", "epic.md"), EPIC("list-owners", ""));
     writeFileSync(join(w, ".cupola/runbooks", "backfill-list-owners.md"), RUNBOOK);
     git(w, "add", ".");
     git(w, "commit", "-qm", "epic: list-owners");
@@ -332,9 +332,9 @@ describe("an epic with procedures", () => {
 
     // With a spec: the procedure waits for its release.
     git(dir, "pull", "-q", "origin", "main");
-    mkdirSync(join(dir, ".cupola/epics"), { recursive: true });
+    mkdirSync(join(dir, ".cupola/epics", "list-owners-2"), { recursive: true });
     writeFileSync(
-      join(dir, ".cupola/epics", "list-owners-2.md"),
+      join(dir, ".cupola/epics", "list-owners-2", "epic.md"),
       EPIC("list-owners-2", "specs:\n  - component: api\n"),
     );
     git(dir, "add", ".");

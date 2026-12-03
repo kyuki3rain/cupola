@@ -121,7 +121,11 @@ export function runDir(id: string): string {
 
 /** Reads the cards of a work item's progress record. */
 export async function readCards(tree: Tree, id: string): Promise<Card[]> {
-  const dir = join(runDir(id), "cards");
+  return readCardsIn(tree, join(runDir(id), "cards"));
+}
+
+/** Reads the cards of a directory: a progress record's, or an epic's. */
+export async function readCardsIn(tree: Tree, dir: string): Promise<Card[]> {
   const cards: Card[] = [];
   for (const file of (await tree.list(dir)).filter((f) => f.endsWith(".md"))) {
     const where = join(dir, file);

@@ -1,6 +1,6 @@
 ---
 name: cupola-decide
-description: The human's side of Cupola gates G2 and G3 - presents a work item's open cards and records the answers, or records a send-back of a change at G3, then resumes the run. Use as "cupola-decide <work>".
+description: The human's side of Cupola gates G1, G2, and G3 - presents the open cards of an epic awaiting agreement or of a work item and records the answers, or records a send-back of a change at G3, then has the epic updated or resumes the run. Use as "cupola-decide <work>".
 ---
 
 # cupola-decide
@@ -19,10 +19,14 @@ A dialogue with the human. Argument: the work id.
 
 ## Steps
 
-1. `cupola status <work> --json`, then `cupola worktree <work> --json` — for an epic (`work.kind` is
+1. `cupola status <work> --json`, then `cupola worktree <work> --json` — for an epic past G1 (`work.kind` is
    `epic`, cards of its acceptance check), `cupola worktree <work> --epic-branch --json` — and work
    inside its `path`. When the status has a card that "is not carried out yet", go to step 5.
-2. **At G2** (`status` is `awaiting-decision`): for each unanswered card in `.cupola/runs/<work>/cards/`,
+   **At G1** (an epic `awaiting-agreement` whose status lists `cards`): the cards are the epic's, in
+   `<paths.epics>/<epic>/cards/` (`<paths.epics>` from `cupola doctor --json`), on the epic's own worktree
+   (`cupola worktree <epic> --json`). Answer them as at G2 (step 2); every option there only continues.
+2. **At G2** (`status` is `awaiting-decision`), and **at G1** for an epic's cards: for each unanswered card
+   in `.cupola/runs/<work>/cards/` (at G1, the epic's `cards/`),
    in order, present it and record the answer in that file:
    - set `answer:` to the chosen option's ID, or `other` when the human chose something not offered — then
      settle with them on the precise option and write it under "Answer";
@@ -56,5 +60,8 @@ A dialogue with the human. Argument: the work id.
      then, from the main checkout, `cupola worktree <work> --remove --json`. Report what it did: the
      change closed, the cases filed, what is left outside the repository, and Cupola issue drafts for the
      human to file.
+   **At G1**, have the answers reflected in the epic: follow the `cupola-epic-create` skill for `<epic>` in
+   this session — the `cupola-epic-revise` skill when the epic is already agreed (a revision) — which
+   updates the epic and its change; the human then reads it and merges.
    Otherwise resume the run: follow the `cupola-spec-run` skill for `<work>` in this session (for an
    epic, the `cupola-epic-accept` skill).

@@ -116,8 +116,8 @@ describe("a running epic", () => {
     );
     mkdirSync(join(dir, ".kiro", "settings", "templates", "specs"), { recursive: true });
     writeFileSync(join(dir, ".kiro", "settings", "templates", "specs", "init.json"), INIT);
-    mkdirSync(join(dir, ".cupola/epics"));
-    writeFileSync(join(dir, ".cupola/epics", "shared-lists.md"), epic());
+    mkdirSync(join(dir, ".cupola/epics", "shared-lists"), { recursive: true });
+    writeFileSync(join(dir, ".cupola/epics", "shared-lists", "epic.md"), epic());
     git(dir, "add", ".");
     git(dir, "commit", "-qm", "init, and the agreed epic");
     git(dir, "push", "-q", "origin", "HEAD:main");
@@ -189,7 +189,7 @@ describe("a running epic", () => {
 
     // The revision is drafted and its epic change is open: the api spec waits; the web spec goes on.
     const draft = (await cupola(dir, "worktree", "shared-lists")).path as string;
-    writeFileSync(join(draft, ".cupola/epics", "shared-lists.md"), epic(R2));
+    writeFileSync(join(draft, ".cupola/epics", "shared-lists", "epic.md"), epic(R2));
     git(draft, "commit", "-qam", "epic: shared-lists R2");
     await cupola(
       draft,
@@ -237,11 +237,13 @@ describe("a running epic", () => {
       readFileSync(join(api, ".kiro", "specs", "shared-lists-api", "spec.json"), "utf8"),
     ).cupola;
     expect(block.revision).toBe(2);
-    expect(readFileSync(join(api, ".cupola/epics", "shared-lists.md"), "utf8")).toContain("### R2");
+    expect(readFileSync(join(api, ".cupola/epics", "shared-lists", "epic.md"), "utf8")).toContain(
+      "### R2",
+    );
     expect(git(api, "status", "--porcelain")).toBe("");
 
     // R3 drops the web spec: its run stops, and its change is closed by hand of the epic's run.
-    writeFileSync(join(draft, ".cupola/epics", "shared-lists.md"), epic(R2 + R3));
+    writeFileSync(join(draft, ".cupola/epics", "shared-lists", "epic.md"), epic(R2 + R3));
     git(draft, "commit", "-qam", "epic: shared-lists R3");
     git(draft, "push", "-q", "origin", "HEAD:main");
     expect(await cupola(paths.web as string, "run", "next", "shared-lists-web")).toMatchObject({

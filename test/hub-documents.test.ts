@@ -32,8 +32,8 @@ ${specs}
 
 /** Agrees an epic on the hub's default branch. */
 function agree(hub: string, id: string, specs: string) {
-  mkdirSync(join(hub, ".cupola/epics"), { recursive: true });
-  writeFileSync(join(hub, ".cupola/epics", `${id}.md`), EPIC(id, specs));
+  mkdirSync(join(hub, ".cupola/epics", id), { recursive: true });
+  writeFileSync(join(hub, ".cupola/epics", id, "epic.md"), EPIC(id, specs));
   git(hub, "add", ".");
   git(hub, "commit", "-qm", `epic: ${id}`);
   git(hub, "push", "-q", "origin", "HEAD:main");

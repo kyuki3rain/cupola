@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { epicPath, pathsAt } from "../config.js";
 import { git, originDefaultBranch } from "../git.js";
 import { codeHost } from "../host/index.js";
@@ -169,6 +169,6 @@ export async function snapshotEpic(ws: Workspace, root: string, epic: string): P
     await mkdir(dirname(exclude), { recursive: true });
     await appendFile(exclude, `${have === "" || have.endsWith("\n") ? "" : "\n"}/${dir}/\n`);
   }
-  await writeInside(root, join(dir, `${epic}.md`), text);
+  await writeInside(root, epicPath(ws.config.paths, epic), text);
   return true;
 }

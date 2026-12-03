@@ -12,6 +12,8 @@ card led here — the card (`<spec>#<n>`) and its answer.
 
 - **Ask only what the human must decide**, one question at a time, each with your recommendation and why.
   Talk in use cases: who does what, and what they see and get, before and after the change.
+- **Points vary in weight**, as in `cupola-epic-create`: every point is a line under "Decisions", and a
+  heavy one gets a card in the epic's folder, put to G1.
 - **Change only what the revision is for.** Every ID keeps its number; a changed entry is edited in place,
   a removed one gets `- removed: <reason>`, and new ones take the next numbers.
 - **Against the recommendation:** ask once why; with a reason, record it with `cupola-adr`
@@ -27,8 +29,9 @@ card led here — the card (`<spec>#<n>`) and its answer.
    in its `paths` (by default under `.cupola/`). `cupola status <epic> --json` must be a running epic
    (`ai-working` with a `spec`, `in-progress`, `accepting`, `awaiting-decision`, or `operating`), or a revision of one
    under agreement (`awaiting-agreement` on an agreed epic: change that draft); otherwise report its
-   status and `next`, and stop.
-2. **Read** the agreed epic (`git show origin/<default branch>:<paths.epics>/<epic>.md`), the card and the notes
+   status and `next`, and stop. **Sent by `cupola-decide`** after it recorded answers to the revision's
+   cards: reflect them as `cupola-epic-create` step 2 says, then go on from step 5 and report.
+2. **Read** the agreed epic (`git show origin/<default branch>:<paths.epics>/<epic>/epic.md`), the card and the notes
    of the spec that led here (in its worktree, `.cupola/runs/<spec>/`), each spec's status, and what the
    specs already built (their designs, and the catalog entries they added).
 3. **Agree on the change**, in this order, showing each piece as it will read:
@@ -59,13 +62,18 @@ card led here — the card (`<spec>#<n>`) and its answer.
    "Revisions" (`n` after the highest; the epic's first revision is `R2`) with `- changed: <IDs>`,
    `- from: card <spec>#<n>` when a card led here, and one line per component, `- <component>: <plan>`.
    A changed runbook is edited in the same worktree (`<paths.runbooks>/<runbook>.md`).
+   The revision's points go under "Decisions"; its heavy ones get cards in `<paths.epics>/<epic>/cards/`,
+   numbered after the highest there (the cards of earlier agreements stay as they are), written as in
+   `cupola-epic-create` step 4.
 5. `cupola check --json` must pass. With two or more components, have the composition checked again by a
    fresh agent, as in `cupola-epic-create` step 6.
 6. Commit and push (`epic: <epic> R<n>`). Open the change, ready for G1: `cupola change open <epic>
    --title "Epic revision: <title>" --body-file <file>`, the file from `cupola template changes/epic`
-   with `"revision": <n>` in the marker, "To agree" at most five lines, and the Revision table (one row per
+   with `"revision": <n>` in the marker, "To agree" at most five lines with the "Cards" line when the
+   revision has cards, and the Revision table (one row per
    spec: plan and why). While it is open, the specs whose plan is not `continue` wait; the others go on.
 7. Record the ADRs from the dialogue (`cupola-adr`), if any.
-8. Report from `cupola template report`. *Next* is **Gate G1**: read the revision and merge its change,
+8. Report from `cupola template report`. *Next* is **Gate G1**: with open cards, answer them first with
+   `cupola-decide <epic>`; read the revision and merge its change once no card is open,
    then `cupola-epic-run <epic>` — it closes the dropped specs' changes, creates follow-up specs, and runs
    the rest, each taking the revision in.

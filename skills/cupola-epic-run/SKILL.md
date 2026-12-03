@@ -36,8 +36,8 @@ research) — in English. IDs and keys stay English.
      that can move; the ones the revision changes wait.
    - Otherwise do not run anything: report the status and its `next`, and stop. An epic without specs is
      never run here: once agreed it is `operating`, and its `next` is `cupola-operate <epic>`.
-3. Read `<paths.epics>/<epic>.md` from origin's default branch (`git fetch origin`, then
-   `git show origin/<default branch>:<paths.epics>/<epic>.md`). Run this skill from the hub: with several
+3. Read `<paths.epics>/<epic>/epic.md` from origin's default branch (`git fetch origin`, then
+   `git show origin/<default branch>:<paths.epics>/<epic>/epic.md`). Run this skill from the hub: with several
    repositories, every `cupola` command below finds each component's repository itself (the clones
    `cupola workspace setup` made, which `cupola doctor` checked). From the main checkout, when `git worktree list` shows the epic's own worktree
    (its change is merged), remove it: `cupola worktree <epic> --remove --json`.
