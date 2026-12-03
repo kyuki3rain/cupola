@@ -231,8 +231,9 @@ export function checkEpic(
       p(`front matter ${issue.path.join(".") || "(root)"}: ${issue.message}`);
   }
   const fm = front.success ? front.data : undefined;
-  const name = file.split("/").at(-1)?.replace(/\.md$/, "");
-  if (fm && fm.id !== name) p(`id is ${fm.id}, but the file is ${name}.md`);
+  // The epic's folder is named by its id: `<id>/epic.md`.
+  const name = file.split("/").at(-2);
+  if (fm && fm.id !== name) p(`id is ${fm.id}, but the epic's folder is ${name}`);
   const specComponents = fm?.specs.map((s) => s.component) ?? [];
   const procedures = fm?.procedures.map((r) => r.runbook) ?? [];
   procedures.forEach((r, i) => {

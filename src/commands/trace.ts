@@ -13,7 +13,14 @@ import {
   checkStrayCatalog,
   type Problem,
 } from "../check.js";
-import { type Config, loadConfig, resolveComponents } from "../config.js";
+import {
+  type Config,
+  EPIC_FILE,
+  epicCardsDir,
+  epicPath,
+  loadConfig,
+  resolveComponents,
+} from "../config.js";
 import { checkProfile, E2E_PROFILE } from "../e2e.js";
 import { checkEpic, parseEpic } from "../epic.js";
 import { git, originDefaultBranch } from "../git.js";
@@ -30,7 +37,7 @@ import {
   readReports,
 } from "../trace.js";
 import { fsTree, gitTree } from "../tree.js";
-import { findSpecDocument } from "../work.js";
+import { findSpecDocument, readCardsIn } from "../work.js";
 import { checkoutDirs, identifyRepo, type Workspace, workspace } from "../workspace.js";
 
 /**
@@ -159,19 +166,18 @@ async function epicExamples(root: string, config: Config): Promise<EpicExamples>
   if (ws && !ws.here.isHub) {
     const base = await originDefaultBranch(ws.hub.main);
     const tree = gitTree(ws.hub.main, base ? `refs/remotes/origin/${base}` : "HEAD");
-    files = (await tree.list(epics)).map((f) => ({
-      name: f,
-      read: () => tree.read(`${epics}/${f}`),
+    files = (await tree.dirs(epics)).map((id) => ({
+      name: id,
+      read: () => tree.read(epicPath(config.paths, id)),
     }));
   } else {
-    const dir = join(root, epics);
-    if (!existsSync(dir)) return out;
-    files = (await readdir(dir)).map((f) => ({
-      name: f,
-      read: () => readFile(join(dir, f), "utf8"),
+    const here = fsTree(root);
+    files = (await here.dirs(epics)).map((id) => ({
+      name: id,
+      read: () => here.read(epicPath(config.paths, id)),
     }));
   }
-  for (const f of files.filter((x) => x.name.endsWith(".md"))) {
+  for (const f of files) {
     const byId = new Map<string, string[]>();
     for (const e of parseEpic((await f.read()) ?? "").entries) {
       const examples = e.fields.find((x) => x.key === "examples")?.value ?? "";
@@ -180,7 +186,7 @@ async function epicExamples(root: string, config: Config): Promise<EpicExamples>
         examples.split(/[,\s]+/).filter((x) => /^X\d+$/.test(x)),
       );
     }
-    out.set(f.name.slice(0, -3), byId);
+    out.set(f.name, byId);
   }
   return out;
 }
@@ -213,10 +219,58 @@ async function checkEpics(root: string, config: Config): Promise<Problem[]> {
       : [],
   );
   const problems: Problem[] = [];
-  for (const f of (await readdir(dir)).filter((f) => f.endsWith(".md")).sort()) {
-    problems.push(
-      ...checkEpic(`${epics}/${f}`, await readFile(join(dir, f), "utf8"), components, runbooks),
-    );
+  const here = fsTree(root);
+  // An epic is a folder: its document and its cards.
+  for (const f of (await here.list(epics)).filter((f) => f.endsWith(".md")).sort()) {
+    problems.push({
+      file: `${epics}/${f}`,
+      message: `an epic is a folder: move it to ${epics}/${f.slice(0, -3)}/${EPIC_FILE}`,
+    });
+  }
+  for (const id of (await here.dirs(epics)).sort()) {
+    const path = epicPath(config.paths, id);
+    const text = await here.read(path);
+    if (text === undefined) {
+      problems.push({
+        file: `${epics}/${id}`,
+        message: `no ${EPIC_FILE}: an epic's folder holds it`,
+      });
+      continue;
+    }
+    problems.push(...checkEpic(path, text, components, runbooks));
+    problems.push(...(await checkEpicCards(root, epicCardsDir(config.paths, id))));
+  }
+  return problems;
+}
+
+/**
+ * An epic's decision cards: numbered files `<n>-<slug>.md`, each a `decision`
+ * whose options all continue — at G1 an answer is reflected in the epic, it
+ * starts or ends nothing. Open cards are no problem: G1 is where they are answered.
+ */
+async function checkEpicCards(root: string, dir: string): Promise<Problem[]> {
+  const problems: Problem[] = [];
+  let cards: Awaited<ReturnType<typeof readCardsIn>>;
+  try {
+    cards = await readCardsIn(fsTree(root), dir);
+  } catch (error) {
+    return [{ file: dir, message: (error as Error).message }];
+  }
+  const seen = new Set<number>();
+  for (const c of cards) {
+    const file = `${dir}/${c.file}`;
+    if (seen.has(c.card)) problems.push({ file, message: `card ${c.card} is numbered twice` });
+    seen.add(c.card);
+    if (!c.file.startsWith(`${c.card}-`))
+      problems.push({ file, message: `card ${c.card}: its file name starts with ${c.card}-` });
+    if (c.type !== "decision")
+      problems.push({ file, message: `an epic's card is a decision, not ${c.type}` });
+    const other = (c.offers ?? []).filter((e) => e !== "continue");
+    if (other.length > 0)
+      problems.push({
+        file,
+        message: `an epic's card only continues (its answer is reflected in the epic), not ${other.join(", ")}`,
+      });
   }
   return problems;
 }
@@ -247,10 +301,7 @@ async function checkEpicRefs(root: string, config: Config, refs: Marker[]): Prom
   if (hub) return checkRefsIn(refs, config, hub);
   const dir = join(root, config.paths.epics);
   if (!existsSync(dir)) return [];
-  return checkRefsIn(refs, config, async (epicId) => {
-    const path = join(dir, `${epicId}.md`);
-    return existsSync(path) ? readFile(path, "utf8") : undefined;
-  });
+  return checkRefsIn(refs, config, (epicId) => fsTree(root).read(epicPath(config.paths, epicId)));
 }
 
 /**
@@ -265,7 +316,7 @@ async function hubEpics(
   if (!ws || ws.here.isHub) return undefined;
   const base = await originDefaultBranch(ws.hub.main);
   const tree = gitTree(ws.hub.main, base ? `refs/remotes/origin/${base}` : "HEAD");
-  return (epic) => tree.read(`${config.paths.epics}/${epic}.md`);
+  return (epic) => tree.read(epicPath(config.paths, epic));
 }
 
 async function checkRefsIn(
@@ -294,7 +345,7 @@ async function checkRefsIn(
       problems.push({
         file: m.file,
         line: m.line,
-        message: `@req ${m.ref}: no ${config.paths.epics}/${epicId}.md`,
+        message: `@req ${m.ref}: no ${epicPath(config.paths, epicId)}`,
       });
     else if (!ids.has(id)) {
       problems.push({

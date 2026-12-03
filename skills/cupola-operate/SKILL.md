@@ -38,7 +38,7 @@ yourself, even when you could reach it.
    open: its G1 comes first, and the procedure carries on after it. Its `procedure` names the runbook to carry out, the steps
    already `done`, and the step it `stopped` at, if any.
 2. **Read** from origin's default branch (`git fetch origin`, then `git show origin/<default
-   branch>:<path>`): `<paths.epics>/<epic>.md` (its cases, the requirements verified by `procedure <runbook>`),
+   branch>:<path>`): `<paths.epics>/<epic>/epic.md` (its cases, the requirements verified by `procedure <runbook>`),
    `<paths.runbooks>/<runbook>.md`, and `.kiro/steering/operations.md` (irreversibility, unacceptable failures,
    who may do what). Read each case's Log (`cupola work show <case> --json`): the earlier lines of this
    procedure say what happened so far.

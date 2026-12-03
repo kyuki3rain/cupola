@@ -138,8 +138,8 @@ describe("a case's status", () => {
     });
 
     // An agreed epic works on it: the case follows it.
-    mkdirSync(join(dir, ".cupola/epics"));
-    writeFileSync(join(dir, ".cupola/epics", "shared-lists.md"), epic("shared-lists"));
+    mkdirSync(join(dir, ".cupola/epics", "shared-lists"), { recursive: true });
+    writeFileSync(join(dir, ".cupola/epics", "shared-lists", "epic.md"), epic("shared-lists"));
     git(dir, "add", ".");
     git(dir, "commit", "-qm", "epic: shared-lists");
     git(dir, "push", "-q", "origin", "HEAD:main");
@@ -190,8 +190,9 @@ describe("a case's status", () => {
     ).toEqual({ reopened: "lists-cannot-be-shared", epics: [] });
 
     // A second epic, released: G5 again, then resolved.
+    mkdirSync(join(dir, ".cupola/epics", "shared-lists-invites"), { recursive: true });
     writeFileSync(
-      join(dir, ".cupola/epics", "shared-lists-invites.md"),
+      join(dir, ".cupola/epics", "shared-lists-invites", "epic.md"),
       epic("shared-lists-invites"),
     );
     git(dir, "add", ".");

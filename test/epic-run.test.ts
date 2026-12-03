@@ -60,8 +60,8 @@ describe("an epic with two specs", () => {
     );
     mkdirSync(join(dir, ".kiro", "settings", "templates", "specs"), { recursive: true });
     writeFileSync(join(dir, ".kiro", "settings", "templates", "specs", "init.json"), INIT);
-    mkdirSync(join(dir, ".cupola/epics"));
-    writeFileSync(join(dir, ".cupola/epics", "shared-lists.md"), EPIC);
+    mkdirSync(join(dir, ".cupola/epics", "shared-lists"), { recursive: true });
+    writeFileSync(join(dir, ".cupola/epics", "shared-lists", "epic.md"), EPIC);
     writeFileSync(join(dir, "README.md"), "app\n");
     git(dir, "add", ".");
     git(dir, "commit", "-qm", "init, and the agreed epic");
@@ -299,7 +299,7 @@ describe("an epic with two specs", () => {
     expect(accept).toMatchObject({
       phase: "accept",
       skill: "cupola-epic-accept",
-      given: { work: { kind: "epic", mode: "epic" }, epic: ".cupola/epics/shared-lists.md" },
+      given: { work: { kind: "epic", mode: "epic" }, epic: ".cupola/epics/shared-lists/epic.md" },
     });
     // A wrong composition stops the check with a card: the epic waits for the human at G2.
     const cardDir = join(hub, ".cupola", "runs", "shared-lists", "cards");

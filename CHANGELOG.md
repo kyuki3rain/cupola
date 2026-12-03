@@ -6,6 +6,11 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
 
 ## Unreleased
 
+- An epic is a folder: `<paths.epics>/<epic>/epic.md`, with its decision cards in `cards/`. Every point
+  the epic settled is listed under "Decisions"; the weighty ones become cards, settled at G1 with
+  `cupola-decide <epic>` before the epic is merged. `cupola status` lists an epic's open cards at G1.
+  **Moving:** an epic written as `<paths.epics>/<epic>.md` moves to `<paths.epics>/<epic>/epic.md`
+  (`cupola check` says which); nothing else in it changes.
 - A repository can name its own code host and clone URL (`repositories` in `.cupola/config.json`).
 - A `git` host, which needs nothing but the repository's origin: changes are kept on its
   `cupola/changes` branch, and a person merges them with `cupola change merge <work>`, each as one

@@ -217,7 +217,7 @@ describe("setup claude", () => {
       "git push origin HEAD:refs/heads/epic/e",
       "git -C ../api push origin cupola/a",
       "git -C ../api commit -m 'Read the config file'",
-      "git show origin/main:.cupola/epics/e.md",
+      "git show origin/main:.cupola/epics/e/epic.md",
       "git -C ../api diff origin/main...HEAD",
       "git worktree remove --force ../x",
       "git merge --abort",

@@ -108,9 +108,13 @@ A typical path, for a person called Aki:
    catalog says is shown its entry, and nothing is filed.
 2. **The case becomes an epic.** `cupola-epic-create <case>`. In a dialogue, the AI drafts the use
    cases (who does what, and what they get), the examples that pin each one down, the requirements,
-   and what each component must provide. Aki corrects what is wrong. The AI opens the epic as a pull
-   request.
-3. **G1 — Aki agrees** by merging that pull request, and starts the work: `cupola-epic-run <epic>`.
+   and what each component must provide. Aki corrects what is wrong. Every point that could have gone
+   another way is listed in the epic; the weighty ones — those that change what users get, are hard to
+   undo, or need someone else's judgment — become *decision cards* in the epic's folder, each readable
+   on its own, to be settled at G1. The AI opens the epic as a pull request.
+3. **G1 — Aki agrees.** Open cards come first: Aki (with whoever should weigh in) answers them with
+   `cupola-decide <epic>`, and the AI updates the epic to match. Then Aki merges the pull request and
+   starts the work: `cupola-epic-run <epic>`.
 4. **The AI runs.** For each component it writes acceptance tests from the examples *before* the code,
    designs, implements, has the change reviewed and fixes the findings, checks that the tests would
    catch a broken implementation, and updates the docs and the catalog. Specs run in parallel when they
@@ -141,7 +145,7 @@ way. While a session is open at G1, G3, or G4, it can wait for your merge in the
 
 | Gate | You see | You do |
 |---|---|---|
-| **G1 Agreement** | The epic's pull request: use cases, examples, requirements, what each component provides. | Merge it to agree. To change it, run `cupola-epic-create` on it again. |
+| **G1 Agreement** | The epic's pull request: use cases, examples, requirements, what each component provides, and the decision cards left for G1. | Answer open cards with `cupola-decide <epic>`; merge once none is open. To change it, run `cupola-epic-create` on it again. |
 | **G2 Decision** | Decision cards, each with a recommendation. | `cupola-decide <spec>`, and answer. |
 | **G3 Acceptance** | A spec's pull request: what changes for users, the assumptions made, how each requirement was verified, what needs your confirmation. | Merge it, then `cupola-complete <spec>`; or send it back. |
 | **G4 Release** | The release pull requests of an epic with several specs. | Merge them, then `cupola-complete <epic>`. |
@@ -295,7 +299,7 @@ You mostly give **skills** in Claude Code; they call the CLI themselves.
 | Turn a case into an epic | `cupola-epic-create <case>` |
 | Start or resume an agreed epic | `cupola-epic-run <epic>` |
 | Resume one spec | `cupola-spec-run <spec>` |
-| Answer cards, or send back at G3 | `cupola-decide <spec>` |
+| Answer cards (an epic's at G1, a spec's at G2), or send back at G3 | `cupola-decide <work>` |
 | Tidy up after a merge and move on | `cupola-complete <work>` |
 | Change a running epic | `cupola-epic-revise <epic>` |
 | Judge whether a problem is gone | `cupola-resolve <case>` |

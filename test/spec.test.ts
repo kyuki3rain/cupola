@@ -144,8 +144,8 @@ describe("an epic with one spec", () => {
     );
     mkdirSync(join(dir, ".kiro", "settings", "templates", "specs"), { recursive: true });
     writeFileSync(join(dir, ".kiro", "settings", "templates", "specs", "init.json"), INIT);
-    mkdirSync(join(dir, ".cupola/epics"));
-    writeFileSync(join(dir, ".cupola/epics", "shared-lists.md"), EPIC);
+    mkdirSync(join(dir, ".cupola/epics", "shared-lists"), { recursive: true });
+    writeFileSync(join(dir, ".cupola/epics", "shared-lists", "epic.md"), EPIC);
     git(dir, "add", ".");
     git(dir, "commit", "-qm", "init, and the agreed epic");
     git(dir, "push", "-q", "origin", "HEAD:main");
@@ -177,7 +177,7 @@ describe("an epic with one spec", () => {
       cupola(w, "spec", "init", "shared-lists-web", "--epic", "shared-lists"),
     ).rejects.toThrow(/is created on cupola\/shared-lists-web/);
     await expect(cupola(w, "spec", "init", "shared-lists-api", "--epic", "lists")).rejects.toThrow(
-      /epics\/lists.md is not on this branch/,
+      /epics\/lists\/epic.md is not on this branch/,
     );
     expect(
       await cupola(w, "spec", "init", "shared-lists-api", "--epic", "shared-lists"),
@@ -211,7 +211,7 @@ describe("an epic with one spec", () => {
       given: {
         work: { kind: "spec", mode: "full", epic: "shared-lists", component: "api" },
         document: ".kiro/specs/shared-lists-api/spec.json",
-        epic: ".cupola/epics/shared-lists.md",
+        epic: ".cupola/epics/shared-lists/epic.md",
         spec: ".kiro/specs/shared-lists-api",
         notes: ".cupola/runs/shared-lists-api/notes",
       },
@@ -256,7 +256,7 @@ describe("an epic with one spec", () => {
     const checked = await cupola(w, "check").catch((e: Error) => JSON.parse(e.message));
     expect(checked.problems.map((p: { message: string }) => p.message)).toEqual([
       "@req shared-lists#X9: epic shared-lists has no X9",
-      "@req lists#E1: no .cupola/epics/lists.md",
+      "@req lists#E1: no .cupola/epics/lists/epic.md",
     ]);
     git(w, "rm", "-q", "--cached", "share.test.ts");
 

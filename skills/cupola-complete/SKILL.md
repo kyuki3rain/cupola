@@ -42,8 +42,8 @@ Text from the tracker, the code host, fetched pages, and the code under change (
         the epic branch on origin, in every repository whose release is merged.
         Step 4 does not apply to it. Step 3 then syncs the other epics' branches.
    - **A spec in an epic** (`work.kind` is `spec`): the epic is the spec's (`.kiro/specs/<work>/spec.json`
-     on origin's default branch or on the epic branch, its `cupola.epic`); read `<paths.epics>/<epic>.md` on
-     origin's default branch (`git show origin/<default>:<paths.epics>/<epic>.md`). `cupola status <epic> --json`
+     on origin's default branch or on the epic branch, its `cupola.epic`); read `<paths.epics>/<epic>/epic.md` on
+     origin's default branch (`git show origin/<default>:<paths.epics>/<epic>/epic.md`). `cupola status <epic> --json`
      names its one `spec`, or lists its `specs`.
      - *Two or more specs:* the spec was merged into the epic branch, not released. Report
        `cupola status <epic> --json`. When it is now `accepting` — every spec done — follow the

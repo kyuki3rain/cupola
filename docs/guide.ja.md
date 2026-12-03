@@ -94,8 +94,8 @@ cupola-init
    - 要件
    - 各コンポーネントが提供するもの
 
-   アキさんは違うところを直します。AI は epic を PR として開きます。
-3. **G1: アキさんが合意します。** その PR をマージして、`cupola-epic-run <epic>` で作業を始めます。
+   アキさんは違うところを直します。別の決め方もありえた点は、すべて epic に並べます。そのうち重いもの（使う人が得るものを変える、後から戻しにくい、ほかの人の判断が要る）は、epic のフォルダに *判断カード* として置き、G1 で決めます。カードは、それだけ読めば分かるように書かれています。AI は epic を PR として開きます。
+3. **G1: アキさんが合意します。** まず、答えていないカードに `cupola-decide <epic>` で答えます（判断に加わるべき人と一緒に）。AI がその答えを epic に反映します。それから PR をマージして、`cupola-epic-run <epic>` で作業を始めます。
 4. **AI が実行します。** コンポーネントごとに、次のことをします。spec は、できるものから並行して進みます。
    - 例から受け入れテストを、コードより *先に* 書く
    - 設計して実装する
@@ -125,7 +125,7 @@ npx @kyuki3rain/cupola status <work>
 
 | ゲート | 見るもの | すること |
 |---|---|---|
-| **G1 合意** | epic の PR。ユースケース、例、要件、各コンポーネントが提供するもの | マージして合意します。直したいときは、その epic でもう一度 `cupola-epic-create` を実行します。 |
+| **G1 合意** | epic の PR。ユースケース、例、要件、各コンポーネントが提供するもの、G1 に残した判断カード | 答えていないカードに `cupola-decide <epic>` で答え、無くなったらマージして合意します。直したいときは、その epic でもう一度 `cupola-epic-create` を実行します。 |
 | **G2 判断** | 判断カード。どれにもおすすめが付いています。 | `cupola-decide <spec>` で答えます。 |
 | **G3 受け入れ** | spec の PR。使う人にとって何が変わるか、置いた仮定、要件ごとの確かめ方、人の確認が要る項目 | マージして `cupola-complete <spec>` を実行します。または差し戻します。 |
 | **G4 リリース** | spec が複数ある epic のリリース用の PR | マージして `cupola-complete <epic>` を実行します。 |
@@ -261,7 +261,7 @@ npx @kyuki3rain/cupola workspace setup
 | case を epic にする | `cupola-epic-create <case>` |
 | 合意した epic を始める、再開する | `cupola-epic-run <epic>` |
 | 1 つの spec を再開する | `cupola-spec-run <spec>` |
-| カードに答える、G3 で差し戻す | `cupola-decide <spec>` |
+| カードに答える（G1 では epic の、G2 では spec の）、G3 で差し戻す | `cupola-decide <work>` |
 | マージのあとを片付けて次へ進む | `cupola-complete <work>` |
 | 進行中の epic を変える | `cupola-epic-revise <epic>` |
 | 問題が解消したかを判断する | `cupola-resolve <case>` |

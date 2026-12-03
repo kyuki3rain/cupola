@@ -403,7 +403,20 @@ export async function pathsAt(root: string): Promise<Paths> {
   }
 }
 
+/** The name of an epic's document inside its folder. */
+export const EPIC_FILE = "epic.md";
+
+/** An epic's folder, relative to the hub's root: its document and its cards. */
+export function epicDir(paths: Paths, epic: string): string {
+  return `${paths.epics}/${epic}`;
+}
+
 /** The path of an epic's document, relative to the hub's root. */
 export function epicPath(paths: Paths, epic: string): string {
-  return `${paths.epics}/${epic}.md`;
+  return `${epicDir(paths, epic)}/${EPIC_FILE}`;
+}
+
+/** Where an epic's decision cards are, relative to the hub's root. */
+export function epicCardsDir(paths: Paths, epic: string): string {
+  return `${epicDir(paths, epic)}/cards`;
 }

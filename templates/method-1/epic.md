@@ -1,7 +1,7 @@
 ---
 kind: epic
 method: 1
-id: {{epic-id}}                 # kebab-case name, never reused; also the file name
+id: {{epic-id}}                 # kebab-case name, never reused; also the folder's name (<epic-id>/epic.md)
 title: "{{one line: who can do what once this is done}}"   # inside the quotes, write \" for a quote
 cases: [{{case-id}}]
 compatibility: required         # required | not-required; the operations profile's default unless a reason is given in "To accept"
@@ -99,6 +99,16 @@ sequenceDiagram
 **Out of scope:** {{case criteria or ideas left out, each with a reason}}
 
 **Drafted cases:** {{with compatibility `required` and an old form kept for consumers on the previous version: the case that removes it, filed when the epic is done. Leave this out when nothing old is kept, as when the change only widens what is accepted}}
+
+## Decisions
+
+<!-- Every point this epic settled that a human might settle differently, one line each: what it is, what was
+     adopted, and how. `card <n>` = put to G1 as cards/<n>-<slug>.md (open until answered; once answered, the
+     line says what was chosen and the epic above follows it). `assumed` = the recommendation, adopted without a
+     card: listed so that G1 can challenge it. What follows from an answer is written in the epic, never only in
+     its card. -->
+- {{point}} — {{what was adopted}} (card {{n}})
+- {{point}} — {{what was adopted}} (assumed)
 
 <!-- precise layer -->
 
