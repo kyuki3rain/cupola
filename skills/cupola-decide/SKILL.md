@@ -37,7 +37,8 @@ other open cards stay open for later, or for someone else. Without them, every o
    - under "Answer", quote the human's words;
    - when the answer is not the recommendation, ask **once** why, and write the reason under "Answer"
      (an empty reason is fine: record nothing more). With a reason, record it with the `cupola-adr` skill
-     (`from: card <work>#<n>`) once the cards are pushed.
+     (`from: card <work>#<n>`) once the cards are pushed, committed into the same change: the worktree
+     the cards are in (at G1, the epic's).
    - when the chosen option's effect is `abort` or `to-case`, tell the human before recording it that this
      ends the run: the change is closed, its branch kept for reference, and with `to-case` the card's case draft
      is filed (other problems the run found are filed as cases either way). `revise-epic` continues into `cupola-epic-revise`, and `abort` of a spec in an epic aborts the whole epic (`cupola-abort`).

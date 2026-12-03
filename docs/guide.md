@@ -185,7 +185,9 @@ through `cupola-decide`, never read from comments on the pull request.
 
 **Choosing against the recommendation.** That's fine. The dialogue asks why, once, and records your
 reason as an architecture decision record (ADR). Later recommendations are written after reading the
-ADRs, so the AI learns your reasons. Choosing the recommendation records nothing.
+ADRs, so the AI learns your reasons. Choosing the recommendation records nothing. The ADR is part of
+the change of the work the choice came from — the epic's change for an epic or a G1 card, the spec's or
+fix's change for a G2 card — and is merged with it; from then on, later recommendations read it.
 
 **Stopping work.** Only a person stops work: `cupola-abort <epic>` for an epic; a fix or a catalog
 spec is stopped by answering *abort* on its card in `cupola-decide`.

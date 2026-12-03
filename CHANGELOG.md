@@ -95,6 +95,11 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
 - `cupola locks [<component>]` lists the locks on shared e2e environments, read only: the
   environment, the work, who holds it, in which session, since when and how long ago, and the id a run
   takes it over with.
+- An ADR is no longer a change of its own: `cupola-adr` commits it into the change of the work the choice
+  came from (the epic's change for the epic's dialogues and G1 cards, the spec's or fix's change for G2
+  cards, the e2e change, the setup in `cupola-init`), and it is merged with that work. Only a dialogue
+  with no change of its own (`cupola-resolve`, or `cupola-adr` run directly) still opens `adr-<id>`.
+  `cupola adr list` reads ADRs once merged, as before.
 - `cupola-init` fills `verification.test_reports` from where the project's test run writes JUnit XML,
   without asking, and says what it wrote (or what to add) in its report.
 - The guide explains `trust` (who is trusted by default, adding logins, and what it means with a `git`
