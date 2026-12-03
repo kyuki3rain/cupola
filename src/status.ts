@@ -66,6 +66,8 @@ export interface StatusResult {
 export interface StatusInput {
   work: { kind: string; id: string; component: string };
   change: Change | undefined;
+  /** Where a person reads the change, as its host says; its `url` when not given. */
+  where?: string;
   record: Record | undefined;
   cards: Card[];
   /** The branch ends with a finish commit: the record is gone, but the change may not be ready yet. */
@@ -95,6 +97,7 @@ export interface StatusInput {
 export function deriveStatus({
   work,
   change,
+  where,
   record,
   cards,
   finished,
@@ -239,7 +242,7 @@ export function deriveStatus({
       gate: "G3",
       next: {
         kind: "gate",
-        text: `Read "Needs confirmation" on ${change.url}, merge it, then run the command; or send it back by leaving feedback on the change, or with \`cupola-decide ${id}\`.`,
+        text: `Read "Needs confirmation" in ${where ?? change.url}, merge it, then run the command; or send it back by leaving feedback on the change, or with \`cupola-decide ${id}\`.`,
         command: `cupola-complete ${id}`,
       },
     };

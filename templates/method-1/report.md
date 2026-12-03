@@ -14,7 +14,7 @@ sections 2 and 4, so every skill reports the same thing for the same state.
 
 ## For you to look at
 - cards: {{n}} on {{spec}} — {{question, one line each}}{{ — explainer: <url>, when it has one}}
-- needs confirmation: {{change link}} ({{n}} items){{; explainers: <url>, … when any}}
+- needs confirmation: {{where to read the change, as `cupola status` names it}} ({{n}} items){{; explainers: <url>, … when any}}
 - case drafts filed: {{case-id — one line}}
 - provisional fixes: {{entry — case}}
 - unverified requirements: {{IDs}}
@@ -22,6 +22,6 @@ sections 2 and 4, so every skill reports the same thing for the same state.
 
 ## Next
 {{exactly one of:}}
-- **Gate G#:** {{what to judge}}, at {{change link | cards}}. Then: `{{command with real IDs}}`
+- **Gate G#:** {{what to judge}}, at {{where to read the change | cards}}. Then: `{{command with real IDs}}`
 - **Run:** `{{command with real IDs}}`
 - **Nothing to push.**{{ Available when you choose: `command with real IDs` — one line each; …, when the skill lists any}}

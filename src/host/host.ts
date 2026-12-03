@@ -1,7 +1,10 @@
 /** A change (pull request) on the code host, as Cupola needs it. */
 export interface Change {
   number: number;
+  /** The host's name for the change: a web address on a host that has pages, `<repo>#<n>` on one that does not. */
   url: string;
+  /** Its title. */
+  title?: string;
   state: "open" | "closed" | "merged";
   draft: boolean;
   /** The commit at the head of the change, when the host says. */
@@ -68,6 +71,11 @@ export interface CodeHost {
   }): Promise<Change>;
   /** The description of a change. */
   body(number: number): Promise<string>;
+  /**
+   * Where a person reads the change of a work item, for status texts: its page
+   * on a host that has pages, or the command that prints it on one that does not.
+   */
+  where(change: Change, work: string): Promise<string>;
   /** Replaces the description of a change. */
   setBody(number: number, body: string): Promise<void>;
   /** Marks a draft change ready for review: its gate. */

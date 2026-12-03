@@ -265,28 +265,46 @@ async function changeBranch(root: string, id: string): Promise<string> {
   return workBranchName(id);
 }
 
-/** `cupola change show <work>`: the work item's change, or null. */
+/**
+ * `cupola change show <work>`: the work item's change, or null. For a person,
+ * it reads as the change: its title, state, where it is, its code changes, and
+ * its description, which on a host without pages is nowhere else to read.
+ */
 export async function changeShow(io: Io, id: string, opts: ChangeOptions): Promise<number> {
   const root = await repoRoot(io.cwd);
   const host = (io.host ?? codeHost)(root);
   const branch = await changeBranch(root, id);
   const change = await host.findChange(branch);
   const codes = change ? await codeOfHere(io, root, id, branch) : [];
-  if (!opts.json) {
-    io.out(
-      change
-        ? [change.url, ...codes.flatMap((c) => (c.change ? [c.change.url] : []))].join("\n")
-        : `${id} has no change`,
-    );
+  // The description too: after the merge it is where the run's account of the work lives.
+  const body = change ? await host.body(change.number) : undefined;
+  if (opts.json) {
+    io.out(JSON.stringify(change ? { ...withCode(change, codes), body } : null));
     return 0;
   }
-  // The description too: after the merge it is where the run's account of the work lives.
+  if (!change) {
+    io.out(`${id} has no change`);
+    return 0;
+  }
   io.out(
-    JSON.stringify(
-      change ? { ...withCode(change, codes), body: await host.body(change.number) } : null,
-    ),
+    [
+      change.title || `the change of ${id}`,
+      `${stateOf(change)}: ${change.url}`,
+      ...codes.map((c) =>
+        c.change
+          ? `code in ${c.slug}, ${stateOf(c.change)}: ${c.change.url}`
+          : `code in ${c.slug}: no change yet`,
+      ),
+      "",
+      body?.trim() || "(no description)",
+    ].join("\n"),
   );
   return 0;
+}
+
+/** A change's state as a person reads it. */
+function stateOf(change: Change): string {
+  return change.state === "open" && change.draft ? "draft" : change.state;
 }
 
 /**

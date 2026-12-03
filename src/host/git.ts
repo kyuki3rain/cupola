@@ -113,6 +113,7 @@ export function gitHost(root: string, slug: string): CodeHost {
     return {
       number: r.number,
       url,
+      title: r.title,
       state,
       draft: state === "open" && r.draft,
       ...(head ? { head } : {}),
@@ -149,6 +150,10 @@ export function gitHost(root: string, slug: string): CodeHost {
     },
     async body(number) {
       return (await recordOf(number)).body;
+    },
+    async where(_change, work) {
+      // No page to open: the CLI prints the change.
+      return `\`cupola change show ${work}\``;
     },
     async setBody(number, body) {
       await update(

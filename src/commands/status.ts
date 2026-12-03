@@ -496,6 +496,7 @@ export async function workStatus(
   const derived = deriveStatus({
     work: { kind: doc.kind, id, component: doc.component },
     change,
+    ...(change ? { where: await host.where(change, id) } : {}),
     record: shown,
     cards,
     ...(people > 0 ? { feedback: people } : {}),

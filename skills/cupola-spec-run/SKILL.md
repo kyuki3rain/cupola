@@ -104,7 +104,7 @@ Arguments: the work id (kebab-case), and optionally `--take-over <marker id>`, g
    - *Done in this run*: the phases completed, one line each.
    - *Where things stand*: the status and whose turn it is.
    - *For you to look at*: cards (from `.cupola/runs/<work>/cards/`, one line each with its question),
-     the change link at G3, unverified entries.
+     where to read the change at G3 (as `next` names it), unverified entries.
    - *Next*: exactly the `next` from `cupola status` — a gate, a command, or nothing.
 7. **Waiting at the gate**, when a human started this run. A run inside `cupola-epic-run` does not wait:
    the epic's run waits for it (its step 8). If this session

@@ -10,6 +10,7 @@ const exec = promisify(execFile);
 interface GhPr {
   number: number;
   url: string;
+  title?: string;
   state: "OPEN" | "CLOSED" | "MERGED";
   isDraft: boolean;
   headRepositoryOwner?: { login: string };
@@ -207,13 +208,14 @@ function toChange(pr: GhPr): Change {
   return {
     number: pr.number,
     url: pr.url,
+    ...(pr.title !== undefined ? { title: pr.title } : {}),
     state: pr.state.toLowerCase() as Change["state"],
     draft: pr.isDraft,
     ...(pr.headRefOid ? { head: pr.headRefOid } : {}),
   };
 }
 
-const FIELDS = "number,url,state,isDraft,headRepositoryOwner,headRefOid";
+const FIELDS = "number,url,title,state,isDraft,headRepositoryOwner,headRefOid";
 
 /** GitHub through the `gh` CLI, run in the repository so that it targets its remote. */
 export function github(cwd: string): CodeHost {
@@ -262,6 +264,9 @@ export function github(cwd: string): CodeHost {
     async body(number) {
       return JSON.parse(await gh(cwd, ["pr", "view", String(number), "--json", "body"]))
         .body as string;
+    },
+    async where(change) {
+      return change.url;
     },
     async setBody(number, body) {
       await withBody(body, (file) => gh(cwd, ["pr", "edit", String(number), "--body-file", file]));

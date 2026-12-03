@@ -28,7 +28,7 @@ Cupola は、AI エージェントと一緒にソフトウェアを作るため�
 
 - Node.js 24 以上と git
 - [Claude Code](https://claude.com/claude-code)
-- GitHub のリポジトリと、そこにログイン済みの GitHub CLI（`gh`）。case は GitHub の issue でも、リポジトリ内のファイルでも置けます。
+- origin のあるリポジトリ。GitHub（既定のホスト）なら、そこにログイン済みの GitHub CLI（`gh`）も必要です。case は GitHub の issue でも、リポジトリ内のファイルでも置けます。ほかの git サーバにあるリポジトリは、git と origin だけで動きます（[GitHub にないリポジトリ](#github-にないリポジトリ)）。case はファイルに置きます。
 
 ## プロジェクトに入れる
 
@@ -210,6 +210,7 @@ npx @kyuki3rain/cupola workspace setup
 
 - `url` は、ハブと同じホストにないときに `cupola workspace setup` がクローンする場所です。
 - 変更は、そのリポジトリの `cupola/changes` ブランチに 1 件 1 ファイルで置かれ、ほかの変更と同じように読まれます。既定ブランチに入るのは、あなたのマージだけです。
+- 変更には開けるページがありません。`cupola change show <work>` がタイトル、状態、説明を表示し、ゲートでは `cupola status` がそこを案内します。
 - マージは `cupola change merge <work>` で行います（epic のリリースは `cupola change merge <epic> --release`）。準備のできた変更を、それぞれ 1 つのコミットにして base に入れます。順番はコードが先で、ハブが後です。同じ作業のうち GitHub にある変更は、そちらでマージするよう案内されます。ほかの方法でマージしても、ブランチが base に入っていればマージ済みとして扱います。
 - レビュアーと CI はありません。`review.reviewer` は `subagent` にします。既定ブランチの保護は git サーバ側で設定してください。
 
@@ -278,6 +279,7 @@ npx @kyuki3rain/cupola workspace setup
 |---|---|
 | `cupola status <work>` | 今どこにいて、誰の番で、次に何をするか |
 | `cupola wait <work>` | ゲートで、人のマージや差し戻しを待つ |
+| `cupola change show <work>` | 作業の変更：タイトル、状態、場所、説明 |
 | `cupola change merge <work>` | git ホストにある、作業の準備のできた変更をマージする |
 | `cupola trace [<area>]` | 要件 → テスト → 最新の結果（テストはコミットしてから数えられます） |
 | `cupola doctor` | 設定と、入れたファイルを確かめる |

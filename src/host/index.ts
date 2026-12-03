@@ -42,6 +42,7 @@ export function codeHost(dir: string): CodeHost {
     findChange: async (...a) => (await host()).findChange(...a),
     openChange: async (...a) => (await host()).openChange(...a),
     body: async (...a) => (await host()).body(...a),
+    where: async (...a) => (await host()).where(...a),
     setBody: async (...a) => (await host()).setBody(...a),
     markReady: async (...a) => (await host()).markReady(...a),
     closeChange: async (...a) => (await host()).closeChange(...a),
