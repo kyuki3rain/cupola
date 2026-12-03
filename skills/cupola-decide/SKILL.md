@@ -70,5 +70,14 @@ other open cards stay open for later, or for someone else. Without them, every o
    while any is, and is marked ready once the last one is answered (best effort). The human then reads
    it and merges. Cards left open are reported with who they ask, and *Next* is `cupola-decide <epic>`.
    At G2 with cards still open (only some were named), report them and stop: *Next* is
-   `cupola-decide <work>`. Otherwise resume the run: follow the `cupola-spec-run` skill for `<work>` in this session (for an
-   epic, the `cupola-epic-accept` skill).
+   `cupola-decide <work>`. Otherwise resume the run:
+   - **a spec or fix spec of an epic** (its status names `work.epic`): the epic's run resumes it, with any
+     other spec that can now move (one waiting on its design, say). `cupola status <epic> --json`: when
+     it has `running` — an epic's run whose runners are running now — do not start another; report that
+     that session (`running.session`) starts `<work>` on its next loop, and stop: *Next* is nothing for
+     the human, or `cupola-epic-run <epic>` if that session has ended. Otherwise follow the
+     `cupola-epic-run` skill for `<epic>` in this session. (A session of the epic's run with no runner
+     running — only waiting at its gates — is not seen; it finds the spec running when it wakes, and a
+     spec's run is held by one session at a time.)
+   - **a fix or a catalog spec**: follow the `cupola-spec-run` skill for `<work>` in this session.
+   - **an epic** (its acceptance check): follow the `cupola-epic-accept` skill.

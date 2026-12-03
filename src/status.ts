@@ -32,7 +32,8 @@ export interface Next {
 }
 
 export interface StatusResult {
-  work: { kind: string; id: string; component: string };
+  /** `epic`: for a spec or fix spec of an epic, the epic whose run runs it. */
+  work: { kind: string; id: string; component: string; epic?: string };
   status: SpecStatus;
   turn: "ai" | "human" | "none";
   gate: "G1" | "G2" | "G3" | "G4" | "G5" | null;
@@ -64,9 +65,20 @@ export interface StatusResult {
     active: { id: string; session: string } | null;
     /** Whether the epic's run can start a runner for it now. */
     movable: boolean;
+    /**
+     * What the epic's run does first to take an agreed revision in: `close` the change of a
+     * spec the revision dropped, or `draft` the change of a spec it redesigns that was at G3.
+     * Such a spec is not movable until that is done.
+     */
+    takeIn?: "close" | "draft";
     /** For a blocked spec: what stopped its run, and when. */
     blocked?: Blocked;
   }[];
+  /**
+   * For an epic with two or more specs: the session of its run, seen through the runners it
+   * has running now (named `<session>-<component>`). An epic's run keeps no marker of its own.
+   */
+  running?: { session: string; specs: string[] };
   /** For an epic carrying out its procedures: the one in progress, and how far it got. */
   procedure?: { runbook: string; done: string[]; stopped?: string };
   /** For a case: its epics, agreed or under agreement, and their statuses; `judged` when G5 found them not enough. */
@@ -76,7 +88,8 @@ export interface StatusResult {
 }
 
 export interface StatusInput {
-  work: { kind: string; id: string; component: string };
+  /** `epic`: for a spec or fix spec of an epic, the epic whose run runs it. */
+  work: { kind: string; id: string; component: string; epic?: string };
   change: Change | undefined;
   /** How a person reaches the change, as its host says; its page when not given. */
   reach?: Reach;

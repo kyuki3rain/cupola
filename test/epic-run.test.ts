@@ -145,6 +145,7 @@ describe("an epic with two specs", () => {
     );
     expect(record.active).toBeNull();
     expect(await cupola(dir, "status", "shared-lists-web")).toMatchObject({
+      work: { kind: "spec", id: "shared-lists-web", epic: "shared-lists" },
       status: "waiting",
       next: { command: "cupola-epic-run shared-lists" },
     });
@@ -190,19 +191,38 @@ describe("an epic with two specs", () => {
       status: "blocked",
       movable: false,
     });
-    // Resumed once it is fixed: the phase runs again, and the spec is no longer blocked.
-    const again = await cupola(api, "run", "next", "shared-lists-api");
+    // Resumed once it is fixed — by the epic's run, whose runner is named after its session:
+    // the phase runs again, the spec is no longer blocked, and the epic shows its run running.
+    const runner = ["--session", "cupola-shared-lists-1763629200-api"];
+    const again = await cupola(api, "run", "next", "shared-lists-api", ...runner);
     expect(again.phase).toBe("acceptance");
-    expect((await cupola(dir, "status", "shared-lists")).specs[0]).toMatchObject({
+    const resumed = await cupola(dir, "status", "shared-lists");
+    expect(resumed.specs[0]).toMatchObject({
       id: "shared-lists-api",
       status: "ai-working",
-      active: { session: "s1" },
+      active: { session: "cupola-shared-lists-1763629200-api" },
+    });
+    expect(resumed.running).toEqual({
+      session: "cupola-shared-lists-1763629200",
+      specs: ["shared-lists-api"],
     });
     writeFileSync(
       join(api, again.given.outcome),
       JSON.stringify({ phase: "acceptance", result: "done", note: "2 tests" }),
     );
-    await cupola(api, "run", "record", "shared-lists-api", "--outcome", again.given.outcome);
+    await cupola(
+      api,
+      "run",
+      "record",
+      "shared-lists-api",
+      "--outcome",
+      again.given.outcome,
+      ...runner,
+    );
+    // Between its phases the runner keeps its marker: the epic's run is still seen running.
+    expect((await cupola(dir, "status", "shared-lists")).running).toMatchObject({
+      session: "cupola-shared-lists-1763629200",
+    });
     expect((await cupola(dir, "status", "shared-lists-api")).status).toBe("ai-working");
 
     // The provider's design is done (its tasks are approved): the consumer's design starts.

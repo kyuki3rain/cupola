@@ -22,6 +22,12 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
   change show` now prints the change for a person — title, state, where it is, and its description —
   instead of only its name. The guide no longer says GitHub and `gh` are needed for a repository on a
   `git` host.
+- The epic's run takes in agreed revisions and merged specs on every loop, before it starts runners:
+  `cupola status <epic>` marks each spec it must handle first (`takeIn`: `close` the change of a
+  dropped spec, `draft` the change of a spec redesigned at G3), which is not movable until then, and
+  names the epic's run while its runners run (`running`); a spec's status names its epic
+  (`work.epic`). Answering a G2 card of a spec in an epic resumes the epic's run, or leaves the spec to
+  the one already running, instead of running only that spec.
 - Once a revision that redesigns a spec is agreed, `cupola status` shows the spec at its acceptance
   tests, where its run resumes, instead of the phase its record named before the run took it in.
 - A case is `in-progress` as soon as an epic listing it is under agreement (its epic change open), not

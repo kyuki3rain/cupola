@@ -126,10 +126,14 @@ A typical path, for a person called Aki:
 4. **The AI runs.** For each component it writes acceptance tests from the examples *before* the code,
    designs, implements, has the change reviewed and fixes the findings, checks that the tests would
    catch a broken implementation, and updates the docs and the catalog. Specs run in parallel when they
-   can.
+   can. The epic's run looks again on every round: a change to the epic agreed meanwhile
+   (`cupola-epic-revise`) is taken in — the pull requests of specs it drops are closed, a spec it
+   redesigns goes back to work, follow-up specs are created — and so is a spec merged meanwhile.
 5. **G2 — only if needed.** When the AI hits something it must not decide alone, the run stops with
    *decision cards*: a question, its context, the options with what each means for users, and a
-   recommendation. Aki answers with `cupola-decide <spec>`, and the run continues.
+   recommendation. Aki answers with `cupola-decide <spec>`, and the run continues. For a spec in an
+   epic, that is the epic's run: if it is still running in another session, it starts the spec on its
+   own; otherwise `cupola-decide` resumes it, with every other spec that can now move.
 6. **G3 — Aki accepts** each spec's pull request: it lists what changes for users and the items
    that need a person's confirmation. Merge it, then `cupola-complete <spec>`, which tidies up and
    moves on (`cupola status` names it until it has run).

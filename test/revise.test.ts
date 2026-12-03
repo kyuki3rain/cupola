@@ -250,6 +250,16 @@ describe("a running epic", () => {
       stopped: "blocked",
       note: "R3 of shared-lists drops it; it does not run",
     });
+    // The epic's run is told to take R3 in: the dropped spec's change is still open.
+    const dropping = await cupola(dir, "status", "shared-lists");
+    expect(dropping.specs[1]).toMatchObject({
+      id: "shared-lists-web",
+      status: "dropped",
+      movable: false,
+      takeIn: "close",
+    });
+    expect(dropping.next).toMatchObject({ kind: "run", command: "cupola-epic-run shared-lists" });
+    expect(dropping.next.text).toMatch(/^Close the change of shared-lists-web/);
     await cupola(
       paths.web as string,
       "change",
@@ -259,6 +269,8 @@ describe("a running epic", () => {
       file("drop.md", "Dropped by R3.\n"),
     );
     expect((await cupola(dir, "status", "shared-lists-web")).status).toBe("dropped");
+    // Taken in once: the next loop of the epic's run finds nothing more to do for it.
+    expect((await cupola(dir, "status", "shared-lists")).specs[1]).not.toHaveProperty("takeIn");
 
     // Abort: the epic's open changes close, and its case records it and opens again.
     expect(

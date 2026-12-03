@@ -421,6 +421,14 @@ export async function workStatus(
   const record = raw === undefined ? undefined : parseRecord(raw);
   const read = await readCards(tree, id);
   const inEpic = doc.kind === "spec" && doc.epic ? doc.epic : undefined;
+  // The epic whose run runs it: a spec's, or a fix spec's its acceptance check added.
+  const runBy = (doc.kind === "spec" || doc.kind === "fix-spec") && doc.epic ? doc.epic : undefined;
+  const workOf = {
+    kind: doc.kind,
+    id,
+    component: doc.component,
+    ...(runBy ? { epic: runBy } : {}),
+  };
   const cards = inEpic ? await carriedOut(io, hub, id, inEpic, read) : read;
   const host = (io.host ?? codeHost)(root);
   const change = await host.findChange(branch);
@@ -431,7 +439,7 @@ export async function workStatus(
     const system = await (io.host ?? codeHost)(hub).findChange(workBranchName(`${inEpic}-system`));
     if (system?.state === "open") {
       return {
-        work: { kind: doc.kind, id, component: doc.component },
+        work: workOf,
         change: system,
         cards: [],
         run: null,
@@ -453,7 +461,7 @@ export async function workStatus(
       : undefined;
   if (code) {
     return {
-      work: { kind: doc.kind, id, component: doc.component },
+      work: workOf,
       change: code.change,
       cards: [],
       run: null,
@@ -494,7 +502,7 @@ export async function workStatus(
   const people = await peopleFeedback(host, change, record, ws.config);
   const left = change?.state === "merged" && (await untidy(root, branch));
   const derived = deriveStatus({
-    work: { kind: doc.kind, id, component: doc.component },
+    work: workOf,
     change,
     ...(change ? { reach: await host.reach(change, id) } : {}),
     record: shown,
@@ -880,6 +888,29 @@ export async function waitingFor(
 }
 
 /**
+ * The session of an epic's run, read from the markers of the runners it has running: the epic's
+ * run names its session `cupola-<epic>-<unix seconds>` and each runner `<session>-<component>`.
+ * A spec run on its own (`cupola-<spec>-<unix seconds>`) is not the epic's run.
+ */
+export function epicRunSession(
+  epic: string,
+  specs: { id: string; active: { session: string } | null }[],
+): { session: string; specs: string[] } | undefined {
+  const pattern = new RegExp(`^cupola-${epic}-(\\d+)-[a-z0-9]`);
+  const runs = specs.flatMap((s) => {
+    const started = s.active ? pattern.exec(s.active.session)?.[1] : undefined;
+    return started ? [{ spec: s.id, started: Number(started) }] : [];
+  });
+  if (runs.length === 0) return undefined;
+  // Two at once is not expected; the one started last is named.
+  const started = Math.max(...runs.map((r) => r.started));
+  return {
+    session: `cupola-${epic}-${started}`,
+    specs: runs.filter((r) => r.started === started).map((r) => r.spec),
+  };
+}
+
+/**
  * Each spec of an epic with two or more specs, then the fix specs its
  * acceptance check added, with its status and whether the epic's run can
  * start it now.
@@ -925,13 +956,26 @@ async function specsOfEpic(
       const active = of.run?.active
         ? { id: of.run.active.id, session: of.run.active.session }
         : null;
+      // An agreed revision the epic's run takes in before the spec runs: a dropped spec's change
+      // still open is closed; a redesigned spec's change at G3 goes back to draft (its status
+      // then sends it to the epic's run instead of its own).
+      const takeIn =
+        of.status === "dropped" && of.change?.state === "open"
+          ? ("close" as const)
+          : of.status === "ai-working" &&
+              of.change?.state === "open" &&
+              !of.change.draft &&
+              of.next.command === `cupola-epic-run ${id}`
+            ? ("draft" as const)
+            : undefined;
       each.push({
         id: spec,
         status: of.status,
         gate: of.gate,
         active,
         // A blocked spec waits for a human to fix what stopped it.
-        movable: of.status === "ai-working" && active === null,
+        movable: of.status === "ai-working" && active === null && !takeIn,
+        ...(takeIn ? { takeIn } : {}),
         ...(of.blocked ? { blocked: of.blocked } : {}),
       });
     } catch (error) {
@@ -1275,11 +1319,17 @@ async function epicStatusOf(
     }
     let next: StatusResult["next"];
     let turn: StatusResult["turn"];
-    if (movable.length > 0) {
+    // A revision to take in is the epic's run's work, as a spec to start is.
+    const takeIn = each.filter((s) => s.takeIn);
+    if (movable.length > 0 || takeIn.length > 0) {
+      const work = [
+        ...takeIn.map((s) => `${s.takeIn} the change of ${s.id}`),
+        ...(movable.length > 0 ? [`run ${movable.map((s) => s.id).join(", ")}`] : []),
+      ].join(", then ");
       turn = "ai";
       next = {
         kind: "run",
-        text: `Run ${movable.map((s) => s.id).join(", ")}${yours.length > 0 ? `; waiting for you: ${yours.join(", ")}` : ""}.`,
+        text: `${work.charAt(0).toUpperCase()}${work.slice(1)}${yours.length > 0 ? `; waiting for you: ${yours.join(", ")}` : ""}.`,
         command: `cupola-epic-run ${id}`,
       };
     } else if (gates.length === 0 && blocked.length > 0) {
@@ -1315,7 +1365,12 @@ async function epicStatusOf(
         text: `Nothing can move: ${each.map((s) => `${s.id} (${s.status})`).join(", ")}.`,
       };
     }
-    return { ...result({ status: "in-progress", turn, gate: null, next }), specs: each };
+    const session = epicRunSession(id, running);
+    return {
+      ...result({ status: "in-progress", turn, gate: null, next }),
+      specs: each,
+      ...(session ? { running: session } : {}),
+    };
   }
   return result({
     status: specs.length === 1 ? "ai-working" : "in-progress",

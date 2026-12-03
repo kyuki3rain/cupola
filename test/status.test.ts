@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { epicRunSession } from "../src/commands/status.js";
 import type { Change } from "../src/host/host.js";
 import { main } from "../src/main.js";
 import { createRecord, next, recordOutcome } from "../src/record.js";
@@ -333,5 +334,29 @@ describe("cupola status", () => {
     });
     expect(code).toBe(1);
     expect(JSON.parse(out[0] ?? "{}").error).toMatch(/id is something-else/);
+  });
+});
+
+describe("epicRunSession", () => {
+  const at = (id: string, session: string | null) => ({
+    id,
+    active: session ? { session } : null,
+  });
+
+  it("is read from the runners the epic's run has running, never from a spec run on its own", () => {
+    expect(
+      epicRunSession("share", [
+        at("share-api", "cupola-share-1763629200-api"),
+        at("share-web", "cupola-share-1763629200-web"),
+        at("share-db", null),
+      ]),
+    ).toEqual({ session: "cupola-share-1763629200", specs: ["share-api", "share-web"] });
+    expect(
+      epicRunSession("share", [
+        at("share-api", "cupola-share-api-1763629200"),
+        at("share-api-2", "cupola-share-api-2-1763629200"),
+        at("share-web", "s1"),
+      ]),
+    ).toBeUndefined();
   });
 });

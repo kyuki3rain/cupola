@@ -45,19 +45,25 @@ research) — in English. IDs and keys stay English.
    before it was merged — nothing stops: each is taken as settled on its `recommended` option, and the
    specs are designed and built to it. Say so in the report under "For you to look at", one line per card
    (its question, the option taken, who it asks when set), so that a human can still check it.
-4. **Revisions first**, when an agreed revision is newer than the specs (two or more specs: first
-   `cupola epic sync <epic> --json`, so that the epic branch has the revised epic):
-   - a spec the status shows `dropped` whose change is still open (`cupola change show <spec> --json`):
+4. **Revisions first, then the specs to create** — read from the latest `cupola status <epic> --json`,
+   so this step is taken again on every loop (step 6) and does only what is left: what it did once no
+   longer shows. Two or more specs: when it has anything below to do, first
+   `cupola epic sync <epic> --json`, so that the epic branch has the revised epic.
+   - each spec with `takeIn: "close"` (an agreed revision dropped it; its change is still open):
      `cupola change close <spec> --body-file <file>` (one line: "Dropped by R<n> of <epic>"), and from the
      main checkout `cupola worktree <spec> --remove --json`;
-   - a spec whose plan is `redesign` and that is at G3: `cupola change draft <spec>`. Every redesigned
-     spec takes the revision in when it runs next, from its acceptance tests;
+   - each spec with `takeIn: "draft"` (an agreed revision redesigns it, and it was at G3):
+     `cupola change draft <spec>`. It is `movable` after that. Every other redesigned spec takes the
+     revision in itself when its runner asks for its next phase, from its acceptance tests;
    - a spec shown `dropped` and not created is never created.
+   With one spec, the status has no `specs`: when it is `ai-working` with `next.command`
+   `cupola-epic-run <epic>` and its `change` is open and not a draft (a redesign agreed at G3),
+   `cupola change draft <spec>`.
    **Create the specs** — `<epic>-<component>`, and `-2`, `-3`, … for follow-up specs of the same
    component, in the order of `specs` (the epic's status lists their names) — each the status shows
    `not-created` with `movable: true` (with one spec, the spec when `cupola status <spec> --json` fails
    with `no work item`). A follow-up waits there until the earlier spec of its component is
-   done; a spec a revision under agreement will change waits until it is agreed:
+   done (merged, even while this session runs); a spec a revision under agreement will change waits until it is agreed:
    - **One spec:** `cupola worktree <spec> --json` gives its `path`; inside it,
      `cupola spec init <spec> --epic <epic> --json`.
    - **Two or more:** first `cupola epic branch <epic> --json`. Then for each spec,
@@ -85,7 +91,10 @@ research) — in English. IDs and keys stay English.
    statuses, and its G3 is also its release. Then step 8, waiting on the epic itself; nothing else.
 6. **Two or more — the session.** Choose a session name once: `cupola-<epic>-<unix seconds>`. Keep one
    list while you run: the specs whose runner is running now. Loop:
-   1. `cupola status <epic> --json`. A spec can move when its entry in `specs` has `movable: true` and it
+   1. `cupola status <epic> --json`, then step 4 with it — every time, before choosing what to start, so
+      that a revision agreed, a card answered, or a spec merged while this session runs is taken in
+      here and never reaches a runner — and `cupola status <epic> --json` again when step 4 did
+      anything. A spec can move when its entry in `specs` has `movable: true` and it
       has no runner running now — a spec whose runner ended at `waiting` moves again once its status says
       so. A spec whose runner stopped at `blocked` has the status `blocked` (with `blocked.blocker`) and
       is never `movable`: it waits for a human to fix what stopped it. Such a spec can move too when it
@@ -96,14 +105,16 @@ research) — in English. IDs and keys stay English.
       `run.max_parallel` (`.cupola/config.json`, default 5) run at once. After a runner reported a cause
       outside its spec (a usage limit, expired authentication), start no more: let the running ones
       finish.
-   3. Wait until a runner ends. While a spec is `waiting` — for its providers' designs, which are done
-      long before their runners reach a gate, or for a shared e2e environment another spec holds —
-      also watch: start a background command that checks
-      `cupola status <epic> --json` once a minute and exits when a spec that is not running has
-      `movable: true` (in Claude Code, the Bash tool's `run_in_background`, or a Monitor). Whichever
-      comes first wakes you. Read only each ended
-      runner's result line and take it off the running list. Loop.
-   4. Stop when no runner is running and none can be started. When `cupola status <epic> --json` is then
+   3. Wait until a runner ends, and also watch: start a background command that checks
+      `cupola status <epic> --json` once a minute and exits when a spec not on the running list has
+      `movable: true` or a `takeIn` (in Claude Code, the Bash tool's `run_in_background`, or a Monitor)
+      — a spec that waited for its providers' designs or for a shared e2e environment can move, a card
+      was answered (`cupola-decide` leaves a spec of this epic to this session while its runners run), a
+      revision was agreed, or a spec was merged and its follow-up can be created. While
+      `run.max_parallel` runners are running, or no more are started (a cause outside a spec), wait
+      only for a runner. Whichever comes first wakes you;
+      stop the watch if it is still going. Read only each ended runner's result line and take it off the running list. Loop.
+   4. Stop when no runner is running, none can be started, and no spec has a `takeIn`. When `cupola status <epic> --json` is then
       `accepting` — every spec done — follow the `cupola-epic-accept` skill for `<epic>` in this session;
       when its run stops at `waiting` because it added a fix spec, loop again (a shared environment in
       use: that skill waits for it).
