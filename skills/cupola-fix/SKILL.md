@@ -51,7 +51,7 @@ At any phase, the work is **not a fix** when restoring the behavior would need a
 
 Then stop: write one card in `cards/<n>-<slug>.md` from `given.templates.card`, numbered after the highest
 there, with `type: stop-fix`, `because: not-a-fix`, `about:` the entries, and options `to-case` and
-`abort` (recommend one). The card is for a human: what users see, why this cannot be fixed as it is (at
+`abort` (recommend one); `ask:` names who should answer when the configuration, the steering, or the epic names someone responsible for the component or topic (an owner, a team, a role); otherwise it stays empty. The card is for a human: what users see, why this cannot be fixed as it is (at
 most five lines), and what each option means. For `to-case`, also write the case draft in
 `given.drafts` from `given.templates.case-draft` (the problem, never the solution; `origin: fix <work id>
 <phase>`), name its file in the card's `case:`, and list it in the outcome. `abort` leaves that draft unfiled. Commit and push, then `result: not-a-fix` with the card in `cards`.

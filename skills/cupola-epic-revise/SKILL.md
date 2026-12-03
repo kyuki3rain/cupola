@@ -67,11 +67,14 @@ card led here — the card (`<spec>#<n>`) and its answer.
    `cupola-epic-create` step 4.
 5. `cupola check --json` must pass. With two or more components, have the composition checked again by a
    fresh agent, as in `cupola-epic-create` step 6.
-6. Commit and push (`epic: <epic> R<n>`). Open the change, ready for G1: `cupola change open <epic>
-   --title "Epic revision: <title>" --body-file <file>`, the file from `cupola template changes/epic`
+6. Commit and push (`epic: <epic> R<n>`). Open the change for G1: `cupola change open <epic>
+   --title "Epic revision: <title>" --body-file <file>`, with `--ready` when no card is open (a draft
+   while one is), the file from `cupola template changes/epic`
    with `"revision": <n>` in the marker, "To agree" at most five lines with the "Cards" line when the
-   revision has cards, and the Revision table (one row per
-   spec: plan and why). While it is open, the specs whose plan is not `continue` wait; the others go on.
+   revision has cards (each open card with who it asks, from its `ask:`), and the Revision table (one row per
+   spec: plan and why). When its change is already open, write the description anew and keep it in step
+   as `cupola-epic-create` step 7 says (`cupola change draft|ready <epic> --body-file <file>`, best
+   effort). While it is open, the specs whose plan is not `continue` wait; the others go on.
 7. Record the ADRs from the dialogue (`cupola-adr`), if any.
 8. Report from `cupola template report`. *Next* is **Gate G1**: with open cards, answer them first with
    `cupola-decide <epic>`; read the revision and merge its change once no card is open,

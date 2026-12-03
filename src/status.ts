@@ -42,6 +42,13 @@ export interface StatusResult {
   } | null;
   change: Change | null;
   cards: number[];
+  /** Who should answer each card in `cards` whose `ask:` names someone. */
+  ask?: { card: number; ask: string[] }[];
+  /**
+   * An agreed epic's cards that were never answered (merged with cards open):
+   * information only. The runs take each as settled on its recommendation.
+   */
+  unanswered?: { card: number; recommended: string | null; ask: string[] }[];
   next: Next;
   /** For an epic with one spec that exists: the spec whose statuses the epic takes. */
   spec?: string;
@@ -100,6 +107,14 @@ function g3Text(id: string, reach: Reach): string {
     ? `by leaving feedback on the change, or with \`cupola-decide ${id}\``
     : `with \`cupola-decide ${id}\``;
   return `Read "Needs confirmation" in ${reach.read}, ${reach.merge}, then run the command; or send it back ${back}.`;
+}
+
+/** The `ask` of a status listing these open cards: only cards that name someone, and only when any does. */
+export function askOf(cards: Card[], open: number[]): Pick<StatusResult, "ask"> {
+  const ask = cards
+    .filter((c) => open.includes(c.card) && (c.ask?.length ?? 0) > 0)
+    .map((c) => ({ card: c.card, ask: c.ask ?? [] }));
+  return ask.length > 0 ? { ask } : {};
 }
 
 export function deriveStatus({
@@ -165,6 +180,7 @@ export function deriveStatus({
       turn: "human",
       gate: "G2",
       cards: unanswered,
+      ...askOf(cards, unanswered),
       next: {
         kind: "gate",
         text: `Answer cards ${unanswered.join(", ")}; the run resumes when the answers are recorded.`,

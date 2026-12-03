@@ -31,8 +31,20 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
 - Approving a pull request on GitHub no longer sends the spec back at G3, even when the approval
   has a remark such as "LGTM". A comment or a request for changes still does.
 
-Known limitation: nothing stops an epic from being merged at G1 while one of its cards is still open;
-answer every card before merging.
+- While an epic has open cards, its change is a draft whose description lists them; it is marked ready
+  once the last card is answered (`cupola change ready <work>`, and `cupola change draft <work>`, both
+  with `--body-file` to describe the change anew). Best effort: where the host refuses drafts, the change
+  is left as it is and nothing fails.
+- An epic merged with cards still open counts as agreed, and the work goes on: each open card is taken as
+  settled on its recommended option. `cupola status <epic>` keeps listing them (`unanswered`) without
+  changing the status or what comes next, and the runs say which option was taken in their reports and
+  in each spec's "Needs confirmation", for G3.
+- `cupola-decide <work> <card>…` answers only the cards named; without card numbers, every open card in
+  order, as before.
+- A card may name who should answer it: `ask:` in its front matter (logins or roles, optional, so
+  existing cards stay valid). The skills fill it when the configuration, the steering, or the epic names
+  someone responsible; `cupola status` shows it next to each open card, and the epic's change lists it.
+- Card answers are recorded only through `cupola-decide`, never read from comments on a change.
 
 ## 0.1.0
 

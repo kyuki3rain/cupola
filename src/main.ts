@@ -12,6 +12,7 @@ import {
   changeFeedback,
   changeMerge,
   changeOpen,
+  changeReady,
   changeReview,
   changeShow,
 } from "./commands/change.js";
@@ -65,7 +66,8 @@ Commands:
   worktree <work>            Create or find the work's worktree (--from <ref>; --epic-branch for an epic's own; --remove after the merge; --component <name> for work in that component's repository)
   change open <work>         Push the work's branch and open its change, a draft unless --ready (--title, --body-file)
   change show <work>         The work's change (--release: the epic's release, from any branch)
-  change draft <work>        Turn the change back into a draft (a send-back)
+  change draft <work>        Turn the change back into a draft: a send-back, or an epic's change while cards are open (--body-file: describe it anew)
+  change ready <work>        Mark the change ready for its gate: an epic's change once no card is open (--body-file: describe it anew)
   change close <work>        Close the change without merging, its branch kept (--body-file <why>)
   change merge <work>        For people: merge the ready changes on a git host, each as one commit (--release: the epic's release)
   change review <work>       Ask the configured reviewer to review the change
@@ -275,6 +277,7 @@ export async function main(argv: string[], given: Io): Promise<number> {
         open: changeOpen,
         show: changeShow,
         draft: changeDraft,
+        ready: changeReady,
         close: changeClose,
         merge: changeMerge,
         review: changeReview,
@@ -284,7 +287,7 @@ export async function main(argv: string[], given: Io): Promise<number> {
       }[sub ?? ""];
       if (!run || !id) {
         return usage(
-          "cupola change open|show|draft|close|merge|review|reviews|reply|checks <work> [options]",
+          "cupola change open|show|draft|ready|close|merge|review|reviews|reply|checks <work> [options]",
         );
       }
       const opts = {

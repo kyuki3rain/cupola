@@ -124,16 +124,20 @@ export async function changeOpen(io: Io, id: string, opts: ChangeOptions): Promi
       return 0;
     }
   }
-  const change =
-    existing?.state === "open"
-      ? existing
-      : await host.openChange({
-          branch,
-          base,
-          title: opts.title,
-          body,
-          draft: !opts.ready,
-        });
+  const open = (draft: boolean) =>
+    host.openChange({ branch, base, title: opts.title ?? "", body, draft });
+  let change: Change;
+  if (existing?.state === "open") change = existing;
+  else {
+    try {
+      change = await open(!opts.ready);
+    } catch (error) {
+      // An epic's change is a draft only while cards are open, at best: where the host
+      // cannot open drafts, it opens ready.
+      if (opts.ready || !(await isEpic(root, id))) throw error;
+      change = await open(false);
+    }
+  }
   const opened = ws0
     ? await openCodeChanges(io, ws0, root, id, branch, {
         title: opts.title,
@@ -471,25 +475,102 @@ function seconds(value: string | undefined): number {
   return n;
 }
 
-/** `cupola change draft <work>`: turns the change back into a draft, as a send-back does. */
+/** Whether the work is an epic: its document is in this checkout. */
+async function isEpic(root: string, id: string): Promise<boolean> {
+  try {
+    return (await fsTree(root).read(epicPath((await loadConfig(root)).paths, id))) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/** Replaces the description of the work's own change when a file is given. */
+async function describeAnew(
+  io: Io,
+  all: { host: CodeHost; change: Change; repo: string | undefined }[],
+  bodyFile: string | undefined,
+): Promise<void> {
+  if (!bodyFile) return;
+  const body = await readBody(io.cwd, bodyFile);
+  const own = all.find((c) => c.repo === undefined);
+  if (!own) throw new Error("the work's own change is not open: its description cannot change");
+  await own.host.setBody(own.change.number, body);
+}
+
+/**
+ * `cupola change ready <work> [--body-file <f>]`: describes the change anew
+ * when a file is given, then marks it ready for its gate — an epic's change
+ * once none of its cards is open. Best effort: a host that refuses leaves the
+ * change as it is, and the output says so; nothing fails because of it.
+ */
+export async function changeReady(io: Io, id: string, opts: ChangeOptions): Promise<number> {
+  const { change, all } = await openChangeOf(io, id);
+  await describeAnew(io, all, opts.bodyFile);
+  const skipped: string[] = [];
+  for (const c of all) {
+    if (!c.change.draft) continue;
+    try {
+      await c.host.markReady(c.change.number);
+    } catch (error) {
+      skipped.push(`${c.change.url}: ${(error as Error).message.split("\n")[0]}`);
+    }
+  }
+  const urls = all.map((c) => c.change.url);
+  io.out(
+    opts.json
+      ? JSON.stringify({
+          ...change,
+          ...(change.state === "open" && skipped.length === 0 ? { draft: false } : {}),
+          ready: urls,
+          ...(skipped.length > 0 ? { skipped } : {}),
+        })
+      : [
+          `${urls.join(", ")} ${urls.length > 1 ? "are" : "is"} ready`,
+          ...skipped.map((s) => `not marked ready (left as it is): ${s}`),
+        ].join("\n"),
+  );
+  return 0;
+}
+
+/**
+ * `cupola change draft <work> [--body-file <f>]`: turns the change back into a
+ * draft, as a send-back does, describing it anew when a file is given. For an
+ * epic's change (kept a draft while cards are open) it is best effort: a host
+ * that refuses leaves it as it is.
+ */
 export async function changeDraft(io: Io, id: string, opts: ChangeOptions): Promise<number> {
-  const { change, all, codes } = await openChangeOf(io, id);
+  const { root, change, all, codes } = await openChangeOf(io, id);
   // Code merged already cannot take rework: what was sent back goes into a fix of its own.
   const merged = codes.filter((c) => c.change?.state === "merged");
   if (merged.length > 0)
     throw new Error(
       `the code change of ${id} is merged already (${merged.map((c) => c.change?.url).join(", ")}): rework cannot go into it; file a case for a fix instead`,
     );
-  for (const c of all) if (!c.change.draft) await c.host.markDraft(c.change.number);
+  await describeAnew(io, all, opts.bodyFile);
+  const epic = await isEpic(root, id);
+  const skipped: string[] = [];
+  for (const c of all) {
+    if (c.change.draft) continue;
+    try {
+      await c.host.markDraft(c.change.number);
+    } catch (error) {
+      if (!epic) throw error;
+      skipped.push(`${c.change.url}: ${(error as Error).message.split("\n")[0]}`);
+    }
+  }
   const urls = all.map((c) => c.change.url);
   io.out(
     opts.json
       ? JSON.stringify({
           ...change,
-          ...(change.state === "open" ? { draft: true } : {}),
+          ...(change.state === "open" && skipped.length === 0 ? { draft: true } : {}),
           drafted: urls,
+          ...(skipped.length > 0 ? { skipped } : {}),
         })
-      : `${urls.join(", ")} ${urls.length > 1 ? "are drafts" : "is a draft"} again`,
+      : [
+          `${urls.join(", ")} ${urls.length > 1 ? "are drafts" : "is a draft"}`,
+          ...skipped.map((s) => `not made a draft (left as it is): ${s}`),
+        ].join("\n"),
   );
   return 0;
 }

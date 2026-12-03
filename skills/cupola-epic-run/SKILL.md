@@ -41,6 +41,10 @@ research) — in English. IDs and keys stay English.
    repositories, every `cupola` command below finds each component's repository itself (the clones
    `cupola workspace setup` made, which `cupola doctor` checked). From the main checkout, when `git worktree list` shows the epic's own worktree
    (its change is merged), remove it: `cupola worktree <epic> --remove --json`.
+   **Cards merged open.** When the status lists `unanswered` — cards of the epic that were never answered
+   before it was merged — nothing stops: each is taken as settled on its `recommended` option, and the
+   specs are designed and built to it. Say so in the report under "For you to look at", one line per card
+   (its question, the option taken, who it asks when set), so that a human can still check it.
 4. **Revisions first**, when an agreed revision is newer than the specs (two or more specs: first
    `cupola epic sync <epic> --json`, so that the epic branch has the revised epic):
    - a spec the status shows `dropped` whose change is still open (`cupola change show <spec> --json`):
@@ -112,7 +116,8 @@ research) — in English. IDs and keys stay English.
 
 7. **Report** from `cupola template report`, with `cupola status <epic> --json`: *Done in this run*: one
    line per spec, where it stopped. *Where things stand*: the epic *in progress*, and each spec's status.
-   *For you to look at*: each spec at G2 (its cards) or G3 (its change). *Next*: the gates, each with its
+   *For you to look at*: each spec at G2 (its cards) or G3 (its change), and the epic's cards taken as
+   recommended (`unanswered`, step 3). *Next*: the gates, each with its
    command (`cupola-decide <spec>`, or merge and `cupola-complete <spec>`); when a spec is blocked,
    its blocker and `cupola-epic-run <epic>` once it is cleared; at G4, the release change to merge, then
    `cupola-complete <epic>`.

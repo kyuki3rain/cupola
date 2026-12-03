@@ -90,7 +90,10 @@ Arguments: the work id (kebab-case), and optionally `--take-over <marker id>`, g
       (`notes/design.md`, "Validation": "Last repairs not validated"),
       acceptance tests changed (`notes/impl.md`), requirements not verified as the epic says
       (`notes/accept.md`; examples verified by the acceptance check across specs are checked once every
-      spec is done, so they are listed only under Verification), and the assumptions that matter most if wrong; for the only spec of an epic, it
+      spec is done, so they are listed only under Verification), the epic's cards that were never
+      answered (`unanswered` in `cupola status <epic> --json`: it was merged with them open) — one item
+      each, "Card <n> was never answered: built as <option>, the recommendation" in terms of what users
+      see, naming who it asks when set — and the assumptions that matter most if wrong; for the only spec of an epic, it
       starts with "Merging this releases epic `<epic>`".
       The later sections hold the rest: the Review section takes fixed and declined findings from
       `notes/review.md`. Name every `outside` entry whose `cleanup` is not `done`, by its id. Make an
@@ -104,7 +107,9 @@ Arguments: the work id (kebab-case), and optionally `--take-over <marker id>`, g
    - *Done in this run*: the phases completed, one line each.
    - *Where things stand*: the status and whose turn it is.
    - *For you to look at*: cards (from `.cupola/runs/<work>/cards/`, one line each with its question),
-     where to read the change at G3 (as `next` names it), unverified entries.
+     where to read the change at G3 (as `next` names it), unverified entries, and for a spec in an epic,
+     the epic's cards never answered (`unanswered` in `cupola status <epic> --json`), each taken as its
+     recommended option.
    - *Next*: exactly the `next` from `cupola status` — a gate, a command, or nothing.
 7. **Waiting at the gate**, when a human started this run. A run inside `cupola-epic-run` does not wait:
    the epic's run waits for it (its step 8). If this session

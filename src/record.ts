@@ -249,6 +249,10 @@ export interface Card {
   offers?: string[] | undefined;
   /** Stop-fix only: the case draft (in `drafts/`) that `to-case` files and `abort` leaves unfiled. */
   case?: string | undefined;
+  /** The option the card recommends. */
+  recommended?: string | undefined;
+  /** Who should answer it (`ask:`): logins or roles, as written; empty when it names nobody. */
+  ask?: string[] | undefined;
 }
 
 /** Effects of an answer that end the run; `cupola-decide` carries them out. */

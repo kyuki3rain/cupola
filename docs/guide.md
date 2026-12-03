@@ -118,8 +118,11 @@ A typical path, for a person called Aki:
    only if that pull request is closed without merging. Running `cupola-epic-create` on the case again
    points to that epic instead of starting a second one.
 3. **G1 — Aki agrees.** Open cards come first: Aki (with whoever should weigh in) answers them with
-   `cupola-decide <epic>`, and the AI updates the epic to match. Then Aki merges the pull request and
-   starts the work: `cupola-epic-run <epic>`.
+   `cupola-decide <epic>`, and the AI updates the epic to match. A card may name who should answer it
+   (`ask:`); `cupola-decide <epic> 2 3` answers only those cards, so each person can answer their own.
+   While any card is open, the pull request stays a draft and lists the open cards; once the last is
+   answered, it is marked ready. Then Aki merges the pull request and starts the work:
+   `cupola-epic-run <epic>`.
 4. **The AI runs.** For each component it writes acceptance tests from the examples *before* the code,
    designs, implements, has the change reviewed and fixes the findings, checks that the tests would
    catch a broken implementation, and updates the docs and the catalog. Specs run in parallel when they
@@ -150,7 +153,7 @@ way. While a session is open at G1, G3, or G4, it can wait for your merge in the
 
 | Gate | You see | You do |
 |---|---|---|
-| **G1 Agreement** | The epic's pull request: use cases, examples, requirements, what each component provides, and the decision cards left for G1. | Answer open cards with `cupola-decide <epic>`; merge once none is open. To change it, run `cupola-epic-create` on it again. |
+| **G1 Agreement** | The epic's pull request: use cases, examples, requirements, what each component provides, and the decision cards left for G1 (a draft while any is open). | Answer open cards with `cupola-decide <epic> [<card>…]`; merge once none is open. To change it, run `cupola-epic-create` on it again. |
 | **G2 Decision** | Decision cards, each with a recommendation. | `cupola-decide <spec>`, and answer. |
 | **G3 Acceptance** | A spec's pull request: what changes for users, the assumptions made, how each requirement was verified, what needs your confirmation. | Merge it, then `cupola-complete <spec>`; or send it back. |
 | **G4 Release** | The release pull requests of an epic with several specs. | Merge them, then `cupola-complete <epic>`. |
@@ -163,6 +166,13 @@ way. While a session is open at G1, G3, or G4, it can wait for your merge in the
   `cupola-spec-run <spec>` (a waiting session does this on its own). Approving the pull request
   sends nothing back, even with a remark such as "LGTM".
 - Or say what is wrong in `cupola-decide <spec>`. It records your words and which phase must be redone.
+
+**Merging with cards still open.** Nothing stops it: the epic counts as agreed and the work goes on.
+The cards are not forgotten: each is taken as settled on its recommended option, `cupola status <epic>`
+keeps listing them as never answered, and the reports and each spec's pull request ("Needs
+confirmation") say which option was taken, so you can still check it at G3. On a git host, a draft
+cannot be merged: mark it ready first with `cupola change ready <epic>`. Answers are recorded only
+through `cupola-decide`, never read from comments on the pull request.
 
 **Choosing against the recommendation.** That's fine. The dialogue asks why, once, and records your
 reason as an architecture decision record (ADR). Later recommendations are written after reading the
@@ -308,7 +318,7 @@ You mostly give **skills** in Claude Code; they call the CLI themselves.
 | Turn a case into an epic | `cupola-epic-create <case>` |
 | Start or resume an agreed epic | `cupola-epic-run <epic>` |
 | Resume one spec | `cupola-spec-run <spec>` |
-| Answer cards (an epic's at G1, a spec's at G2), or send back at G3 | `cupola-decide <work>` |
+| Answer cards (an epic's at G1, a spec's at G2), all or only the ones named, or send back at G3 | `cupola-decide <work> [<card>…]` |
 | Tidy up after a merge and move on | `cupola-complete <work>` |
 | Change a running epic | `cupola-epic-revise <epic>` |
 | Judge whether a problem is gone | `cupola-resolve <case>` |
@@ -327,6 +337,7 @@ The CLI commands you may run yourself:
 | `cupola wait <work>` | Wait for your merge or send-back at a gate |
 | `cupola change show <work>` | The work's change: title, state, where it is, and its description (`--release`: the epic's release) |
 | `cupola change merge <work>` | Merge the work's ready changes on a git host |
+| `cupola change ready <work>` | Mark the work's change ready, as to merge an epic with cards still open on a git host |
 | `cupola trace [<area>]` | Requirements → tests → latest results (tests count once committed) |
 | `cupola doctor` | Check the configuration and installed files |
 | `cupola update` | Install or update Cupola's files |

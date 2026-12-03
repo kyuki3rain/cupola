@@ -55,7 +55,7 @@ after the highest there.
 4. **Separate what looks wrong.** Behavior that contradicts the docs, sits behind a skipped test, or is
    marked as a known problem in the code is not cataloged silently. For each, write a card in `cards/`
    from `given.templates.card` (number it after the highest card there; `type: looks-wrong`,
-   `because: looks-wrong`, options `keep-as-is`, `known-issue`, `leave-out`, one recommended). The card is
+   `because: looks-wrong`, options `keep-as-is`, `known-issue`, `leave-out`, one recommended; `ask:` names who should answer when the configuration, the steering, or the epic names someone responsible for the component or topic (an owner, a team, a role); otherwise it stays empty). The card is
    for a human: the question in terms of what users see, the context in at most five lines, what each
    option means for users. `about:` names the entry ID the behavior would get. Leave a behavior you wrote
    a card for out of the area file until the card is answered. When the behavior is right and only a

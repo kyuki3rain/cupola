@@ -70,7 +70,10 @@ exists, so that a misreading in the design cannot write itself into them.
    (`<paths.behavior>/<component>/README.md`; `<paths.behavior>` is the catalog's directory at the repository root, from the `paths` of `cupola doctor --json` (by default `.cupola/behavior`), with one directory per component) and the areas the epic touches or `keeps`, `.kiro/steering/` (`product.md`,
    `tech.md`, `structure.md`, `operations.md`, `principles.md`), and the ADRs `cupola adr list --applies-to <the component, the areas> --json`
    gives (not superseded): follow their Guidance. When this phase runs again (a send-back),
-   read the answered cards in `given.cards` too: each answer is now part of the agreement.
+   read the answered cards in `given.cards` too: each answer is now part of the agreement. An epic card
+   that was never answered (`unanswered` in `cupola status <epic> --json`: the epic was merged with it
+   open) is settled on its recommended option: design to it, and list it in `notes/design.md` as
+   "card <n> of the epic taken as <option> (never answered)".
 2. **The brief.** Write `<given.spec>/brief.md` from the epic, in English (the spec engine's files are read only by agents): who has the
    problem and what changes for them (the use cases), the requirements `E#` of this component with the
    case criteria they cover, the external assumptions `EA#`, what the epic leaves out, the compatibility,
@@ -128,7 +131,7 @@ exists, so that a misreading in the design cannot write itself into them.
      design: adopt your recommendation as an assumption `A#`. It is reported at G3.
    Each card goes in `given.cards/<n>-<slug>.md` from `given.templates.card`, numbered after the highest
    there: a question about what users do and see, at most five lines of context, 2–4 options with what
-   each means for users, one recommended. A `decision` card does not stop the design: finish it with
+   each means for users, one recommended; `ask:` names who should answer when the configuration, the steering, or the epic names someone responsible for the component or topic (an owner, a team, a role); otherwise it stays empty. A `decision` card does not stop the design: finish it with
    the recommended option, and mark what depends on the answer with `(card <n>)` in the design and the
    tasks — after G2 the run goes on to impl, which carries out the answer. A `direction` card stops the
    design where it is: the run ends there.

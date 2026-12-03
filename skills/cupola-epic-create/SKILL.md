@@ -54,8 +54,9 @@ change is still awaiting agreement.
    For an epic id: `cupola status <epic> --json` must be `draft` or `awaiting-agreement`; work on its
    draft. **Sent by `cupola-decide`** after it recorded answers to the epic's cards: reflect each answered
    card whose line under "Decisions" is still open — change the epic as the chosen option says (`other`: as
-   its "Answer" says), and write what was chosen on that line — then go on from step 5 (the change's body
-   updated, its "Cards" line included) and report. Ask only if an answer contradicts what was agreed.
+   its "Answer" says), and write what was chosen on that line — then go on from step 5 (the change's
+   description written anew, its "Cards" line included, and the change kept a draft or marked ready as
+   step 7 says) and report. Ask only if an answer contradicts what was agreed.
 3. **Agree on the epic, in this order**, showing each piece as it will appear:
    1. *What it covers*: which cases and criteria, and what is left out (with reasons). Name the epic: a
       kebab-case name of the outcome (`shared-lists`). `cupola status <name> --json` must fail with `no work
@@ -113,7 +114,7 @@ change is still awaiting agreement.
    - Cards: one per heavy point, `<paths.epics>/<epic>/cards/<n>-<slug>.md` from `cupola template card`,
      numbered after the highest there, `type: decision`, every option `continue`, in the configured
      `language`. Written for someone who has not read the epic: the context says what the epic is for, and
-     a line says what the answer changes (the `U#`, `X#`, `E#`, `C#`, diagrams). A point the human decided
+     a line says what the answer changes (the `U#`, `X#`, `E#`, `C#`, diagrams). `ask:` names who should answer when the configuration, the steering, or the epic names someone responsible for the component or topic (an owner, a team, a role); otherwise it stays empty. A point the human decided
      in this dialogue gets its answer recorded as `cupola-decide` would (their words quoted, the reason when it
      is not the recommendation); one put to G1 stays open. Its line under "Decisions" names the card.
 5. `cupola check --json` must pass; fix what it reports.
@@ -125,13 +126,20 @@ change is still awaiting agreement.
    compatibility `required` — whether every guarantee still holds for consumers on the previous version.
    It answers with findings (ID, problem, why). Fix the epic with the human where a finding changes what
    was agreed, and run the check again until it has no findings, or only notes the human accepted.
-7. Commit and push (`epic: <epic>`). Open the change, ready for G1:
-   `cupola change open <epic> --title "Epic: <title>" --body-file <file> --ready`, the file written from
-   `cupola template changes/epic` (the marker filled in, "To agree" at most five lines with the "Cards"
-   line when there are cards, the composition check's result, `n/a (one component)` for one). On a draft whose change is already open, pushing updates it.
+7. Commit and push (`epic: <epic>`). Open the change for G1:
+   `cupola change open <epic> --title "Epic: <title>" --body-file <file>`, with `--ready` when no card is
+   open; while one is, the change opens as a draft, which tells people it is not ready to merge. The file
+   is written from `cupola template changes/epic` (the marker filled in, "To agree" at most five lines with
+   the "Cards" line when there are cards — each open card with who it asks, from its `ask:` —, the
+   composition check's result, `n/a (one component)` for one). On a draft whose change is already open,
+   pushing updates its branch; write its description anew from the same template and keep it in step:
+   `cupola change draft <epic> --body-file <file>` while a card is open,
+   `cupola change ready <epic> --body-file <file>` once none is. Drafts are best effort: where the host
+   cannot keep one, the change is left as it is and nothing fails.
 8. Record the ADRs from the dialogue (`cupola-adr`), if any.
 9. Report from `cupola template report`. *Next* is **Gate G1**: with open cards, answer them first with
-   `cupola-decide <epic>` (it has the answers reflected here); read the epic's human layer (and its
+   `cupola-decide <epic>` (it has the answers reflected here; `cupola-decide <epic> <card>…` answers only
+   some, as when a card asks someone else); read the epic's human layer (and its
    runbooks) and merge its change to agree once no card is open, then `cupola-epic-run <epic>` — or, for an epic without
    specs, `cupola-operate <epic>`.
 10. **Waiting at the gate.** If this session stays open, it does not end at G1, G3, or G4: after the

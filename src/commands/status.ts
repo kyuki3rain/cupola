@@ -17,7 +17,7 @@ import {
 } from "../record.js";
 import { releaseChanges, releasesOf } from "../release.js";
 import { epicBranchName, specName, specNamesOf } from "../spec.js";
-import { deriveStatus, type StatusResult } from "../status.js";
+import { askOf, deriveStatus, type StatusResult } from "../status.js";
 import type { CaseDoc } from "../tracker/tracker.js";
 import { gitTree, type Tree } from "../tree.js";
 import {
@@ -713,6 +713,7 @@ async function acceptance(
         }),
       ),
       cards: unanswered,
+      ...askOf(cards, unanswered),
     };
   }
   const ending = endingCard(record, cards);
@@ -940,11 +941,47 @@ async function specsOfEpic(
 }
 
 /**
+ * The status of an epic, and, once it is agreed, the cards it was merged with
+ * still open. Merging with cards open stops nothing: the runs take each as
+ * settled on its recommendation, and the status keeps listing them so they are
+ * not forgotten — information only, with no effect on status, turn, or next.
+ */
+async function epicStatus(
+  io: Io,
+  root: string,
+  config: Config,
+  tree: Tree,
+  id: string,
+): Promise<StatusResult | undefined> {
+  const r = await epicStatusOf(io, root, config, tree, id);
+  if (!r || r.gate === "G1" || r.status === "draft" || r.status === "aborted") return r;
+  const unanswered = await neverAnswered(root, config, id);
+  return unanswered.length > 0 ? { ...r, unanswered } : r;
+}
+
+/** An agreed epic's cards never answered, as merged (origin's default branch, or this commit). */
+async function neverAnswered(
+  root: string,
+  config: Config,
+  id: string,
+): Promise<NonNullable<StatusResult["unanswered"]>> {
+  try {
+    const cards = await readCardsIn(await hubAgreed(root), epicCardsDir(config.paths, id));
+    return cards
+      .filter((c) => !c.answered)
+      .map((c) => ({ card: c.card, recommended: c.recommended ?? null, ask: c.ask ?? [] }));
+  } catch {
+    // A card that cannot be read leaves out what is only information.
+    return [];
+  }
+}
+
+/**
  * The status of an epic: awaiting agreement while its `epic`
  * change is open; once merged, an epic with one spec takes its spec's
  * statuses, and the run that creates the spec is `cupola-epic-run`.
  */
-async function epicStatus(
+async function epicStatusOf(
   io: Io,
   root: string,
   config: Config,
@@ -993,9 +1030,8 @@ async function epicStatus(
   // An open epic change — the first one, or a revision of an agreed epic — is G1.
   if (change?.state === "open") {
     // Its cards are on its branch: those still open are what G1 has to settle first.
-    const open = (await readCardsIn(tree, epicCardsDir(config.paths, id)))
-      .filter((c) => !c.answered)
-      .map((c) => c.card);
+    const all = await readCardsIn(tree, epicCardsDir(config.paths, id));
+    const open = all.filter((c) => !c.answered).map((c) => c.card);
     const skill = agreed === undefined ? "cupola-epic-create" : "cupola-epic-revise";
     if (open.length > 0) {
       return {
@@ -1010,6 +1046,7 @@ async function epicStatus(
           },
         }),
         cards: open,
+        ...askOf(all, open),
       };
     }
     if (agreed === undefined) {
@@ -1301,6 +1338,16 @@ export function describe(r: StatusResult): string {
       `  procedure: ${r.procedure.runbook}${r.procedure.stopped ? ` (stopped at ${r.procedure.stopped})` : r.procedure.done.length > 0 ? ` (done: ${r.procedure.done.join(", ")})` : ""}`,
     );
   if (r.change) lines.push(`  change: ${r.change.url}${r.change.draft ? " (draft)" : ""}`);
+  for (const a of r.ask ?? []) lines.push(`  card ${a.card}: ask ${a.ask.join(", ")}`);
+  if (r.unanswered?.length)
+    lines.push(
+      `  never answered (taken as recommended): ${r.unanswered
+        .map(
+          (u) =>
+            `card ${u.card}${u.recommended ? ` → ${u.recommended}` : ""}${u.ask.length > 0 ? ` (ask ${u.ask.join(", ")})` : ""}`,
+        )
+        .join(", ")}`,
+    );
   if (r.run?.phase)
     lines.push(`  phase: ${r.run.phase}${r.run.active ? ` (running, ${r.run.active.who})` : ""}`);
   lines.push(`  next: ${r.next.text}${r.next.command ? ` → ${r.next.command}` : ""}`);

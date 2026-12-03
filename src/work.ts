@@ -164,9 +164,20 @@ export async function readCardsIn(tree: Tree, dir: string): Promise<Card[]> {
       answered: effect !== null,
       offers,
       case: type === "stop-fix" ? str(data.case) : undefined,
+      recommended: str(data.recommended),
+      ask: asked(data.ask),
     });
   }
   return cards.sort((a, b) => a.card - b.card);
+}
+
+/** A card's `ask:`: a list, or one value (commas separate several); free text, kept as written. */
+function asked(value: unknown): string[] {
+  const all = Array.isArray(value) ? value : value === null || value === undefined ? [] : [value];
+  return all
+    .flatMap((v) => String(v ?? "").split(","))
+    .map((v) => v.trim())
+    .filter((v) => v !== "");
 }
 
 function str(value: unknown): string | undefined {
