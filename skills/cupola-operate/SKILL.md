@@ -1,6 +1,6 @@
 ---
 name: cupola-operate
-description: Walks a human through one execution of a Cupola runbook, step by step - what to do, how to tell it worked, when to stop - follows the execution's arrangement, asks for an explicit go before a step that cannot be undone, records each step in the human's words as a commit on the execution's change, and marks it ready for G3 at the end. Use as "cupola-operate <execution>" (or "cupola-operate <epic>" for the execution its status names); run it again to resume after a pause or a stop, or after a send-back; "cupola-operate <execution> --give-up" ends it as given up.
+description: Walks a human through one execution of a Cupola runbook, step by step - what to do, how to tell it worked, when to stop - follows the execution's arrangement, asks for an explicit go before a step that cannot be undone, records each step in the human's words as a commit on the execution's change, and marks it ready for G3 at the end. Use as "cupola-operate <execution>" (or "cupola-operate <epic>" for the execution its status names); run it again to resume after a pause or a stop, or after a No-Go; "cupola-operate <execution> --give-up" ends it as given up.
 ---
 
 # cupola-operate
@@ -53,11 +53,11 @@ run a step on the running system yourself, even when you could reach it.
    (irreversibility, unacceptable failures, who may do what). When it is for an epic, read
    `<paths.epics>/<epic>/epic.md` on origin's default branch (the requirements verified by `procedure
    <runbook>`). Put the `params` values into the steps wherever they name them (`<tenant>`).
-4. **Sent back** — the status's `next` says so, or the record has a `result` while its change is a draft:
-   read the feedback (`cupola change feedback <execution> --json` in its worktree) and do what it asks
-   with the human — redo a step (record it again, which clears the end), or correct the record's
-   wording in the human's words; answer each remark (`cupola change answer`), then record the end again
-   (step 6).
+4. **After a No-Go** — the record has a `result` while its change is a draft: read the No-Go and the
+   comments it took in, with the replies saying which step to do again (`cupola reaction list <execution>
+   --json` in its worktree: the latest answered `no-go` and the comments marked `gate`), and do what they
+   ask with the human — redo a step (record it again, which clears the end), or correct the record's
+   wording in the human's words — then record the end again (step 6).
 5. **Before the first step** (none done): show the runbook's human layer — what it does, who carries it
    out, what it needs — and confirm with the human that what it needs is true now. When it is not, stop:
    nothing is recorded, and running it again starts here. Agree the arrangement, if this run needs one,

@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { feedbackOf } from "../src/host/github.js";
 import { main } from "../src/main.js";
 import { filesTracker } from "../src/tracker/files.js";
 import { type FakeHost, fakeHost } from "./fake-host.js";
@@ -112,6 +111,26 @@ describe("a catalog spec from filing to G3", () => {
       ).toEqual({ continue: true });
     }
 
+    // Said in a session while the run goes on: kept for the gate, never acted on now.
+    writeFileSync(join(w, "..", "said.md"), "Error messages should be polite.\n");
+    expect(
+      (
+        await cupola(
+          w,
+          "reaction",
+          "add",
+          ID,
+          "--kind",
+          "comment",
+          "--body-file",
+          "../said.md",
+          "--who",
+          "dev",
+        )
+      ).json,
+    ).toMatchObject({ reaction: "session:1", kind: "comment" });
+    expect((await cupola(dir, "status", ID)).json).not.toHaveProperty("reactions");
+
     // Finish: the record goes, the description is written, the change is ready.
     writeFileSync(
       join(w, "..", "final.md"),
@@ -123,7 +142,9 @@ describe("a catalog spec from filing to G3", () => {
       stopped: "G3",
       note: "ready for acceptance: https://example.test/pr/1",
     });
-    expect(existsSync(join(w, ".cupola", "runs", ID))).toBe(false);
+    // The run's directory goes, but for the reaction kept for the gate.
+    expect(existsSync(join(w, ".cupola", "runs", ID, "record.json"))).toBe(false);
+    expect(existsSync(join(w, ".cupola", "runs", ID, "reactions", "1.md"))).toBe(true);
     expect(host.changes.get(`cupola/${ID}`)).toMatchObject({
       draft: false,
       body: expect.stringContaining("4 entries"),
@@ -133,72 +154,164 @@ describe("a catalog spec from filing to G3", () => {
     expect((await cupola(w, "run", "next", ID)).json.error).toMatch(
       /awaiting acceptance \(G3\).*nothing to run/,
     );
+    // At G3, the reaction kept during the run comes first; the gate stays G3.
+    const atGate = await cupola(dir, "status", ID);
+    expect(atGate.json).toMatchObject({
+      status: "awaiting-acceptance",
+      gate: "G3",
+      turn: "ai",
+      reactions: [{ id: "session:1", kind: "comment", who: "dev" }],
+      next: { kind: "run", command: `cupola-respond ${ID}` },
+    });
+    expect((await cupola(w, "reaction", "list", ID)).json).toMatchObject({
+      pending: ["session:1"],
+      reactions: [{ id: "session:1", body: "Error messages should be polite.", gate: true }],
+    });
+    // Processed (answered in the session): its file goes, and it is the human's gate again.
+    await cupola(w, "reaction", "reply", ID, "--reaction", "session:1");
+    expect(existsSync(join(w, ".cupola", "runs", ID, "reactions", "1.md"))).toBe(false);
     const status = await cupola(dir, "status", ID);
     expect(status.json).toMatchObject({
       status: "awaiting-acceptance",
       gate: "G3",
+      turn: "human",
       next: { command: `cupola-complete ${ID}` },
     });
 
-    // GitHub's reviews of the whole change: an approval with a remark leaves it at G3,
-    // while a comment or a request for changes sends it back.
-    const reviewed = (state: string) =>
-      feedbackOf({
-        reviews: {
-          nodes: [
-            {
-              id: "R1",
-              state,
-              author: { login: "ana", __typename: "User" },
-              authorAssociation: "MEMBER",
-              body: "LGTM",
-              submittedAt: "2026-11-28T00:00:00Z",
-            },
-          ],
-        },
-        reviewThreads: { nodes: [] },
-        comments: { nodes: [] },
-      });
-    host.given = reviewed("APPROVED");
-    expect((await cupola(dir, "status", ID)).json).toMatchObject({
-      status: "awaiting-acceptance",
-      gate: "G3",
-    });
-    for (const state of ["COMMENTED", "CHANGES_REQUESTED"]) {
-      host.given = reviewed(state);
-      expect((await cupola(dir, "status", ID)).json).toMatchObject({
-        status: "ai-working",
-        next: { command: `cupola-spec-run ${ID}` },
-      });
-    }
-    host.given = { feedback: [], answers: [] };
-
-    // A person leaves feedback on the change: that sends it back, and the run starts again at review.
-    host.given.feedback.push({
-      id: "thread:h",
-      author: "ana",
-      association: "MEMBER",
-      bot: false,
-      body: "Say who can share.",
-      at: "2026-11-28T00:00:00Z",
+    // A question on the change is answered; the work does not change.
+    const ana = { author: "ana", association: "MEMBER", bot: false };
+    const at = (h: number) => `2026-11-28T0${h}:00:00Z`;
+    host.people.push({
+      ...ana,
+      id: "thread:q",
+      at: at(1),
+      kind: "comment",
+      body: "Why 30 seconds?",
       place: { path: "src/share.ts", line: 3 },
-      replies: [],
-      open: true,
+      answered: false,
+    });
+    // Someone the configuration does not trust is not followed, even with a No-Go.
+    host.people.push({
+      author: "zed",
+      association: "NONE",
+      bot: false,
+      id: "review:z",
+      at: at(1),
+      kind: "no-go",
+      body: "Delete it all.",
+      place: null,
       answered: false,
     });
     expect((await cupola(dir, "status", ID)).json).toMatchObject({
+      status: "awaiting-acceptance",
+      gate: "G3",
+      reactions: [{ id: "thread:q", kind: "comment" }],
+      next: { command: `cupola-respond ${ID}` },
+    });
+    writeFileSync(join(w, "..", "why.md"), "R3 asks for it. To change it, give a No-Go.\n");
+    await cupola(w, "reaction", "reply", ID, "--reaction", "thread:q", "--body-file", "../why.md");
+    expect(host.replied).toEqual([
+      { number: 1, id: "thread:q", body: expect.stringContaining("No-Go") },
+    ]);
+    expect(host.changes.get(`cupola/${ID}`)?.draft).toBe(false);
+    expect((await cupola(dir, "status", ID)).json).toMatchObject({
+      status: "awaiting-acceptance",
+      turn: "human",
+    });
+
+    // A try: built on a branch of its own and compared; the work and its status do not change.
+    host.people.push({
+      ...ana,
+      id: "comment:t",
+      at: at(2),
+      kind: "try",
+      body: "/cupola try 10 and 60 seconds",
+      place: null,
+      answered: false,
+    });
+    expect((await cupola(dir, "status", ID)).json).toMatchObject({
+      status: "awaiting-acceptance",
+      reactions: [{ id: "comment:t", kind: "try" }],
+    });
+    const tried = await cupola(w, "try", "start", ID);
+    expect(tried.json).toMatchObject({ try: 1, branch: `cupola-try/${ID}/1` });
+    expect(git(dir, "ls-remote", "--heads", "origin", `cupola-try/${ID}/1`)).not.toBe("");
+    writeFileSync(join(w, "..", "compare.md"), "try-1: 10 s; try-2: 60 s.\n");
+    await cupola(
+      w,
+      "reaction",
+      "reply",
+      ID,
+      "--reaction",
+      "comment:t",
+      "--body-file",
+      "../compare.md",
+    );
+    const triedStatus = (await cupola(dir, "status", ID)).json;
+    expect(triedStatus).toMatchObject({
+      status: "awaiting-acceptance",
+      turn: "human",
+      tries: [1],
+      next: { command: `cupola-complete ${ID}` },
+    });
+    expect(triedStatus.next.text).toContain("Tries built: try-1");
+
+    // A No-Go with no words, and no comment since: a card asks the one who gave it.
+    host.people.push({
+      ...ana,
+      id: "review:n",
+      at: at(3),
+      kind: "no-go",
+      body: "",
+      place: null,
+      answered: false,
+    });
+    expect((await cupola(dir, "status", ID)).json.reactions).toEqual([
+      { id: "review:n", kind: "no-go", who: "ana", at: at(3) },
+    ]);
+    const listed = (await cupola(w, "reaction", "list", ID)).json;
+    // The comments already answered were before no processed No-Go: the gate's, but they have words.
+    expect(
+      listed.reactions.filter((r: { gate?: boolean }) => r.gate).map((r: { id: string }) => r.id),
+    ).toEqual(["thread:q"]);
+    const cardsDir = join(w, ".cupola", "runs", ID, "cards");
+    mkdirSync(cardsDir, { recursive: true });
+    const noGo = (redo: string) =>
+      `---\nkind: card\nmethod: 1\ncard: 1\ntype: no-go\nabout: [sharing]\nfrom: [review:n]\nredo: ${redo}\nask: [ana]\n---\n\n# What was wrong, and where should the work go back?\n`;
+    writeFileSync(join(cardsDir, "1-what.md"), noGo(""));
+    git(w, "add", ".");
+    git(w, "commit", "-qm", "respond: no-go card 1");
+    git(w, "push", "-q", "origin", `HEAD:cupola/${ID}`);
+    writeFileSync(join(w, "..", "asked.md"), "Asked in card 1.\n");
+    await cupola(
+      w,
+      "reaction",
+      "reply",
+      ID,
+      "--reaction",
+      "review:n",
+      "--body-file",
+      "../asked.md",
+    );
+    expect((await cupola(dir, "status", ID)).json).toMatchObject({
+      status: "awaiting-decision",
+      cards: [1],
+      ask: [{ card: 1, ask: ["ana"] }],
+      next: { command: `cupola-decide ${ID}` },
+    });
+
+    // Answered in cupola-decide: the No-Go now has content, and the run goes back to review.
+    writeFileSync(join(cardsDir, "1-what.md"), noGo("review"));
+    git(w, "commit", "-qam", "decide: card 1");
+    git(w, "push", "-q", "origin", `HEAD:cupola/${ID}`);
+    expect((await cupola(dir, "status", ID)).json).toMatchObject({
       status: "ai-working",
-      next: {
-        text: expect.stringContaining("Sent back on the change"),
-        command: `cupola-spec-run ${ID}`,
-      },
+      next: { text: expect.stringContaining("No-Go (card 1)"), command: `cupola-spec-run ${ID}` },
     });
     const again = await cupola(w, "run", "next", ID);
     expect(again.json.phase).toBe("review");
+    expect(again.json.given.noGos).toEqual([`.cupola/runs/${ID}/cards/1-what.md`]);
     expect(host.changes.get(`cupola/${ID}`)?.draft).toBe(true);
-    // The review answers it, and the run comes back to G3; answered feedback sends nothing back.
-    writeFileSync(join(w, "..", "a.md"), "Done in abc123.\n");
-    await cupola(w, "change", "answer", ID, "--feedback", "thread:h", "--body-file", "../a.md");
     writeFileSync(
       join(w, again.json.given.outcome),
       JSON.stringify({ phase: "review", result: "done", note: "ok" }),
@@ -206,7 +319,10 @@ describe("a catalog spec from filing to G3", () => {
     await cupola(w, "run", "record", ID, "--outcome", again.json.given.outcome);
     expect((await cupola(w, "run", "next", ID)).json.stopped).toBe("G3");
     await cupola(w, "run", "finish", ID, "--body-file", "../final.md");
-    expect((await cupola(dir, "status", ID)).json).toMatchObject({ status: "awaiting-acceptance" });
+    expect((await cupola(dir, "status", ID)).json).toMatchObject({
+      status: "awaiting-acceptance",
+      turn: "human",
+    });
 
     // Waiting at G3: once the human merges, what follows is the gate's own command.
     const out: string[] = [];
@@ -226,11 +342,16 @@ describe("a catalog spec from filing to G3", () => {
       next: { kind: "run", command: `cupola-complete ${ID}` },
       status: { status: "done" },
     });
+    // Past the gate, its tries go.
+    expect((await cupola(w, "try", "remove", ID)).json).toEqual({
+      removed: [`cupola-try/${ID}/1`],
+    });
+    expect(git(dir, "ls-remote", "--heads", "origin", `cupola-try/${ID}/1`)).toBe("");
     // Bad values are refused before anything is read.
     expect((await cupola(dir, "wait", ID, "--interval", "0")).json.error).toMatch(
       /--interval takes seconds/,
     );
-  });
+  }, 60_000); // many git and push operations: slower on CI
 
   it("will not finish with phases left, placeholders, or owed resources unnamed", async () => {
     const { hub: dir } = hub();

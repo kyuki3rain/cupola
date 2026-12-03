@@ -7,7 +7,7 @@ description: The first phases of a Cupola spec in full mode (acceptance, design)
 
 You run **one phase** of a spec in an epic. The prompt names the phase, the worktree, and what you are
 given (`work`, `document` — the spec's `spec.json`, `epic`, `spec` — the spec's directory, `cards`,
-`drafts`, `outcome`, `templates`, and `sendBacks` after a G3 send-back). Work only in the worktree. Never
+`drafts`, `outcome`, `templates`, and `noGos` after a No-Go at G3). Work only in the worktree. Never
 ask questions. Never edit `.cupola/runs/<work>/record.json`. `notes/…` below is `given.notes`
 (`.cupola/runs/<work>/notes/`). The engine's skills are followed as their instructions say, including
 the agents they start.
@@ -32,8 +32,10 @@ branch); the root's diff then holds only the documents.
 The epic was agreed at G1: its examples, requirements (`E#`), and contracts are the agreement. This phase
 decides nothing they decide, and asks nothing: what a human must decide becomes a card.
 
-**After a send-back** (`given.sendBacks` lists cards): read them first. Their "Read as" lines are what the
-human found wrong. `.cupola/runs/<work>/notes/send-backs.md` lists the lines already carried out; carry
+**After a No-Go** (`given.noGos` lists No-Go cards): read them first. Their quoted words and "Read as" lines
+are what the human found wrong at G3. A card's `take:` names a try branch the human chose: before anything
+else, merge it in (`git fetch origin <take>`, `git merge --no-ff origin/<take>`, pushed) unless
+`notes/no-gos.md` already lists it. `.cupola/runs/<work>/notes/no-gos.md` lists the lines already carried out; carry
 out the others this phase can, before anything else, and add each to that file with its commit. A line
 that says what must not change binds every phase and is never listed as done.
 
@@ -69,7 +71,7 @@ exists, so that a misreading in the design cannot write itself into them.
 1. **Read** the epic, the acceptance tests and `notes/acceptance.md`, the catalog index
    (`<paths.behavior>/<component>/README.md`; `<paths.behavior>` is the catalog's directory at the repository root, from the `paths` of `cupola doctor --json` (by default `.cupola/behavior`), with one directory per component) and the areas the epic touches or `keeps`, `.kiro/steering/` (`product.md`,
    `tech.md`, `structure.md`, `operations.md`, `principles.md`), and the ADRs `cupola adr list --applies-to <the component, the areas> --json`
-   gives (not superseded): follow their Guidance. When this phase runs again (a send-back),
+   gives (not superseded): follow their Guidance. When this phase runs again (after a No-Go),
    read the answered cards in `given.cards` too: each answer is now part of the agreement. An epic card
    that was never answered (`unanswered` in `cupola status <epic> --json`: the epic was merged with it
    open) is settled on its recommended option: design to it, and list it in `notes/design.md` as

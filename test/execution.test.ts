@@ -284,9 +284,14 @@ describe("an execution record", () => {
         front: ended,
         state: all,
         change: change(false),
-        feedback: 2,
+        gate: { reactions: [{ id: "review:1", kind: "no-go", who: "ana", at: "t" }] },
       }),
-    ).toMatchObject({ status: "operating", turn: "human" });
+    ).toMatchObject({
+      status: "awaiting-acceptance",
+      gate: "G3",
+      turn: "ai",
+      next: { command: `cupola-respond ${front.id}` },
+    });
     expect(
       deriveExecution({ id: front.id, front, state: all, change: change(true), waits: ["x-1"] }),
     ).toMatchObject({ status: "operating" });

@@ -34,8 +34,11 @@ function key(r: StatusResult): string {
 /**
  * `cupola wait <work> [--timeout <s>] [--interval <s>]`: waits, without a
  * model running, until a work item at a gate of its epic's lifecycle (G1, G3,
- * G4) moves on — the human merged, sent it back, or closed it — and prints
- * its new status. A work at no such gate is not waited on: running,
+ * G4) moves on — the human merged, reacted (a comment, a try, a No-Go: its
+ * next is then `cupola-respond`, which the waiting session runs), or closed
+ * it — and prints its new status. A work at a gate with reactions not
+ * processed yet is not waited on: they are processed first. Nor is a work at
+ * no such gate: running,
  * done, at G2 (answered in the session), blocked (the human fixes it, then
  * resumes the run), or a case (G5 is the case's own, judged later).
  */

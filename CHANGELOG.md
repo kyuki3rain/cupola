@@ -23,9 +23,9 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
   `cupola/changes` branch, and a person merges them with `cupola change merge <work>`, each as one
   commit; any merge that brings the branch into its base counts too. `cupola init` makes Claude Code
   ask before `cupola change merge`.
-- How a person reads, merges, and sends back a change comes from its host: on a `git` host, the G3
+- How a person reads, merges, and reacts on a change comes from its host: on a `git` host, the G3
   and G4 texts of `cupola status` point to `cupola change show <work>` (`--release` for an epic's
-  release, from any branch) and `cupola change merge`, and offer no feedback on the change. `cupola
+  release, from any branch) and `cupola change merge`, and offer reactions only in a session. `cupola
   change show` now prints the change for a person — title, state, where it is, and its description —
   instead of only its name. The guide no longer says GitHub and `gh` are needed for a repository on a
   `git` host.
@@ -44,8 +44,31 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
   human's turn, with the reason and the command that resumes it. An epic does not start a blocked spec
   again on its own, and lists it among the specs waiting for you.
 - The workflows' actions run on Node 24 (`actions/checkout` and `actions/setup-node` v7).
-- Approving a pull request on GitHub no longer sends the spec back at G3, even when the approval
-  has a remark such as "LGTM". A comment or a request for changes still does.
+- Reactions at the gates replace sending back. At G1, G3, and G4 a person reacts on the change or in a
+  session (`cupola-decide <work>`, now the gate dialogue for every kind): a **comment** is answered and
+  changes nothing (a request gets "to change it, give a No-Go"); a **try** (`/cupola try …` on GitHub)
+  has the new `cupola-try` build each variant on a branch of its own (`cupola-try/<work>/<n>`, removed by
+  `cupola-complete`) and reply with one comparison, the work and its status unchanged; a **No-Go** (a
+  review that requests changes on GitHub, or said explicitly in a session) is the only one that changes
+  the work. It reads its words and the gate's comments since the last No-Go, and goes back: at G1 the AI
+  redraws the epic itself, at G3 to the phase that needs it (a `no-go` card, from `cupola template
+  no-go`, replaces the `send-back` card; for an execution, back to a step), at G4 to a revision of the
+  epic. A No-Go with no content becomes a card asking whoever gave it. Approving is no reaction; nor is a
+  comment or a review that comments any longer a send-back.
+- Reactions are processed only at a gate. A session waiting there (`cupola wait` now also wakes on a new
+  reaction) runs the new `cupola-respond <work>`; with none waiting, `cupola status` lists the reactions
+  not processed (`reactions`), keeps the gate's status, and names `cupola-respond <work>` next. What is
+  said while a run goes on — on its draft change, or in the session — waits for the next gate: a
+  session's reactions are kept with `cupola reaction add` in `.cupola/runs/<work>/reactions/`, which
+  `cupola run finish` keeps for the gate. New commands: `cupola reaction list|reply|add`, `cupola try
+  start|remove`. The code host adapter reads reactions and replies to them; a `git` host takes none.
+  `cupola change feedback` and `change answer` now serve only the review phase's reviewer.
+- A change with more remarks than Cupola can read is no longer taken as having none: `cupola status`
+  says its reactions could not be read (`unread`) and are not processed.
+- A spec of an epic whose change was closed by hand, with nothing recorded, is no longer `dropped`: it is
+  `blocked`, your turn, offering `cupola-abort <epic>`, a revision that drops it, or reopening the
+  change. Its epic does not go on to the acceptance check meanwhile, and its case does not go back to
+  `open`.
 - Runbooks and their executions. A runbook is a folder, `<paths.runbooks>/<runbook>/runbook.md`, agreed
   once at an epic's G1 and run any number of times; its front matter declares the `params` a run takes,
   and an epic's `procedures` give their values. Each run is an **execution**, `<runbook>-<n>`, with a

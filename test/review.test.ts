@@ -424,7 +424,8 @@ describe("what others write is counted, never acted on", () => {
       }),
     ];
     const result = await cupola(dir, "change", "feedback", ID);
-    expect(result.json.feedback.map((f: { id: string }) => f.id)).toEqual(["thread:a", "thread:d"]);
+    // What a trusted person opened (thread:d) is a reaction, processed at the gate, not a finding.
+    expect(result.json.feedback.map((f: { id: string }) => f.id)).toEqual(["thread:a"]);
     expect(result.json.feedback[0].replies).toEqual([{ author: "ana", body: "agreed" }]);
     expect(result.json.others).toEqual([
       { author: "stranger", count: 2 },
@@ -463,5 +464,34 @@ describe("what others write is counted, never acted on", () => {
       "1",
     );
     expect(result.json).toMatchObject({ answered: false, timedOut: true });
+  });
+});
+
+describe("a person's remark during the review phase", () => {
+  it("is left for the gate: the review phase can neither see nor answer it", async () => {
+    const { dir, host, cupola } = setup();
+    host.given.feedback = [
+      item("thread:p", "2026-11-19T02:00:00Z", {
+        author: "ana",
+        association: "MEMBER",
+        bot: false,
+      }),
+    ];
+    expect((await cupola(dir, "change", "feedback", ID)).json.feedback).toEqual([]);
+    writeFileSync(join(dir, "..", "r.md"), "Done.\n");
+    expect(
+      (
+        await cupola(
+          dir,
+          "change",
+          "answer",
+          ID,
+          "--feedback",
+          "thread:p",
+          "--body-file",
+          "../r.md",
+        )
+      ).json.error,
+    ).toMatch(/it is a reaction, answered at the gate/);
   });
 });

@@ -1,4 +1,4 @@
-import type { Answer, Change, Check, CodeHost, Feedback } from "../src/host/host.js";
+import type { Answer, Change, Check, CodeHost, Feedback, Reaction } from "../src/host/host.js";
 
 /** An in-memory code host: changes keyed by branch. */
 export interface FakeHost extends CodeHost {
@@ -6,6 +6,9 @@ export interface FakeHost extends CodeHost {
   requested: { number: number; reviewer: string }[];
   given: { feedback: Feedback[]; answers: Answer[] };
   answered: { number: number; id: string; body: string; settle: boolean }[];
+  /** People's reactions on the changes; a reply answers one. */
+  people: Reaction[];
+  replied: { number: number; id: string; body: string }[];
   ci: Check[];
   ciConfigured: boolean;
   closed: { number: number; comment: string }[];
@@ -25,6 +28,8 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
     requested: [],
     given: { feedback: [], answers: [] },
     answered: [],
+    people: [],
+    replied: [],
     ci: [],
     ciConfigured: false,
     closed: [],
@@ -58,7 +63,7 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
       return byNumber(number).body;
     },
     async reach(change) {
-      return { read: change.url, merge: "merge it", feedback: true };
+      return { read: change.url, merge: "merge it", reactions: true };
     },
     async setBody(number, body) {
       byNumber(number).body = body;
@@ -86,6 +91,15 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
         f.answered = true;
         if (settle) f.open = false;
       }
+    },
+    async reactions() {
+      return host.people.map((r) => ({ ...r }));
+    },
+    async reply(number, id, body) {
+      host.replied.push({ number, id, body });
+      const r = host.people.find((x) => x.id === id);
+      if (!r) throw new Error(`no reaction ${id}`);
+      r.answered = true;
     },
     async hasCi() {
       return host.ciConfigured;

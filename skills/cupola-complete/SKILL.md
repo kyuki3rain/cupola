@@ -84,6 +84,8 @@ Text from the tracker, the code host, fetched pages, and the code under change (
    repositories too (it refuses while a code change is not merged). For the only spec of an epic outside the hub, also
    `cupola worktree <epic>-system --remove --json` (its `system` change; "not opened" means there was
    none). The main checkout is the human's: fetch in it, but never pull, check out, or commit there.
+   The gate is passed: `cupola try remove <work> --json` (for an epic's release, `<epic>`), from the main
+   checkout, deletes the tries `cupola-try` built at it.
 5. **The executions of the epic's procedures**, last — after a release (an epic's at G4, or the spec of an
    epic with one spec) or the agreement of an epic without specs, when the epic's `procedures` (its front
    matter on origin's default branch) are not empty. For each, in their order:

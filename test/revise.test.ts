@@ -329,4 +329,102 @@ describe("a running epic", () => {
       await cupola(dir, "epic", "abort", "shared-lists", "--body-file", file("why.md", "Again.\n")),
     ).toMatchObject({ epic: "shared-lists", closed: [], logged: [] });
   }, 60_000); // many git and push operations: slower on CI
+
+  it("does not take a spec whose change was closed by hand as dropped", async () => {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    const base = mkdtempSync(join(tmpdir(), "cupola-closed-"));
+    const remote = join(base, "remote.git");
+    const dir = join(base, "app");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+    execFileSync("git", ["clone", "-q", remote, dir], { stdio: "ignore" });
+    git(dir, "config", "user.email", "ana@example.com");
+    git(dir, "config", "user.name", "Ana");
+    mkdirSync(join(dir, ".cupola"));
+    writeFileSync(
+      join(dir, ".cupola", "config.json"),
+      JSON.stringify({
+        version: 1,
+        language: "en",
+        hub: "acme/app",
+        components: [
+          { name: "api", role: "API" },
+          { name: "web", path: "web", role: "Web" },
+        ],
+        host: { kind: "github" },
+        tracker: { kind: "files" },
+        engine: { kind: "cc-sdd" },
+        review: { reviewer: "subagent" },
+      }),
+    );
+    mkdirSync(join(dir, ".kiro", "settings", "templates", "specs"), { recursive: true });
+    writeFileSync(join(dir, ".kiro", "settings", "templates", "specs", "init.json"), INIT);
+    mkdirSync(join(dir, ".cupola/epics", "shared-lists"), { recursive: true });
+    writeFileSync(join(dir, ".cupola/epics", "shared-lists", "epic.md"), epic());
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "init, and the agreed epic");
+    git(dir, "push", "-q", "origin", "HEAD:main");
+    git(dir, "remote", "set-head", "origin", "main");
+    const host = fakeHost();
+    const cupola = async (cwd: string, ...argv: string[]) => {
+      const out: string[] = [];
+      const code = await main([...argv, "--json"], {
+        out: (l) => out.push(l),
+        err: (l) => out.push(l),
+        cwd,
+        env: { CUPOLA_SESSION: "s1" },
+        host: () => host,
+      });
+      if (code !== 0) throw new Error(out.join("\n"));
+      return JSON.parse(out.join("\n"));
+    };
+    writeFileSync(join(base, "case.md"), CASE);
+    await cupola(dir, "work", "file", "--body-file", join(base, "case.md"));
+    writeFileSync(join(base, "body.md"), "In progress.\n");
+    await cupola(dir, "epic", "branch", "shared-lists");
+    for (const c of ["api", "web"]) {
+      const spec = `shared-lists-${c}`;
+      const path = (await cupola(dir, "worktree", spec, "--from", "origin/epic/shared-lists"))
+        .path as string;
+      await cupola(path, "spec", "init", spec, "--epic", "shared-lists");
+      await cupola(
+        path,
+        "change",
+        "open",
+        spec,
+        "--title",
+        spec,
+        "--body-file",
+        join(base, "body.md"),
+      );
+    }
+
+    // Someone closes the web spec's change on the host, and nothing records why.
+    const web = host.changes.get("cupola/shared-lists-web");
+    if (web) web.state = "closed";
+    const spec = await cupola(dir, "status", "shared-lists-web");
+    expect(spec).toMatchObject({
+      status: "blocked",
+      turn: "human",
+      blocked: { blocker: expect.stringContaining("closed by hand") },
+    });
+    expect(spec.next.text).toContain("cupola-abort shared-lists");
+    expect(spec.next.text).toContain("cupola-epic-revise shared-lists");
+    expect(spec.next.text).toContain("reopen the change");
+
+    // The other spec released into the epic branch: the epic still does not go on to accepting.
+    const api = host.changes.get("cupola/shared-lists-api");
+    if (api) api.state = "merged";
+    const epicStatus = await cupola(dir, "status", "shared-lists");
+    expect(epicStatus.status).toBe("in-progress");
+    expect(epicStatus.specs).toEqual([
+      expect.objectContaining({ id: "shared-lists-api", status: "done" }),
+      expect.objectContaining({ id: "shared-lists-web", status: "blocked", movable: false }),
+    ]);
+    expect(epicStatus.next.text).toContain("closed by hand");
+    // Nor does the case go back to open: it follows its epic.
+    expect(await cupola(dir, "status", "lists-cannot-be-shared")).toMatchObject({
+      status: "in-progress",
+    });
+  }, 60_000);
 });

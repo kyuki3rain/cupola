@@ -1,12 +1,18 @@
 ---
 name: cupola-epic-revise
-description: Changes a running Cupola epic in dialogue with a human - what changes and why, then for every spec whether it continues, is redesigned, gets a follow-up spec, or is dropped - and opens the epic change for G1 again. Use as "cupola-epic-revise <epic>", or from cupola-decide when a card's answer chose to revise the epic.
+description: Changes a running Cupola epic in dialogue with a human - what changes and why, then for every spec whether it continues, is redesigned, gets a follow-up spec, or is dropped - and opens the epic change for G1 again. Use as "cupola-epic-revise <epic>", from cupola-decide when a card's answer chose to revise the epic, or from cupola-respond for a No-Go at G4.
 ---
 
 # cupola-epic-revise
 
 A dialogue with the human. Arguments: the epic id, and — when a
 card led here — the card (`<spec>#<n>`) and its answer.
+
+**After a No-Go.** When `cupola-respond` has this skill revise the epic for a No-Go — at G4 on its release,
+or at G1 on a revision under agreement — nobody is in the dialogue: the No-Go and the comments it took in
+are the human's side of it (`from: no-go <its id>` in the revision). Decide each spec's plan from what they
+say (at G4: `redesign` the spec whose behavior is wrong, or a follow-up fix spec), ask nothing, and put a
+point they do not settle on a card in the epic's `cards/` with `ask:` whoever gave the No-Go.
 
 ## Rules
 

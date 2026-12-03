@@ -1,5 +1,6 @@
 import type { Change, Reach } from "./host/host.js";
-import { type Card, endingCard, pendingSendBacks, type Record } from "./record.js";
+import type { Pending } from "./reaction.js";
+import { type Card, endingCard, pendingNoGos, type Record } from "./record.js";
 
 /**
  * The derived status of a work item: a fix, fix spec, catalog spec, spec,
@@ -55,6 +56,12 @@ export interface StatusResult {
   next: Next;
   /** For a blocked run: what stopped it and when, from its latest `blocked` event. */
   blocked?: Blocked;
+  /** At a gate (G1, G3, G4): the reactions given there that no gate has processed yet, oldest first. */
+  reactions?: Pending[];
+  /** At a gate: the tries `cupola-try` built for it (`cupola-try/<work>/<n>`), until the gate is passed. */
+  tries?: number[];
+  /** At a gate: why the reactions on its change could not be read; none given there is processed. */
+  unread?: string;
   /** For an epic with one spec that exists: the spec whose statuses the epic takes. */
   spec?: string;
   /** For an epic with two or more specs: each spec and its status. */
@@ -117,8 +124,13 @@ export interface StatusInput {
   cards: Card[];
   /** The branch ends with a finish commit: the record is gone, but the change may not be ready yet. */
   finished?: boolean;
-  /** Feedback people left on the change with no run going, not answered yet: a send-back. */
-  feedback?: number;
+  /** At G3: the reactions not processed yet, the tries made, and why reactions could not be read. */
+  gate?: GateReactions;
+  /**
+   * A spec of this epic whose change was closed by hand, with nothing recorded why: not
+   * dropped, but the human's to settle.
+   */
+  closedByHand?: string;
   /** Merged, and its worktree is still here: `cupola-complete` has not tidied up after it. */
   untidy?: boolean;
   /**
@@ -162,10 +174,64 @@ export function ago(since: string, now: Date = new Date()): string | undefined {
 
 /** What a person does at G3, by how its host lets them reach the change. */
 function g3Text(id: string, reach: Reach): string {
-  const back = reach.feedback
-    ? `by leaving feedback on the change, or with \`cupola-decide ${id}\``
+  const where = reach.reactions
+    ? `on the change (a review that requests changes is a No-Go) or with \`cupola-decide ${id}\``
     : `with \`cupola-decide ${id}\``;
-  return `Read "Needs confirmation" in ${reach.read}, ${reach.merge}, then run the command; or send it back ${back}.`;
+  return `Read "Needs confirmation" in ${reach.read}, ${reach.merge}, then run the command; or comment, ask for a try, or give a No-Go ${where}.`;
+}
+
+/** What a gate's status shows of its reactions. */
+export interface GateReactions {
+  reactions?: Pending[];
+  tries?: number[];
+  unread?: string;
+}
+
+/**
+ * A status at a gate (G1, G3, G4) with its reactions: those not processed yet
+ * come first — the AI's to process, by a session waiting at the gate or by
+ * the command — while the status keeps its name and gate. Tries made, and
+ * reactions that could not be read, are told in the text.
+ */
+export function withReactions(r: StatusResult, id: string, g: GateReactions = {}): StatusResult {
+  const pending = g.reactions ?? [];
+  const tries = g.tries ?? [];
+  const out: StatusResult = {
+    ...r,
+    ...(pending.length > 0 ? { reactions: pending } : {}),
+    ...(tries.length > 0 ? { tries } : {}),
+    ...(g.unread ? { unread: g.unread } : {}),
+  };
+  const told = [
+    ...(tries.length > 0
+      ? [
+          `Tries built: ${tries.map((n) => `try-${n}`).join(", ")} (compared in the replies; a No-Go naming one takes it in).`,
+        ]
+      : []),
+    ...(g.unread
+      ? [
+          `Reactions on the change could not be read (${g.unread}), so none given there is processed: give them with \`cupola-decide ${id}\`.`,
+        ]
+      : []),
+  ];
+  if (pending.length > 0) {
+    const listed = pending.map((p) => `${p.kind} ${p.id} by ${p.who}`).join(", ");
+    return {
+      ...out,
+      turn: "ai",
+      next: {
+        kind: "run",
+        text: [
+          `${pending.length} reaction${pending.length === 1 ? "" : "s"} not processed yet (${listed}): a session waiting at this gate processes them; with none waiting, run the command.`,
+          ...told,
+        ].join(" "),
+        command: `cupola-respond ${id}`,
+      },
+    };
+  }
+  return told.length > 0
+    ? { ...out, next: { ...r.next, text: [r.next.text, ...told].join(" ") } }
+    : out;
 }
 
 /** The `ask` of a status listing these open cards: only cards that name someone, and only when any does. */
@@ -192,10 +258,10 @@ export function blockedBy(record: Record | undefined): Blocked | undefined {
   return { blocker: last.note?.replace(/\.\s*$/, "") || "no reason was given", at: last.at };
 }
 
-/** What stopped a blocked run, and when it stopped. */
+/** What stopped a blocked run, and when it stopped (unknown for a change closed by hand). */
 export interface Blocked {
   blocker: string;
-  at: string;
+  at?: string;
 }
 
 export function deriveStatus({
@@ -205,7 +271,8 @@ export function deriveStatus({
   record,
   cards,
   finished,
-  feedback,
+  gate,
+  closedByHand,
   untidy,
   waiting,
   revision,
@@ -232,6 +299,22 @@ export function deriveStatus({
             command: complete,
           }
         : { kind: "nothing", text: "Done." },
+    };
+  }
+  if (change?.state === "closed" && closedByHand && !dropped) {
+    // Closing is no reaction: nothing says whether the spec is to go, or the epic.
+    const epic = closedByHand;
+    const blocker = `its change was closed by hand, with nothing recorded (${change.url})`;
+    return {
+      ...base,
+      status: "blocked",
+      turn: "human",
+      gate: null,
+      blocked: { blocker },
+      next: {
+        kind: "gate",
+        text: `Its change was closed by hand, and nothing records what is to happen. Stop the epic with \`cupola-abort ${epic}\`, drop this spec with a revision (\`cupola-epic-revise ${epic}\`, then G1), or reopen the change if closing it was a mistake.`,
+      },
     };
   }
   if (change?.state === "closed") {
@@ -280,28 +363,16 @@ export function deriveStatus({
     next,
   });
 
-  // A send-back is written before the change goes back to draft; the run resumes from it.
-  // The run removes its whole directory, cards included, before G3, so a
-  // card found without a record is a send-back written after that.
-  const sendBacks = pendingSendBacks(record, cards);
-  if (sendBacks.length > 0) {
+  // A No-Go processed at G3 is a card written before the change goes back to draft; the run
+  // resumes from it. The run removes its directory, cards included, before G3, so a
+  // card found without a record is a No-Go written after that.
+  const noGos = pendingNoGos(record, cards);
+  if (noGos.length > 0) {
     return aiWorking(
       { phase: null, active: null },
       {
         kind: "run",
-        text: `Sent back (card ${sendBacks.map((c) => c.card).join(", ")}); resume the run.`,
-        command: resume,
-      },
-    );
-  }
-
-  // Feedback a person left on the change sends it back as a card does: the run answers it.
-  if (feedback && feedback > 0 && !record) {
-    return aiWorking(
-      { phase: null, active: null },
-      {
-        kind: "run",
-        text: `Sent back on the change (${feedback} remark${feedback === 1 ? "" : "s"} to answer); resume the run.`,
+        text: `No-Go (card ${noGos.map((c) => c.card).join(", ")}): the run goes back to ${noGos.map((c) => c.redo).join(", ")}; resume it.`,
         command: resume,
       },
     );
@@ -347,17 +418,21 @@ export function deriveStatus({
     };
   }
   if (change?.state === "open" && !change.draft && !record) {
-    return {
-      ...base,
-      status: "awaiting-acceptance",
-      turn: "human",
-      gate: "G3",
-      next: {
-        kind: "gate",
-        text: g3Text(id, reach ?? { read: change.url, merge: "merge it", feedback: true }),
-        command: `cupola-complete ${id}`,
+    return withReactions(
+      {
+        ...base,
+        status: "awaiting-acceptance",
+        turn: "human",
+        gate: "G3",
+        next: {
+          kind: "gate",
+          text: g3Text(id, reach ?? { read: change.url, merge: "merge it", reactions: true }),
+          command: `cupola-complete ${id}`,
+        },
       },
-    };
+      id,
+      gate,
+    );
   }
 
   const phase =

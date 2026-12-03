@@ -132,24 +132,95 @@ describe("deriveStatus", () => {
       next: { command: "cupola-complete catalog-api-sharing" },
     });
     expect(r.next.text).toContain(ready.url);
-    expect(r.next.text).toContain("by leaving feedback on the change");
-    // A host that takes no feedback: the send-back is the dialogue alone.
+    expect(r.next.text).toContain("give a No-Go on the change");
+    // A host that takes no reactions: the session is the only place to react.
     const plain = deriveStatus({
       work,
       change: ready,
-      reach: { read: "`show it`", merge: "merge it with `merge it`", feedback: false },
+      reach: { read: "`show it`", merge: "merge it with `merge it`", reactions: false },
       record: undefined,
       cards: [],
     });
     expect(plain.next.text).toBe(
-      'Read "Needs confirmation" in `show it`, merge it with `merge it`, then run the command; or send it back with `cupola-decide catalog-api-sharing`.',
+      'Read "Needs confirmation" in `show it`, merge it with `merge it`, then run the command; or comment, ask for a try, or give a No-Go with `cupola-decide catalog-api-sharing`.',
     );
   });
 
-  it("resumes from a send-back even while the change is still ready", () => {
+  it("answers a comment at G3 without leaving the gate", () => {
+    const ready = { ...draft, draft: false };
+    const comment = { id: "thread:1", kind: "comment" as const, who: "ana", at: "t" };
+    const r = deriveStatus({
+      work,
+      change: ready,
+      record: undefined,
+      cards: [],
+      gate: { reactions: [comment], tries: [1] },
+    });
+    expect(r).toMatchObject({
+      status: "awaiting-acceptance",
+      gate: "G3",
+      turn: "ai",
+      reactions: [comment],
+      tries: [1],
+      next: { kind: "run", command: "cupola-respond catalog-api-sharing" },
+    });
+    // Answered, it is the human's gate again, the try still told.
+    const after = deriveStatus({
+      work,
+      change: ready,
+      record: undefined,
+      cards: [],
+      gate: { reactions: [], tries: [1] },
+    });
+    expect(after).toMatchObject({
+      status: "awaiting-acceptance",
+      turn: "human",
+      next: { command: "cupola-complete catalog-api-sharing" },
+    });
+    expect(after.next.text).toContain("Tries built: try-1");
+    // Reactions that could not be read are said, not dropped.
+    const unread = deriveStatus({
+      work,
+      change: ready,
+      record: undefined,
+      cards: [],
+      gate: { unread: "more than 100 remarks" },
+    });
+    expect(unread.unread).toBe("more than 100 remarks");
+    expect(unread.next.text).toMatch(/could not be read \(more than 100 remarks\)/);
+  });
+
+  it("asks the giver of a No-Go without content, and goes back once answered", () => {
+    const ready = { ...draft, draft: false };
+    const asking = {
+      card: 5,
+      type: "no-go",
+      file: "5-x.md",
+      effect: null,
+      answered: false,
+      ask: ["ana"],
+    };
+    expect(deriveStatus({ work, change: ready, record: undefined, cards: [asking] })).toMatchObject(
+      {
+        status: "awaiting-decision",
+        cards: [5],
+        ask: [{ card: 5, ask: ["ana"] }],
+        next: { command: "cupola-decide catalog-api-sharing" },
+      },
+    );
+    const answered = { ...asking, effect: "continue", answered: true, redo: "survey-draft" };
+    expect(
+      deriveStatus({ work, change: ready, record: undefined, cards: [answered] }),
+    ).toMatchObject({
+      status: "ai-working",
+      next: { command: "cupola-spec-run catalog-api-sharing" },
+    });
+  });
+
+  it("resumes from a No-Go even while the change is still ready", () => {
     const back = {
       card: 4,
-      type: "send-back",
+      type: "no-go",
       file: "4-x.md",
       effect: "continue",
       answered: true,

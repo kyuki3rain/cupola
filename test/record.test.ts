@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   type Card,
-  createFromSendBacks,
+  createFromNoGos,
   createRecord,
   next,
   type Outcome,
   parseOutcome,
   parseRecord,
-  pendingSendBacks,
+  pendingNoGos,
   type Record,
   RecordError,
   recordOutcome,
@@ -333,11 +333,11 @@ describe("cards and answers", () => {
   });
 });
 
-describe("send-backs, skips, and the review budget", () => {
-  it("starts a new record from a send-back, keeping the phases before it", () => {
+describe("No-Gos, skips, and the review budget", () => {
+  it("starts a new record from a No-Go, keeping the phases before it", () => {
     const fix = { kind: "fix" as const, id: "f", epic: null, component: "api" };
-    const back = card(3, { type: "send-back", effect: "continue", answered: true, redo: "impl" });
-    const r = createFromSendBacks(fix, 3, [back], runner.now);
+    const back = card(3, { type: "no-go", effect: "continue", answered: true, redo: "impl" });
+    const r = createFromNoGos(fix, 3, [back], runner.now);
     expect(states(r)).toEqual([
       "reproduce:done",
       "impl:pending",
@@ -347,7 +347,7 @@ describe("send-backs, skips, and the review budget", () => {
       "e2e:pending",
     ]);
     expect(r.started_from.card).toBe(3);
-    expect(() => createFromSendBacks(fix, 3, [{ ...back, redo: "design" }], runner.now)).toThrow(
+    expect(() => createFromNoGos(fix, 3, [{ ...back, redo: "design" }], runner.now)).toThrow(
       /redo/,
     );
   });
@@ -375,27 +375,25 @@ describe("send-backs, skips, and the review budget", () => {
 describe("after review", () => {
   const fix = { kind: "fix" as const, id: "f", epic: null, component: "api" };
   const back = (n: number, redo: string) =>
-    card(n, { type: "send-back", effect: "continue", answered: true, redo });
+    card(n, { type: "no-go", effect: "continue", answered: true, redo });
 
-  it("redoes from the earliest phase any pending send-back names", () => {
-    const r = createFromSendBacks(fix, 3, [back(2, "review"), back(10, "impl")], runner.now);
+  it("redoes from the earliest phase any pending No-Go names", () => {
+    const r = createFromNoGos(fix, 3, [back(2, "review"), back(10, "impl")], runner.now);
     expect(r.phases.find((p) => p.state === "pending")?.name).toBe("impl");
     expect(r.started_from.card).toBe(10);
-    expect(r.events.at(-1)).toMatchObject({ what: "sent-back", note: "card 2, card 10" });
+    expect(r.events.at(-1)).toMatchObject({ what: "no-go", note: "card 2, card 10" });
   });
 
-  it("counts only send-backs newer than the record's start", () => {
-    const r = createFromSendBacks(fix, 3, [back(2, "impl")], runner.now);
-    expect(pendingSendBacks(r, [back(2, "impl")])).toEqual([]);
-    expect(pendingSendBacks(r, [back(2, "impl"), back(4, "review")]).map((c) => c.card)).toEqual([
-      4,
-    ]);
-    expect(pendingSendBacks(undefined, [back(2, "impl")]).map((c) => c.card)).toEqual([2]);
+  it("counts only No-Gos newer than the record's start", () => {
+    const r = createFromNoGos(fix, 3, [back(2, "impl")], runner.now);
+    expect(pendingNoGos(r, [back(2, "impl")])).toEqual([]);
+    expect(pendingNoGos(r, [back(2, "impl"), back(4, "review")]).map((c) => c.card)).toEqual([4]);
+    expect(pendingNoGos(undefined, [back(2, "impl")]).map((c) => c.card)).toEqual([2]);
   });
 
   it("treats ending answers from before the record started as history", () => {
     const old = card(1, { type: "stop-fix", effect: "to-case", answered: true });
-    const r = createFromSendBacks(fix, 3, [back(2, "impl")], runner.now);
+    const r = createFromNoGos(fix, 3, [back(2, "impl")], runner.now);
     expect(next(r, [old, back(2, "impl")], runner).action).toMatchObject({
       kind: "phase",
       phase: "impl",
@@ -427,7 +425,7 @@ describe("after review", () => {
     });
   });
 
-  it("keeps what the earlier run still owes across a send-back", () => {
+  it("keeps what the earlier run still owes across a No-Go", () => {
     const stack = { kind: "aws:stack", id: "s", where: "dev", credential: "dev" };
     let prev = createRecord(fix, 3);
     prev = record(
@@ -440,7 +438,7 @@ describe("after review", () => {
         drafts: ["d.md"],
       }),
     ).record;
-    const r = createFromSendBacks(fix, 3, [back(1, "impl")], runner.now, prev);
+    const r = createFromNoGos(fix, 3, [back(1, "impl")], runner.now, prev);
     expect(r.outside.map((o) => o.id)).toEqual(["s"]);
     expect(r.drafts).toEqual(["d.md"]);
     expect(r.events.at(-1)?.note).toContain(`after lineage ${prev.lineage}`);

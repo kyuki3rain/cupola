@@ -430,43 +430,106 @@ describe("whom the configuration trusts", () => {
   });
 });
 
-describe("feedback a person left on a change at its gate", () => {
-  it("sends it back until answered, and again when the person replies", async () => {
-    const { feedbackOf } = await import("../src/host/github.js");
-    const { fromPeople } = await import("../src/feedback.js");
-    const { DEFAULT_TRUST } = await import("../src/trust.js");
-    const ana = { login: "ana", __typename: "User" };
-    const copilot = { login: "Copilot", __typename: "Bot" };
-    const remark = (author: typeof ana, body: string, at: string) => ({
-      author,
-      authorAssociation: author === ana ? "MEMBER" : "NONE",
+describe("reactions on a GitHub change", () => {
+  const ana = { login: "ana", __typename: "User" };
+  const review = (id: string, state: string, body: string) => ({
+    id,
+    state,
+    author: ana,
+    authorAssociation: "MEMBER",
+    body,
+    submittedAt: `2026-11-28T0${id.length}:00:00Z`,
+  });
+  const pr = (
+    reviews: ReturnType<typeof review>[],
+    comments: unknown[] = [],
+    threads: unknown[] = [],
+  ) =>
+    ({
+      reviews: { nodes: reviews },
+      reviewThreads: { nodes: threads },
+      comments: { nodes: comments },
+    }) as Parameters<typeof import("../src/host/github.js").reactionsOf>[0];
+
+  it("reads review states: Request changes is a No-Go, a comment a comment, an approval nothing", async () => {
+    const { reactionsOf } = await import("../src/host/github.js");
+    const got = reactionsOf(
+      pr([
+        review("A", "APPROVED", "LGTM"),
+        review("CC", "CHANGES_REQUESTED", ""),
+        review("CCC", "COMMENTED", "Why 30 seconds?"),
+        review("CCCC", "COMMENTED", ""),
+        review("DDDDD", "DISMISSED", "old"),
+      ]),
+    );
+    expect(got.map((r) => [r.id, r.kind, r.body, r.answered])).toEqual([
+      ["review:CC", "no-go", "", false],
+      ["review:CCC", "comment", "Why 30 seconds?", false],
+    ]);
+  });
+
+  it("reads /cupola try as a try, wherever it is written, and Cupola's replies as answers", async () => {
+    const { reactionsOf } = await import("../src/host/github.js");
+    const comment = (id: string, body: string, at: string) => ({
+      id,
+      author: ana,
+      authorAssociation: "MEMBER",
       body,
       createdAt: at,
     });
-    const pr = (...comments: ReturnType<typeof remark>[]) => ({
-      reviews: { nodes: [] },
-      reviewThreads: {
-        nodes: [
-          { id: "T1", isResolved: false, path: "a.ts", line: 1, comments: { nodes: comments } },
+    const got = reactionsOf(
+      pr(
+        [],
+        [
+          comment("C1", "/cupola try Redis and memory; compare p95", "2026-11-28T01:00:00Z"),
+          comment("C2", "Nice.", "2026-11-28T02:00:00Z"),
+          comment(
+            "C3",
+            "Built both.\n\n<!-- cupola:answer --> <!-- cupola:on comment:C1 -->",
+            "2026-11-28T03:00:00Z",
+          ),
+        ],
+        [
           {
-            id: "T2",
+            id: "T1",
             isResolved: false,
             path: "a.ts",
-            line: 2,
-            comments: { nodes: [remark(copilot, "Escalated", "2026-11-28T00:00:00Z")] },
+            line: 4,
+            comments: {
+              nodes: [
+                comment("x", "/cupola try a shorter timeout", "2026-11-28T04:00:00Z"),
+                comment("y", "On it.\n\n<!-- cupola:answer -->", "2026-11-28T05:00:00Z"),
+              ],
+            },
           },
         ],
-      },
-      comments: { nodes: [] },
-    });
-    const ok = (a: { association: string; bot: boolean }) => a.bot || a.association === "MEMBER";
-    const people = (p: ReturnType<typeof pr>) =>
-      fromPeople(feedbackOf(p, ok).feedback, "copilot", DEFAULT_TRUST).map((f) => f.id);
-    const asked = remark(ana, "Say who can share.", "2026-11-28T01:00:00Z");
-    const answer = remark(ana, "Done.\n\n<!-- cupola:answer -->", "2026-11-28T02:00:00Z");
-    const again = remark(ana, "Not quite.", "2026-11-28T03:00:00Z");
-    expect(people(pr(asked))).toEqual(["thread:T1"]);
-    expect(people(pr(asked, answer))).toEqual([]);
-    expect(people(pr(asked, answer, again))).toEqual(["thread:T1"]);
+      ),
+    );
+    expect(got.map((r) => [r.id, r.kind, r.answered, r.place?.line ?? null])).toEqual([
+      ["comment:C1", "try", true, null],
+      ["comment:C2", "comment", false, null],
+      ["thread:T1", "try", true, 4],
+    ]);
+  });
+
+  it("counts an answer only when someone trusted wrote it", async () => {
+    const { reactionsOf } = await import("../src/host/github.js");
+    const stranger = { login: "zed", __typename: "User" };
+    const got = reactionsOf(
+      pr(
+        [review("CC", "CHANGES_REQUESTED", "No")],
+        [
+          {
+            id: "C9",
+            author: stranger,
+            authorAssociation: "NONE",
+            body: "<!-- cupola:answer --> <!-- cupola:on review:CC -->",
+            createdAt: "2026-11-28T09:00:00Z",
+          },
+        ],
+      ),
+      (a) => a.association === "MEMBER",
+    );
+    expect(got.map((r) => [r.id, r.answered])).toEqual([["review:CC", false]]);
   });
 });

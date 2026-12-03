@@ -8,6 +8,12 @@ description: Creates one Cupola epic from cases in dialogue with a human - decid
 A dialogue with the human. Arguments: the case ids the epic addresses, or an epic id whose
 change is still awaiting agreement.
 
+**Redrafting after a No-Go at G1.** When `cupola-respond` (or `cupola-decide`) has this skill redraft an
+epic for a No-Go, nobody is in the dialogue: what the No-Go and the comments it took in say is the human's
+side of it. Change only what they ask for, ask nothing — a point they do not settle becomes a card in the
+epic's `cards/` with `ask:` whoever gave the No-Go — and go on from step 7 (commit, the change's
+description, a draft while a card is open).
+
 ## Rules
 
 - **Ask only what the human must decide**, one question at a time, each with your recommendation and
@@ -146,8 +152,8 @@ change is still awaiting agreement.
    runbooks) and merge its change to agree once no card is open, then `cupola-epic-run <epic>` — or, for an epic without
    specs, `cupola-complete <epic>`, which creates its executions.
 10. **Waiting at the gate.** If this session stays open, it does not end at G1, G3, or G4: after the
-    report, run `cupola wait <epic> --json` in the background. It returns when the human merges, sends back,
-    or closes the change, and nothing runs while it waits. When it returns `changed`, read its `next` (after a merge at G3 or G4, the gate's own command, such as `cupola-complete`):
+    report, run `cupola wait <epic> --json` in the background. It returns when the human merges, reacts
+    (a comment, a try, a No-Go), or closes the change, and nothing runs while it waits. When it returns `changed`, read its `next` (after a merge at G3 or G4, the gate's own command, such as `cupola-complete`):
     a `run` instruction is started here, as the human would start it (agreed work needs no further
     decision); another gate is reported in one line and waited on again; nothing, or a case's G5, ends the
     session. `waited: false` ends it too, except when its `status` is `done` (merged before the wait began): then a

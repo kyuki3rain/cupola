@@ -199,7 +199,7 @@ describe("an epic's cards", () => {
     expect(readied.out).toMatch(/not marked ready \(left as it is\): .*drafts are not supported/);
   });
 
-  it("still fails a send-back whose change cannot be made a draft: only an epic's is best effort", async () => {
+  it("still fails a No-Go whose change cannot be made a draft: only an epic's is best effort", async () => {
     const host = fakeHost();
     const { dir, run, cupola } = project(host);
     const w = (await cupola(dir, "worktree", "some-fix")).path as string;

@@ -445,7 +445,7 @@ export async function changeMerge(io: Io, id: string, opts: ChangeOptions): Prom
  * a command interrupted halfway, or a change a human merged first, still
  * reaches the others. `change` is the hub's change, whatever its state.
  */
-async function openChangeOf(io: Io, id: string) {
+export async function openChangeOf(io: Io, id: string) {
   const root = await repoRoot(io.cwd);
   const host = (io.host ?? codeHost)(root);
   const branch = await changeBranch(root, id);
@@ -534,13 +534,13 @@ export async function changeReady(io: Io, id: string, opts: ChangeOptions): Prom
 
 /**
  * `cupola change draft <work> [--body-file <f>]`: turns the change back into a
- * draft, as a send-back does, describing it anew when a file is given. For an
+ * draft, as a No-Go does, describing it anew when a file is given. For an
  * epic's change (kept a draft while cards are open) it is best effort: a host
  * that refuses leaves it as it is.
  */
 export async function changeDraft(io: Io, id: string, opts: ChangeOptions): Promise<number> {
   const { root, change, all, codes } = await openChangeOf(io, id);
-  // Code merged already cannot take rework: what was sent back goes into a fix of its own.
+  // Code merged already cannot take rework: what a No-Go asks goes into a fix of its own.
   const merged = codes.filter((c) => c.change?.state === "merged");
   if (merged.length > 0)
     throw new Error(
@@ -632,9 +632,11 @@ function time(value: string, flag: string): number {
 
 /**
  * `cupola change feedback <work> [--since <time>] [--wait <seconds>]`: the
- * open feedback on the work's changes that someone trusted wrote, and whether
- * the configured reviewer has answered since `since`. With `--wait`, polls
- * until it has, or the time is up. What anyone else wrote is counted under
+ * review phase's findings — the open feedback the configured reviewer opened,
+ * with the replies someone trusted wrote in it — and whether the reviewer has
+ * answered since `since`. With `--wait`, polls until it has, or the time is
+ * up. What people opened is a reaction, processed at the gate (`cupola
+ * reaction`), not here; replies by anyone untrusted are counted under
  * `others`, never shown.
  */
 export async function changeFeedback(io: Io, id: string, opts: ChangeOptions): Promise<number> {
@@ -653,7 +655,9 @@ export async function changeFeedback(io: Io, id: string, opts: ChangeOptions): P
     );
     const waiting = opts.wait !== undefined && !answered;
     if (!waiting || now() >= deadline) {
-      const open = got.flatMap((g) => g.feedback).filter((f) => f.open);
+      const open = got
+        .flatMap((g) => g.feedback)
+        .filter((f) => f.open && (!ok(f) || byReviewer(f, reviewer)));
       const shown = open
         .filter((f) => ok(f))
         .map((f) => ({
@@ -697,9 +701,10 @@ export async function changeFeedback(io: Io, id: string, opts: ChangeOptions): P
 
 /**
  * `cupola change answer <work> --feedback <id> --body-file <f> [--settle]`:
- * answers open feedback that `change feedback` shows; with `--settle`, also
- * closes it (fixed, declined, or already answered). Feedback that goes to a
- * human is answered without `--settle`, and stays open.
+ * answers open feedback of the reviewer that `change feedback` shows; with
+ * `--settle`, also closes it (fixed, declined, or already answered). Feedback
+ * that goes to a human is answered without `--settle`, and stays open. What a
+ * person opened is a reaction: `cupola reaction reply` answers it at the gate.
  */
 export async function changeAnswer(io: Io, id: string, opts: ChangeOptions): Promise<number> {
   if (!opts.feedback) throw new Error("give the feedback to answer: --feedback <id>");
@@ -714,10 +719,9 @@ export async function changeAnswer(io: Io, id: string, opts: ChangeOptions): Pro
       (f) => f.id === opts.feedback && f.open && ok(f),
     );
     if (!item) continue;
-    // A person settles what they opened; Cupola settles only what the reviewer did.
-    if (opts.settle && !byReviewer(item, reviewer)) {
+    if (!byReviewer(item, reviewer)) {
       throw new Error(
-        `${item.id} was opened by ${item.author}, not the reviewer: answer it without --settle`,
+        `${item.id} was opened by ${item.author}, not the reviewer: it is a reaction, answered at the gate with \`cupola reaction reply\``,
       );
     }
     await c.host.answer(c.change.number, item.id, body, opts.settle === true);

@@ -3,11 +3,11 @@ import { type Config, epicCardsDir, epicPath, type Paths, resolveComponents } fr
 import { E2E_PROFILE } from "../e2e.js";
 import { projectProfile } from "../e2e-project.js";
 import { EpicFront, parseEpic } from "../epic.js";
-import { fromPeople, trusted } from "../feedback.js";
 import { git, originDefaultBranch } from "../git.js";
-import type { Author, Change, CodeHost } from "../host/host.js";
+import type { Change, CodeHost } from "../host/host.js";
 import { codeHost } from "../host/index.js";
 import type { Io } from "../io.js";
+import { hostReactions, pendingOf, sessionReactions, triesOf } from "../reaction.js";
 import {
   endingCard,
   parseRecord,
@@ -16,7 +16,15 @@ import {
 } from "../record.js";
 import { releaseChanges, releasesOf } from "../release.js";
 import { epicBranchName, specName, specNamesOf } from "../spec.js";
-import { ago, askOf, blockedBy, deriveStatus, type StatusResult } from "../status.js";
+import {
+  ago,
+  askOf,
+  blockedBy,
+  deriveStatus,
+  type GateReactions,
+  type StatusResult,
+  withReactions,
+} from "../status.js";
 import type { CaseDoc } from "../tracker/tracker.js";
 import { gitTree, type Tree } from "../tree.js";
 import {
@@ -518,7 +526,19 @@ export async function workStatus(
       ? await pendingPlan(io, hub, inEpic, doc.component)
       : undefined;
   const environment = await environmentWait(root, tree, shown, id);
-  const people = await peopleFeedback(host, change, record, ws.config);
+  // Reactions are read at G3 only (ready, no run going), so that a run in progress costs nothing.
+  const gate =
+    change?.state === "open" && !change.draft && !record
+      ? await gateReactions(root, host, change, tree, id, ws.config)
+      : undefined;
+  // A change of an epic's spec closed with nothing recording why: not dropped, but the human's.
+  const closedByHand =
+    runBy &&
+    change?.state === "closed" &&
+    !endingCard(record, cards) &&
+    !(await droppedBecause(io, hub, runBy, doc.component))
+      ? runBy
+      : undefined;
   const left = change?.state === "merged" && (await untidy(root, branch));
   const derived = deriveStatus({
     work: workOf,
@@ -526,7 +546,8 @@ export async function workStatus(
     ...(change ? { reach: await host.reach(change, id) } : {}),
     record: shown,
     cards,
-    ...(people > 0 ? { feedback: people } : {}),
+    ...(gate ? { gate } : {}),
+    ...(closedByHand ? { closedByHand } : {}),
     ...(left ? { untidy: true } : {}),
     ...(environment ? { environment } : {}),
     // A finish followed by a redesign is not an interrupted finish: the run starts again.
@@ -689,6 +710,7 @@ async function fixSpecsIn(
 async function acceptance(
   io: Io,
   root: string,
+  config: Config,
   id: string,
   specs: { component: string; after?: string[] | undefined }[],
   result: (r: Pick<StatusResult, "status" | "turn" | "gate" | "next">) => StatusResult,
@@ -797,24 +819,28 @@ async function acceptance(
     const k = pendingRelease
       ? `${pendingRelease.order} of ${pendingRelease.of} (${pendingRelease.repo.slug})`
       : "";
-    const { read, merge } = await (pendingRelease?.host ?? (io.host ?? codeHost)(root)).reach(
-      release,
+    const releaseHost = pendingRelease?.host ?? (io.host ?? codeHost)(root);
+    const { read, merge } = await releaseHost.reach(release, id, { release: true });
+    const reactions = await gateReactions(root, releaseHost, release, tree, id, config);
+    return withReactions(
+      withRelease(
+        result({
+          status: "awaiting-release",
+          turn: "human",
+          gate: "G4",
+          next: {
+            kind: "gate",
+            text: `${
+              each
+                ? `Read "Release" in ${read} and ${merge}, release ${k}${merged > 0 ? `, after the ${merged} merged before it are deployed` : ""}; merge the rest in order, then run the command.`
+                : `Read "Release" in ${read} and ${merge} to release the epic, then run the command.`
+            } Or comment, or give a No-Go (it revises the epic) on the change or with \`cupola-decide ${id}\`.`,
+            command: `cupola-complete ${id}`,
+          },
+        }),
+      ),
       id,
-      { release: true },
-    );
-    return withRelease(
-      result({
-        status: "awaiting-release",
-        turn: "human",
-        gate: "G4",
-        next: {
-          kind: "gate",
-          text: each
-            ? `Read "Release" in ${read} and ${merge}, release ${k}${merged > 0 ? `, after the ${merged} merged before it are deployed` : ""}; merge the rest in order, then run the command.`
-            : `Read "Release" in ${read} and ${merge} to release the epic, then run the command.`,
-          command: `cupola-complete ${id}`,
-        },
-      }),
+      reactions,
     );
   }
   const active = record?.active;
@@ -1134,12 +1160,15 @@ async function epicStatusOf(
   });
   // An open epic change — the first one, or a revision of an agreed epic — is G1.
   if (change?.state === "open") {
+    const host = (io.host ?? codeHost)(root);
+    const reactions = await gateReactions(root, host, change, tree, id, config);
+    const g1 = (r: StatusResult) => withReactions(r, id, reactions);
     // Its cards are on its branch: those still open are what G1 has to settle first.
     const all = await readCardsIn(tree, epicCardsDir(config.paths, id));
     const open = all.filter((c) => !c.answered).map((c) => c.card);
     const skill = agreed === undefined ? "cupola-epic-create" : "cupola-epic-revise";
     if (open.length > 0) {
-      return {
+      return g1({
         ...result({
           status: "awaiting-agreement",
           turn: "human",
@@ -1152,35 +1181,37 @@ async function epicStatusOf(
         }),
         cards: open,
         ...askOf(all, open),
-      };
+      });
     }
     if (agreed === undefined) {
-      return result({
-        status: "awaiting-agreement",
-        turn: "human",
-        gate: "G1",
-        next: {
-          kind: "gate",
-          text: `Read the epic and merge its change to agree (${change.url}); to change the draft, run cupola-epic-create on it again.`,
-          command: start,
-        },
-      });
+      return g1(
+        result({
+          status: "awaiting-agreement",
+          turn: "human",
+          gate: "G1",
+          next: {
+            kind: "gate",
+            text: `Read the epic and merge its change to agree (${change.url}); to change it, comment, ask for a try, or give a No-Go on the change or with cupola-decide ${id}.`,
+            command: start,
+          },
+        }),
+      );
     }
     // A revision of a running epic: G1 again, while the specs it leaves alone go on.
     const running = specs.length >= 2 ? await specsOfEpic(io, root, config, id, specs) : undefined;
-    return {
+    return g1({
       ...result({
         status: "awaiting-agreement",
         turn: "human",
         gate: "G1",
         next: {
           kind: "gate",
-          text: `Read the revision and merge its change to agree (${change.url}); to change it, run cupola-epic-revise on it again. Specs it leaves alone go on with the command.`,
+          text: `Read the revision and merge its change to agree (${change.url}); to change it, comment, ask for a try, or give a No-Go on the change or with cupola-decide ${id}. Specs it leaves alone go on with the command.`,
           command: start,
         },
       }),
       ...(running ? { specs: running } : {}),
-    };
+    });
   }
   // A merged change is agreement even when origin's default branch could not be read.
   if (agreed === undefined && change?.state !== "merged") {
@@ -1375,7 +1406,7 @@ async function epicStatusOf(
     const running = each.filter((s) => s.active);
     const finished = each.every((s) => s.status === "done" || s.status === "dropped");
     if (finished) {
-      const accepted = await acceptance(io, root, id, specs, result);
+      const accepted = await acceptance(io, root, config, id, specs, result);
       return {
         ...(accepted.status === "done" ? await afterRelease(accepted) : accepted),
         specs: each,
@@ -1511,6 +1542,10 @@ export function describe(r: StatusResult): string {
         )
         .join(", ")}`,
     );
+  for (const p of r.reactions ?? [])
+    lines.push(`  reaction not processed: ${p.kind} ${p.id} by ${p.who} (${p.at})`);
+  if (r.tries?.length) lines.push(`  tries: ${r.tries.map((n) => `try-${n}`).join(", ")}`);
+  if (r.unread) lines.push(`  reactions not read: ${r.unread}`);
   if (r.run?.phase)
     lines.push(`  phase: ${r.run.phase}${r.run.active ? ` (running, ${r.run.active.who})` : ""}`);
   lines.push(`  next: ${r.next.text}${r.next.command ? ` → ${r.next.command}` : ""}`);
@@ -1524,27 +1559,30 @@ async function hubAgreed(hub: string): Promise<Tree> {
 }
 
 /**
- * How much feedback people left on a change with no run going, that Cupola
- * has not answered: the human sending it back on the change itself. Read only
- * then, so that a run in progress costs no request.
+ * The reactions of a work at its gate: those on its open change that people
+ * the configuration trusts gave, and those given in a session (its files on
+ * `tree`); the ones not processed yet, the tries built, and why the change's
+ * could not be read, if they could not — then none of them is processed, and
+ * the status says so rather than showing none.
  */
-export async function peopleFeedback(
+export async function gateReactions(
+  root: string,
   host: CodeHost,
-  change: Change | undefined,
-  record: unknown,
+  change: Change | null | undefined,
+  tree: Tree,
+  id: string,
   config: Config,
-): Promise<number> {
-  // At the gate: ready, with no run going. A draft with no record is a run finishing.
-  if (change?.state !== "open" || change.draft || record !== undefined) return 0;
-  const { reviewer } = config.review;
-  const ok = (a: Author) => trusted(a, reviewer, config.trust);
-  try {
-    const { feedback } = await host.feedback(change.number, ok);
-    return fromPeople(feedback, reviewer, config.trust).length;
-  } catch {
-    // Feedback that cannot be read (too much of it) sends nothing back; the dialogue still can.
-    return 0;
-  }
+): Promise<GateReactions> {
+  const fromHost =
+    change?.state === "open" ? await hostReactions(host, change, config) : { reactions: [] };
+  const all = [...fromHost.reactions, ...(await sessionReactions(tree, id))].sort((a, b) =>
+    a.at.localeCompare(b.at),
+  );
+  return {
+    reactions: pendingOf(all),
+    tries: await triesOf(root, id),
+    ...(fromHost.unread ? { unread: fromHost.unread } : {}),
+  };
 }
 
 /**

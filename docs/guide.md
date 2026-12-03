@@ -13,6 +13,7 @@ for the mechanical parts. Specs and implementation are delegated to
 - [Setting up a project](#setting-up-a-project)
 - [From a problem to its release](#from-a-problem-to-its-release)
 - [What you do at each gate](#what-you-do-at-each-gate)
+  - [Reacting at a gate](#reacting-at-a-gate)
 - [Other everyday work](#other-everyday-work)
 - [Verifying on a running system](#verifying-on-a-running-system)
 - [Several repositories](#several-repositories)
@@ -129,8 +130,9 @@ A typical path, for a person called Aki:
    `cupola-decide <epic>`, and the AI updates the epic to match. A card may name who should answer it
    (`ask:`); `cupola-decide <epic> 2 3` answers only those cards, so each person can answer their own.
    While any card is open, the pull request stays a draft and lists the open cards; once the last is
-   answered, it is marked ready. Then Aki merges the pull request and starts the work:
-   `cupola-epic-run <epic>`.
+   answered, it is marked ready. Aki and others may also comment on the pull request, ask for a try, or
+   give a No-Go, which has the AI redraft the epic ([Reacting at a gate](#reacting-at-a-gate)). Then
+   Aki merges the pull request and starts the work: `cupola-epic-run <epic>`.
 4. **The AI runs.** For each component it writes acceptance tests from the examples *before* the code,
    designs, implements, has the change reviewed and fixes the findings, checks that the tests would
    catch a broken implementation, and updates the docs and the catalog. Specs run in parallel when they
@@ -144,7 +146,8 @@ A typical path, for a person called Aki:
    own; otherwise `cupola-decide` resumes it, with every other spec that can now move.
 6. **G3 — Aki accepts** each spec's pull request: it lists what changes for users and the items
    that need a person's confirmation. Merge it, then `cupola-complete <spec>`, which tidies up and
-   moves on (`cupola status` names it until it has run).
+   moves on (`cupola status` names it until it has run). Or react: comment, ask for a try, or give a
+   No-Go, which sends it back.
 7. **G4 — Aki releases.** For an epic with several specs, the AI checks the components together, and
    opens the release pull requests. Merging them puts the epic on `main` — and so into production.
    (An epic with one spec is released at G3.)
@@ -159,25 +162,17 @@ npx @kyuki3rain/cupola status <work>
 
 tells you where it stands, whose turn it is, and what to do next. Every skill ends its report the same
 way. While a session is open at G1, G3, or G4, it can wait for your merge in the background
-(`cupola wait`) and carry on by itself when you merge.
+(`cupola wait`) and carry on by itself when you merge — or answer when you react.
 
 ## What you do at each gate
 
 | Gate | You see | You do |
 |---|---|---|
-| **G1 Agreement** | The epic's pull request: use cases, examples, requirements, what each component provides, and the decision cards left for G1 (a draft while any is open). | Answer open cards with `cupola-decide <epic> [<card>…]`; merge once none is open. To change it, run `cupola-epic-create` on it again. |
+| **G1 Agreement** | The epic's pull request: use cases, examples, requirements, what each component provides, and the decision cards left for G1 (a draft while any is open). | Answer open cards with `cupola-decide <epic> [<card>…]`; merge once none is open. To change it, give a No-Go: the AI redraws the epic. |
 | **G2 Decision** | Decision cards, each with a recommendation. | `cupola-decide <spec>`, and answer. |
-| **G3 Acceptance** | A spec's pull request: what changes for users, the assumptions made, how each requirement was verified, what needs your confirmation. For an execution of a runbook, its record: each step and what its check showed, and how it was arranged. | Merge it, then `cupola-complete <work>`; or send it back. |
-| **G4 Release** | The release pull requests of an epic with several specs. | Merge them, then `cupola-complete <epic>`, which also starts the executions of the epic's runbooks. |
+| **G3 Acceptance** | A spec's pull request: what changes for users, the assumptions made, how each requirement was verified, what needs your confirmation. For an execution of a runbook, its record: each step and what its check showed, and how it was arranged. | Merge it, then `cupola-complete <work>`; or give a No-Go, and the work goes back to the phase (or step) that needs it. |
+| **G4 Release** | The release pull requests of an epic with several specs. | Merge them, then `cupola-complete <epic>`, which also starts the executions of the epic's runbooks; or give a No-Go, which revises the epic (through G1). |
 | **G5 Resolution** | The case's "solved" criteria next to what was delivered and verified. | `cupola-resolve <case>`. |
-
-**Sending a change back at G3.** Two ways, whichever is easier:
-
-- Leave feedback on the pull request itself — a comment on a line, or a review of the whole change.
-  The run answers each remark, fixes what it should, and comes back to G3. Resume it with
-  `cupola-spec-run <spec>` (a waiting session does this on its own). Approving the pull request
-  sends nothing back, even with a remark such as "LGTM".
-- Or say what is wrong in `cupola-decide <spec>`. It records your words and which phase must be redone.
 
 **Merging with cards still open.** Nothing stops it: the epic counts as agreed and the work goes on.
 The cards are not forgotten: each is taken as settled on its recommended option, `cupola status <epic>`
@@ -193,13 +188,52 @@ the change of the work the choice came from — the epic's change for an epic or
 fix's change for a G2 card — and is merged with it; from then on, later recommendations read it.
 
 **Stopping work.** Only a person stops work: `cupola-abort <epic>` for an epic; a fix or a catalog
-spec is stopped by answering *abort* on its card in `cupola-decide`.
+spec is stopped by answering *abort* on its card in `cupola-decide`. Closing a spec's pull request by
+hand records nothing, so it is not taken as either: `cupola status` shows the spec *blocked* — your turn
+— and asks you to choose: stop the epic (`cupola-abort <epic>`), drop the spec with a revision
+(`cupola-epic-revise <epic>`), or reopen the pull request. Until then the epic does not go on to its
+release, and its case does not go back to open.
 
 **When a run is blocked.** Something outside the AI's control can stop a run: expired
 authentication, a missing tool or environment, CI that does not finish. The run does not guess; it
 stops, and `cupola status` shows the work as `blocked` — your turn, with the reason. Fix what it names,
 then resume it with the same command as before (`cupola-spec-run <spec>`, `cupola-epic-run <epic>`, or
 `cupola-epic-accept <epic>`). An epic shows its blocked specs alongside those at a gate.
+
+### Reacting at a gate
+
+At G1, G3, and G4 you can do more than merge. Whatever you say there is a *reaction*, and there are four
+kinds:
+
+| Reaction | On GitHub | In a session (`cupola-decide <work>`) | What happens |
+|---|---|---|---|
+| **Card answer** | — | answer the card | recorded, as above |
+| **Comment** — a question, a thought, something that looks like a request | a comment, or a review that comments | say it | answered. A question gets its answer; a request gets "to change it, give a No-Go". The work does not change. |
+| **Try** — "try A and B" | a comment that starts with `/cupola try` | ask for it | `cupola-try` builds each variant on a branch of its own, checks and compares them, and replies once with the comparison. The work and its status do not change. |
+| **No-Go** — an explicit "no" | a review that requests changes | say "No-Go" | the work goes back (below). |
+
+Approving the pull request is not a reaction, even with a remark such as "LGTM": merging is going on.
+Closing it is not one either (below).
+
+**Only a No-Go changes the work.** It takes its own words and the comments given at the gate since the
+last No-Go as what to fix, and goes back:
+
+- **G1** — the AI redraws the epic itself (you do not run `cupola-epic-create` again), and the pull
+  request comes back for agreement.
+- **G3** — back to the phase that needs it: acceptance tests, design, code, or review fixes (for an
+  execution, the step to do again). A No-Go that names a try ("take try-2") takes that try in.
+- **G4** — a revision of the epic: the spec whose behavior is wrong is redesigned, or a fix spec is
+  added. The revision is agreed at G1, as any other.
+
+A No-Go with no words and no comment to go on is asked about: a card addressed to whoever gave it
+(`ask:`) — what was wrong, and from where to start again — and the gate waits for its answer
+(`cupola-decide <work>`). There is no No-Go at G2: a card's options decide there.
+
+**Reactions are processed only at a gate.** A session waiting at the gate answers them as they come.
+With none waiting, `cupola status` lists them as not processed, and its next step is
+`cupola-respond <work>`. What you say while the AI is running — a comment on the draft pull request, or
+something said in the session that runs it — is kept and processed at the next gate. Reactions count only
+from people the configuration trusts ([Trust and safety](#trust-and-safety)).
 
 ## Other everyday work
 
@@ -319,7 +353,7 @@ but its origin, on any git server:
   change; nothing goes on its default branch but your merges.
 - A change has no page to open: `cupola change show <work>` prints it — title, state, and description
   (`cupola change show <epic> --release` for an epic's release) — and `cupola status` points there at
-  the gates. No feedback can be left on it: send it back with `cupola-decide <work>`.
+  the gates. Nothing can be said on it: react in a session, with `cupola-decide <work>`.
 - You merge them with `cupola change merge <work>` (`cupola change merge <epic> --release` for an epic's release): each
   ready change becomes one commit on its base, code before the hub. A change on GitHub in the same work
   is named for you to merge there. A merge done any other way counts too, as long as the branch is in
@@ -375,7 +409,8 @@ You mostly give **skills** in Claude Code; they call the CLI themselves.
 | Turn a case into an epic | `cupola-epic-create <case>` |
 | Start or resume an agreed epic | `cupola-epic-run <epic>` |
 | Resume one spec | `cupola-spec-run <spec>` |
-| Answer cards (an epic's at G1, a spec's at G2), all or only the ones named, or send back at G3 | `cupola-decide <work> [<card>…]` |
+| Answer cards (an epic's at G1, a spec's at G2), all or only the ones named, or react at a gate (comment, try, No-Go) | `cupola-decide <work> [<card>…]` |
+| Have the reactions at a gate processed, when no session waits there | `cupola-respond <work>` |
 | Tidy up after a merge and move on | `cupola-complete <work>` |
 | Change a running epic | `cupola-epic-revise <epic>` |
 | Judge whether a problem is gone | `cupola-resolve <case>` |
@@ -391,7 +426,7 @@ The CLI commands you may run yourself:
 | Command | What it does |
 |---|---|
 | `cupola status <work>` | Where it stands, whose turn, what next |
-| `cupola wait <work>` | Wait for your merge or send-back at a gate |
+| `cupola wait <work>` | Wait at a gate for your merge or your reactions |
 | `cupola change show <work>` | The work's change: title, state, where it is, and its description (`--release`: the epic's release) |
 | `cupola change merge <work>` | Merge the work's ready changes on a git host |
 | `cupola change ready <work>` | Mark the work's change ready, as to merge an epic with cards still open on a git host |
@@ -412,10 +447,10 @@ Run them with `npx @kyuki3rain/cupola …`, or install the package to have `cupo
   with the repository: by default `OWNER`, `MEMBER`, and `COLLABORATOR` — the people who can write to
   it. Add `CONTRIBUTOR` to `associations` to trust anyone who has had a change merged before, or name
   people one by one in `logins` (`"trust": { "logins": ["a-reviewer"] }`). An issue opened by someone
-  else is not taken as a case, and their comments and pull request feedback are shown as information,
-  never followed.
+  else is not taken as a case, and their reactions on a pull request (comments, tries, No-Gos) are not
+  processed.
 - With the `files` tracker, cases are files that only people who can push to the hub write, and with a
-  plain git host (`"kind": "git"`) changes take no comments or feedback: `trust` has nothing to sort
+  plain git host (`"kind": "git"`) changes take no reactions (people react in a session): `trust` has nothing to sort
   there. Whoever can push is trusted, so that is the list to keep short.
 - What protects `main` is your code host: require a pull request for it. The permissions `cupola-init`
   sets up for Claude Code (when you say yes) deny some git commands to prevent mistakes; they are not a

@@ -245,7 +245,7 @@ describe("a spec of a component whose code is in another repository", () => {
     const hubChange = hub?.changes.get("cupola/share-api");
     const why = join(path, "..", "why-share-api.md");
     writeFileSync(why, "Dropped by R2.\n");
-    // Code merged already takes no rework: a send-back is refused.
+    // Code merged already takes no rework: a No-Go is refused.
     if (codeChange) codeChange.state = "merged";
     const sentBack = await m.run(path, "change", "draft", "share-api");
     expect(sentBack.code).toBe(1);

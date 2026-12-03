@@ -50,6 +50,8 @@ export function codeHost(dir: string): CodeHost {
     requestReview: async (...a) => (await host()).requestReview(...a),
     feedback: async (...a) => (await host()).feedback(...a),
     answer: async (...a) => (await host()).answer(...a),
+    reactions: async (...a) => (await host()).reactions(...a),
+    reply: async (...a) => (await host()).reply(...a),
     hasCi: async () => (await host()).hasCi(),
     checks: async (...a) => (await host()).checks(...a),
     merge: async (number) => {

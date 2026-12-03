@@ -3,7 +3,7 @@ import type { Problem } from "./check.js";
 import { stripComments } from "./epic.js";
 import { parseFrontMatter } from "./frontmatter.js";
 import type { Change, Reach } from "./host/host.js";
-import type { StatusResult } from "./status.js";
+import { type GateReactions, type StatusResult, withReactions } from "./status.js";
 
 /**
  * An execution: one run of a runbook, by a human, for an epic or a case. Its
@@ -193,8 +193,8 @@ export interface ExecutionInput {
   front: ExecutionFront;
   state: ExecutionState;
   change: Change | undefined;
-  /** Feedback people left on the ready change, not answered yet: a send-back. */
-  feedback?: number;
+  /** At G3: the reactions not processed yet, the tries made, and why reactions could not be read. */
+  gate?: GateReactions;
   /** Merged, and its worktree is still here: `cupola-complete` has not tidied up after it. */
   untidy?: boolean;
   /** Executions of its epic, earlier in the epic's procedures, that are not done: it waits. */
@@ -254,25 +254,25 @@ export function deriveExecution(e: ExecutionInput): StatusResult {
   });
   if (front.result) {
     if (change?.state === "open" && !change.draft) {
-      const reach = e.reach ?? { read: change.url, merge: "merge it", feedback: true };
-      if (e.feedback && e.feedback > 0)
-        return operating(
-          `Sent back on the change (${e.feedback} remark${e.feedback === 1 ? "" : "s"} to answer): answer them, and redo a step if they ask.`,
-        );
-      return {
-        ...base,
-        status: "awaiting-acceptance",
-        turn: "human",
-        gate: "G3",
-        next: {
-          kind: "gate",
-          text: `Read the execution record (${ended}) in ${reach.read}, ${reach.merge} to accept it, then run the command; or send it back ${reach.feedback ? "by leaving feedback on the change, or " : ""}by turning it into a draft (\`cupola change draft ${id}\`).`,
-          command: `cupola-complete ${id}`,
+      const reach = e.reach ?? { read: change.url, merge: "merge it", reactions: true };
+      return withReactions(
+        {
+          ...base,
+          status: "awaiting-acceptance",
+          turn: "human",
+          gate: "G3",
+          next: {
+            kind: "gate",
+            text: `Read the execution record (${ended}) in ${reach.read}, ${reach.merge} to accept it, then run the command; or comment, or give a No-Go (it goes back to a step) ${reach.reactions ? "on the change or " : ""}with \`cupola-decide ${id}\`.`,
+            command: `cupola-complete ${id}`,
+          },
         },
-      };
+        id,
+        e.gate,
+      );
     }
     return operating(
-      `Recorded ${ended}, but its change is not ready: sent back as a draft, or the run stopped before marking it; carry on.`,
+      `Recorded ${ended}, but its change is not ready: a No-Go sent it back to a step, or the run stopped before marking it; carry on.`,
     );
   }
   if (e.waits && e.waits.length > 0 && state.done.length === 0 && !state.stopped) {

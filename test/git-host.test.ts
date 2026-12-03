@@ -232,7 +232,7 @@ describe("a change on a git host, for a person", () => {
     const status = JSON.parse(await cupola(dir, "status", ID, "--json"));
     expect(status).toMatchObject({ status: "awaiting-acceptance", gate: "G3" });
     expect(status.next.text).toBe(
-      `Read "Needs confirmation" in \`cupola change show ${ID}\`, merge it with \`cupola change merge ${ID}\`, then run the command; or send it back with \`cupola-decide ${ID}\`.`,
+      `Read "Needs confirmation" in \`cupola change show ${ID}\`, merge it with \`cupola change merge ${ID}\`, then run the command; or comment, ask for a try, or give a No-Go with \`cupola-decide ${ID}\`.`,
     );
 
     // An epic's release is found from any branch, and read the same way.
@@ -257,14 +257,16 @@ describe("a change on a git host, for a person", () => {
     );
   });
 
-  it("says how a person reads and merges a change, and that it takes no feedback", async () => {
+  it("says how a person reads and merges a change, and that it takes no reactions", async () => {
     const host = gitHost(repo().dir, "acme/app");
     const change = { number: 1, url: "acme/app#1", state: "open" as const, draft: false };
     expect(await host.reach(change, "share", { release: true })).toEqual({
       read: "`cupola change show share --release`",
       merge: "merge it with `cupola change merge share --release`",
-      feedback: false,
+      reactions: false,
     });
+    expect(await host.reactions(1, () => true)).toEqual([]);
+    await expect(host.reply(1, "x", "y")).rejects.toThrow(/people react in a session/);
   });
 });
 

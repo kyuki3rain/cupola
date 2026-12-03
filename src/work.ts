@@ -134,14 +134,20 @@ export async function readCardsIn(tree: Tree, dir: string): Promise<Card[]> {
       throw new WorkError(`${where}: not a card`);
     }
     const type = String(data.type ?? "");
-    if (type === "send-back") {
+    if (type === "no-go") {
+      // Answered once it says where to go back: written so by a gate that read the No-Go, or by
+      // cupola-decide when the No-Go had no content and the card asked its giver.
+      const redo = str(data.redo);
+      const effect = redo === undefined ? null : redo === "revision" ? "revise-epic" : "continue";
       cards.push({
         card: data.card,
         type,
         file,
-        effect: "continue",
-        answered: true,
-        redo: str(data.redo),
+        effect,
+        answered: effect !== null,
+        redo,
+        take: str(data.take),
+        ask: asked(data.ask),
       });
       continue;
     }

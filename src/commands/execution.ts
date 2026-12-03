@@ -28,7 +28,7 @@ import { templatePath } from "../templates.js";
 import { gitTree, type Tree } from "../tree.js";
 import { isWorkId, MissingWorkError, workBranchName } from "../work.js";
 import { workspace } from "../workspace.js";
-import { peopleFeedback, untidy, workStatus, workTree } from "./status.js";
+import { gateReactions, untidy, workStatus, workTree } from "./status.js";
 import { trackerOf } from "./work.js";
 import { addWorktree, existingWorktree } from "./worktree.js";
 
@@ -153,10 +153,10 @@ async function load(
   const state = executionState(steps, doc.records);
   const host = (io.host ?? codeHost)(root);
   const change = await host.findChange(branch);
-  const feedback =
+  const gate =
     front.result && change?.state === "open" && !change.draft
-      ? await peopleFeedback(host, change, undefined, config)
-      : 0;
+      ? await gateReactions(root, host, change, own.tree, ref.id, config)
+      : undefined;
   const waits = await waitsFor(io, root, config, agreedTree, front);
   const reach =
     front.result && change?.state === "open" && !change.draft
@@ -167,7 +167,7 @@ async function load(
     front,
     state,
     change,
-    ...(feedback > 0 ? { feedback } : {}),
+    ...(gate ? { gate } : {}),
     ...(change?.state === "merged" && (await untidy(root, branch)) ? { untidy: true } : {}),
     ...(waits.length > 0 ? { waits } : {}),
     ...(reach ? { reach } : {}),
@@ -454,7 +454,7 @@ export async function executionRecord(io: Io, id: string, opts: ExecutionOptions
     throw new Error(`${id} is ${now.status}: nothing more is recorded`);
   if (now.status === "awaiting-acceptance")
     throw new Error(
-      `${id} is at G3: to change its record, send it back first (feedback on the change, or turn it into a draft)`,
+      `${id} is at G3: its record changes only after a No-Go sends it back to a step`,
     );
   if (now.status === "waiting" && result !== "given-up")
     throw new Error(`${id} is waiting: ${now.next.text}`);

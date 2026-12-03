@@ -130,7 +130,7 @@ describe("a fix's run", () => {
     expect(phases).toEqual(["reproduce", "impl", "summary", "review"]);
   });
 
-  it("keeps doc and e2e skipped when a finished fix is sent back for review fixes", async () => {
+  it("keeps doc and e2e skipped when a finished fix gets a No-Go for review fixes", async () => {
     const host = fakeHost();
     const { w, cupola, record } = await project(host);
     for (;;) {
@@ -147,10 +147,10 @@ describe("a fix's run", () => {
     mkdirSync(cards, { recursive: true });
     writeFileSync(
       join(cards, "1-wording.md"),
-      "---\nkind: card\nmethod: 1\ncard: 1\ntype: send-back\nabout: [sharing.same-address-shares-once]\nredo: review\n---\n\n# The reply wording\n",
+      "---\nkind: card\nmethod: 1\ncard: 1\ntype: no-go\nabout: [sharing.same-address-shares-once]\nredo: review\n---\n\n# The reply wording\n",
     );
     git(w, "add", ".");
-    git(w, "commit", "-qm", "decide: send back");
+    git(w, "commit", "-qm", "respond: no-go");
     git(w, "push", "-q");
     const again = await cupola(w, "run", "next", ID);
     expect(again.phase).toBe("review");

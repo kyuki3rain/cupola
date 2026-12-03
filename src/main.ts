@@ -20,6 +20,13 @@ import { epicAbort, epicBranch, epicSync } from "./commands/epic.js";
 import { executionRecord, executionStart } from "./commands/execution.js";
 import { initCommand, updateCommand } from "./commands/install.js";
 import { listLocks } from "./commands/locks.js";
+import {
+  reactionAdd,
+  reactionList,
+  reactionReply,
+  tryRemove,
+  tryStart,
+} from "./commands/reaction.js";
 import { runEnd, runFinish, runNext, runRecord } from "./commands/run.js";
 import { claudeItems, SQUASH_JQ, setup } from "./commands/setup.js";
 import { specInit } from "./commands/spec.js";
@@ -74,13 +81,18 @@ Commands:
   worktree <work>            Create or find the work's worktree (--from <ref>; --epic-branch for an epic's own; --remove after the merge; --component <name> for work in that component's repository)
   change open <work>         Push the work's branch and open its change, a draft unless --ready (--title, --body-file)
   change show <work>         The work's change (--release: the epic's release, from any branch)
-  change draft <work>        Turn the change back into a draft: a send-back, or an epic's change while cards are open (--body-file: describe it anew)
+  change draft <work>        Turn the change back into a draft: after a No-Go, or an epic's change while cards are open (--body-file: describe it anew)
   change ready <work>        Mark the change ready for its gate: an epic's change once no card is open (--body-file: describe it anew)
   change close <work>        Close the change without merging, its branch kept (--body-file <why>)
   change merge <work>        For people: merge the ready changes on a git host, each as one commit (--release: the epic's release)
   change review <work>       Ask the configured reviewer to review the change
-  change feedback <work>     Open feedback, and whether the reviewer answered (--since <time>, --wait <seconds>)
-  change answer <work>       Answer feedback (--feedback <id> --body-file <file> [--settle])
+  change feedback <work>     The reviewer's open feedback, and whether it answered (--since <time>, --wait <seconds>)
+  change answer <work>       Answer the reviewer's feedback (--feedback <id> --body-file <file> [--settle])
+  reaction list <work>       The reactions of the work's gate (comment, try, No-Go), on its change and from sessions, and which are not processed
+  reaction reply <work>      Answer a reaction, which processes it (--reaction <id> --body-file <file>; a session's needs no body)
+  reaction add <work>        Keep a reaction given in a session for the next gate (--kind comment|try|no-go [--body-file <words>] [--who <name>])
+  try start <work>           A try branch from the change's head, pushed, in a worktree of its own
+  try remove <work>          Delete the work's tries once its gate is passed
   change checks <work>       The change's CI result (--wait <seconds>)
   work list                  Every case in the tracker, open and closed
   work show <case>           A case's document
@@ -93,7 +105,7 @@ Commands:
   check                      Self-check the catalog and Cupola documents before opening a change
   status <work>              Where a work item stands, whose turn it is, and what comes next (--case: a case only)
   locks [<component>]        The locks on shared e2e environments: who holds each, since when, and the id to take it over
-  wait <work>                At G1, G3, or G4: waits, with no model running, until the human merges or sends it back, then prints the new status (--timeout <s>, --interval <s>)
+  wait <work>                At G1, G3, or G4: waits, with no model running, until the human merges, reacts, or closes the change, then prints the new status (--timeout <s>, --interval <s>)
   adr list                   The decision records, newest first, derived from their front matter (--applies-to x,y)
   epic branch <epic>         Create the epic branch of an agreed epic with two or more specs
   epic sync <epic>           Merge origin's default branch into the epic branch
@@ -139,6 +151,9 @@ export async function main(argv: string[], given: Io): Promise<number> {
       timeout: { type: "string" },
       interval: { type: "string" },
       feedback: { type: "string" },
+      reaction: { type: "string" },
+      kind: { type: "string" },
+      who: { type: "string" },
       settle: { type: "boolean" },
       keep: { type: "string", multiple: true },
       "take-new": { type: "string", multiple: true },
@@ -299,7 +314,7 @@ export async function main(argv: string[], given: Io): Promise<number> {
       }[sub ?? ""];
       if (!run || !id) {
         return usage(
-          "cupola change open|show|draft|ready|close|merge|review|reviews|reply|checks <work> [options]",
+          "cupola change open|show|draft|ready|close|merge|review|feedback|answer|checks <work> [options]",
         );
       }
       const opts = {
@@ -313,6 +328,28 @@ export async function main(argv: string[], given: Io): Promise<number> {
         settle: values.settle === true,
         ready: values.ready === true,
         release: values.release === true,
+      };
+      return guard(() => run(io, id, opts));
+    }
+    case "reaction":
+    case "try": {
+      const [, sub, id] = positionals;
+      const run =
+        command === "reaction"
+          ? { list: reactionList, reply: reactionReply, add: reactionAdd }[sub ?? ""]
+          : { start: tryStart, remove: tryRemove }[sub ?? ""];
+      if (!run || !id)
+        return usage(
+          command === "reaction"
+            ? "cupola reaction list|reply|add <work> [options]"
+            : "cupola try start|remove <work>",
+        );
+      const opts = {
+        json,
+        reaction: str(values.reaction),
+        kind: str(values.kind),
+        who: str(values.who),
+        bodyFile: str(values["body-file"]),
       };
       return guard(() => run(io, id, opts));
     }

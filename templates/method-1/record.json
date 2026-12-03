@@ -9,10 +9,10 @@
     "component": "{{component}}",
     "mode": "{{full | fix | catalog | epic}}"
   },
-  "lineage": "{{uuid, fixed when the record is created; a send-back starts a new record with a new lineage}}",
+  "lineage": "{{uuid, fixed when the record is created; a No-Go starts a new record with a new lineage}}",
   "serial": 0,
   "started_from": {
-    "card": "{{send-back card number, or null}}"
+    "card": "{{No-Go card number, or null}}"
   },
   "active": null,
   "phases": [
