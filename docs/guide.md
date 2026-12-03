@@ -76,7 +76,8 @@ it asks only what it cannot:
 
 Nothing is committed for you: review the working tree, commit it on a branch, and merge it through a
 pull request (once `main` takes changes only through pull requests, a push straight to `main` is
-refused).
+refused). With several repositories, this sets up the hub; the others come next
+([Several repositories](#several-repositories)).
 
 For a **new** project with no code yet, `cupola-init` asks what the product is, its technology, and how
 the code will be laid out, instead of reading them from the code. There is nothing to catalog or verify
@@ -269,15 +270,29 @@ where it lives is recorded.
 
 Cupola works in components, so one repository, a monorepo, and a system split across several
 repositories run the same way. With several repositories, one is the *hub* (where epics live and you
-work from), and each component names its repository in the configuration. After setup:
+work from), and each component names its repository in the configuration.
 
-```sh
-npx @kyuki3rain/cupola workspace setup
-```
+Where the documents live is chosen once, at setup:
 
-clones the others under the hub. By default each repository keeps the documents of its own components;
-with `"documents": "hub"`, the hub keeps every document and the others hold only code — useful when
-you are trying Cupola before bringing it to the team's repositories.
+- `"documents": "repositories"` (the default): each repository keeps the documents of its own
+  components — catalog, specs, steering — and its owners merge them. This is how a team uses Cupola.
+- `"documents": "hub"`: the hub keeps every document and the others hold only code. This is for trying
+  Cupola out on your own.
+
+There is no move from `hub` to `repositories` later: to use Cupola with a team whose repositories are
+owned separately, set up with `repositories` from the start.
+
+Setting up goes in this order:
+
+1. **The hub.** `npx @kyuki3rain/cupola init` and `cupola-init` in the hub, as in
+   [Setting up a project](#setting-up-a-project); commit and merge it. Until the rest is done,
+   `cupola doctor` lists the repositories still to set up as `pending`, apart from real problems.
+2. **The others.** Run `cupola-init` again in the hub. It clones the other repositories under the hub
+   (`npx @kyuki3rain/cupola workspace setup`, which you can also run yourself). With `repositories`, it
+   then installs Cupola in each one with the hub's configuration (`cupola init --config-file
+   <hub>/.cupola/config.json`) and writes that repository's own steering, on a branch, and opens a
+   change for each.
+3. **Merge** each repository's change. Once all are merged, `cupola doctor` is ok, and work can start.
 
 ### A repository that is not on GitHub
 

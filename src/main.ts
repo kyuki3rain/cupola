@@ -49,7 +49,14 @@ import { type Io, terminalIo } from "./io.js";
 import { repoRoot } from "./repo.js";
 import { templateKinds, templatePath } from "./templates.js";
 import { version } from "./version.js";
-import { identifyRepo, reposOf, slugsOf, type Workspace, workspace } from "./workspace.js";
+import {
+  identifyRepo,
+  NotClonedError,
+  reposOf,
+  slugsOf,
+  type Workspace,
+  workspace,
+} from "./workspace.js";
 
 const USAGE = `Usage: cupola <command> [options]
 
@@ -57,7 +64,7 @@ Commands:
   init                       Write .cupola/config.json and install Cupola (--config-file <file>, or --hub, --component name[:path[:role]], --language, --tracker, --reviewer). The dialogue is the cupola-init skill
   setup claude|host          What Claude Code and the code host need, item by item (--apply makes the items it can; claude: --scope project|local, --subagents <n>)
   update                     Install or update Cupola's files (--keep <path>, --take-new <path> for local edits; a directory chooses every file under it)
-  doctor                     Validate the configuration and its copies, managed files edited here, Claude Code's permissions and limits, e2e environments (--host: also the code host's authentication and squash merges)
+  doctor                     Validate the configuration and its copies, managed files edited here, Claude Code's permissions and limits, e2e environments; repositories still to set up are listed as pending (--host: also the code host's authentication and squash merges)
   workspace setup            Clone the other repositories under the hub (several repositories)
   run next <work>            The next phase of a work item and what it is given
   run record <work>          Record a phase's outcome (--outcome <file>)
@@ -521,20 +528,29 @@ async function doctor(io: Io, json: boolean, host = false): Promise<number> {
       ...c,
       checkout: across.checkouts.get(c.repo),
     }));
-    const ok = across.problems.length === 0;
+    // Repositories not set up yet are not problems: the setup goes on, and doctor is ok once it is done.
+    const ok = across.problems.length === 0 && across.pending.length === 0;
     if (json) {
       io.out(
         JSON.stringify({
           ok,
           problems: across.problems,
+          pending: across.pending,
           warnings,
           components: listed,
           paths: config.paths,
         }),
       );
     } else {
-      io.out(ok ? "Configuration is valid." : "Configuration has problems:");
+      io.out(
+        ok
+          ? "Configuration is valid."
+          : across.problems.length > 0
+            ? "Configuration has problems:"
+            : "Configuration is valid; repositories still to set up:",
+      );
       for (const p of across.problems) io.out(`problem: ${p}`);
+      for (const p of across.pending) io.out(`pending: ${p}`);
       const where = (repo: string, path: string, checkout: string | undefined) =>
         `${repo} ${path}${checkout ? ` (${checkout})` : ""}`;
       for (const c of listed)
@@ -687,32 +703,37 @@ async function e2eWarnings(
 /**
  * With several repositories: every repository is cloned under
  * the hub, and its copy of the configuration on origin's default branch is the
- * hub's. A copy that differs is a problem: it would route work elsewhere.
+ * hub's. A copy that differs is a problem: it would route work elsewhere. A
+ * repository not cloned yet, or with no copy on its default branch yet, is
+ * pending: the setup is not done, nothing is wrong.
  */
 async function acrossRepositories(
   io: Io,
   config: Config,
 ): Promise<{
   problems: string[];
+  pending: string[];
   warnings: string[];
   checkouts: Map<string, string>;
   here: string | undefined;
 }> {
   const problems: string[] = [];
+  const pending: string[] = [];
   const warnings: string[] = [];
   const checkouts = new Map<string, string>();
   const slugs = slugsOf(config);
   if (slugs.length === 1) {
     checkouts.set(config.hub, ".");
-    if (reposOf(config).length > 1) await codeRepositories(io, problems, warnings, checkouts);
-    return { problems, warnings, checkouts, here: config.hub };
+    if (reposOf(config).length > 1)
+      await codeRepositories(io, problems, pending, warnings, checkouts);
+    return { problems, pending, warnings, checkouts, here: config.hub };
   }
   let ws: Workspace;
   try {
     ws = await workspace(io);
   } catch (error) {
     problems.push((error as Error).message);
-    return { problems, warnings, checkouts, here: undefined };
+    return { problems, pending, warnings, checkouts, here: undefined };
   }
   const want = canonicalJson(config);
   // Each repository is checked at once; the results are gathered in the configuration's order.
@@ -720,6 +741,7 @@ async function acrossRepositories(
     slugs.map(async (slug) => {
       const r = {
         problems: [] as string[],
+        pending: [] as string[],
         warnings: [] as string[],
         main: undefined as string | undefined,
       };
@@ -727,7 +749,7 @@ async function acrossRepositories(
       try {
         main = ws.checkout(slug).main;
       } catch (error) {
-        r.problems.push((error as Error).message);
+        (error instanceof NotClonedError ? r.pending : r.problems).push((error as Error).message);
         return r;
       }
       // Absolute: skills run `git -C <checkout>` from any worktree.
@@ -752,8 +774,10 @@ async function acrossRepositories(
         raw = undefined;
       }
       if (raw === undefined) {
-        r.problems.push(
-          `${slug} has no ${CONFIG_PATH} on origin's default branch: copy the hub's there`,
+        r.pending.push(
+          slug === config.hub
+            ? `${slug} has no ${CONFIG_PATH} on origin's ${branch} yet: merge the setup there`
+            : `${slug} has no ${CONFIG_PATH} on origin's ${branch} yet: install Cupola there with the hub's configuration (\`cupola init --config-file ${join(ws.hub.main, CONFIG_PATH)}\` in a worktree of it) and merge it`,
         );
         return r;
       }
@@ -781,9 +805,10 @@ async function acrossRepositories(
     if (!r) return;
     if (r.main !== undefined) checkouts.set(slug, r.main);
     problems.push(...r.problems);
+    pending.push(...r.pending);
     warnings.push(...r.warnings);
   });
-  return { problems, warnings, checkouts, here: ws.here.slug };
+  return { problems, pending, warnings, checkouts, here: ws.here.slug };
 }
 
 /**
@@ -794,6 +819,7 @@ async function acrossRepositories(
 async function codeRepositories(
   io: Io,
   problems: string[],
+  pending: string[],
   warnings: string[],
   checkouts: Map<string, string>,
 ): Promise<void> {
@@ -809,7 +835,7 @@ async function codeRepositories(
     try {
       main = ws.checkout(slug).main;
     } catch (error) {
-      problems.push((error as Error).message);
+      (error instanceof NotClonedError ? pending : problems).push((error as Error).message);
       continue;
     }
     checkouts.set(slug, main);

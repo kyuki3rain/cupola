@@ -26,7 +26,9 @@ describe("a workspace of several repositories", () => {
     // Before setup, doctor in the hub says the clones are missing.
     const before = await m.run(m.hub, "doctor");
     expect(before.code).toBe(1);
-    expect(JSON.parse(before.out).problems[0]).toMatch(/acme\/acme-api is not cloned/);
+    // Not cloned yet is pending, not a problem: the setup goes on.
+    expect(JSON.parse(before.out).problems).toEqual([]);
+    expect(JSON.parse(before.out).pending[0]).toMatch(/acme\/acme-api is not cloned/);
 
     const setup = await m.cupola(m.hub, "workspace", "setup");
     expect(setup.ok).toBe(true);
@@ -97,6 +99,70 @@ describe("a workspace of several repositories", () => {
       "acme/acme-web's .cupola/config.json differs from this one: make the copies the same",
     ]);
     expect(readFileSync(join(m.hub, ".cupola", "config.json"), "utf8")).toContain('"role": "Web"');
+  }, 60_000);
+});
+
+describe("setting up several repositories, the hub first", () => {
+  it("before the hub's setup is merged, reports it and the repositories not cloned as pending, not as problems", async () => {
+    const m = multiRepo();
+    // The hub's setup is in its working tree, not yet on origin's main.
+    const config = readFileSync(join(m.hub, ".cupola", "config.json"), "utf8");
+    git(m.hub, "rm", "-rq", ".cupola");
+    git(m.hub, "commit", "-qm", "not merged yet");
+    git(m.hub, "push", "-q", "origin", "HEAD:main");
+    mkdirSync(join(m.hub, ".cupola"));
+    writeFileSync(join(m.hub, ".cupola", "config.json"), config);
+    const { code, out } = await m.run(m.hub, "doctor");
+    expect(code).toBe(1);
+    const report = JSON.parse(out);
+    expect(report.problems).toEqual([]);
+    expect(report.pending).toEqual([
+      "acme/acme-project has no .cupola/config.json on origin's main yet: merge the setup there",
+      expect.stringMatching(/^acme\/acme-api is not cloned/),
+      expect.stringMatching(/^acme\/acme-web is not cloned/),
+    ]);
+  }, 60_000);
+
+  it("leaves a repository without Cupola pending until the hub's configuration is installed and merged there", async () => {
+    const m = multiRepo();
+    // acme-api has not been set up for Cupola yet.
+    const seed = join(m.base, "seed", "acme", "acme-api");
+    git(seed, "rm", "-rq", ".cupola", ".kiro");
+    git(seed, "commit", "-qm", "no Cupola yet");
+    git(seed, "push", "-q", "origin", "HEAD:main");
+    await m.cupola(m.hub, "workspace", "setup");
+
+    // The hub is set up; only acme-api is pending, and nothing is a problem.
+    const before = await m.run(m.hub, "doctor");
+    expect(before.code).toBe(1);
+    const report = JSON.parse(before.out);
+    expect(report.ok).toBe(false);
+    expect(report.problems).toEqual([]);
+    expect(report.pending).toHaveLength(1);
+    expect(report.pending[0]).toMatch(
+      /^acme\/acme-api has no \.cupola\/config\.json on origin's main yet: install Cupola there with the hub's configuration/,
+    );
+
+    // Installed on a branch of acme-api with the hub's configuration, then merged.
+    const wt = (await m.cupola(m.hub, "worktree", "setup-acme-api", "--component", "api"))
+      .path as string;
+    expect(wt.startsWith(join(m.hub, "acme-api.worktrees"))).toBe(true);
+    await m.cupola(wt, "init", "--config-file", join(m.hub, ".cupola", "config.json"));
+    expect(JSON.parse(readFileSync(join(wt, ".cupola", "config.json"), "utf8"))).toEqual(
+      JSON.parse(readFileSync(join(m.hub, ".cupola", "config.json"), "utf8")),
+    );
+    // ADRs are the hub's: none in a component's repository.
+    expect(existsSync(join(wt, ".cupola", "adr"))).toBe(false);
+    expect(existsSync(join(wt, ".kiro", "steering", "principles.md"))).toBe(true);
+    git(wt, "config", "user.email", "ana@example.com");
+    git(wt, "config", "user.name", "Ana");
+    git(wt, "add", "-A");
+    git(wt, "commit", "-qm", "Set up Cupola");
+    git(wt, "push", "-q", "origin", "HEAD:main");
+
+    const after = await m.cupola(m.hub, "doctor");
+    expect(after.ok).toBe(true);
+    expect(after.pending).toEqual([]);
   }, 60_000);
 });
 

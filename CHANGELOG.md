@@ -6,6 +6,13 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
 
 ## 0.2.0
 
+- Several repositories are set up hub first: `cupola-init` sets up the hub, and once it is merged, run
+  again, clones the others and, with `documents: "repositories"`, installs Cupola in each with the hub's
+  configuration (`cupola init --config-file`) and that repository's own steering, as a change for its
+  owners to merge. `cupola doctor` lists what is still to set up (the hub's setup not merged, a
+  repository not cloned or without Cupola) as `pending`, apart from `problems`; it is ok once nothing
+  is pending. `cupola-steering` writes a component's steering in its own repository. A setup with
+  `documents: "hub"` is for trying Cupola out and does not move to `repositories` later.
 - An epic is a folder: `<paths.epics>/<epic>/epic.md`, with its decision cards in `cards/`. Every point
   the epic settled is listed under "Decisions"; the weighty ones become cards, settled at G1 with
   `cupola-decide <epic>` before the epic is merged. `cupola status` lists an epic's open cards at G1.

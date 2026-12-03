@@ -167,6 +167,16 @@ async function identify(
   return slugs.length === 1 ? slugs[0] : undefined;
 }
 
+/** A configured repository with no clone under the hub yet: set up, not broken. */
+export class NotClonedError extends Error {
+  constructor(
+    readonly repo: string,
+    dir: string,
+  ) {
+    super(`${repo} is not cloned at ${dir}: run \`cupola workspace setup\` in the hub`);
+  }
+}
+
 /** The workspace of the hub, for `cupola workspace setup`: the checkout it runs in is taken as the hub. */
 export async function workspaceOfHub(io: Io): Promise<Workspace> {
   const ws = await workspace(io, true);
@@ -212,11 +222,7 @@ export async function workspace(io: Io, assumeHub = false): Promise<Workspace> {
     // Code mounted in the hub's tree is found where every worktree mounts it: its clone's name.
     const named = codeOnly.has(known.toLowerCase()) ? undefined : dirs.get(known.toLowerCase());
     const dir = named ? join(hub.main, named) : cloneDir(hub.main, known);
-    if (!existsSync(join(dir, ".git"))) {
-      throw new Error(
-        `${known} is not cloned at ${dir}: run \`cupola workspace setup\` in the hub`,
-      );
-    }
+    if (!existsSync(join(dir, ".git"))) throw new NotClonedError(known, dir);
     return { slug: known, main: dir, isHub: false };
   };
   const components = resolveComponents(config);

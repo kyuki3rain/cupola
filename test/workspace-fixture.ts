@@ -115,6 +115,23 @@ export function multiRepo(
         return h;
       },
       now: () => new Date("2026-11-20T09:00:00Z"),
+      // `cupola init` in a repository: the spec engine's files, without fetching it.
+      engine: async () => [
+        {
+          path: ".claude/skills/kiro-impl/SKILL.md",
+          content: "---\nname: kiro-impl\ndisable-model-invocation: true\n---\n",
+        },
+        {
+          path: ".claude/skills/kiro-discovery/SKILL.md",
+          content: "---\nname: kiro-discovery\ndisable-model-invocation: true\n---\n",
+        },
+        {
+          path: ".kiro/settings/templates/specs/design.md",
+          content: "# Design\n\n## Architecture\n",
+        },
+        { path: ".kiro/settings/templates/specs/requirements.md", content: "# Requirements\n" },
+        { path: ".kiro/settings/templates/specs/init.json", content: INIT },
+      ],
     });
     return { code, out: out.join("\n") };
   };

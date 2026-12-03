@@ -95,7 +95,9 @@ describe("documents in the hub", () => {
     const m = multiRepo(HUB_CONFIG);
     const before = await m.run(m.hub, "doctor");
     expect(before.code).toBe(1);
-    expect(JSON.parse(before.out).problems[0]).toMatch(/acme\/acme-api is not cloned/);
+    // Not cloned yet is pending, not a problem: the setup goes on.
+    expect(JSON.parse(before.out).problems).toEqual([]);
+    expect(JSON.parse(before.out).pending[0]).toMatch(/acme\/acme-api is not cloned/);
     const setup = await m.cupola(m.hub, "workspace", "setup");
     expect((setup.repos as { repo: string }[]).map((r) => r.repo)).toEqual([
       "acme/acme-api",

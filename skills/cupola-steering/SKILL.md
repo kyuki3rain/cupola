@@ -1,12 +1,14 @@
 ---
 name: cupola-steering
-description: Maintains a Cupola project's operations profile (operations.md) and design principles (principles.md) in dialogue with a human - fills unset items, corrects estimated ones, adds unacceptable failures, and reorders principles - and opens a change for them. Use as "cupola-steering", or "cupola-steering <what to change>".
+description: Maintains a Cupola project's operations profile (operations.md) and design principles (principles.md) in dialogue with a human - fills unset items, corrects estimated ones, adds unacceptable failures, and reorders principles - and opens a change for them, in the repository that keeps that steering. Use as "cupola-steering", or "cupola-steering <what to change>".
 ---
 
 # cupola-steering
 
 A dialogue with the human. Argument: optionally, what they want to change. The
-operations profile is what lets the AI decide operational questions on its own; every item filled here is
+steering lives where a component's documents do: with several repositories and `documents:
+"repositories"`, each repository keeps the steering of its own components; otherwise the hub keeps it.
+The operations profile is what lets the AI decide operational questions on its own; every item filled here is
 a card a later run does not need.
 
 ## Rules
@@ -25,10 +27,15 @@ a card a later run does not need.
 ## Steps
 
 1. `cupola doctor --json` must report `ok` (its warnings name a missing `operations.md`).
+   **Which repository:** with `documents: "repositories"` and components in several repositories, the
+   repository of the component the human means (its `checkout` in doctor's `components`); ask which
+   when the request does not say and several are possible. Otherwise, the hub. For another repository
+   than the hub, the commands below run in its checkout (`git -C <checkout>`) and `cupola worktree`
+   takes `--component <component>`.
 2. Name the change after what it is about, `steering-<slug>` (`steering-exposure`), not used before:
    `git ls-remote origin refs/heads/cupola/steering-<slug>` finds nothing, and `git branch --list
-   cupola/steering-<slug>` neither. `cupola worktree steering-<slug> --json`; work inside its `path` from
-   here on, so that what you read is what origin has. **Read** `.kiro/steering/operations.md` and `principles.md` there. When
+   cupola/steering-<slug>` neither. `cupola worktree steering-<slug> --json` (with `--component` as
+   step 1 says); work inside its `path` from here on, so that what you read is what origin has. **Read** `.kiro/steering/operations.md` and `principles.md` there. When
    `operations.md` does not exist, it is created from `cupola template steering/operations`;
    `principles.md` likewise from `cupola template steering/principles`.
 3. **Choose what to cover:** what the human asked for; otherwise, in this order, `compatibility` (with its
@@ -42,5 +49,5 @@ a card a later run does not need.
    --body-file <file> --ready`, the file written from `cupola template changes/doc`, one line per item
    changed.
 6. Report from `cupola template report`. Merging is not a gate: it records what the human said. *Next*:
-   merge the change; after the merge, `cupola worktree steering-<slug> --remove` from the main checkout
-   removes its worktree.
+   merge the change; after the merge, `cupola worktree steering-<slug> --remove` (with `--component` as
+   step 1 says) from the hub's main checkout removes its worktree.

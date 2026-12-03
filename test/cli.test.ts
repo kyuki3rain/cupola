@@ -46,6 +46,7 @@ describe("cupola doctor", () => {
     expect(JSON.parse(result.out)).toEqual({
       ok: true,
       problems: [],
+      pending: [],
       warnings: [
         'verification.test_reports is empty: `cupola trace` finds tagged tests but shows no results; list where the test run writes JUnit XML (`node --test --test-reporter=junit --test-reporter-destination=reports/junit.xml`, vitest\'s `--reporter=junit`), e.g. ["reports/*.xml"]',
         "the spec engine is not installed: `cupola update` installs cc-sdd 3.1.0 (en)",
