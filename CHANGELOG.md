@@ -4,7 +4,7 @@ Cupola follows [Semantic Versioning](https://semver.org/). Before 1.0, a minor v
 behavior; a patch version only fixes. Documents Cupola writes record their format as `method`: work in
 flight keeps its method until done, and `cupola update` moves the rest forward.
 
-## Unreleased
+## 0.2.0
 
 - An epic is a folder: `<paths.epics>/<epic>/epic.md`, with its decision cards in `cards/`. Every point
   the epic settled is listed under "Decisions"; the weighty ones become cards, settled at G1 with
@@ -16,6 +16,12 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
   `cupola/changes` branch, and a person merges them with `cupola change merge <work>`, each as one
   commit; any merge that brings the branch into its base counts too. `cupola init` makes Claude Code
   ask before `cupola change merge`.
+- Once a revision that redesigns a spec is agreed, `cupola status` shows the spec at its acceptance
+  tests, where its run resumes, instead of the phase its record named before the run took it in.
+- The workflows' actions run on Node 24 (`actions/checkout` and `actions/setup-node` v7).
+
+Known limitation: nothing stops an epic from being merged at G1 while one of its cards is still open;
+answer every card before merging.
 
 ## 0.1.0
 
