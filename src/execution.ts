@@ -9,7 +9,7 @@ import { type GateReactions, type StatusResult, withReactions } from "./status.j
  * An execution: one run of a runbook, by a human, for an epic or a case. Its
  * record is a permanent document next to the runbook
  * (`<paths.runbooks>/<runbook>/executions/<n>.md`), written on its own branch
- * one step at a time and merged at G3 to accept it. Its status is derived from
+ * one step at a time and merged at acceptance to accept it. Its status is derived from
  * that document and its change, never stored.
  */
 
@@ -193,7 +193,7 @@ export interface ExecutionInput {
   front: ExecutionFront;
   state: ExecutionState;
   change: Change | undefined;
-  /** At G3: the reactions not processed yet, the tries made, and why reactions could not be read. */
+  /** At acceptance: the reactions not processed yet, the tries made, and why reactions could not be read. */
   gate?: GateReactions;
   /** Merged, and its worktree is still here: `cupola-complete` has not tidied up after it. */
   untidy?: boolean;
@@ -260,7 +260,7 @@ export function deriveExecution(e: ExecutionInput): StatusResult {
           ...base,
           status: "awaiting-acceptance",
           turn: "human",
-          gate: "G3",
+          gate: "acceptance",
           next: {
             kind: "gate",
             text: `Read the execution record (${ended}) in ${reach.read}, ${reach.merge} to accept it, then run the command; or comment, or give a No-Go (it goes back to a step) ${reach.reactions ? "on the change or " : ""}with \`cupola-decide ${id}\`.`,

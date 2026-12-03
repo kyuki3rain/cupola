@@ -85,7 +85,7 @@ const recordOf = (dir: string) =>
   );
 
 describe("cupola run", () => {
-  it("runs a catalog spec phase by phase to G3, committing and pushing the record", async () => {
+  it("runs a catalog spec phase by phase to acceptance, committing and pushing the record", async () => {
     const { dir, remote } = project();
 
     const first = await cupola(dir, "run", "next", "catalog-api-sharing");
@@ -124,7 +124,7 @@ describe("cupola run", () => {
     const end = await cupola(dir, "run", "next", "catalog-api-sharing");
     expect(end.json).toEqual({
       spec: "catalog-api-sharing",
-      stopped: "G3",
+      stopped: "acceptance",
       note: "every phase is done; look back over the record, then finish with `cupola run finish`",
     });
     expect(recordOf(dir).active).toBeNull();
@@ -134,7 +134,7 @@ describe("cupola run", () => {
     );
   });
 
-  it("stops at G2 until the cards are answered", async () => {
+  it("stops at a decision until the cards are answered", async () => {
     const { dir } = project();
     await cupola(dir, "run", "next", "catalog-api-sharing");
     const cards = join(dir, ".cupola", "runs", "catalog-api-sharing", "cards");
@@ -159,9 +159,9 @@ describe("cupola run", () => {
     );
     expect(recorded.json).toEqual({
       continue: false,
-      result: { spec: "catalog-api-sharing", stopped: "G2", note: "1 card" },
+      result: { spec: "catalog-api-sharing", stopped: "decision", note: "1 card" },
     });
-    expect((await cupola(dir, "run", "next", "catalog-api-sharing")).json.stopped).toBe("G2");
+    expect((await cupola(dir, "run", "next", "catalog-api-sharing")).json.stopped).toBe("decision");
 
     writeFileSync(join(cards, "1-q.md"), card("A"));
     expect((await cupola(dir, "run", "next", "catalog-api-sharing")).json.phase).toBe("tag-pin");
@@ -301,14 +301,16 @@ describe("cupola run", () => {
     expect(taken.json).toMatchObject({ phase: "survey-draft", restarted: true });
   });
 
-  it("starts again from a No-Go written after the run reached G3", async () => {
+  it("starts again from a No-Go written after the run reached acceptance", async () => {
     const { dir } = project();
     for (const phase of ["survey-draft", "tag-pin", "mutation", "review"]) {
       await cupola(dir, "run", "next", "catalog-api-sharing");
       const o = writeOutcome(dir, { phase, result: "done", note: "ok" });
       await cupola(dir, "run", "record", "catalog-api-sharing", "--outcome", o);
     }
-    expect((await cupola(dir, "run", "next", "catalog-api-sharing")).json.stopped).toBe("G3");
+    expect((await cupola(dir, "run", "next", "catalog-api-sharing")).json.stopped).toBe(
+      "acceptance",
+    );
     const lineage = recordOf(dir).lineage;
 
     const cards = join(dir, ".cupola", "runs", "catalog-api-sharing", "cards");

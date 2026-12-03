@@ -403,7 +403,7 @@ export async function executionStart(
 function changeBody(id: string, runbook: string, target: string): string {
   return [
     `<!-- cupola:change ${JSON.stringify({ kind: "execution", work: id, method: 1 })} -->`,
-    `Execution \`${id}\` of the runbook \`${runbook}\`, for ${target}. Each step it records is a commit; merging this change accepts the record (G3), which stays as it is.`,
+    `Execution \`${id}\` of the runbook \`${runbook}\`, for ${target}. Each step it records is a commit; merging this change accepts the record (execution acceptance), which stays as it is.`,
     "",
   ].join("\n");
 }
@@ -429,7 +429,7 @@ const END_RESULTS = ["finished", "given-up"];
  * `cupola execution record <execution> --step <P#|X#> --result done|stopped --body-file <f>`,
  * or `--result finished|given-up --body-file <f>`: records one step of an
  * execution in the human's words, or its end, as one commit on its branch,
- * pushed. The end marks its change ready for G3 and tells the cases.
+ * pushed. The end marks its change ready for acceptance and tells the cases.
  */
 export async function executionRecord(io: Io, id: string, opts: ExecutionOptions): Promise<number> {
   const result = opts.result ?? "";
@@ -454,7 +454,7 @@ export async function executionRecord(io: Io, id: string, opts: ExecutionOptions
     throw new Error(`${id} is ${now.status}: nothing more is recorded`);
   if (now.status === "awaiting-acceptance")
     throw new Error(
-      `${id} is at G3: its record changes only after a No-Go sends it back to a step`,
+      `${id} is awaiting acceptance: its record changes only after a No-Go sends it back to a step`,
     );
   if (now.status === "waiting" && result !== "given-up")
     throw new Error(`${id} is waiting: ${now.next.text}`);
@@ -511,7 +511,7 @@ export async function executionRecord(io: Io, id: string, opts: ExecutionOptions
   await writeFile(file, text);
   await commitPaths(path, branch, [doc], `cupola: ${id}: ${step ? `${step} ` : ""}${result}`);
 
-  // The change: ready for G3 at the end, a draft again when a step is done over after it.
+  // The change: ready for acceptance at the end, a draft again when a step is done over after it.
   const host = (io.host ?? codeHost)(main);
   const change = await ensureChange(io, main, branch, {
     title: id,

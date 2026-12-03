@@ -95,8 +95,8 @@ describe("an epic's cards", () => {
     expect(opened.draft).toBe(true);
     const open = await cupola(w, "status", "shared-lists");
     expect(open).toMatchObject({
-      status: "awaiting-agreement",
-      gate: "G1",
+      status: "awaiting-start",
+      gate: "start",
       cards: [2, 3],
       ask: [{ card: 2, ask: ["ana", "platform team"] }],
     });
@@ -112,7 +112,7 @@ describe("an epic's cards", () => {
     ).toMatchObject({ draft: true });
     const change = host.changes.get("cupola/shared-lists");
     expect(change).toMatchObject({ draft: true, body: "## To agree\n\n- **Cards:** 3 open\n" });
-    // The last card answered: ready for G1.
+    // The last card answered: ready for the start gate.
     writeFileSync(join(base, "body.md"), "## To agree\n\n- Read it.\n");
     expect(
       await cupola(w, "change", "ready", "shared-lists", "--body-file", join(base, "body.md")),

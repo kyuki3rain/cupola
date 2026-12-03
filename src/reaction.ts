@@ -11,7 +11,7 @@ import { runDir, WorkError } from "./work.js";
  * The reactions of a work at its gate (comment, try, No-Go), wherever they
  * were given: on the change, through the host's adapter, or in a session,
  * kept as files in `.cupola/runs/<work>/reactions/` until a gate processes
- * them. They are processed only at a gate (G1, G3, G4); what comes outside one
+ * them. They are processed only at a gate of the epic (start, acceptance, release); what comes outside one
  * waits for the next. Card answers are not here: they are recorded in the
  * card files.
  */

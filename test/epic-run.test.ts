@@ -398,7 +398,7 @@ describe("an epic with two specs", () => {
       skill: "cupola-epic-accept",
       given: { work: { kind: "epic", mode: "epic" }, epic: ".cupola/epics/shared-lists/epic.md" },
     });
-    // A wrong composition stops the check with a card: the epic waits for the human at G2.
+    // A wrong composition stops the check with a card: the epic waits for the human with a decision.
     const cardDir = join(hub, ".cupola", "runs", "shared-lists", "cards");
     mkdirSync(cardDir, { recursive: true });
     writeFileSync(
@@ -410,7 +410,7 @@ describe("an epic with two specs", () => {
     git(hub, "push", "-q");
     expect(await cupola(dir, "status", "shared-lists")).toMatchObject({
       status: "awaiting-decision",
-      gate: "G2",
+      gate: null,
       cards: [1],
       next: { command: "cupola-decide shared-lists" },
     });
@@ -440,13 +440,13 @@ describe("an epic with two specs", () => {
       JSON.stringify({ phase: "open-release", result: "done", note: "release opened" }),
     );
     await cupola(hub, "run", "record", "shared-lists", "--outcome", open.given.outcome);
-    expect((await cupola(hub, "run", "next", "shared-lists")).stopped).toBe("G4");
+    expect((await cupola(hub, "run", "next", "shared-lists")).stopped).toBe("release");
     writeFileSync(join(base, "release.md"), "## Release\n\n- Merge it.\n");
     await cupola(hub, "run", "finish", "shared-lists", "--body-file", join(base, "release.md"));
     expect(await cupola(dir, "status", "shared-lists")).toMatchObject({
       status: "awaiting-release",
       turn: "human",
-      gate: "G4",
+      gate: "release",
       next: { command: "cupola-complete shared-lists" },
     });
     merged("epic/shared-lists", 10, "main");

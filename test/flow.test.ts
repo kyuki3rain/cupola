@@ -57,8 +57,8 @@ function cli(host: FakeHost) {
 const ID = "catalog-api-sharing";
 const doc = `---\nkind: catalog\nmethod: 1\nid: ${ID}\ncomponent: api\narea: sharing\nfiled: 2026-11-19\nfiled-by: cupola-catalog\n---\n\n# Catalog api / sharing\n`;
 
-describe("a catalog spec from filing to G3", () => {
-  it("files, runs every phase, finishes, and stands at G3", async () => {
+describe("a catalog spec from filing to acceptance", () => {
+  it("files, runs every phase, finishes, and stands at acceptance", async () => {
     const { hub: dir } = hub();
     const host = fakeHost();
     const cupola = cli(host);
@@ -99,7 +99,7 @@ describe("a catalog spec from filing to G3", () => {
     for (;;) {
       const next = await cupola(w, "run", "next", ID);
       if (next.json.stopped) {
-        expect(next.json.stopped).toBe("G3");
+        expect(next.json.stopped).toBe("acceptance");
         break;
       }
       writeFileSync(
@@ -139,7 +139,7 @@ describe("a catalog spec from filing to G3", () => {
     const finished = await cupola(w, "run", "finish", ID, "--body-file", "../final.md");
     expect(finished.json).toEqual({
       spec: ID,
-      stopped: "G3",
+      stopped: "acceptance",
       note: "ready for acceptance: https://example.test/pr/1",
     });
     // The run's directory goes, but for the reaction kept for the gate.
@@ -152,13 +152,13 @@ describe("a catalog spec from filing to G3", () => {
     expect(git(w, "status", "--porcelain")).toBe("");
 
     expect((await cupola(w, "run", "next", ID)).json.error).toMatch(
-      /awaiting acceptance \(G3\).*nothing to run/,
+      /awaiting acceptance.*nothing to run/,
     );
-    // At G3, the reaction kept during the run comes first; the gate stays G3.
+    // At acceptance, the reaction kept during the run comes first; the gate stays acceptance.
     const atGate = await cupola(dir, "status", ID);
     expect(atGate.json).toMatchObject({
       status: "awaiting-acceptance",
-      gate: "G3",
+      gate: "acceptance",
       turn: "ai",
       reactions: [{ id: "session:1", kind: "comment", who: "dev" }],
       next: { kind: "run", command: `cupola-respond ${ID}` },
@@ -173,7 +173,7 @@ describe("a catalog spec from filing to G3", () => {
     const status = await cupola(dir, "status", ID);
     expect(status.json).toMatchObject({
       status: "awaiting-acceptance",
-      gate: "G3",
+      gate: "acceptance",
       turn: "human",
       next: { command: `cupola-complete ${ID}` },
     });
@@ -204,7 +204,7 @@ describe("a catalog spec from filing to G3", () => {
     });
     expect((await cupola(dir, "status", ID)).json).toMatchObject({
       status: "awaiting-acceptance",
-      gate: "G3",
+      gate: "acceptance",
       reactions: [{ id: "thread:q", kind: "comment" }],
       next: { command: `cupola-respond ${ID}` },
     });
@@ -317,14 +317,14 @@ describe("a catalog spec from filing to G3", () => {
       JSON.stringify({ phase: "review", result: "done", note: "ok" }),
     );
     await cupola(w, "run", "record", ID, "--outcome", again.json.given.outcome);
-    expect((await cupola(w, "run", "next", ID)).json.stopped).toBe("G3");
+    expect((await cupola(w, "run", "next", ID)).json.stopped).toBe("acceptance");
     await cupola(w, "run", "finish", ID, "--body-file", "../final.md");
     expect((await cupola(dir, "status", ID)).json).toMatchObject({
       status: "awaiting-acceptance",
       turn: "human",
     });
 
-    // Waiting at G3: once the human merges, what follows is the gate's own command.
+    // Waiting at acceptance: once the human merges, what follows is the gate's own command.
     const out: string[] = [];
     await main(["wait", ID, "--json"], {
       out: (l) => out.push(l),
@@ -399,7 +399,7 @@ describe("a catalog spec from filing to G3", () => {
     );
     writeFileSync(join(w, "..", "ok.md"), "## Not cleaned up\n\n- aws:stack preview-123 (dev)\n");
     expect((await cupola(w, "run", "finish", ID, "--body-file", "../ok.md")).json.stopped).toBe(
-      "G3",
+      "acceptance",
     );
   });
 
@@ -465,7 +465,7 @@ describe("recovering", () => {
 
     host.markReady = markReady;
     const again = await cupola(w, "run", "finish", ID, "--body-file", "../b.md");
-    expect(again.json.stopped).toBe("G3");
+    expect(again.json.stopped).toBe("acceptance");
     expect(host.changes.get(`cupola/${ID}`)?.draft).toBe(false);
   });
 
@@ -518,7 +518,7 @@ describe("recovering", () => {
     );
     writeFileSync(join(w, "..", "d.md"), "## Owed\n\n- aws:stack 12 (dev)\n");
     expect((await cupola(w, "run", "finish", ID, "--body-file", "../d.md")).json.stopped).toBe(
-      "G3",
+      "acceptance",
     );
     expect(host.changes.get(`cupola/${ID}`)?.body).toMatch(
       /## Cases filed\n\n- `share-list-pagination-missing` — Long shared lists do not page \(cupola\/work:\.cupola\/work\/share-list-pagination-missing\.md\)/,
@@ -550,7 +550,7 @@ describe("recovering", () => {
     git(second.w, "push", "-q");
     expect(
       (await second.cupola(second.w, "run", "finish", ID, "--body-file", "../b.md")).json.stopped,
-    ).toBe("G3");
+    ).toBe("acceptance");
     expect(longHost.changes.get(`cupola/${ID}`)?.body).toMatch(
       /`git show [0-9a-f]+:\.cupola\/runs\/catalog-api-sharing\/drafts\/huge\.md`/,
     );
@@ -590,14 +590,14 @@ describe("recovering", () => {
     host.markReady = markReady;
 
     expect((await cupola(w, "run", "next", ID)).json).toMatchObject({
-      stopped: "G3",
+      stopped: "acceptance",
       note: expect.stringMatching(/interrupted/),
     });
     expect((await cupola(dir, "status", ID)).json.next).toMatchObject({
       text: expect.stringMatching(/interrupted/),
       command: `cupola-spec-run ${ID}`,
     });
-    expect((await cupola(w, "run", "finish", ID)).json.stopped).toBe("G3");
+    expect((await cupola(w, "run", "finish", ID)).json.stopped).toBe("acceptance");
     expect(host.changes.get(`cupola/${ID}`)).toMatchObject({
       draft: false,
       body: expect.stringContaining("ok"),
@@ -632,7 +632,7 @@ describe("recovering", () => {
     );
     writeFileSync(join(w, "..", "named.md"), "## Owed\n\n- aws:stack s-1\n");
     expect((await cupola(w, "run", "finish", ID, "--body-file", "../named.md")).json.stopped).toBe(
-      "G3",
+      "acceptance",
     );
     expect(git(remote, "log", "-1", "--format=%s", `cupola/${ID}`)).toBe(`cupola: ${ID}: finish`);
   });

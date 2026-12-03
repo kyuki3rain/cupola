@@ -18,7 +18,7 @@ const INIT_TEMPLATE = ".kiro/settings/templates/specs/init.json";
 /**
  * `cupola spec init <spec> --epic <epic>`: creates a full spec's `spec.json`
  * on the spec's branch, from the engine's template and with Cupola's block,
- * and pushes it. Run in the spec's worktree, after G1. Running
+ * and pushes it. Run in the spec's worktree, after the epic's start. Running
  * it again on a spec that exists changes nothing.
  */
 export async function specInit(

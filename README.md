@@ -16,8 +16,9 @@ npx @kyuki3rain/cupola init   # in your repository
 
 Then, in Claude Code: `cupola-init`.
 
-- **A few gates, nothing in between.** People agree on an epic, answer the rare decision card, accept
-  changes, release, and judge whether the problem is gone. The AI never stops to ask in the middle.
+- **A few gates, nothing in between.** People start an epic, accept changes, release, and judge
+  whether the problem is gone (start, acceptance, release, resolution). In between, the AI stops only to
+  raise the rare decision card, or when it is blocked; it never stops just to ask.
 - **A behavior catalog.** What the system promises, one line per behavior, traced to the tests that
   check it and their latest results.
 - **Any shape of system.** One repository, a monorepo, or several repositories, in components.

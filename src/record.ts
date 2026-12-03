@@ -123,7 +123,7 @@ export const outcomeSchema = z
 
 export type Outcome = z.infer<typeof outcomeSchema>;
 
-export type Stopped = "G2" | "G3" | "G4" | "waiting" | "blocked" | "not-a-fix";
+export type Stopped = "decision" | "acceptance" | "release" | "waiting" | "blocked" | "not-a-fix";
 
 export class RecordError extends Error {
   constructor(message: string) {
@@ -256,7 +256,7 @@ export interface Card {
   /** The chosen option's effect, or null while unanswered. A No-Go card is answered once it names `redo`. */
   effect: string | null;
   answered: boolean;
-  /** No-Go only: the earliest phase to redo (`epic` at G1, `revision` at G4). */
+  /** No-Go only: the earliest phase to redo (`epic` at the start gate, `revision` at release). */
   redo?: string | undefined;
   /** No-Go only: the try branch whose diff the run takes in. */
   take?: string | undefined;
@@ -274,7 +274,7 @@ export interface Card {
 const ENDING_EFFECTS = new Set(["revise-epic", "abort", "to-case"]);
 
 /**
- * No-Go cards of a work's G3, answered (they name the phase to redo) and
+ * No-Go cards of a work's acceptance, answered (they name the phase to redo) and
  * written after the record started, oldest first.
  */
 export function pendingNoGos(record: Record | undefined, cards: Card[]): Card[] {
@@ -391,7 +391,7 @@ export function next(
 
   const unanswered = cards.filter((c) => !c.answered).map((c) => c.card);
   if (unanswered.length > 0) {
-    return stop("G2", `cards waiting for a decision: ${unanswered.join(", ")}`);
+    return stop("decision", `cards waiting for a decision: ${unanswered.join(", ")}`);
   }
   const ending = endingCard(record, cards);
   if (ending) {
@@ -407,7 +407,7 @@ export function next(
     const spent = record.events.filter((e) => e.what === "review-budget-spent").at(-1);
     return stop(
       // An epic's own run ends at the release gate.
-      record.work.mode === "epic" ? "G4" : "G3",
+      record.work.mode === "epic" ? "release" : "acceptance",
       spent
         ? `every phase is done; review budget spent: ${spent.note ?? ""}`
         : "every phase is done; look back over the record, then finish with `cupola run finish`",
@@ -600,7 +600,7 @@ export function recordOutcome(
         what: outcome.result === "cards" ? "card" : "not-a-fix",
         note: (outcome.cards ?? []).join(", ") || outcome.note,
       });
-      return stop(outcome.result === "cards" ? "G2" : "not-a-fix", outcome.note);
+      return stop(outcome.result === "cards" ? "decision" : "not-a-fix", outcome.note);
     case "blocked":
       finish("pending");
       record.events.push({

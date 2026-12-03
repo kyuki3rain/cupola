@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { epicRunSession } from "../src/commands/status.js";
+import { describe as describeStatus, epicRunSession } from "../src/commands/status.js";
 import type { Change } from "../src/host/host.js";
 import { main } from "../src/main.js";
 import { createRecord, next, recordOutcome } from "../src/record.js";
@@ -97,7 +97,7 @@ describe("deriveStatus", () => {
       record,
       cards: [],
       revision: {
-        text: "R2 of shared-lists plans to redesign it; it waits until the revision is agreed (G1)",
+        text: "R2 of shared-lists plans to redesign it; it waits until the revision is agreed (its start gate)",
         epic: "shared-lists",
         url: "https://example.test/pr/3",
       },
@@ -112,23 +112,37 @@ describe("deriveStatus", () => {
     );
   });
 
-  it("is G2 while cards are unanswered", () => {
+  it("awaits a decision, no gate, while cards are unanswered", () => {
     const card = { card: 2, type: "looks-wrong", file: "2-x.md", effect: null, answered: false };
     const r = deriveStatus({ work, change: draft, record, cards: [card] });
     expect(r).toMatchObject({
       status: "awaiting-decision",
-      gate: "G2",
+      gate: null,
       cards: [2],
       next: { command: "cupola-decide catalog-api-sharing" },
     });
   });
 
-  it("is G3 once the change is ready and the record is gone", () => {
+  it("names its gate in the JSON and the text; a decision is an interrupt, at no gate", () => {
+    const ready = { ...draft, draft: false };
+    const accepting = deriveStatus({ work, change: ready, record: undefined, cards: [] });
+    expect(accepting).toMatchObject({ turn: "human", gate: "acceptance" });
+    expect(describeStatus(accepting)).toContain(
+      "awaiting acceptance — your turn, at the acceptance gate",
+    );
+    const card = { card: 1, type: "decision", file: "1-x.md", effect: null, answered: false };
+    const deciding = deriveStatus({ work, change: draft, record, cards: [card] });
+    expect(deciding).toMatchObject({ status: "awaiting-decision", turn: "human", gate: null });
+    expect(describeStatus(deciding)).toContain("awaiting decision — your turn");
+    expect(JSON.stringify([accepting, deciding])).not.toMatch(/"G[1-5]"/);
+  });
+
+  it("is at acceptance once the change is ready and the record is gone", () => {
     const ready = { ...draft, draft: false };
     const r = deriveStatus({ work, change: ready, record: undefined, cards: [] });
     expect(r).toMatchObject({
       status: "awaiting-acceptance",
-      gate: "G3",
+      gate: "acceptance",
       next: { command: "cupola-complete catalog-api-sharing" },
     });
     expect(r.next.text).toContain(ready.url);
@@ -146,7 +160,7 @@ describe("deriveStatus", () => {
     );
   });
 
-  it("answers a comment at G3 without leaving the gate", () => {
+  it("answers a comment at acceptance without leaving the gate", () => {
     const ready = { ...draft, draft: false };
     const comment = { id: "thread:1", kind: "comment" as const, who: "ana", at: "t" };
     const r = deriveStatus({
@@ -158,7 +172,7 @@ describe("deriveStatus", () => {
     });
     expect(r).toMatchObject({
       status: "awaiting-acceptance",
-      gate: "G3",
+      gate: "acceptance",
       turn: "ai",
       reactions: [comment],
       tries: [1],

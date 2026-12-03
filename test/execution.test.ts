@@ -277,7 +277,7 @@ describe("an execution record", () => {
     const all = executionState(["P1"], [{ step: "P1", result: "done", text: "", line: 1 }]);
     expect(
       deriveExecution({ id: front.id, front: ended, state: all, change: change(false) }),
-    ).toMatchObject({ status: "awaiting-acceptance", gate: "G3" });
+    ).toMatchObject({ status: "awaiting-acceptance", gate: "acceptance" });
     expect(
       deriveExecution({
         id: front.id,
@@ -288,7 +288,7 @@ describe("an execution record", () => {
       }),
     ).toMatchObject({
       status: "awaiting-acceptance",
-      gate: "G3",
+      gate: "acceptance",
       turn: "ai",
       next: { command: `cupola-respond ${front.id}` },
     });
@@ -367,7 +367,7 @@ function project() {
     writeFileSync(file, text);
     return file;
   };
-  /** Writes files on main, as an agreed G1 would leave them. */
+  /** Writes files on main, as an agreed epic's start would leave them. */
   const agree = (files: Record<string, string>) => {
     git(dir, "pull", "-q", "--no-rebase", "origin", "main");
     for (const [path, text] of Object.entries(files)) {
@@ -394,7 +394,7 @@ function project() {
 }
 
 describe("an epic's executions", () => {
-  it("UC1: released, complete creates the execution, steps are recorded, G3 accepts it, and the case waits for G5", async () => {
+  it("UC1: released, complete creates the execution, steps are recorded, acceptance accepts it, and the case waits for resolution", async () => {
     const { git, dir, host, cupola, agree, merge, record } = project();
     writeFileSync(join(dir, "..", "case.md"), CASE("old-lists-unshareable"));
     await cupola("work", "file", "--body-file", join(dir, "..", "case.md"));
@@ -417,7 +417,7 @@ describe("an epic's executions", () => {
       cupola("execution", "start", "backfill-list-owners", "--for", "list-owners"),
     ).rejects.toThrow(/list-owners is ai-working: an epic's executions start once it is released/);
 
-    // G4 (one spec: its merge). Right after it, complete is what comes next, not the procedure.
+    // Released (one spec: its acceptance). Right after it, complete is what comes next, not the procedure.
     host.changes.set("cupola/list-owners-api", {
       number: 50,
       url: "https://example.test/pr/50",
@@ -499,11 +499,11 @@ describe("an epic's executions", () => {
     ]);
     expect(await cupola("status", "list-owners")).toMatchObject({
       status: "operating",
-      gate: "G3",
+      gate: "acceptance",
       next: { command: "cupola-complete backfill-list-owners-1" },
     });
 
-    // G3: merged, the record stays on main; the epic is done, and the case waits for G5.
+    // acceptance: merged, the record stays on main; the epic is done, and the case waits for resolution.
     merge("backfill-list-owners-1");
     const doc = readFileSync(
       join(dir, ".cupola/runbooks/backfill-list-owners/executions/1.md"),
@@ -526,7 +526,7 @@ describe("an epic's executions", () => {
     expect(await cupola("status", "list-owners")).toMatchObject({ status: "done" });
     expect(await cupola("status", "old-lists-unshareable")).toMatchObject({
       status: "awaiting-resolution",
-      gate: "G5",
+      gate: "resolution",
     });
     expect((await cupola("work", "show", "old-lists-unshareable")).text).toContain(
       "2026-12-01 execution backfill-list-owners-1 finished: every list has an owner",
@@ -543,7 +543,7 @@ describe("an epic's executions", () => {
     ).toBe(0);
   }, 120_000); // many git and push operations: slower on CI
 
-  it("without specs: complete follows G1, and later procedures wait for earlier ones", async () => {
+  it("without specs: complete follows the start gate, and later procedures wait for earlier ones", async () => {
     const { dir, cupola, agree, merge, record, line } = project();
     writeFileSync(join(dir, "..", "case.md"), CASE("old-lists-unshareable"));
     await cupola("work", "file", "--body-file", join(dir, "..", "case.md"));
@@ -688,7 +688,7 @@ describe("an execution for a case", () => {
     merge("rotate-api-keys-1");
     expect(await cupola("status", "rotate-acme-key")).toMatchObject({
       status: "awaiting-resolution",
-      gate: "G5",
+      gate: "resolution",
       next: { command: "cupola-resolve rotate-acme-key" },
     });
 
@@ -723,7 +723,7 @@ describe("an execution for a case", () => {
         "origin/cupola/rotate-api-keys-2:.cupola/runbooks/rotate-api-keys/executions/2.md",
       ),
     ).toMatch(/result: given-up[\s\S]*- P3 skip: the old key expires by itself/);
-    // Sent back at G3 as a draft: a step done over clears the end, which is recorded again.
+    // Sent back at acceptance as a draft: a step done over clears the end, which is recorded again.
     await cupola("change", "draft", "rotate-api-keys-2");
     expect(await cupola("status", "rotate-api-keys-2")).toMatchObject({
       status: "operating",

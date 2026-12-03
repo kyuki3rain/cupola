@@ -5,7 +5,7 @@ import { parseFrontMatter } from "./frontmatter.js";
 
 /**
  * A runbook: a procedure a human carries out on the running system or outside
- * the code, agreed once at an epic's G1 and run any number of times. It is a
+ * the code, agreed once at an epic's start and run any number of times. It is a
  * folder in the hub (`<paths.runbooks>/<id>/`): `runbook.md`, front matter then
  * steps `P#` with `- key: value` bullets, and `executions/<n>.md`, one record
  * per run of it.

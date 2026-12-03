@@ -1,11 +1,11 @@
 ---
 name: cupola-epic-run
-description: After G1, creates an agreed Cupola epic's specs and runs every spec that can move to its next gate - one spec on its own branch, two or more on the epic branch, in parallel and in dependency order. Use as "cupola-epic-run <epic>" once the epic's change is merged; run it again to resume whatever can move.
+description: After the start gate, creates an agreed Cupola epic's specs and runs every spec that can move to its next gate - one spec on its own branch, two or more on the epic branch, in parallel and in dependency order. Use as "cupola-epic-run <epic>" once the epic's change is merged; run it again to resume whatever can move.
 ---
 
 # cupola-epic-run
 
-An instruction a human gives after G1. Argument: the epic id, and optionally `--take-over <session or
+An instruction a human gives after the start gate. Argument: the epic id, and optionally `--take-over <session or
 marker id>` when `cupola status` named it: the human's judgment that the session that held the epic's
 runs has ended. It never asks a question; if the run cannot go on, it stops and says why in the report.
 
@@ -46,7 +46,7 @@ research) — in English. IDs and keys stay English.
    - It has `spec` and `next.command` starts with `cupola-spec-run` (one spec, created): go to step 5.
    - `status` is `accepting` (two or more specs, every spec done): go on — step 4 writes any
      acceptance-check scripts still missing, and step 6 moves on to the acceptance.
-   - `status` is `awaiting-agreement` with `specs` (a revision under agreement): go on with the specs
+   - `status` is `awaiting-start` with `specs` (a revision under agreement): go on with the specs
      that can move; the ones the revision changes wait.
    - Otherwise do not run anything: report the status and its `next`, and stop. An epic without specs is
      never run here: once agreed, its `next` is `cupola-complete <epic>`, which creates the executions of
@@ -67,12 +67,12 @@ research) — in English. IDs and keys stay English.
    - each spec with `takeIn: "close"` (an agreed revision dropped it; its change is still open):
      `cupola change close <spec> --body-file <file>` (one line: "Dropped by R<n> of <epic>"), and from the
      main checkout `cupola worktree <spec> --remove --json`;
-   - each spec with `takeIn: "draft"` (an agreed revision redesigns it, and it was at G3):
+   - each spec with `takeIn: "draft"` (an agreed revision redesigns it, and it was at acceptance):
      `cupola change draft <spec>`. It is `movable` after that. Every other redesigned spec takes the
      revision in itself when its runner asks for its next phase, from its acceptance tests;
    - a spec shown `dropped` and not created is never created.
    With one spec, the status has no `specs`: when it is `ai-working` with `next.command`
-   `cupola-epic-run <epic>` and its `change` is open and not a draft (a redesign agreed at G3),
+   `cupola-epic-run <epic>` and its `change` is open and not a draft (a redesign agreed at acceptance),
    `cupola change draft <spec>`.
    **Create the specs** — `<epic>-<component>`, and `-2`, `-3`, … for follow-up specs of the same
    component, in the order of `specs` (the epic's status lists their names) — each the status shows
@@ -104,7 +104,7 @@ research) — in English. IDs and keys stay English.
 5. **One spec:** follow the `cupola-spec-run` skill for `<spec>` in this session (with `--take-over`,
    when given). Its report is this
    skill's report; in "Where things stand", name the epic too: an epic with one spec takes its spec's
-   statuses, and its G3 is also its release. Then step 8, waiting on the epic itself; nothing else.
+   statuses, and its acceptance is also its release. Then step 8, waiting on the epic itself; nothing else.
 6. **Two or more — the session.** Choose a session name once: `cupola-<epic>-<unix seconds>`. Keep one
    list while you run: the specs whose runner is running now. Loop:
    1. `cupola status <epic> --json`, then step 4 with it — every time, before choosing what to start, so
@@ -145,22 +145,25 @@ research) — in English. IDs and keys stay English.
    > choosing one (its step 2), with `--take-over <value>` on its first `cupola run next` (only when this
    > session was given one and the spec's marker is one it names), and instead of its report (step 6),
    > reply with exactly one JSON line in
-   > the shape of `cupola template runner-result`: `{"spec": …, "stopped": "G2" | "G3" | "waiting" |
+   > the shape of `cupola template runner-result`: `{"spec": …, "stopped": "decision" | "acceptance" | "waiting" |
    > "blocked" | "not-a-fix", "note": …}`. Never ask questions.
+
+   A runner on an earlier Cupola version says `G2`, `G3`, or `G4` instead: read them as `decision`,
+   `acceptance`, and `release`.
 
 7. **Report** from `cupola template report`, with `cupola status <epic> --json`: *Done in this run*: one
    line per spec, where it stopped. *Where things stand*: the epic *in progress*, and each spec's status.
-   *For you to look at*: each spec at G2 (its cards) or G3 (its change), and the epic's cards taken as
+   *For you to look at*: each spec awaiting a decision (its cards) or at acceptance (its change), and the epic's cards taken as
    recommended (`unanswered`, step 3). *Next*: the gates, each with its
    command (`cupola-decide <spec>`, or merge and `cupola-complete <spec>`); for each spec whose status is
-   `blocked`, its `blocker` from `cupola status`, and `cupola-epic-run <epic>` once it is fixed; at G4, the release change to merge, then
+   `blocked`, its `blocker` from `cupola status`, and `cupola-epic-run <epic>` once it is fixed; at release, the release change to merge, then
    `cupola-complete <epic>`.
-8. **Waiting at the gate.** If this session stays open, it does not end at G1, G3, or G4: after the
-   report, run `cupola wait <epic> --json` when the epic itself is at G1, G3, or G4, otherwise `cupola wait <spec> --json` for each spec at G3, each in the background. Each returns when the human merges, reacts
-   (a comment, a try, a No-Go), or closes the change, and nothing runs while it waits. When one returns `changed`, read its `next` (after a merge at G3 or G4, the gate's own command, such as `cupola-complete`):
+8. **Waiting at the gate.** If this session stays open, it does not end at start, acceptance, or release: after the
+   report, run `cupola wait <epic> --json` when the epic itself is at start, acceptance, or release, otherwise `cupola wait <spec> --json` for each spec at acceptance, each in the background. Each returns when the human merges, reacts
+   (a comment, a try, a No-Go), or closes the change, and nothing runs while it waits. When one returns `changed`, read its `next` (after a merge at acceptance or release, the gate's own command, such as `cupola-complete`):
    a `run` instruction is started here, as the human would start it (agreed work needs no further
-   decision); another gate is reported in one line and waited on again; nothing, or a case's G5, ends the
+   decision); another gate is reported in one line and waited on again; nothing, or a case's resolution, ends the
    session. `waited: false` ends it too, except when its `status` is `done` (merged before the wait began): then a
-   `run` in its `next` is started. The case's G5 is never waited on: it is judged later. When one wait returns, stop the others
+   `run` in its `next` is started. The case's resolution is never waited on: it is judged later. When one wait returns, stop the others
    first, act on that one, and then take this step again from `cupola status <epic> --json`: one thing
    at a time, never two runs started at once.

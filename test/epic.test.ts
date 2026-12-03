@@ -157,7 +157,7 @@ specs:
 });
 
 describe("an epic's status", () => {
-  it("is awaiting agreement while its change is open, and runs its spec once merged", async () => {
+  it("is awaiting its start while its change is open, and runs its spec once merged", async () => {
     const { execFileSync } = await import("node:child_process");
     const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
@@ -233,13 +233,13 @@ describe("an epic's status", () => {
     expect(change.draft).toBe(false);
     expect(await cupola(w, "status", "shared-lists")).toMatchObject({
       work: { kind: "epic", id: "shared-lists", component: "api, web" },
-      status: "awaiting-agreement",
+      status: "awaiting-start",
       turn: "human",
-      gate: "G1",
+      gate: "start",
       next: { command: "cupola-epic-run shared-lists" },
     });
 
-    // A point left for G1 is a card in the epic's folder: G1 answers it before merging.
+    // A point left for the start gate is a card in the epic's folder: the start gate answers it before merging.
     const cards = join(w, ".cupola/epics", "shared-lists", "cards");
     mkdirSync(cards);
     const card = (answer: string) =>
@@ -249,7 +249,7 @@ describe("an epic's status", () => {
     git(w, "commit", "-qm", "epic: shared-lists card 1");
     expect((await cupola(w, "check")).ok).toBe(true);
     const open = await cupola(w, "status", "shared-lists");
-    expect(open).toMatchObject({ status: "awaiting-agreement", gate: "G1", cards: [1] });
+    expect(open).toMatchObject({ status: "awaiting-start", gate: "start", cards: [1] });
     expect(open.next.text).toMatch(/^Answer cards 1 with cupola-decide shared-lists/);
     // An epic's card only continues, is numbered in its name, and the epic is a folder.
     writeFileSync(join(cards, "3-stop.md"), card("").replace("B: continue", "B: abort"));
@@ -266,7 +266,7 @@ describe("an epic's status", () => {
     writeFileSync(join(cards, "1-who-sees.md"), card("B"));
     git(w, "commit", "-qam", "decide: shared-lists cards 1");
     expect(await cupola(w, "status", "shared-lists")).toMatchObject({
-      status: "awaiting-agreement",
+      status: "awaiting-start",
       cards: [],
       next: { text: expect.stringMatching(/^Read the epic and merge/) },
     });
@@ -289,9 +289,9 @@ describe("an epic's status", () => {
       waited: true,
       changed: false,
       timedOut: true,
-      status: { gate: "G1" },
+      status: { gate: "start" },
     });
-    // The session waits at G1 with no model running; the human merges while it sleeps.
+    // The session waits at the start gate with no model running; the human merges while it sleeps.
     const out: string[] = [];
     let slept = 0;
     await main(["wait", "shared-lists", "--interval", "5", "--json"], {

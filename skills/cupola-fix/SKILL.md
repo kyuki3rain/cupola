@@ -6,7 +6,7 @@ description: The phases of a Cupola fix (reproduce, impl, summary) - a failing t
 # cupola-fix
 
 You run **one phase** of a fix. The prompt names the phase, the worktree, and what you are given
-(`document`, `cards`, `drafts`, `outcome`, `templates`, and `noGos` after a No-Go at G3). Work only in
+(`document`, `cards`, `drafts`, `outcome`, `templates`, and `noGos` after a No-Go at acceptance). Work only in
 the worktree. Never ask questions. Never edit `.cupola/runs/<work>/record.json`.
 
 Write what humans read — your report, change descriptions, replies on the change, cases, cards, catalog
@@ -35,7 +35,7 @@ Read first: the fix document (`given.document`), the area files of the entries i
 and `.kiro/steering/principles.md` and `operations.md` if present.
 
 **After a No-Go** (`given.noGos` lists No-Go cards): read them first. Their quoted words and "Read as" lines
-are what the human found wrong at G3. A card's `take:` names a try branch the human chose: before anything
+are what the human found wrong at acceptance. A card's `take:` names a try branch the human chose: before anything
 else, merge it in (`git fetch origin <take>`, `git merge --no-ff origin/<take>`, pushed) unless
 `notes/no-gos.md` already lists it. `.cupola/runs/<work>/notes/no-gos.md` lists the lines already carried out; carry
 out the others this phase can, before anything else, and add each to that file with its commit. A line

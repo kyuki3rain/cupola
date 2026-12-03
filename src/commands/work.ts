@@ -70,7 +70,7 @@ export async function workLog(io: Io, id: string, opts: WorkOptions): Promise<nu
 }
 
 /**
- * `cupola work close <case> --body-file <f>`: G5 found the problem gone. The
+ * `cupola work close <case> --body-file <f>`: resolution found the problem gone. The
  * human's words go to the Log, and the case is closed.
  */
 export async function workClose(io: Io, id: string, opts: WorkOptions): Promise<number> {
@@ -84,7 +84,7 @@ export async function workClose(io: Io, id: string, opts: WorkOptions): Promise<
     throw new Error(
       opts.withoutEpic
         ? `${caseId} is ${found.status}: only a case no epic works on is closed without one`
-        : `${caseId} is ${found.status}: a case is closed at G5, once its epics are done (one that needs no work: --without-epic)`,
+        : `${caseId} is ${found.status}: a case is closed at resolution, once its epics are done (one that needs no work: --without-epic)`,
     );
   }
   const day = await today(io);
@@ -107,7 +107,7 @@ export async function workClose(io: Io, id: string, opts: WorkOptions): Promise<
 }
 
 /**
- * `cupola work reopen <case> --body-file <f>`: G5 found the problem not gone.
+ * `cupola work reopen <case> --body-file <f>`: resolution found the problem not gone.
  * The reason goes to the Log with the epics judged, which then no longer
  * count, so the case is open again.
  */
@@ -135,7 +135,7 @@ export async function workReopen(io: Io, id: string, opts: WorkOptions): Promise
   }
   if (found.status !== "awaiting-resolution") {
     throw new Error(
-      `${caseId} is ${found.status}: a case is judged at G5, once all its epics are done`,
+      `${caseId} is ${found.status}: a case is judged at resolution, once all its epics are done`,
     );
   }
   const judged = epics.filter((e) => e.status === "done" && !e.judged).map((e) => e.id);

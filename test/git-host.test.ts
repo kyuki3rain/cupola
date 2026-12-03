@@ -187,7 +187,7 @@ describe("a change on a git host, for a person", () => {
     return out.join("\n");
   }
 
-  it("is read with `cupola change show`, which the G3 status points to", async () => {
+  it("is read with `cupola change show`, which the acceptance status points to", async () => {
     const { dir } = repo();
     git(dir, "checkout", "-q", "main");
     mkdirSync(join(dir, ".cupola"));
@@ -230,7 +230,7 @@ describe("a change on a git host, for a person", () => {
     );
 
     const status = JSON.parse(await cupola(dir, "status", ID, "--json"));
-    expect(status).toMatchObject({ status: "awaiting-acceptance", gate: "G3" });
+    expect(status).toMatchObject({ status: "awaiting-acceptance", gate: "acceptance" });
     expect(status.next.text).toBe(
       `Read "Needs confirmation" in \`cupola change show ${ID}\`, merge it with \`cupola change merge ${ID}\`, then run the command; or comment, ask for a try, or give a No-Go with \`cupola-decide ${ID}\`.`,
     );

@@ -1,7 +1,7 @@
 <!-- cupola:change {"kind":"spec","work":"{{feature}}","epic":"{{epic-id}}","component":"{{component}}","method":1} -->
 ## Needs confirmation
 
-<!-- G3 reads only this. At most five, by impact if wrong; each in user terms, linking to its detail below.
+<!-- Acceptance reads only this. At most five, by impact if wrong; each in user terms, linking to its detail below.
      Epic with one spec: the first line is "Merging this releases epic `<id>`", and the release lines of
      release.md (unacceptable failures' solved criteria) are added here. A fix spec uses fix.md's sections
      under this marker kind.

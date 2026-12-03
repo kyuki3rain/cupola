@@ -134,10 +134,10 @@ export async function status(
   return 0;
 }
 
-/** Marks a Log line of a case found not solved at G5, naming the epics judged. */
+/** Marks a Log line of a case found not solved at resolution, naming the epics judged. */
 const NOT_SOLVED = /<!--\s*cupola:not-solved\s+(\{.*?\})\s*-->/g;
 
-/** The epics a case's Log says G5 already judged not enough. */
+/** The epics a case's Log says resolution already judged not enough. */
 export function judgedEpics(caseText: string): Set<string> {
   const judged = new Set<string>();
   for (const m of caseText.matchAll(NOT_SOLVED)) {
@@ -249,10 +249,10 @@ async function epicsUnderAgreement(
 /**
  * The status of a case: open until an epic lists it — agreed, or under
  * agreement with its change open — or an execution works on it; in progress
- * while one is not done, awaiting resolution (G5) when all are, and resolved
- * once closed. Work G5 found not enough, aborted epics, and dropped executions
+ * while one is not done, awaiting resolution when all are, and resolved
+ * once closed. Work resolution found not enough, aborted epics, and dropped executions
  * no longer count, so the case is open again. Its Log is read for nothing else
- * than what G5 judged.
+ * than what resolution judged.
  */
 export async function caseStatus(
   io: Io,
@@ -321,7 +321,7 @@ export async function caseStatus(
     ...base,
     status: "awaiting-resolution",
     turn: "human",
-    gate: "G5",
+    gate: "resolution",
     next: {
       kind: "gate",
       text: `Its ${executions.length > 0 ? "work is" : "epics are"} done (${counted.map((e) => e.id).join(", ")}); judge whether the problem is gone.`,
@@ -472,7 +472,7 @@ export async function workStatus(
         run: null,
         status: "awaiting-acceptance",
         turn: "human",
-        gate: "G3",
+        gate: "acceptance",
         next: {
           kind: "gate",
           text: `${id} is merged; merge its system change too (${system.url}), then run the command.`,
@@ -494,7 +494,7 @@ export async function workStatus(
       run: null,
       status: "awaiting-acceptance",
       turn: "human",
-      gate: "G3",
+      gate: "acceptance",
       next: {
         kind: "gate",
         text: `${id} ${code.text}`,
@@ -526,7 +526,7 @@ export async function workStatus(
       ? await pendingPlan(io, hub, inEpic, doc.component)
       : undefined;
   const environment = await environmentWait(root, tree, shown, id);
-  // Reactions are read at G3 only (ready, no run going), so that a run in progress costs nothing.
+  // Reactions are read at acceptance only (ready, no run going), so that a run in progress costs nothing.
   const gate =
     change?.state === "open" && !change.draft && !record
       ? await gateReactions(root, host, change, tree, id, ws.config)
@@ -567,7 +567,7 @@ export async function workStatus(
     ...(inEpic && pending
       ? {
           revision: {
-            text: `R${pending.revision} of ${inEpic} plans to ${pending.plan} it; it waits until the revision is agreed (G1)`,
+            text: `R${pending.revision} of ${inEpic} plans to ${pending.plan} it; it waits until the revision is agreed (its start gate)`,
             epic: inEpic,
             url: (await (io.host ?? codeHost)(hub).findChange(workBranchName(inEpic)))?.url,
           },
@@ -583,8 +583,8 @@ export async function workStatus(
       },
     };
   }
-  // At G3 with every document in the hub, its code change is merged first.
-  if (derived.gate === "G3" && change?.state === "open" && ws.config.documents === "hub") {
+  // At acceptance with every document in the hub, its code change is merged first.
+  if (derived.gate === "acceptance" && change?.state === "open" && ws.config.documents === "hub") {
     const codes = (await codeChanges(io, ws, branch, [doc.component])).flatMap((c) =>
       c.change?.state === "open" ? [c.change.url] : [],
     );
@@ -704,7 +704,7 @@ async function fixSpecsIn(
 /**
  * An epic whose specs are all done: *accepting* while its own
  * record on the epic branch runs the acceptance check and opens the release,
- * *awaiting release* (G4) once the release change is ready, *done* once it is
+ * *awaiting release* once the release change is ready, *done* once it is
  * merged.
  */
 async function acceptance(
@@ -765,7 +765,7 @@ async function acceptance(
   const { tree } = await workTree(root, branch);
   const raw = await tree.read(`${runDir(id)}/record.json`);
   const record = raw === undefined ? undefined : parseRecord(raw);
-  // A wrong composition stops the check with a card: the human's turn, at G2.
+  // A wrong composition stops the check with a card: the human's turn: a decision.
   const cards = await carriedOut(io, root, id, id, await readCards(tree, id));
   const unanswered = cards.filter((c) => !c.answered).map((c) => c.card);
   if (unanswered.length > 0) {
@@ -774,7 +774,7 @@ async function acceptance(
         result({
           status: "awaiting-decision",
           turn: "human",
-          gate: "G2",
+          gate: null,
           next: {
             kind: "gate",
             text: `Answer cards ${unanswered.join(", ")} of the acceptance check.`,
@@ -827,7 +827,7 @@ async function acceptance(
         result({
           status: "awaiting-release",
           turn: "human",
-          gate: "G4",
+          gate: "release",
           next: {
             kind: "gate",
             text: `${
@@ -905,7 +905,7 @@ async function acceptance(
 export async function specDesignDone(root: string, spec: string): Promise<boolean> {
   const path = `.kiro/specs/${spec}/spec.json`;
   const own = (await workTree(root, workBranchName(spec))).tree;
-  // A design that ended with G2 cards is settled only once they are answered; cards from
+  // A design that ended with decision cards is settled only once they are answered; cards from
   // later phases do not reopen it.
   const raw = await own.read(`${runDir(spec)}/record.json`);
   if (raw !== undefined) {
@@ -1023,7 +1023,7 @@ async function specsOfEpic(
         ? { id: of.run.active.id, session: of.run.active.session }
         : null;
       // An agreed revision the epic's run takes in before the spec runs: a dropped spec's change
-      // still open is closed; a redesigned spec's change at G3 goes back to draft (its status
+      // still open is closed; a redesigned spec's change at acceptance goes back to draft (its status
       // then sends it to the epic's run instead of its own).
       const takeIn =
         of.status === "dropped" && of.change?.state === "open"
@@ -1084,7 +1084,7 @@ async function epicStatus(
   id: string,
 ): Promise<StatusResult | undefined> {
   const r = await epicStatusOf(io, root, config, tree, id);
-  if (!r || r.gate === "G1" || r.status === "draft" || r.status === "aborted") return r;
+  if (!r || r.gate === "start" || r.status === "draft" || r.status === "aborted") return r;
   const unanswered = await neverAnswered(root, config, id);
   return unanswered.length > 0 ? { ...r, unanswered } : r;
 }
@@ -1107,7 +1107,7 @@ async function neverAnswered(
 }
 
 /**
- * The status of an epic: awaiting agreement while its `epic`
+ * The status of an epic: awaiting start while its `epic`
  * change is open; once merged, an epic with one spec takes its spec's
  * statuses, and the run that creates the spec is `cupola-epic-run`.
  */
@@ -1141,7 +1141,7 @@ async function epicStatusOf(
     throw new Error(`${path}: its front matter is not an epic's (cupola check says why)`);
   const specs = front.data.specs;
   const procedures = front.data.procedures.map((r) => r.runbook);
-  // After G1, the instruction that moves the epic: its specs' run, or the executions of its
+  // After the start gate, the instruction that moves the epic: its specs' run, or the executions of its
   // procedures, which cupola-complete creates.
   const start = specs.length > 0 ? `cupola-epic-run ${id}` : `cupola-complete ${id}`;
   const work = {
@@ -1158,21 +1158,21 @@ async function epicStatusOf(
     run: null,
     ...r,
   });
-  // An open epic change — the first one, or a revision of an agreed epic — is G1.
+  // An open epic change — the first one, or a revision of an agreed epic — is the start gate.
   if (change?.state === "open") {
     const host = (io.host ?? codeHost)(root);
     const reactions = await gateReactions(root, host, change, tree, id, config);
     const g1 = (r: StatusResult) => withReactions(r, id, reactions);
-    // Its cards are on its branch: those still open are what G1 has to settle first.
+    // Its cards are on its branch: those still open are what the start gate has to settle first.
     const all = await readCardsIn(tree, epicCardsDir(config.paths, id));
     const open = all.filter((c) => !c.answered).map((c) => c.card);
     const skill = agreed === undefined ? "cupola-epic-create" : "cupola-epic-revise";
     if (open.length > 0) {
       return g1({
         ...result({
-          status: "awaiting-agreement",
+          status: "awaiting-start",
           turn: "human",
-          gate: "G1",
+          gate: "start",
           next: {
             kind: "gate",
             text: `Answer cards ${open.join(", ")} with cupola-decide ${id}, which has ${skill} reflect them in the epic (${change.url}); merge the change once no card is open.`,
@@ -1186,9 +1186,9 @@ async function epicStatusOf(
     if (agreed === undefined) {
       return g1(
         result({
-          status: "awaiting-agreement",
+          status: "awaiting-start",
           turn: "human",
-          gate: "G1",
+          gate: "start",
           next: {
             kind: "gate",
             text: `Read the epic and merge its change to agree (${change.url}); to change it, comment, ask for a try, or give a No-Go on the change or with cupola-decide ${id}.`,
@@ -1197,13 +1197,13 @@ async function epicStatusOf(
         }),
       );
     }
-    // A revision of a running epic: G1 again, while the specs it leaves alone go on.
+    // A revision of a running epic: the start gate again, while the specs it leaves alone go on.
     const running = specs.length >= 2 ? await specsOfEpic(io, root, config, id, specs) : undefined;
     return g1({
       ...result({
-        status: "awaiting-agreement",
+        status: "awaiting-start",
         turn: "human",
-        gate: "G1",
+        gate: "start",
         next: {
           kind: "gate",
           text: `Read the revision and merge its change to agree (${change.url}); to change it, comment, ask for a try, or give a No-Go on the change or with cupola-decide ${id}. Specs it leaves alone go on with the command.`,
@@ -1235,7 +1235,7 @@ async function epicStatusOf(
       },
     });
   }
-  // Aborted after G1: recorded on its cases, where its status comes from.
+  // Aborted after its start: recorded on its cases, where its status comes from.
   const tracker = await trackerOf(io);
   for (const c of front.data.cases) {
     const shown = await tracker.show(c);
@@ -1325,7 +1325,7 @@ async function epicStatusOf(
         run: null,
         status: "awaiting-acceptance",
         turn: "human",
-        gate: "G3",
+        gate: "acceptance",
         next: {
           kind: "gate",
           text: `${spec} is merged; merge its system change too (${system.url}), then run the command.`,
@@ -1346,7 +1346,7 @@ async function epicStatusOf(
         run: null,
         status: "awaiting-acceptance",
         turn: "human",
-        gate: "G3",
+        gate: "acceptance",
         next: {
           kind: "gate",
           text: `${spec} ${code.text}`,
@@ -1488,19 +1488,19 @@ async function epicStatusOf(
 
 const LABELS: Record<StatusResult["status"], string> = {
   accepting: "accepting",
-  "awaiting-release": "awaiting release (G4)",
+  "awaiting-release": "awaiting release",
   waiting: "waiting",
   open: "open",
-  "awaiting-resolution": "awaiting resolution (G5)",
+  "awaiting-resolution": "awaiting resolution",
   resolved: "resolved",
-  "awaiting-agreement": "awaiting agreement (G1)",
+  "awaiting-start": "awaiting start",
   "in-progress": "in progress",
   draft: "draft",
   aborted: "aborted",
   "ai-working": "AI working",
   blocked: "blocked",
-  "awaiting-decision": "awaiting decision (G2)",
-  "awaiting-acceptance": "awaiting acceptance (G3)",
+  "awaiting-decision": "awaiting decision",
+  "awaiting-acceptance": "awaiting acceptance",
   operating: "operating",
   done: "done",
   dropped: "dropped",
@@ -1510,7 +1510,7 @@ export function describe(r: StatusResult): string {
   const whose =
     r.turn === "human"
       ? r.gate
-        ? `your turn, at ${r.gate}`
+        ? `your turn, at the ${r.gate} gate`
         : "your turn"
       : r.turn === "ai"
         ? "the AI's turn"
@@ -1521,7 +1521,7 @@ export function describe(r: StatusResult): string {
   if (r.spec) lines.push(`  spec: ${r.spec}`);
   for (const e of r.epics ?? [])
     lines.push(
-      `  epic: ${e.id} (${LABELS[e.status]}${e.judged ? ", judged not enough at G5" : ""})`,
+      `  epic: ${e.id} (${LABELS[e.status]}${e.judged ? ", judged not enough at resolution" : ""})`,
     );
   if (r.execution)
     lines.push(

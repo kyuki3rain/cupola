@@ -296,6 +296,6 @@ describe("a shared e2e environment", () => {
     expect(git(dir, "ls-remote", "origin", "refs/cupola/locks/*")).toContain(
       "refs/cupola/locks/api.staging-2",
     );
-    expect((await cupola(w, "s2", "run", "next", ID)).stopped).toBe("G3");
+    expect((await cupola(w, "s2", "run", "next", ID)).stopped).toBe("acceptance");
   }, 60_000); // many git and push operations: slower on CI
 });

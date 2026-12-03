@@ -1,13 +1,13 @@
 ---
 name: cupola-spec-design
-description: The first phases of a Cupola spec in full mode (acceptance, design) - blind acceptance tests written from the epic's examples, then the spec engine from brief to tasks with its approvals passed, and open points classified into assumptions or G2 cards. Run by a spec runner's phase agent, not by a human.
+description: The first phases of a Cupola spec in full mode (acceptance, design) - blind acceptance tests written from the epic's examples, then the spec engine from brief to tasks with its approvals passed, and open points classified into assumptions or decision cards. Run by a spec runner's phase agent, not by a human.
 ---
 
 # cupola-spec-design
 
 You run **one phase** of a spec in an epic. The prompt names the phase, the worktree, and what you are
 given (`work`, `document` — the spec's `spec.json`, `epic`, `spec` — the spec's directory, `cards`,
-`drafts`, `outcome`, `templates`, and `noGos` after a No-Go at G3). Work only in the worktree. Never
+`drafts`, `outcome`, `templates`, and `noGos` after a No-Go at acceptance). Work only in the worktree. Never
 ask questions. Never edit `.cupola/runs/<work>/record.json`. `notes/…` below is `given.notes`
 (`.cupola/runs/<work>/notes/`). The engine's skills are followed as their instructions say, including
 the agents they start.
@@ -29,11 +29,11 @@ usual. A diff of code is read there, against that repository's base (`git -C <di
 origin/<base>...HEAD`, `<base>` the epic branch when the change has one, else that repository's default
 branch); the root's diff then holds only the documents.
 
-The epic was agreed at G1: its examples, requirements (`E#`), and contracts are the agreement. This phase
+The epic was agreed at the start gate: its examples, requirements (`E#`), and contracts are the agreement. This phase
 decides nothing they decide, and asks nothing: what a human must decide becomes a card.
 
 **After a No-Go** (`given.noGos` lists No-Go cards): read them first. Their quoted words and "Read as" lines
-are what the human found wrong at G3. A card's `take:` names a try branch the human chose: before anything
+are what the human found wrong at acceptance. A card's `take:` names a try branch the human chose: before anything
 else, merge it in (`git fetch origin <take>`, `git merge --no-ff origin/<take>`, pushed) unless
 `notes/no-gos.md` already lists it. `.cupola/runs/<work>/notes/no-gos.md` lists the lines already carried out; carry
 out the others this phase can, before anything else, and add each to that file with its commit. A line
@@ -130,12 +130,12 @@ exists, so that a misreading in the design cannot write itself into them.
      is a one-way door (data migrated or deleted, an interface published to others), or is an operational
      property `operations.md` does not answer: a card of `type: decision`, options with `continue`;
    - anything else — finer semantics inside the epic's terms, gaps with the existing code, internal
-     design: adopt your recommendation as an assumption `A#`. It is reported at G3.
+     design: adopt your recommendation as an assumption `A#`. It is reported at acceptance.
    Each card goes in `given.cards/<n>-<slug>.md` from `given.templates.card`, numbered after the highest
    there: a question about what users do and see, at most five lines of context, 2–4 options with what
    each means for users, one recommended; `ask:` names who should answer when the configuration, the steering, or the epic names someone responsible for the component or topic (an owner, a team, a role); otherwise it stays empty. A `decision` card does not stop the design: finish it with
    the recommended option, and mark what depends on the answer with `(card <n>)` in the design and the
-   tasks — after G2 the run goes on to impl, which carries out the answer. A `direction` card stops the
+   tasks — after the decision the run goes on to impl, which carries out the answer. A `direction` card stops the
    design where it is: the run ends there.
 6. **Phases that do not apply.** `e2e` applies in any of these cases, whether or not an environment is
    set up yet (the e2e phase stops and asks for `cupola-e2e-setup` when none is):

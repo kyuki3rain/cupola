@@ -12,7 +12,7 @@ params:                         # what one run is given, each with what it means
 FORMAT NOTES (for agents)
 - A runbook is the procedure a human carries out on the running system or outside the code: a data
   migration, a backfill, a production setting, access for someone, a request to another team. It is
-  written so the next person can repeat it, agreed at an epic's G1, and kept: each run of it is an
+  written so the next person can repeat it, agreed at an epic's start, and kept: each run of it is an
   execution, recorded next to it (`executions/<n>.md`), and a later epic reuses it as it is, or revises it.
 - params: what differs between runs (a tenant, a date, a list), by name. The steps name them as
   `<name>`; each execution records their values. A runbook with no params takes `params: {}`. An epic

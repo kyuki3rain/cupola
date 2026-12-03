@@ -1,6 +1,6 @@
 ---
 name: cupola-operate
-description: Walks a human through one execution of a Cupola runbook, step by step - what to do, how to tell it worked, when to stop - follows the execution's arrangement, asks for an explicit go before a step that cannot be undone, records each step in the human's words as a commit on the execution's change, and marks it ready for G3 at the end. Use as "cupola-operate <execution>" (or "cupola-operate <epic>" for the execution its status names); run it again to resume after a pause or a stop, or after a No-Go; "cupola-operate <execution> --give-up" ends it as given up.
+description: Walks a human through one execution of a Cupola runbook, step by step - what to do, how to tell it worked, when to stop - follows the execution's arrangement, asks for an explicit go before a step that cannot be undone, records each step in the human's words as a commit on the execution's change, and marks it ready for acceptance at the end. Use as "cupola-operate <execution>" (or "cupola-operate <epic>" for the execution its status names); run it again to resume after a pause or a stop, or after a No-Go; "cupola-operate <execution> --give-up" ends it as given up.
 ---
 
 # cupola-operate
@@ -24,8 +24,8 @@ run a step on the running system yourself, even when you could reach it.
   differently, or added — before it starts or on the way — write it in the record's "Arrangement", each
   with why, as the template says (`- P4 skip: …`, `- P3 change: …`, `- X1 add after P2: …`), before
   recording the step it affects. The runbook itself is never edited here: what it got wrong goes under
-  "Runbook fixes" in the record, and a later G1 takes it in. The arrangement is shown to whoever accepts
-  the record at G3.
+  "Runbook fixes" in the record, and a later start gate takes it in. The arrangement is shown to whoever accepts
+  the record at acceptance.
 - You may prepare what helps the human — a command with the values filled in, a query that checks the
   result, a reading of the output they paste — but never run a step's `do` yourself. Reading an output
   the human gives you is how the check is judged; say whether it passes and why.
@@ -43,7 +43,7 @@ run a step on the running system yourself, even when you could reach it.
    names none, report the epic's status and `next`, and stop.
 2. `cupola status <execution> --json`. Go on when it is `operating` or `blocked`; when it is `waiting`
    and the human gave `--give-up`, go to step 6; otherwise report its status and `next`, and stop
-   (`awaiting-acceptance` is G3: the record waits for a person to merge it; `done` and `dropped` are
+   (`awaiting-acceptance` is the acceptance gate: the record waits for a person to merge it; `done` and `dropped` are
    over). Its `execution` holds the runbook, what it is `for`, its `params`, its `steps` as arranged, the
    steps `done`, the step it `stopped` at, the `next` step, and its `result`.
 3. **Read** the runbook from origin's default branch (`git fetch origin`, then `git show origin/<default
@@ -71,11 +71,11 @@ run a step on the running system yourself, even when you could reach it.
    `cupola execution record <execution> --result finished --body-file <file> --json`. With `--give-up`
    (the human's choice, at any point, also after a stop or while it waits): one line on why, in their
    words, `--result given-up`. Nothing done is undone; the record keeps what was done. Either marks the
-   change ready for G3 and tells the cases. Before it, write the record's "Runbook fixes" — a step that
+   change ready for acceptance and tells the cases. Before it, write the record's "Runbook fixes" — a step that
    had to be done differently, a check that told nothing, a step missing — or leave it "None.".
 7. Report from `cupola template report`: the steps carried out and what each check showed, the
    arrangement, where it stands (`cupola status <execution> --json`, and the epic's or the case's), the
    runbook's fixes. *Next*: after a stop, running this skill again once the cause is fixed, or
-   `cupola-operate <execution> --give-up`; at the end, *a gate*: G3, read the record on its change and
+   `cupola-operate <execution> --give-up`; at the end, *a gate*: acceptance, read the record on its change and
    merge it to accept it, then `cupola-complete <execution>`; otherwise `cupola-operate <execution>` to
    carry on.

@@ -135,24 +135,24 @@ describe("next", () => {
     expect(takeOverNames(undefined, { id: "m1", session: "x" })).toBe(false);
   });
 
-  it("stops at G2 while cards are unanswered, releasing the marker", () => {
+  it("stops at a decision while cards are unanswered, releasing the marker", () => {
     const { record: r } = start(catalog());
     const stopped = next(r, [card(2)], runner);
     expect(stopped.action).toEqual({
       kind: "stop",
-      stopped: "G2",
+      stopped: "decision",
       note: "cards waiting for a decision: 2",
     });
     expect(stopped.record.active).toBeNull();
   });
 
-  it("stops at G3 when every phase is done", () => {
+  it("stops at acceptance when every phase is done", () => {
     let r = catalog();
     for (const p of ["survey-draft", "tag-pin", "mutation", "review"]) {
       r = record(start(r).record, outcome(p)).record;
     }
     const end = next(r, [], runner);
-    expect(end.action).toMatchObject({ kind: "stop", stopped: "G3" });
+    expect(end.action).toMatchObject({ kind: "stop", stopped: "acceptance" });
     expect(end.record.active).toBeNull();
   });
 });
@@ -198,15 +198,39 @@ describe("recordOutcome", () => {
     );
   });
 
-  it("stops at G2 with cards and keeps the phase done", () => {
+  it("stops at a decision with cards and keeps the phase done", () => {
     const { record: r, result } = record(
       start(catalog()).record,
       outcome("survey-draft", { result: "cards", cards: ["1-q.md"] }),
       [card(1, { type: "looks-wrong" })],
     );
-    expect(result).toMatchObject({ continue: false, stopped: "G2" });
+    expect(result).toMatchObject({ continue: false, stopped: "decision" });
     expect(r.phases[0]?.state).toBe("done");
     expect(r.active).toBeNull();
+  });
+
+  it("reads a record written when stops were numbered (G2, G3): the stop is derived, and named", () => {
+    // A record never stores where its run stopped; one written before the gates had names, at a
+    // decision or with every phase done, is read as it is and its stop comes out by name.
+    const atCards = record(
+      start(catalog()).record,
+      outcome("survey-draft", { result: "cards", cards: ["1-q.md"] }),
+      [card(1, { type: "looks-wrong" })],
+    ).record;
+    const written = serializeRecord(atCards);
+    expect(written).not.toMatch(/"G[1-5]"|stopped/);
+    const read = parseRecord(written);
+    expect(next(read, [card(1, { type: "looks-wrong" })], runner).action).toMatchObject({
+      stopped: "decision",
+    });
+
+    let done = catalog();
+    for (const p of ["survey-draft", "tag-pin", "mutation", "review"]) {
+      done = record(start(done).record, outcome(p)).record;
+    }
+    expect(next(parseRecord(serializeRecord(done)), [], runner).action).toMatchObject({
+      stopped: "acceptance",
+    });
   });
 
   it("runs a full spec's impl again once its cards are answered, but goes on after design", () => {
@@ -220,7 +244,7 @@ describe("recordOutcome", () => {
       outcome("design", { result: "cards", cards: ["1-q.md"] }),
       [card(1)],
     );
-    expect(atDesign.result).toMatchObject({ continue: false, stopped: "G2" });
+    expect(atDesign.result).toMatchObject({ continue: false, stopped: "decision" });
     expect(atDesign.record.phases[1]?.state).toBe("done");
     const answered = [card(1, { effect: "continue", answered: true })];
     const impl = next(atDesign.record, answered, runner);
@@ -229,7 +253,7 @@ describe("recordOutcome", () => {
       ...answered,
       card(2),
     ]);
-    expect(atImpl.result).toMatchObject({ continue: false, stopped: "G2" });
+    expect(atImpl.result).toMatchObject({ continue: false, stopped: "decision" });
     expect(atImpl.record.phases[2]?.state).toBe("pending");
     const again = next(
       atImpl.record,
@@ -295,7 +319,7 @@ describe("cards and answers", () => {
     const { record: r } = start(catalog());
     const other = { ...runner, session: "s2", takeOver: r.active?.id as string };
     const stopped = next(r, [card(1)], other);
-    expect(stopped.action).toMatchObject({ stopped: "G2" });
+    expect(stopped.action).toMatchObject({ stopped: "decision" });
     expect(stopped.record.serial).toBe(r.serial + 1);
     expect(stopped.record.events.at(-1)?.what).toBe("taken-over");
   });
@@ -368,7 +392,7 @@ describe("No-Gos, skips, and the review budget", () => {
     r = record(start(r).record, outcome("review", { result: "redo", redo: "tag-pin" })).record;
     expect(r.review).toEqual({ rounds: 1, max: 1 });
     expect(r.events.at(-1)?.what).toBe("review-budget-spent");
-    expect(next(r, [], runner).action).toMatchObject({ stopped: "G3" });
+    expect(next(r, [], runner).action).toMatchObject({ stopped: "acceptance" });
   });
 });
 
@@ -411,7 +435,7 @@ describe("after review", () => {
     expect(r.review.rounds).toBe(0);
   });
 
-  it("says at G3 that the review budget was spent", () => {
+  it("says at acceptance that the review budget was spent", () => {
     let r = createRecord({ kind: "catalog", id: "c", epic: null, component: "api" }, 1);
     for (const p of ["survey-draft", "tag-pin", "mutation"])
       r = record(start(r).record, outcome(p)).record;
@@ -420,7 +444,7 @@ describe("after review", () => {
       outcome("review", { result: "redo", redo: "tag-pin", note: "N+1 query" }),
     ).record;
     expect(next(r, [], runner).action).toMatchObject({
-      stopped: "G3",
+      stopped: "acceptance",
       note: expect.stringMatching(/review budget spent: .*N\+1 query/),
     });
   });

@@ -254,8 +254,8 @@ async function checkEpics(root: string, config: Config): Promise<Problem[]> {
 
 /**
  * An epic's decision cards: numbered files `<n>-<slug>.md`, each a `decision`
- * whose options all continue — at G1 an answer is reflected in the epic, it
- * starts or ends nothing. Open cards are no problem: G1 is where they are answered.
+ * whose options all continue — at the start gate an answer is reflected in the epic, it
+ * starts or ends nothing. Open cards are no problem: the start gate is where they are answered.
  */
 async function checkEpicCards(root: string, dir: string): Promise<Problem[]> {
   const problems: Problem[] = [];

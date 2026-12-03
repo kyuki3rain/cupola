@@ -17,9 +17,9 @@ human tells it.
   this already has the reason, do not ask again; otherwise ask at most once.
 - **In the change of the work it came from**, not a change of its own: it is merged with that work, and
   `cupola adr list` (which reads what is merged) shows it to later recommendations from then on.
-  - a G1 card, `cupola-epic-create`, or `cupola-epic-revise`: the epic's change (its worktree,
+  - a card of an epic's start gate, `cupola-epic-create`, or `cupola-epic-revise`: the epic's change (its worktree,
     `cupola worktree <epic> --json`);
-  - a G2 card of a spec, fix, or fix spec: that work's change (`cupola worktree <work> --json`); a card of
+  - a decision card of a spec, fix, or fix spec: that work's change (`cupola worktree <work> --json`); a card of
     an epic's acceptance check: the epic branch (`cupola worktree <epic> --epic-branch --json`);
   - `cupola-e2e-setup`: its `e2e-<component>` change;
   - `cupola-init`: the setup in its working tree, which the human commits with the rest;

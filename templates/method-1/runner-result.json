@@ -1,6 +1,6 @@
 {
   "$comment": "What a spec runner returns to the session — the only thing the session reads. One object, printed as the runner's last line. Machine-read: strict.",
   "spec": "{{work id}}",
-  "stopped": "{{G2 | G3 | G4 | waiting | blocked | not-a-fix}}",
+  "stopped": "{{decision | acceptance | release | waiting | blocked | not-a-fix}}",
   "note": "{{one line, ≤ 120 characters}}"
 }

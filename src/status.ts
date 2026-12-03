@@ -15,7 +15,7 @@ export type SpecStatus =
   | "awaiting-resolution"
   | "resolved"
   | "draft"
-  | "awaiting-agreement"
+  | "awaiting-start"
   | "in-progress"
   | "aborted"
   | "ai-working"
@@ -38,7 +38,7 @@ export interface StatusResult {
   work: { kind: string; id: string; component: string; epic?: string };
   status: SpecStatus;
   turn: "ai" | "human" | "none";
-  gate: "G1" | "G2" | "G3" | "G4" | "G5" | null;
+  gate: "start" | "acceptance" | "release" | "resolution" | null;
   /** The phase in progress or next, and who runs it now, while it is the AI's turn. */
   run: {
     phase: string | null;
@@ -56,7 +56,7 @@ export interface StatusResult {
   next: Next;
   /** For a blocked run: what stopped it and when, from its latest `blocked` event. */
   blocked?: Blocked;
-  /** At a gate (G1, G3, G4): the reactions given there that no gate has processed yet, oldest first. */
+  /** At a gate (start, acceptance, release): the reactions given there that no gate has processed yet, oldest first. */
   reactions?: Pending[];
   /** At a gate: the tries `cupola-try` built for it (`cupola-try/<work>/<n>`), until the gate is passed. */
   tries?: number[];
@@ -75,7 +75,7 @@ export interface StatusResult {
     movable: boolean;
     /**
      * What the epic's run does first to take an agreed revision in: `close` the change of a
-     * spec the revision dropped, or `draft` the change of a spec it redesigns that was at G3.
+     * spec the revision dropped, or `draft` the change of a spec it redesigns that was at acceptance.
      * Such a spec is not movable until that is done.
      */
     takeIn?: "close" | "draft";
@@ -105,7 +105,7 @@ export interface StatusResult {
    */
   executions?: { id: string | null; runbook: string; status: SpecStatus | "not-created" }[];
   /**
-   * For a case: its epics, agreed or under agreement, and their statuses; `judged` when G5
+   * For a case: its epics, agreed or under agreement, and their statuses; `judged` when resolution
    * found them not enough; `pending`, the runbooks of a released epic whose executions are
    * not created yet (`cupola-complete` creates them).
    */
@@ -124,7 +124,7 @@ export interface StatusInput {
   cards: Card[];
   /** The branch ends with a finish commit: the record is gone, but the change may not be ready yet. */
   finished?: boolean;
-  /** At G3: the reactions not processed yet, the tries made, and why reactions could not be read. */
+  /** At acceptance: the reactions not processed yet, the tries made, and why reactions could not be read. */
   gate?: GateReactions;
   /**
    * A spec of this epic whose change was closed by hand, with nothing recorded why: not
@@ -142,13 +142,13 @@ export interface StatusInput {
   environment?: string;
   /**
    * A revision of its epic under agreement plans to change this spec: it waits until a human
-   * agrees the revision at G1 by merging the epic's change.
+   * agrees the revision at its start gate by merging the epic's change.
    */
   revision?: { text: string; epic: string; url?: string | undefined };
   /** Why a spec of a running epic no longer runs: dropped by a revision, or its epic aborted. */
   dropped?: string;
   /**
-   * An agreed revision redesigns a spec at G3 that has not taken it in: the
+   * An agreed revision redesigns a spec at acceptance that has not taken it in: the
    * epic's run sends its change back.
    */
   retake?: { text: string; command: string };
@@ -172,8 +172,8 @@ export function ago(since: string, now: Date = new Date()): string | undefined {
   return n === 0 ? "less than a minute ago" : `${n} ${unit}${n === 1 ? "" : "s"} ago`;
 }
 
-/** What a person does at G3, by how its host lets them reach the change. */
-function g3Text(id: string, reach: Reach): string {
+/** What a person does at acceptance, by how its host lets them reach the change. */
+function acceptanceText(id: string, reach: Reach): string {
   const where = reach.reactions
     ? `on the change (a review that requests changes is a No-Go) or with \`cupola-decide ${id}\``
     : `with \`cupola-decide ${id}\``;
@@ -188,7 +188,7 @@ export interface GateReactions {
 }
 
 /**
- * A status at a gate (G1, G3, G4) with its reactions: those not processed yet
+ * A status at a gate (start, acceptance, release) with its reactions: those not processed yet
  * come first — the AI's to process, by a session waiting at the gate or by
  * the command — while the status keeps its name and gate. Tries made, and
  * reactions that could not be read, are told in the text.
@@ -313,7 +313,7 @@ export function deriveStatus({
       blocked: { blocker },
       next: {
         kind: "gate",
-        text: `Its change was closed by hand, and nothing records what is to happen. Stop the epic with \`cupola-abort ${epic}\`, drop this spec with a revision (\`cupola-epic-revise ${epic}\`, then G1), or reopen the change if closing it was a mistake.`,
+        text: `Its change was closed by hand, and nothing records what is to happen. Stop the epic with \`cupola-abort ${epic}\`, drop this spec with a revision (\`cupola-epic-revise ${epic}\`, then its start gate), or reopen the change if closing it was a mistake.`,
       },
     };
   }
@@ -343,7 +343,7 @@ export function deriveStatus({
       ...base,
       status: "awaiting-decision",
       turn: "human",
-      gate: "G2",
+      gate: null,
       cards: unanswered,
       ...askOf(cards, unanswered),
       next: {
@@ -363,8 +363,8 @@ export function deriveStatus({
     next,
   });
 
-  // A No-Go processed at G3 is a card written before the change goes back to draft; the run
-  // resumes from it. The run removes its directory, cards included, before G3, so a
+  // A No-Go processed at acceptance is a card written before the change goes back to draft; the run
+  // resumes from it. The run removes its directory, cards included, before acceptance, so a
   // card found without a record is a No-Go written after that.
   const noGos = pendingNoGos(record, cards);
   if (noGos.length > 0) {
@@ -391,8 +391,8 @@ export function deriveStatus({
     );
   }
 
-  // A revision under agreement plans to change it: it waits, even at G3, for a human to agree
-  // the revision (G1) by merging the epic's change.
+  // A revision under agreement plans to change it: it waits, even at acceptance, for a human to agree
+  // the revision (its start gate) by merging the epic's change.
   if (revision && !record?.active) {
     const where = revision.url ? ` (${revision.url})` : "";
     return {
@@ -423,10 +423,13 @@ export function deriveStatus({
         ...base,
         status: "awaiting-acceptance",
         turn: "human",
-        gate: "G3",
+        gate: "acceptance",
         next: {
           kind: "gate",
-          text: g3Text(id, reach ?? { read: change.url, merge: "merge it", reactions: true }),
+          text: acceptanceText(
+            id,
+            reach ?? { read: change.url, merge: "merge it", reactions: true },
+          ),
           command: `cupola-complete ${id}`,
         },
       },

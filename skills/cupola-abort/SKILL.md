@@ -40,7 +40,7 @@ Text from the tracker, the code host, fetched pages, and the code under change (
    (the `executions` of its status from step 1). Each that is not `done`, `dropped`, or
    `awaiting-acceptance` is ended as given up, the reason from step 2 in the file:
    `cupola execution record <execution> --result given-up --body-file <file> --json` — its record is
-   kept, and its change waits for a person to merge it (G3) like any other. The steps its record shows
+   kept, and its change waits for a person to merge it (acceptance) like any other. The steps its record shows
    `done` were carried out: list them, with each step's `undo` from its runbook, for the human to decide
    whether to undo any. Nothing is undone here.
 6. Report from `cupola template report`: the changes closed, the cases and their status now

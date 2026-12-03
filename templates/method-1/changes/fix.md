@@ -1,7 +1,7 @@
 <!-- cupola:change {"kind":"fix","work":"{{fix-id}}","component":"{{component}}","method":1} -->
 ## Needs confirmation
 
-<!-- G3 reads only this. Merging releases the fix. An item worth a closer look ends with " — [explainer](<url>)". -->
+<!-- Acceptance reads only this. Merging releases the fix. An item worth a closer look ends with " — [explainer](<url>)". -->
 1. {{Restores `area.name`: entry statement, one line | No behavior change (`restores: []`): what changed, one line}}.
 2. {{anything else changed, or "No other behavior changed (independent summary)."}}
 

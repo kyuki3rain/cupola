@@ -9,7 +9,7 @@ sections 2 and 4, so every skill reports the same thing for the same state.
 - {{phase}} — {{one line result}}
 
 ## Where things stand
-- {{work item}}: **{{status}}** — {{whose turn: the AI's (running / stopped) | yours, at G#}}
+- {{work item}}: **{{status}}** — {{whose turn: the AI's (running / stopped) | yours, at a gate or a decision}}
 - epic {{epic-id}}: {{status}}
 
 ## For you to look at
@@ -22,6 +22,6 @@ sections 2 and 4, so every skill reports the same thing for the same state.
 
 ## Next
 {{exactly one of:}}
-- **Gate G#:** {{what to judge}}, at {{where to read the change | cards}}. Then: `{{command with real IDs}}`
+- **Your turn ({{start | acceptance | release | resolution — a gate; or decision}}):** {{what to judge}}, at {{where to read the change | cards}}. Then: `{{command with real IDs}}`
 - **Run:** `{{command with real IDs}}`
 - **Nothing to push.**{{ Available when you choose: `command with real IDs` — one line each; …, when the skill lists any}}

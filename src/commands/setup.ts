@@ -141,8 +141,8 @@ export function claudeDeny(defaultBranch?: string): string[] {
 export const CLAUDE_DENY = claudeDeny();
 
 /**
- * The CLI's operations that only a human decides, prompted each time: closing a case (G5), and
- * merging a change on a git host (G3, G4). Only
+ * The CLI's operations that only a human decides, prompted each time: closing a case (resolution), and
+ * merging a change on a git host (acceptance, release). Only
  * what no execution skill runs: `cupola change close` (a dropped spec, in `cupola-epic-run`) and
  * `cupola epic abort` (`cupola-abort`, on a human's instruction) run without a prompt.
  */

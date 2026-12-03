@@ -315,8 +315,7 @@ export async function runNext(io: Io, id: string, opts: RunOptions): Promise<num
     // Without a record, a ready or finished change means the run already reached its gate.
     const change = await (io.host ?? codeHost)(ctx.root).findChange(ctx.branch);
     if (change && (change.state !== "open" || !change.draft)) {
-      const gate =
-        ctx.branch === epicBranchName(id) ? "awaiting release (G4)" : "awaiting acceptance (G3)";
+      const gate = ctx.branch === epicBranchName(id) ? "awaiting release" : "awaiting acceptance";
       const where = change.state === "open" ? gate : change.state;
       throw new Error(
         `${id} is ${where} at ${change.url}; there is nothing to run (see \`cupola status ${id}\`)`,
@@ -335,7 +334,7 @@ export async function runNext(io: Io, id: string, opts: RunOptions): Promise<num
     ) {
       const result = {
         spec: id,
-        stopped: ctx.branch === epicBranchName(id) ? "G4" : "G3",
+        stopped: ctx.branch === epicBranchName(id) ? "release" : "acceptance",
         resume: "finish",
         note: `the finish was interrupted; run \`cupola run finish ${id}\` again (the description is already written)`,
       };
@@ -543,7 +542,7 @@ export async function runNext(io: Io, id: string, opts: RunOptions): Promise<num
     // Code in a repository of its own, mounted here: committed and pushed there, not at the root.
     ...(mounts.length > 0 ? { code: mounts.map((m) => ({ repo: m.slug, dir: m.dir })) } : {}),
     ...(doc.kind === "spec" ? { spec: specPath(id) } : {}),
-    // A run restarted at G3: the No-Go cards say what the human found wrong.
+    // A run restarted at acceptance: the No-Go cards say what the human found wrong.
     ...(noGoCards.length > 0
       ? { noGos: noGoCards.map((c) => join(ctx.dir, "cards", c.file)) }
       : {}),
@@ -658,7 +657,7 @@ export async function runRecord(io: Io, id: string, opts: RunOptions): Promise<n
 /**
  * `cupola run finish <work> --body-file <f>`: after the runner has looked back
  * over the record, removes the run directory in a last commit,
- * writes the change description, and marks the change ready: G3.
+ * writes the change description, and marks the change ready: acceptance.
  */
 export async function runFinish(io: Io, id: string, opts: RunOptions): Promise<number> {
   const ctx = await context(io, id, opts);
@@ -736,7 +735,7 @@ export async function runFinish(io: Io, id: string, opts: RunOptions): Promise<n
     await commitPaths(ctx.root, ctx.branch, [ctx.dir], finishCommit);
   }
 
-  // The system change first: if it cannot be opened, the spec is not offered at G3 alone.
+  // The system change first: if it cannot be opened, the spec is not offered for acceptance alone.
   const work = record?.work ?? finishedWork;
   const system =
     work?.kind === "spec" &&
@@ -771,7 +770,7 @@ export async function runFinish(io: Io, id: string, opts: RunOptions): Promise<n
   }
   // Every repository's release change, in the order they are merged.
   const changes = released.sort((a, b) => a.order - b.order).map((r) => r.url);
-  const gate = ctx.branch === epicBranchName(id) ? "G4" : "G3";
+  const gate = ctx.branch === epicBranchName(id) ? "release" : "acceptance";
   const where =
     changes.length > 1
       ? `${changes.join(", then ")} (merged in this order)`
@@ -781,7 +780,7 @@ export async function runFinish(io: Io, id: string, opts: RunOptions): Promise<n
   const result = {
     spec: id,
     stopped: gate,
-    note: `ready for ${gate === "G4" ? "release" : "acceptance"}: ${where}${system ? `, with the system change ${system}` : ""}`,
+    note: `ready for ${gate === "release" ? "release" : "acceptance"}: ${where}${system ? `, with the system change ${system}` : ""}`,
     ...(system ? { system } : {}),
     ...(changes.length > 1 ? { changes } : {}),
     ...(code.length > 0 ? { code } : {}),
@@ -1003,7 +1002,7 @@ async function finishCode(
 ): Promise<string[]> {
   if (ctx.ws.config.documents !== "hub" || ctx.branch === epicBranchName(id)) return [];
   const host = (io.host ?? codeHost)(ctx.root);
-  // Everything committed in a code repository is pushed to its change before it is offered at G3.
+  // Everything committed in a code repository is pushed to its change before it is offered for acceptance.
   await mountWork(ctx.ws, ctx.root, id, ctx.branch);
   const opened = await openCodeChanges(io, ctx.ws, ctx.root, id, ctx.branch, {
     title: `Code: ${id}`,

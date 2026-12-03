@@ -38,7 +38,7 @@ Arguments: the work id (kebab-case), and optionally `--take-over <marker id>`, g
    `--session <name>` to every `cupola run` command below.
 3. `cupola worktree <work> --json` gives the worktree `path`. Run every command below inside it.
    `cupola change show <work> --json` must give a change; when it gives `null`, open the draft:
-   `cupola change open <work> --title "<title>" --body-file <file>`, the title what a human accepts at G3
+   `cupola change open <work> --title "<title>" --body-file <file>`, the title what a human accepts at the acceptance gate
    in the configured `language` — for a spec, its epic's `title`, followed by ` (<component>)` when the epic
    has two or more specs; for anything else, `<kind> <work>` — and the file holding the first line
    of `cupola template changes/<kind>` (the marker, filled in) and `## Needs confirmation` with one line,
@@ -59,15 +59,15 @@ Arguments: the work id (kebab-case), and optionally `--take-over <marker id>`, g
         refused because the outcome is invalid, ask the same agent once to correct the outcome file, and
         record again; if it is refused again, stop. If the answer has `continue: true`, loop; otherwise go
         to step 6 with its `result`.
-      - If the answer has `stopped` `G3` and `resume: "finish"`, an earlier finish was interrupted: only
+      - If the answer has `stopped` `acceptance` and `resume: "finish"`, an earlier finish was interrupted: only
         run `cupola run finish <work> --session <name> --json` (the description is already on the change)
-        and go to step 6. If it has `stopped` `G3` otherwise: go to step 5. If it has `stopped`
+        and go to step 6. If it has `stopped` `acceptance` otherwise: go to step 5. If it has `stopped`
         `waiting` because a shared e2e environment is in use (its note says so), and this run is not a
         runner of `cupola-epic-run` (which waits for it instead): start a background command that checks
         `cupola status <work> --json` once a minute and exits when `next.kind` is `run`, then loop. When
         it has not moved after an hour, go to step 6 instead: the report's *Next* gives the holder's
         take-over id, for a human to judge whether that session has ended. Any
-        other `stopped` (`G2`, `not-a-fix`, `blocked`, `waiting`): step 6.
+        other `stopped` (`decision`, `not-a-fix`, `blocked`, `waiting`): step 6.
       - If it fails, stop and go to step 6, quoting the error.
    2. The phase agent's prompt (fill in the values from `run next`):
 
@@ -82,13 +82,13 @@ Arguments: the work id (kebab-case), and optionally `--take-over <marker id>`, g
       > template at `<given.templates.phase-outcome>` — do not commit it; `cupola run record` consumes it —
       > and reply with one line saying what you did.
 
-5. **Finishing at G3.** Every phase is done:
+5. **Finishing for acceptance.** Every phase is done:
    1. Look back over `.cupola/runs/<work>/record.json` (`events`, `outside`, `drafts`, `review`) and the
       phases' notes under `.cupola/runs/<work>/notes/`.
    2. Write the final change description to a file outside the worktree, from
       `cupola template changes/<kind>` (`spec` for a spec in an epic, `catalog` for a catalog spec, `fix`
       for a fix). Fill every `{{…}}`; for a spec, delete the template's optional lines that do not
-      apply. The first section, "Needs confirmation", is the only one the human reads at G3: at most five
+      apply. The first section, "Needs confirmation", is the only one the human reads at acceptance: at most five
       numbered items (an opening line such as "Merging this releases …" is not one of them), by impact if wrong, each in terms of what users see. It always holds the review's escalated
       findings, a spent review budget (from the `review-budget-spent` event), a review noted as partial or
       timed out — in the last round; an earlier partial round followed by a complete one is not listed —
@@ -114,19 +114,19 @@ Arguments: the work id (kebab-case), and optionally `--take-over <marker id>`, g
    - *Done in this run*: the phases completed, one line each.
    - *Where things stand*: the status and whose turn it is.
    - *For you to look at*: cards (from `.cupola/runs/<work>/cards/`, one line each with its question),
-     where to read the change at G3 (as `next` names it), unverified entries, and for a spec in an epic,
+     where to read the change at acceptance (as `next` names it), unverified entries, and for a spec in an epic,
      the epic's cards never answered (`unanswered` in `cupola status <epic> --json`), each taken as its
      recommended option.
    - *Next*: exactly the `next` from `cupola status` — a gate, a command, or nothing.
 7. **Waiting at the gate**, when a human started this run. A run inside `cupola-epic-run` does not wait:
    the epic's run waits for it (its step 8). If this session
-   stays open, it does not end at G3: after the
+   stays open, it does not end at acceptance: after the
    report, run `cupola wait <work> --json` in the background. It returns when the human merges, reacts
-   (a comment, a try, a No-Go), or closes the change, and nothing runs while it waits. When it returns `changed`, read its `next` (after a merge at G3 or G4, the gate's own command, such as `cupola-complete`):
+   (a comment, a try, a No-Go), or closes the change, and nothing runs while it waits. When it returns `changed`, read its `next` (after a merge at acceptance or release, the gate's own command, such as `cupola-complete`):
    a `run` instruction is started here, as the human would start it (agreed work needs no further
-   decision) — `cupola-respond <work>` when reactions came in, after which this session waits again; another gate is reported in one line and waited on again; nothing, or a case's G5, ends the
+   decision) — `cupola-respond <work>` when reactions came in, after which this session waits again; another gate is reported in one line and waited on again; nothing, or a case's resolution, ends the
    session. `waited: false` ends it too, except when its `status` is `done` (merged before the wait began): then a
-   `run` in its `next` is started. The case's G5 is never waited on: it is judged later.
+   `run` in its `next` is started. The case's resolution is never waited on: it is judged later.
 
 ## Explainers
 

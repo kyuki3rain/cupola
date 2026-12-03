@@ -23,7 +23,7 @@ HUMAN layer only: a case is a problem, never a solution.
 
 ## Solved when
 
-<!-- Observable states, numbered S1, S2, … Never renumbered. Each is something a human can check at G5. -->
+<!-- Observable states, numbered S1, S2, … Never renumbered. Each is something a human can check at resolution. -->
 - S1 {{observable state}}
 - S2 {{observable state}}
 
@@ -35,4 +35,4 @@ HUMAN layer only: a case is a problem, never a solution.
 ## Log
 
 <!-- Append-only. One line per event that a human or a skill must see later: an epic aborted (with the reason),
-     "not solved yet" at G5 (with the reason), a reopen. Newest last. Empty when filed: leave the heading only. -->
+     "not solved yet" at resolution (with the reason), a reopen. Newest last. Empty when filed: leave the heading only. -->

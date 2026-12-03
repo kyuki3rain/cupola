@@ -1,11 +1,11 @@
 ---
 name: cupola-resolve
-description: Gate G5 of a Cupola case - shows the case's "solved when" criteria with what its epics and executions delivered and how each was verified, and records the human's judgment, resolved (closing the case) or not solved yet with the reason (the case is open again). Use as "cupola-resolve <case>" once its epics and executions are done, or on an open case that needs no work at all (from cupola-epic-create).
+description: The resolution gate of a Cupola case - shows the case's "solved when" criteria with what its epics and executions delivered and how each was verified, and records the human's judgment, resolved (closing the case) or not solved yet with the reason (the case is open again). Use as "cupola-resolve <case>" once its epics and executions are done, or on an open case that needs no work at all (from cupola-epic-create).
 ---
 
 # cupola-resolve
 
-A dialogue with the human at G5. Argument: the case id. A case is never closed because
+A dialogue with the human at resolution. Argument: the case id. A case is never closed because
 its epics and executions are done: whether the problem is gone is the human's judgment.
 
 ## Rules
@@ -43,7 +43,7 @@ commands run from the main checkout change only its list of worktrees, never its
    `cupola change show <spec> --json`, the spec being the `spec` that `cupola status <epic> --json` names), which says what passed when it was accepted.
    An epic without specs has no such change and no catalog entries: skip the trace and the change for it.
    A requirement `verify: procedure <runbook>` has no catalog entry: its evidence is the record of the
-   epic's execution of that runbook (the epic's status lists its `executions`), merged at G3:
+   epic's execution of that runbook (the epic's status lists its `executions`), merged at acceptance:
    `<paths.runbooks>/<runbook>/executions/<n>.md` on origin's default branch — its `result`, its
    arrangement, each step and what its check showed. The case's own executions (`executions` in
    `cupola status <case> --case --json`, those for the case itself) are read the same way: what they did

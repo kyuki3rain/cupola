@@ -45,7 +45,7 @@ when `cupola-complete` hands over a known issue).
      change. Read the runbooks on origin's default branch (`<paths.runbooks>/<runbook>/runbook.md`): its
      title, human layer, `applies-to`, and `params`. Only when the report gives a value for every param
      (or the human does, asked once): a **case with an execution** (below). The runbook is the agreement,
-     as a catalog entry is for a fix: no epic, no G1. When a param cannot be filled, or the runbook does
+     as a catalog entry is for a fix: no epic, no start gate. When a param cannot be filled, or the runbook does
      not cover what is asked, it is a case for an epic (below), which writes or revises the runbook.
    - **Anything else** — a new need, a behavior to change, a problem across components: a **case**
      (below).

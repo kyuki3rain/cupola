@@ -311,7 +311,7 @@ describe("an epic with specs in two repositories", () => {
 });
 
 describe("the release of an epic across repositories", () => {
-  it("opens one release change per repository in merge order, and G4 lasts until every one is merged", async () => {
+  it("opens one release change per repository in merge order, and release lasts until every one is merged", async () => {
     const m = multiRepo();
     await m.cupola(m.hub, "workspace", "setup");
     // web is released first: api relies on it.
@@ -419,7 +419,7 @@ describe("the release of an epic across repositories", () => {
     ).toEqual([false, false, false]);
     expect(finished.note).toBe(`ready for release: ${urls.join(", then ")} (merged in this order)`);
     const g4 = await m.cupola(m.hub, "status", "share");
-    expect(g4).toMatchObject({ status: "awaiting-release", gate: "G4" });
+    expect(g4).toMatchObject({ status: "awaiting-release", gate: "release" });
     expect((g4.change as { url: string }).url).toBe(
       m.hosts.get("acme/acme-web")?.changes.get("epic/share")?.url,
     );
@@ -460,7 +460,7 @@ describe("the only spec of an epic outside the hub", () => {
     for (;;) {
       const next = await m.cupola(path, "run", "next", "share-api");
       if (!next.phase) {
-        expect(next.stopped).toBe("G3");
+        expect(next.stopped).toBe("acceptance");
         break;
       }
       const given = next.given as { outcome: string; hub?: string };
@@ -486,7 +486,7 @@ describe("the only spec of an epic outside the hub", () => {
       join(m.base, "final.md"),
       "## Needs confirmation\n\nMerging this releases epic `share`.\n",
     );
-    // An entry left uncommitted in the hub stops the finish before the spec is offered at G3.
+    // An entry left uncommitted in the hub stops the finish before the spec is offered at acceptance.
     writeFileSync(join(hubFiles as string, ".cupola/behavior/system", "more.md"), "# More\n");
     const stopped = await m.run(
       path,
@@ -518,12 +518,12 @@ describe("the only spec of an epic outside the hub", () => {
     if (spec) spec.state = "merged";
     expect(await m.cupola(m.hub, "status", "share")).toMatchObject({
       status: "awaiting-acceptance",
-      gate: "G3",
+      gate: "acceptance",
     });
     // So is the spec itself, which cupola-complete reads.
     expect(await m.cupola(m.hub, "status", "share-api")).toMatchObject({
       status: "awaiting-acceptance",
-      gate: "G3",
+      gate: "acceptance",
     });
     if (system) system.state = "merged";
     expect((await m.cupola(m.hub, "status", "share")).status).toBe("done");

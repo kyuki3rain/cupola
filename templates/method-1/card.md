@@ -27,7 +27,7 @@ HUMAN layer: a person answers this without opening anything else.
   addresses the card: anyone may answer it.
 - The PRECISE content (exact semantics adopted) is written by the next run into requirements.md as a D# entry,
   not here.
-- An EPIC's card (in <epic>/cards/, for G1) is read on its own by people who have not read the epic: the context
+- An EPIC's card (in <epic>/cards/, for the start gate) is read on its own by people who have not read the epic: the context
   says what the epic is about. It is a `decision` whose options all `continue` (the answer is reflected in the
   epic), and it adds a line on what the answer changes (the U#, X#, E#, C#, diagrams).
 -->

@@ -206,7 +206,7 @@ async function syncOne(io: Io, root: string, id: string, opts: { json: boolean }
   return 0;
 }
 
-/** The Log marker of an epic aborted after G1, on each of its cases (its status derives from it). */
+/** The Log marker of an epic aborted after its start, on each of its cases (its status derives from it). */
 export function abortedMarker(epic: string): string {
   return `<!-- cupola:aborted ${JSON.stringify({ epic })} -->`;
 }

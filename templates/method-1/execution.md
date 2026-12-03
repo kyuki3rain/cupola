@@ -13,8 +13,8 @@ result:                         # finished | given-up: written by `cupola execut
 <!--
 FORMAT NOTES (for agents)
 - Written by `cupola execution start` and `cupola execution record`, one commit per recorded step, on the
-  execution's branch; its change is merged at G3 to accept it, and the record stays for good (the evidence
-  at G5 and for later audits).
+  execution's branch; its change is merged at acceptance to accept it, and the record stays for good (the evidence
+  at resolution and for later audits).
 - The CLI reads only the front matter and the ID-led entries; headings and prose are for people.
 - Arrangement: how this run differs from the runbook, each with why, written before the step it affects:
     - P4 skip: <why it is not needed this time>
@@ -22,7 +22,7 @@ FORMAT NOTES (for agents)
     - X1 add after P2: <what to do, how to tell it worked, whether it can be undone, and why>
     - X2 add first: <…>
   The runbook itself is never changed here: a fix for it goes under "Runbook fixes", and the next epic
-  that uses it (or a revision) takes it in at G1.
+  that uses it (or a revision) takes it in at its start gate.
 - Steps: entries `- P1 done (<date>, <who>): <the human's words>` are written by the CLI only, before the
   next-step marker; a stop is `stopped`, and resuming records the same step again.
 - Runbook fixes: `- F1 <what the runbook got wrong, and the fix>`, one per fix.

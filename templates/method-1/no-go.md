@@ -5,7 +5,7 @@ card: {{n}}
 type: no-go                    # written by the gate that processed a No-Go (cupola-respond, cupola-decide)
 about: [{{E2 | X3 | <catalog-id> | A4 | needs-confirmation item}}]
 from: [{{the reactions it takes in: the No-Go's id, then the comments' ids}}]
-redo: {{phase name of the work's mode | epic | revision}}   # earliest phase to run again (G3), `epic` to redraft at G1, `revision` to revise the epic at G4; empty while the card asks
+redo: {{phase name of the work's mode | epic | revision}}   # earliest phase to run again (acceptance), `epic` to redraft at the start gate, `revision` to revise the epic at release; empty while the card asks
 take:                          # optional: the try branch whose diff the run takes in ("take try-2")
 ask: []                        # with `redo` empty: who gave the No-Go, the one who answers it
 ---

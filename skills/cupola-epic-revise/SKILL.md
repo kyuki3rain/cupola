@@ -1,6 +1,6 @@
 ---
 name: cupola-epic-revise
-description: Changes a running Cupola epic in dialogue with a human - what changes and why, then for every spec whether it continues, is redesigned, gets a follow-up spec, or is dropped - and opens the epic change for G1 again. Use as "cupola-epic-revise <epic>", from cupola-decide when a card's answer chose to revise the epic, or from cupola-respond for a No-Go at G4.
+description: Changes a running Cupola epic in dialogue with a human - what changes and why, then for every spec whether it continues, is redesigned, gets a follow-up spec, or is dropped - and opens the epic change for the start gate again. Use as "cupola-epic-revise <epic>", from cupola-decide when a card's answer chose to revise the epic, or from cupola-respond for a No-Go at release.
 ---
 
 # cupola-epic-revise
@@ -8,10 +8,10 @@ description: Changes a running Cupola epic in dialogue with a human - what chang
 A dialogue with the human. Arguments: the epic id, and — when a
 card led here — the card (`<spec>#<n>`) and its answer.
 
-**After a No-Go.** When `cupola-respond` has this skill revise the epic for a No-Go — at G4 on its release,
-or at G1 on a revision under agreement — nobody is in the dialogue: the No-Go and the comments it took in
+**After a No-Go.** When `cupola-respond` has this skill revise the epic for a No-Go — on its release,
+or at the start gate on a revision under agreement — nobody is in the dialogue: the No-Go and the comments it took in
 are the human's side of it (`from: no-go <its id>` in the revision). Decide each spec's plan from what they
-say (at G4: `redesign` the spec whose behavior is wrong, or a follow-up fix spec), ask nothing, and put a
+say (at release: `redesign` the spec whose behavior is wrong, or a follow-up fix spec), ask nothing, and put a
 point they do not settle on a card in the epic's `cards/` with `ask:` whoever gave the No-Go.
 
 ## Rules
@@ -19,7 +19,7 @@ point they do not settle on a card in the epic's `cards/` with `ask:` whoever ga
 - **Ask only what the human must decide**, one question at a time, each with your recommendation and why.
   Talk in use cases: who does what, and what they see and get, before and after the change.
 - **Points vary in weight**, as in `cupola-epic-create`: every point is a line under "Decisions", and a
-  heavy one gets a card in the epic's folder, put to G1.
+  heavy one gets a card in the epic's folder, put to the start gate.
 - **Change only what the revision is for.** Every ID keeps its number; a changed entry is edited in place,
   a removed one gets `- removed: <reason>`, and new ones take the next numbers.
 - **Against the recommendation:** ask once why; with a reason, record it with `cupola-adr`
@@ -34,7 +34,7 @@ point they do not settle on a card in the epic's `cards/` with `ask:` whoever ga
 1. `cupola doctor --json` must report `ok`; `<paths.epics>` and `<paths.runbooks>` below are the directories
    in its `paths` (by default under `.cupola/`). `cupola status <epic> --json` must be a running epic
    (`ai-working` with a `spec`, `blocked`, `in-progress`, `accepting`, `awaiting-decision`, or `operating`), or a revision of one
-   under agreement (`awaiting-agreement` on an agreed epic: change that draft); otherwise report its
+   under agreement (`awaiting-start` on an agreed epic: change that draft); otherwise report its
    status and `next`, and stop. **Sent by `cupola-decide`** after it recorded answers to the revision's
    cards: reflect them as `cupola-epic-create` step 2 says, then go on from step 5 and report.
 2. **Read** the agreed epic (`git show origin/<default branch>:<paths.epics>/<epic>/epic.md`), the card and the notes
@@ -47,7 +47,7 @@ point they do not settle on a card in the epic's `cards/` with `ask:` whoever ga
       - `continue`: untouched. Not for a component whose contract (`C#`) or requirements the revision
         changes.
       - `redesign`: its run goes back to its acceptance tests and design, against the revision; what it
-        built is reused where it still holds. For a spec not done yet, including one at G3 (its change
+        built is reused where it still holds. For a spec not done yet, including one at acceptance (its change
         goes back to a draft).
       - `follow-up`: a new spec of the same component takes the added part, once the current one is done
         — the way to change a component whose spec is already done. Only in an epic with two or more
@@ -63,7 +63,7 @@ point they do not settle on a card in the epic's `cards/` with `ask:` whoever ga
       as its status says — or removed: an execution of a removed one is given up
       (`cupola-operate <execution> --give-up`). Steps keep their IDs.
 4. **Write** in the epic's worktree, on the agreed text: when origin still has `cupola/<epic>` from the
-   first G1, delete it first (`git push origin --delete cupola/<epic>`, and the local branch); then
+   first start gate, delete it first (`git push origin --delete cupola/<epic>`, and the local branch); then
    `cupola worktree <epic> --json` starts it from origin's default branch (a revision under agreement:
    its existing worktree). Work inside its `path`: the changed entries; for a contract that changes,
    `rev` becomes this revision's number; for a `follow-up`, another item of `specs` with the same component (its name is derived:
@@ -77,7 +77,7 @@ point they do not settle on a card in the epic's `cards/` with `ask:` whoever ga
    `cupola-epic-create` step 4.
 5. `cupola check --json` must pass. With two or more components, have the composition checked again by a
    fresh agent, as in `cupola-epic-create` step 6.
-6. Commit and push (`epic: <epic> R<n>`). Open the change for G1: `cupola change open <epic>
+6. Commit and push (`epic: <epic> R<n>`). Open the change for the start gate: `cupola change open <epic>
    --title "Epic revision: <title>" --body-file <file>`, with `--ready` when no card is open (a draft
    while one is), the file from `cupola template changes/epic`
    with `"revision": <n>` in the marker, "To agree" at most five lines with the "Cards" line when the
@@ -86,7 +86,7 @@ point they do not settle on a card in the epic's `cards/` with `ask:` whoever ga
    as `cupola-epic-create` step 7 says (`cupola change draft|ready <epic> --body-file <file>`, best
    effort). While it is open, the specs whose plan is not `continue` wait; the others go on.
 7. Record the ADRs from the dialogue (`cupola-adr`), if any.
-8. Report from `cupola template report`. *Next* is **Gate G1**: with open cards, answer them first with
+8. Report from `cupola template report`. *Next* is **Your turn (start)**: with open cards, answer them first with
    `cupola-decide <epic>`; read the revision and merge its change once no card is open,
    then `cupola-epic-run <epic>` — it closes the dropped specs' changes, creates follow-up specs, and runs
    the rest, each taking the revision in.

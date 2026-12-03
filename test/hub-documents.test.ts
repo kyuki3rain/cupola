@@ -261,11 +261,11 @@ describe("a spec of a component whose code is in another repository", () => {
     // Merged in the hub alone, it waits for its code change.
     if (hubChange) hubChange.state = "merged";
     const drafted = await m.cupola(m.hub, "status", "share-api");
-    expect(drafted).toMatchObject({ status: "awaiting-acceptance", gate: "G3" });
+    expect(drafted).toMatchObject({ status: "awaiting-acceptance", gate: "acceptance" });
     expect((drafted.next as { text: string }).text).toContain("its code change is still a draft");
     if (codeChange) codeChange.draft = false;
     const waiting = await m.cupola(m.hub, "status", "share-api");
-    expect(waiting).toMatchObject({ status: "awaiting-acceptance", gate: "G3" });
+    expect(waiting).toMatchObject({ status: "awaiting-acceptance", gate: "acceptance" });
     expect((waiting.next as { text: string }).text).toContain("merge its code change too");
     const refused = await m.run(m.hub, "worktree", "share-api", "--remove");
     expect(refused.code).toBe(1);
@@ -273,7 +273,7 @@ describe("a spec of a component whose code is in another repository", () => {
     // Its code change closed without merging: not done, and nothing of it is removed.
     if (codeChange) codeChange.state = "closed";
     const lost = await m.cupola(m.hub, "status", "share-api");
-    expect(lost).toMatchObject({ status: "awaiting-acceptance", gate: "G3" });
+    expect(lost).toMatchObject({ status: "awaiting-acceptance", gate: "acceptance" });
     expect((lost.next as { text: string }).text).toContain("closed without merging");
     const kept = await m.run(m.hub, "worktree", "share-api", "--remove");
     expect(kept.code).toBe(1);
@@ -366,7 +366,7 @@ describe("the finish of a spec whose code is in another repository", () => {
     for (;;) {
       const next = await m.cupola(path, "run", "next", "share-api");
       if (!next.phase) {
-        expect(next.stopped).toBe("G3");
+        expect(next.stopped).toBe("acceptance");
         break;
       }
       const given = next.given as { outcome: string; hub?: string };
@@ -441,7 +441,7 @@ describe("the finish of a spec whose code is in another repository", () => {
         "cupola/share-api",
       ).split("\n"),
     ).toEqual(["README.md", "share.ts"]);
-    // At G3 the code change is named first.
+    // At acceptance the code change is named first.
     const g3 = await m.cupola(m.hub, "status", "share-api");
     expect((g3.next as { text: string }).text).toContain(`Its code change goes first: ${api?.url}`);
   }, 120_000);

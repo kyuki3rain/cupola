@@ -25,7 +25,7 @@ export interface ChangeOptions {
   title?: string | undefined;
   bodyFile?: string | undefined;
   base?: string | undefined;
-  /** Open the change ready, not as a draft: an `epic` change is read at G1 as soon as it is open. */
+  /** Open the change ready, not as a draft: an `epic` change is read at the start gate as soon as it is open. */
   ready?: boolean;
   /** `change merge`: the epic's release (its `epic/<id>` branches), not its own change. */
   release?: boolean;

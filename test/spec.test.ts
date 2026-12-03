@@ -118,7 +118,7 @@ describe("a spec's spec.json", () => {
 });
 
 describe("an epic with one spec", () => {
-  it("is created after G1, runs as its spec, and takes the spec's statuses", async () => {
+  it("is created after the start gate, runs as its spec, and takes the spec's statuses", async () => {
     const git = (cwd: string, ...args: string[]) =>
       execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
     const base = mkdtempSync(join(tmpdir(), "cupola-spec-"));

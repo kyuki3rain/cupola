@@ -98,14 +98,14 @@ Commands:
   work show <case>           A case's document
   work file                  File a case or a run's case draft (--body-file <file>)
   work log <case>            Append a line to a case's Log (--body-file <file>)
-  work close <case>          G5: the problem is gone; log the human's words and close the case (--body-file <file>; --without-epic for a case that needs no work)
-  work reopen <case>         G5: not solved yet; log why, and the epics judged no longer count (--body-file <file>)
+  work close <case>          Resolution: the problem is gone; log the human's words and close the case (--body-file <file>; --without-epic for a case that needs no work)
+  work reopen <case>         Resolution: not solved yet; log why, and the epics judged no longer count (--body-file <file>)
   template <kind>            Print a template this method serves (card, changes/catalog, …)
   trace [<area>]             Requirements → tests → latest results (--index regenerates the catalog index)
   check                      Self-check the catalog and Cupola documents before opening a change
   status <work>              Where a work item stands, whose turn it is, and what comes next (--case: a case only)
   locks [<component>]        The locks on shared e2e environments: who holds each, since when, and the id to take it over
-  wait <work>                At G1, G3, or G4: waits, with no model running, until the human merges, reacts, or closes the change, then prints the new status (--timeout <s>, --interval <s>)
+  wait <work>                At start, acceptance, or release: waits, with no model running, until the human merges, reacts, or closes the change, then prints the new status (--timeout <s>, --interval <s>)
   adr list                   The decision records, newest first, derived from their front matter (--applies-to x,y)
   epic branch <epic>         Create the epic branch of an agreed epic with two or more specs
   epic sync <epic>           Merge origin's default branch into the epic branch
