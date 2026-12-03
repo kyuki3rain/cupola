@@ -155,7 +155,8 @@ way. While a session is open at G1, G3, or G4, it can wait for your merge in the
 
 - Leave feedback on the pull request itself — a comment on a line, or a review of the whole change.
   The run answers each remark, fixes what it should, and comes back to G3. Resume it with
-  `cupola-spec-run <spec>` (a waiting session does this on its own).
+  `cupola-spec-run <spec>` (a waiting session does this on its own). Approving the pull request
+  sends nothing back, even with a remark such as "LGTM".
 - Or say what is wrong in `cupola-decide <spec>`. It records your words and which phase must be redone.
 
 **Choosing against the recommendation.** That's fine. The dialogue asks why, once, and records your

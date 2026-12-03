@@ -89,7 +89,7 @@ const FEEDBACK_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
       reviews(first: 100) {
-        nodes { id author { login __typename } authorAssociation body submittedAt }
+        nodes { id state author { login __typename } authorAssociation body submittedAt }
         pageInfo { hasNextPage }
       }
       reviewThreads(first: 100) {
@@ -121,12 +121,20 @@ function who(r: GqlRemark) {
 type Page = { pageInfo?: { hasNextPage: boolean } };
 
 /**
+ * The review states whose remark asks for something. An approval's remark
+ * ("LGTM") sends nothing back; a dismissed or pending review says nothing yet.
+ */
+const ASKING = new Set(["COMMENTED", "CHANGES_REQUESTED"]);
+
+/**
  * GitHub's review threads and review bodies as feedback (see `Feedback`). A
  * mark settles or answers only when someone `trusted` wrote it.
  */
 export function feedbackOf(
   pr: {
-    reviews: { nodes: (GqlRemark & { id: string; submittedAt: string | null })[] } & Page;
+    reviews: {
+      nodes: (GqlRemark & { id: string; state: string; submittedAt: string | null })[];
+    } & Page;
     reviewThreads: {
       nodes: {
         id: string;
@@ -173,8 +181,9 @@ export function feedbackOf(
     ];
   });
   // A review's own remark is on the whole change; GitHub keeps no thread for it.
+  // An approval still answers a request (below), but its remark is not feedback.
   const bodies: Feedback[] = pr.reviews.nodes
-    .filter((r) => r.body.trim() !== "" && r.submittedAt)
+    .filter((r) => ASKING.has(r.state) && r.body.trim() !== "" && r.submittedAt)
     .map((r) => {
       const id = `review:${r.id}`;
       return {

@@ -224,6 +224,7 @@ describe("who wrote a review or comment on GitHub", () => {
         nodes: [
           {
             id: "R1",
+            state: "COMMENTED",
             author: copilot,
             authorAssociation: "NONE",
             body: "Two problems.",
@@ -231,6 +232,7 @@ describe("who wrote a review or comment on GitHub", () => {
           },
           {
             id: "R2",
+            state: "APPROVED",
             author: ana,
             authorAssociation: "OWNER",
             body: "",
@@ -298,6 +300,39 @@ describe("who wrote a review or comment on GitHub", () => {
     expect(got.answers.map((a) => a.author)).toEqual(["Copilot", "ana"]);
   });
 
+  it("takes an approval's remark as an answer, not as feedback", async () => {
+    const { feedbackOf } = await import("../src/host/github.js");
+    const ana = { login: "ana", __typename: "User" };
+    const review = (id: string, state: string, at: string | null) => ({
+      id,
+      state,
+      author: ana,
+      authorAssociation: "OWNER",
+      body: "LGTM",
+      submittedAt: at,
+    });
+    const got = feedbackOf({
+      reviews: {
+        nodes: [
+          review("A", "APPROVED", "2026-11-28T01:00:00Z"),
+          review("C", "COMMENTED", "2026-11-28T02:00:00Z"),
+          review("X", "CHANGES_REQUESTED", "2026-11-28T03:00:00Z"),
+          review("D", "DISMISSED", "2026-11-28T04:00:00Z"),
+          review("P", "PENDING", null),
+        ],
+      },
+      reviewThreads: { nodes: [] },
+      comments: { nodes: [] },
+    });
+    expect(got.feedback.map((f) => f.id)).toEqual(["review:C", "review:X"]);
+    expect(got.answers.map((a) => a.at)).toEqual([
+      "2026-11-28T01:00:00Z",
+      "2026-11-28T02:00:00Z",
+      "2026-11-28T03:00:00Z",
+      "2026-11-28T04:00:00Z",
+    ]);
+  });
+
   it("honors a mark only when someone trusted wrote it", async () => {
     const { feedbackOf } = await import("../src/host/github.js");
     const copilot = { login: "Copilot", __typename: "Bot" };
@@ -308,6 +343,7 @@ describe("who wrote a review or comment on GitHub", () => {
           nodes: [
             {
               id: "R1",
+              state: "CHANGES_REQUESTED",
               author: copilot,
               authorAssociation: "NONE",
               body: "Fix it.",

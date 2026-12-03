@@ -19,6 +19,8 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
 - Once a revision that redesigns a spec is agreed, `cupola status` shows the spec at its acceptance
   tests, where its run resumes, instead of the phase its record named before the run took it in.
 - The workflows' actions run on Node 24 (`actions/checkout` and `actions/setup-node` v7).
+- Approving a pull request on GitHub no longer sends the spec back at G3, even when the approval
+  has a remark such as "LGTM". A comment or a request for changes still does.
 
 Known limitation: nothing stops an epic from being merged at G1 while one of its cards is still open;
 answer every card before merging.

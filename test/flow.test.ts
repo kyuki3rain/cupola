@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { feedbackOf } from "../src/host/github.js";
 import { main } from "../src/main.js";
 import { filesTracker } from "../src/tracker/files.js";
 import { type FakeHost, fakeHost } from "./fake-host.js";
@@ -138,6 +139,39 @@ describe("a catalog spec from filing to G3", () => {
       gate: "G3",
       next: { command: `cupola-complete ${ID}` },
     });
+
+    // GitHub's reviews of the whole change: an approval with a remark leaves it at G3,
+    // while a comment or a request for changes sends it back.
+    const reviewed = (state: string) =>
+      feedbackOf({
+        reviews: {
+          nodes: [
+            {
+              id: "R1",
+              state,
+              author: { login: "ana", __typename: "User" },
+              authorAssociation: "MEMBER",
+              body: "LGTM",
+              submittedAt: "2026-11-28T00:00:00Z",
+            },
+          ],
+        },
+        reviewThreads: { nodes: [] },
+        comments: { nodes: [] },
+      });
+    host.given = reviewed("APPROVED");
+    expect((await cupola(dir, "status", ID)).json).toMatchObject({
+      status: "awaiting-acceptance",
+      gate: "G3",
+    });
+    for (const state of ["COMMENTED", "CHANGES_REQUESTED"]) {
+      host.given = reviewed(state);
+      expect((await cupola(dir, "status", ID)).json).toMatchObject({
+        status: "ai-working",
+        next: { command: `cupola-spec-run ${ID}` },
+      });
+    }
+    host.given = { feedback: [], answers: [] };
 
     // A person leaves feedback on the change: that sends it back, and the run starts again at review.
     host.given.feedback.push({
