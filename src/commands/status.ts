@@ -305,7 +305,7 @@ export async function caseStatus(
       gate: null,
       next: {
         kind: "nothing",
-        text: `It follows its work: ${running.map((e) => `${e.id} (${e.status === "done" ? `released; ${e.pending?.join(", ")} not started` : e.status})`).join(", ")}.`,
+        text: `It follows its ${executions.length > 0 ? "work" : "epics"}: ${running.map((e) => `${e.id} (${e.status === "done" ? `released; ${e.pending?.join(", ")} not started` : e.status})`).join(", ")}.`,
       },
     };
   }
@@ -316,7 +316,7 @@ export async function caseStatus(
     gate: "G5",
     next: {
       kind: "gate",
-      text: `Its work is done (${counted.map((e) => e.id).join(", ")}); judge whether the problem is gone.`,
+      text: `Its ${executions.length > 0 ? "work is" : "epics are"} done (${counted.map((e) => e.id).join(", ")}); judge whether the problem is gone.`,
       command: `cupola-resolve ${id}`,
     },
   };
