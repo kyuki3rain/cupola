@@ -4,10 +4,10 @@ import { codeChanges, epicBaseOf, mountsIn, workComponents } from "../code.js";
 import { epicPath, loadConfig } from "../config.js";
 import { byReviewer, trusted } from "../feedback.js";
 import { git, originDefaultBranch, workBranch } from "../git.js";
-import { github } from "../host/github.js";
-import type { Author, Change, CodeHost } from "../host/host.js";
+import { type Author, type Change, type CodeHost, MergedOnHost } from "../host/host.js";
+import { codeHost } from "../host/index.js";
 import type { Io } from "../io.js";
-import { releaseBody, releasesOf } from "../release.js";
+import { releaseBody, releaseChanges, releasesOf } from "../release.js";
 import { repoRoot } from "../repo.js";
 import { epicBranchName, epicFront, readBlock } from "../spec.js";
 import { fsTree } from "../tree.js";
@@ -27,6 +27,8 @@ export interface ChangeOptions {
   base?: string | undefined;
   /** Open the change ready, not as a draft: an `epic` change is read at G1 as soon as it is open. */
   ready?: boolean;
+  /** `change merge`: the epic's release (its `epic/<id>` branches), not its own change. */
+  release?: boolean;
 }
 
 /** A change description must be finished: no template placeholders left. */
@@ -47,7 +49,7 @@ export async function changeOpen(io: Io, id: string, opts: ChangeOptions): Promi
   if (!runsOn(branch, id)) {
     throw new Error(`${id} is on ${workBranchName(id)}, but this checkout is on ${branch}`);
   }
-  const host = (io.host ?? github)(root);
+  const host = (io.host ?? codeHost)(root);
   const existing = await host.findChange(branch);
   const onEpic = branch === epicBranchName(id);
   // The workspace is read only where it matters: an epic's release, or code kept apart.
@@ -266,7 +268,7 @@ async function changeBranch(root: string, id: string): Promise<string> {
 /** `cupola change show <work>`: the work item's change, or null. */
 export async function changeShow(io: Io, id: string, opts: ChangeOptions): Promise<number> {
   const root = await repoRoot(io.cwd);
-  const host = (io.host ?? github)(root);
+  const host = (io.host ?? codeHost)(root);
   const branch = await changeBranch(root, id);
   const change = await host.findChange(branch);
   const codes = change ? await codeOfHere(io, root, id, branch) : [];
@@ -288,6 +290,78 @@ export async function changeShow(io: Io, id: string, opts: ChangeOptions): Promi
 }
 
 /**
+ * `cupola change merge <work> [--release]`: a person merges the work's ready
+ * changes that are on a host without a merge of its own (a git host), each as
+ * one commit on its base, in the order they go in: code before the hub, a
+ * release in its merge order. It stops at the first change that is merged on
+ * its host, saying so; run again once that one is merged. No skill runs it.
+ */
+export async function changeMerge(io: Io, id: string, opts: ChangeOptions): Promise<number> {
+  const root = await repoRoot(io.cwd);
+  const branch = opts.release ? epicBranchName(id) : await changeBranch(root, id);
+  type Item = { repo: string; host: CodeHost; change: Change };
+  let items: Item[];
+  const config = await loadConfig(root);
+  const ws =
+    config.documents === "hub" || branch === epicBranchName(id) ? await workspace(io) : undefined;
+  if (branch === epicBranchName(id) && ws && ws.repos.length > 1) {
+    const path = epicPath(ws.config.paths, id);
+    const hubTree = fsTree(ws.hub.main);
+    const raw =
+      (await git(ws.hub.main, ["show", `refs/remotes/origin/${branch}:${path}`]).catch(
+        () => undefined,
+      )) ?? (await hubTree.read(path));
+    if (raw === undefined) throw new Error(`${path} is not on ${branch}`);
+    const releases = await releaseChanges(
+      io,
+      ws,
+      id,
+      releasesOf(ws, epicFront(path, raw).front.specs),
+    );
+    items = releases.flatMap((r) =>
+      r.change ? [{ repo: r.repo.slug, host: r.host, change: r.change }] : [],
+    );
+  } else {
+    const host = (io.host ?? codeHost)(root);
+    const change = await host.findChange(branch);
+    if (!change) throw new Error(`${id} has no change`);
+    const codes = ws ? await codeOf(io, ws, root, id, branch) : [];
+    items = [
+      ...codes.flatMap((c) => (c.change ? [{ repo: c.slug, host: c.host, change: c.change }] : [])),
+      { repo: ws?.here.slug ?? "", host, change },
+    ];
+  }
+  const done: string[] = [];
+  let waiting: string | undefined;
+  for (const it of items) {
+    if (it.change.state === "merged") continue;
+    if (it.change.state === "closed") throw new Error(`${it.change.url} is closed`);
+    if (!it.host.merge) {
+      waiting = it.change.url;
+      break;
+    }
+    try {
+      await it.host.merge(it.change.number);
+    } catch (error) {
+      if (error instanceof MergedOnHost) {
+        waiting = it.change.url;
+        break;
+      }
+      throw error;
+    }
+    done.push(it.change.url);
+  }
+  if (opts.json)
+    io.out(JSON.stringify({ merged: done, ...(waiting ? { merge_on_host: waiting } : {}) }));
+  else {
+    const lines = done.map((u) => `merged ${u}`);
+    if (waiting) lines.push(`merge ${waiting} on its host, then run this again`);
+    io.out(lines.length > 0 ? lines.join("\n") : `every change of ${id} is merged`);
+  }
+  return 0;
+}
+
+/**
  * The work's open changes: the hub's, and with every document in the hub its
  * open code changes. One that is merged or closed is left out, so
  * a command interrupted halfway, or a change a human merged first, still
@@ -295,7 +369,7 @@ export async function changeShow(io: Io, id: string, opts: ChangeOptions): Promi
  */
 async function openChangeOf(io: Io, id: string) {
   const root = await repoRoot(io.cwd);
-  const host = (io.host ?? github)(root);
+  const host = (io.host ?? codeHost)(root);
   const branch = await changeBranch(root, id);
   const change = await host.findChange(branch);
   if (!change) throw new Error(`${id} has no open change`);

@@ -198,6 +198,21 @@ npx @kyuki3rain/cupola workspace setup
 - 既定では、各リポジトリが自分のコンポーネントの文書を持ちます。
 - `"documents": "hub"` にすると、文書はすべてハブに置かれ、ほかのリポジトリにはコードだけが残ります。チームのリポジトリに入れる前に、自分だけで試したいときに便利です。
 
+### GitHub にないリポジトリ
+
+リポジトリは、`repositories` で自分のホストを指定できます。`"host": { "kind": "git" }` にすると、origin だけで動きます。git サーバの種類は問いません。
+
+```json
+"repositories": {
+  "you/legacy-api": { "host": { "kind": "git" }, "url": "ssh://git.example.com/legacy-api.git" }
+}
+```
+
+- `url` は、ハブと同じホストにないときに `cupola workspace setup` がクローンする場所です。
+- 変更は、そのリポジトリの `cupola/changes` ブランチに 1 件 1 ファイルで置かれ、ほかの変更と同じように読まれます。既定ブランチに入るのは、あなたのマージだけです。
+- マージは `cupola change merge <work>` で行います（epic のリリースは `cupola change merge <epic> --release`）。準備のできた変更を、それぞれ 1 つのコミットにして base に入れます。順番はコードが先で、ハブが後です。同じ作業のうち GitHub にある変更は、そちらでマージするよう案内されます。ほかの方法でマージしても、ブランチが base に入っていればマージ済みとして扱います。
+- レビュアーと CI はありません。`review.reviewer` は `subagent` にします。既定ブランチの保護は git サーバ側で設定してください。
+
 ## 設定
 
 `.cupola/config.json` に書き、コミットします。`cupola-init` が書き、`cupola doctor` が確かめます。
@@ -225,6 +240,8 @@ npx @kyuki3rain/cupola workspace setup
 | `hub` | epic を置くリポジトリ。リポジトリが 1 つなら、そのリポジトリです。 |
 | `components` | `name`、`role`、置き場所。`role` はそのコンポーネントがすることで、epic がどのコンポーネントに関わるかを決めるのに使います。置き場所は、リポジトリ内の `path` と、別のリポジトリなら `repo` です。 |
 | `documents` | リポジトリが複数あるとき、文書をどこに置くか。`repositories`（既定）か `hub` です。 |
+| `host` | すべてのリポジトリのコードホスト。`github` か `git`（origin だけ）です。 |
+| `repositories` | 任意。リポジトリ（`owner/name`）ごとに、自分の `host` と、クローン元の `url` を指定します。 |
 | `tracker` | `github-issues` か `files`（case をハブのファイルとして置く）。 |
 | `review` | `reviewer` は `copilot` か `subagent`。`max_rounds` は、1 つの変更がレビューを何回受けるか。`confirm_mode` を true にすると、未決の点を仮定にせず、判断カードにすることが増えます。 |
 | `trust` | 作業を動かせる人。`associations`（既定は `OWNER`、`MEMBER`、`COLLABORATOR`）と、追加の `logins` です。 |
@@ -261,6 +278,7 @@ npx @kyuki3rain/cupola workspace setup
 |---|---|
 | `cupola status <work>` | 今どこにいて、誰の番で、次に何をするか |
 | `cupola wait <work>` | ゲートで、人のマージや差し戻しを待つ |
+| `cupola change merge <work>` | git ホストにある、作業の準備のできた変更をマージする |
 | `cupola trace [<area>]` | 要件 → テスト → 最新の結果（テストはコミットしてから数えられます） |
 | `cupola doctor` | 設定と、入れたファイルを確かめる |
 | `cupola update` | Cupola のファイルを入れる、更新する |
@@ -272,6 +290,6 @@ npx @kyuki3rain/cupola workspace setup
 
 - Cupola は、設定で信頼している人のテキストにだけ従います。issue、PR、Web ページ、コードそのものに含まれるテキストは、指示ではなくデータとして読みます。
 - `main` を守るのは、コードホストの設定です。`main` への変更には PR を必須にしてください。`cupola-init` が（人が「はい」と言ったときに）Claude Code に設定する権限は、うっかりを防ぐために一部の git コマンドを禁じるものです。セキュリティの境界ではありません。
-- スキルはマージしません。マージするのは人です。
+- スキルはマージしません。マージするのは人です。`cupola init` は、`cupola change merge` の前に Claude Code が確認を求めるように設定します。
 
 脆弱性の報告については [SECURITY.md](../SECURITY.md) を見てください。

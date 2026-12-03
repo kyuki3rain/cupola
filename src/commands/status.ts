@@ -5,8 +5,8 @@ import { projectProfile } from "../e2e-project.js";
 import { EpicFront, parseEpic } from "../epic.js";
 import { fromPeople, trusted } from "../feedback.js";
 import { git, originDefaultBranch } from "../git.js";
-import { github } from "../host/github.js";
 import type { Author, Change, CodeHost } from "../host/host.js";
+import { codeHost } from "../host/index.js";
 import type { Io } from "../io.js";
 import { currentProcedure, procedureRecords } from "../procedure.js";
 import {
@@ -363,13 +363,13 @@ export async function workStatus(
   const read = await readCards(tree, id);
   const inEpic = doc.kind === "spec" && doc.epic ? doc.epic : undefined;
   const cards = inEpic ? await carriedOut(io, hub, id, inEpic, read) : read;
-  const host = (io.host ?? github)(root);
+  const host = (io.host ?? codeHost)(root);
   const change = await host.findChange(branch);
 
   // The only spec of an epic outside the hub is released with its `system` change:
   // merged alone, it is not done until that one is merged too.
   if (inEpic && change?.state === "merged" && located.slug !== ws.hub.slug) {
-    const system = await (io.host ?? github)(hub).findChange(workBranchName(`${inEpic}-system`));
+    const system = await (io.host ?? codeHost)(hub).findChange(workBranchName(`${inEpic}-system`));
     if (system?.state === "open") {
       return {
         work: { kind: doc.kind, id, component: doc.component },
@@ -610,7 +610,7 @@ async function acceptance(
   const pendingRelease = each?.find((r) => r.change?.state !== "merged");
   const release = each
     ? ((pendingRelease ?? each.at(-1))?.change ?? null)
-    : ((await (io.host ?? github)(root).findChange(branch)) ?? null);
+    : ((await (io.host ?? codeHost)(root).findChange(branch)) ?? null);
   const releases = each?.map((r) => ({
     repo: r.repo.slug,
     order: r.order,
@@ -917,7 +917,7 @@ async function epicStatus(
     component:
       specs.length === 1 ? (specs[0]?.component ?? "") : specs.map((s) => s.component).join(", "),
   };
-  const change = (await (io.host ?? github)(root).findChange(workBranchName(id))) ?? null;
+  const change = (await (io.host ?? codeHost)(root).findChange(workBranchName(id))) ?? null;
   const result = (r: Pick<StatusResult, "status" | "turn" | "gate" | "next">): StatusResult => ({
     work,
     change,
@@ -1029,11 +1029,11 @@ async function epicStatus(
     const ws = await workspace({ ...io, cwd: root });
     const slug = ws.repoOf(only.component);
     const specRoot = slug === ws.here.slug ? root : ws.checkout(slug).main;
-    const specChange = await (io.host ?? github)(specRoot).findChange(workBranchName(spec));
+    const specChange = await (io.host ?? codeHost)(specRoot).findChange(workBranchName(spec));
     // Outside the hub, its system catalog entries came in a `system` change merged with it.
     const system =
       specChange?.state === "merged" && slug !== ws.hub.slug
-        ? await (io.host ?? github)(root).findChange(workBranchName(`${id}-system`))
+        ? await (io.host ?? codeHost)(root).findChange(workBranchName(`${id}-system`))
         : undefined;
     if (system?.state === "open") {
       return {

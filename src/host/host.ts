@@ -51,6 +51,9 @@ export interface Check {
   state: "pass" | "fail" | "pending" | "skipping" | "cancel";
 }
 
+/** A change on a host where people merge on the host itself, not through `cupola change merge`. */
+export class MergedOnHost extends Error {}
+
 /** The code host adapter. Skills reach the host only through the CLI. */
 export interface CodeHost {
   /** The latest change whose head is the branch, in any state. */
@@ -90,4 +93,10 @@ export interface CodeHost {
   hasCi(): Promise<boolean>;
   /** The change's CI checks; empty when there are none. */
   checks(number: number): Promise<Check[]>;
+  /**
+   * Merges a ready change into its base as one commit, for a host where
+   * people do not merge on the host itself (`cupola change merge`). Absent
+   * where they do.
+   */
+  merge?(number: number): Promise<void>;
 }

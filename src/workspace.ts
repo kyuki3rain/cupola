@@ -5,12 +5,14 @@ import {
   type CodePlace,
   type Config,
   cloneName,
+  cloneUrlOf,
   loadConfig,
   resolveComponents,
 } from "./config.js";
 import { git, originDefaultBranch } from "./git.js";
-import { github, repoOf } from "./host/github.js";
+import { repoOf } from "./host/github.js";
 import type { CodeHost } from "./host/host.js";
+import { hostFor } from "./host/index.js";
 import type { Io } from "./io.js";
 import { repoRoot } from "./repo.js";
 import { specDocPath } from "./work.js";
@@ -101,6 +103,16 @@ export function reposOf(config: Config): string[] {
   return out;
 }
 
+/** Whether two clone URLs name the same repository, a trailing `.git` or slash aside. */
+export function sameUrl(a: string | undefined, b: string | undefined): boolean {
+  const norm = (u: string) =>
+    u
+      .trim()
+      .replace(/\/+$/, "")
+      .replace(/\.git$/, "");
+  return a !== undefined && b !== undefined && a !== "" && b !== "" && norm(a) === norm(b);
+}
+
 function same(slugs: string[], slug: string): boolean {
   return slugs.some((s) => s.toLowerCase() === slug.toLowerCase());
 }
@@ -135,9 +147,17 @@ export async function checkoutDirs(hubMain: string): Promise<Map<string, string>
 }
 
 /** Which configured repository a checkout is: git config first, then origin. */
-async function identify(main: string, slugs: string[]): Promise<string | undefined> {
+async function identify(
+  main: string,
+  slugs: string[],
+  config: Config,
+): Promise<string | undefined> {
   const named = await gitConfig(main, "cupola.repo");
   if (named) return canonical(slugs, named);
+  const url = await git(main, ["remote", "get-url", "origin"]).catch(() => "");
+  // A repository on another host names its clone URL: origin is that URL, not `owner/name`.
+  const byUrl = slugs.find((s) => sameUrl(cloneUrlOf(config, s), url));
+  if (byUrl) return byUrl;
   const origin = await originSlug(main);
   if (origin) {
     const found = canonical(slugs, origin);
@@ -164,7 +184,7 @@ export async function workspace(io: Io, assumeHub = false): Promise<Workspace> {
   const slugs = slugsOf(config);
   const repos = reposOf(config);
   const main = await mainCheckout(root);
-  const slug = (await identify(main, slugs)) ?? (assumeHub ? config.hub : undefined);
+  const slug = (await identify(main, slugs, config)) ?? (assumeHub ? config.hub : undefined);
   if (!slug) {
     throw new Error(
       `${main} is none of the configured repositories (${slugs.join(", ")}): run \`cupola workspace setup\` in the hub`,
@@ -223,7 +243,10 @@ export async function workspace(io: Io, assumeHub = false): Promise<Workspace> {
       return canonical(repos, repo) ?? repo;
     },
     codeOf: (name) => component(name).code,
-    host: (io2, s) => (io2.host ?? github)(checkout(s).main),
+    host: (io2, s) => {
+      const main = checkout(s).main;
+      return io2.host ? io2.host(main) : hostFor(config, main, canonical(repos, s) ?? s);
+    },
   };
 }
 
@@ -352,5 +375,5 @@ export function epicRepos(ws: Workspace, components: string[]): RepoCheckout[] {
  * cannot tell.
  */
 export async function identifyRepo(root: string, config: Config): Promise<string | undefined> {
-  return identify(await mainCheckout(root), slugsOf(config));
+  return identify(await mainCheckout(root), slugsOf(config), config);
 }

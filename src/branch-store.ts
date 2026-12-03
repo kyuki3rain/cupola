@@ -1,0 +1,109 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { git, gitWith } from "./git.js";
+
+/**
+ * Files kept on a branch of origin that nothing checks out: Cupola's records
+ * (the files tracker's cases, a git host's changes). Writes go through a
+ * temporary index straight to a commit, so no checkout is touched, and are
+ * pushed at once so that everyone sees them.
+ */
+export interface BranchStore {
+  /** origin's tip of the branch, fetched; undefined while nothing was ever written. */
+  tip(): Promise<string | undefined>;
+  /** A file at a commit; undefined when it is not there. */
+  read(commit: string, path: string): Promise<string | undefined>;
+  /** The files directly under a directory at a commit. */
+  list(commit: string, dir: string): Promise<string[]>;
+  /**
+   * Commits one file on top of the tip and pushes it, retried when someone
+   * pushed first. `change` is given the tip (undefined before the first
+   * write) and whether this is a retry, and gives the path and new text, or
+   * undefined when there is nothing to write — after a retry, a push that
+   * failed to report may have landed.
+   */
+  write(
+    change: (
+      parent: string | undefined,
+      retried: boolean,
+    ) => Promise<{ path: string; text: string } | undefined>,
+    message: string,
+  ): Promise<void>;
+}
+
+export function branchStore(root: string, branch: string, trackingRef: string): BranchStore {
+  async function tip(): Promise<string | undefined> {
+    try {
+      await git(root, ["ls-remote", "--exit-code", "--heads", "origin", `refs/heads/${branch}`]);
+    } catch (error) {
+      if ((error as { code?: number }).code === 2) return undefined;
+      throw new Error(`cannot reach origin to read ${branch}; try again when it is reachable`);
+    }
+    await git(root, ["fetch", "--quiet", "origin", `+refs/heads/${branch}:${trackingRef}`]);
+    return git(root, ["rev-parse", trackingRef]);
+  }
+
+  return {
+    tip,
+    async read(commit, path) {
+      try {
+        return await git(root, ["show", `${commit}:${path}`]);
+      } catch {
+        return undefined;
+      }
+    },
+    async list(commit, dir) {
+      return (await git(root, ["ls-tree", "--name-only", commit, `${dir}/`]))
+        .split("\n")
+        .filter((p) => p !== "");
+    },
+    async write(change, message) {
+      for (let attempt = 0; ; attempt++) {
+        const parent = await tip();
+        const file = await change(parent, attempt > 0);
+        if (file === undefined) return;
+        const dir = await mkdtemp(join(tmpdir(), "cupola-store-"));
+        try {
+          const env = { GIT_INDEX_FILE: join(dir, "index") };
+          await gitWith(root, parent ? ["read-tree", parent] : ["read-tree", "--empty"], { env });
+          const blob = await gitWith(root, ["hash-object", "-w", "--stdin"], { input: file.text });
+          await gitWith(
+            root,
+            ["update-index", "--add", "--cacheinfo", `100644,${blob},${file.path}`],
+            { env },
+          );
+          const tree = await gitWith(root, ["write-tree"], { env });
+          const commit = await gitWith(
+            root,
+            ["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", message],
+            { env },
+          );
+          try {
+            await git(root, ["push", "--quiet", "origin", `${commit}:refs/heads/${branch}`]);
+            return;
+          } catch (error) {
+            const stderr = (error as { stderr?: string }).stderr ?? "";
+            // Only a race is retried: someone else's write landed first. Anything else is reported.
+            const raced = /non-fast-forward|fetch first|\(stale info\)/.test(stderr);
+            if (!raced || attempt >= 2)
+              throw new Error(`could not push ${branch} to origin (${pushProblem(stderr)})`);
+          }
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      }
+    },
+  };
+}
+
+/** The lines of a failed push's stderr that say why. */
+export function pushProblem(stderr: string): string {
+  return (
+    stderr
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => /^(!|error:|fatal:|remote:)/.test(l) && !/^remote:\s*$/.test(l))
+      .join("; ") || "unknown reason"
+  );
+}

@@ -40,10 +40,14 @@ whole repository as one component); this dialogue decides the rest from the code
    repositories (a full adoption later moves to `repositories`), or when the other
    repositories are owned by others or should not carry a tool's files; otherwise `repositories`. With
    `hub`, nothing is installed in the other repositories.
-3. **Tracker, reviewer, language.**
+3. **Hosts, tracker, reviewer, language.**
+   - Host: `github` for every repository on GitHub. A repository elsewhere (another git server) gets
+     `repositories.<owner/name>` with `host: { "kind": "git" }` and its clone `url` (its origin), when
+     the hub is on another host. Its changes are merged by a person with `cupola change merge`.
    - Tracker: `github-issues` when the host is GitHub and the project files issues there; otherwise
      `files` (cases as files in the hub).
-   - Reviewer: `copilot` when the host offers it to the project; otherwise `subagent`.
+   - Reviewer: `copilot` when the host offers it to the project and every repository is on GitHub;
+     otherwise `subagent`.
    - Language: the one the project writes in, confirmed.
    - Time zone (`timezone`): the one the team dates its records in; `cupola init` wrote this machine's
      (an IANA name such as `Asia/Tokyo`), confirmed.

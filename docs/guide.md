@@ -226,6 +226,27 @@ clones the others under the hub. By default each repository keeps the documents 
 with `"documents": "hub"`, the hub keeps every document and the others hold only code — useful when
 you are trying Cupola before bringing it to the team's repositories.
 
+### A repository that is not on GitHub
+
+A repository can name its own host in `repositories`. With `"host": { "kind": "git" }` it needs nothing
+but its origin, on any git server:
+
+```json
+"repositories": {
+  "you/legacy-api": { "host": { "kind": "git" }, "url": "ssh://git.example.com/legacy-api.git" }
+}
+```
+
+- `url` is where `cupola workspace setup` clones it from, when it is not on the hub's host.
+- Its changes are kept on its branch `cupola/changes`, one file each, and are read like any other
+  change; nothing goes on its default branch but your merges.
+- You merge them with `cupola change merge <work>` (`cupola change merge <epic> --release` for an epic's release): each
+  ready change becomes one commit on its base, code before the hub. A change on GitHub in the same work
+  is named for you to merge there. A merge done any other way counts too, as long as the branch is in
+  the base.
+- It has no reviewer and no CI, so `review.reviewer` is `subagent`; and protecting its default branch
+  is up to the git server.
+
 ## Configuration
 
 `.cupola/config.json`, committed. `cupola-init` writes it; `cupola doctor` checks it.
@@ -253,6 +274,8 @@ you are trying Cupola before bringing it to the team's repositories.
 | `hub` | The repository epics live in. With one repository, the repository itself. |
 | `components` | `name`, `role` (what it does, used to decide which components an epic touches), and where it lives: `path` in the repository, and `repo` when it is another repository. |
 | `documents` | With several repositories: `repositories` (default) or `hub`. |
+| `host` | The code host of every repository: `github`, or `git` (origin alone). |
+| `repositories` | Optional, per repository (`owner/name`): its own `host`, and `url` to clone it from. |
 | `tracker` | `github-issues`, or `files` (cases as files in the hub). |
 | `review` | `reviewer`: `copilot` or `subagent`. `max_rounds`: how many review rounds a change gets. `confirm_mode`: when true, more open points become decision cards instead of assumptions. |
 | `trust` | Whose words steer the work: `associations` (default `OWNER`, `MEMBER`, `COLLABORATOR`) and extra `logins`. |
@@ -289,6 +312,7 @@ The CLI commands you may run yourself:
 |---|---|
 | `cupola status <work>` | Where it stands, whose turn, what next |
 | `cupola wait <work>` | Wait for your merge or send-back at a gate |
+| `cupola change merge <work>` | Merge the work's ready changes on a git host |
 | `cupola trace [<area>]` | Requirements → tests → latest results (tests count once committed) |
 | `cupola doctor` | Check the configuration and installed files |
 | `cupola update` | Install or update Cupola's files |
@@ -304,6 +328,6 @@ Run them with `npx @kyuki3rain/cupola …`, or install the package to have `cupo
 - What protects `main` is your code host: require a pull request for it. The permissions `cupola-init`
   sets up for Claude Code (when you say yes) deny some git commands to prevent mistakes; they are not a
   security boundary.
-- No skill merges. People merge.
+- No skill merges. People merge; `cupola init` makes Claude Code ask before `cupola change merge`.
 
 See [SECURITY.md](../SECURITY.md) to report a vulnerability.

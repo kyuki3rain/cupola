@@ -258,6 +258,9 @@ describe("setup claude", () => {
     expect(asked("cupola work close 12 --body-file f")).toBe(true);
     expect(asked("npx @kyuki3rain/cupola work close 12 --body-file f")).toBe(true);
     expect(asked("cupola work list --json")).toBe(false);
+    expect(asked("cupola change merge share-api --json")).toBe(true);
+    expect(asked("npx @kyuki3rain/cupola change merge share --release")).toBe(true);
+    expect(asked("cupola change open share-api --json")).toBe(false);
   });
 
   it("writes no permissions when the other settings have every rule already", async () => {
