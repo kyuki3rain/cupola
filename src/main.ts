@@ -19,6 +19,7 @@ import {
 import { epicAbort, epicBranch, epicSync } from "./commands/epic.js";
 import { executionRecord, executionStart } from "./commands/execution.js";
 import { initCommand, updateCommand } from "./commands/install.js";
+import { listLocks } from "./commands/locks.js";
 import { runEnd, runFinish, runNext, runRecord } from "./commands/run.js";
 import { claudeItems, SQUASH_JQ, setup } from "./commands/setup.js";
 import { specInit } from "./commands/spec.js";
@@ -91,6 +92,7 @@ Commands:
   trace [<area>]             Requirements → tests → latest results (--index regenerates the catalog index)
   check                      Self-check the catalog and Cupola documents before opening a change
   status <work>              Where a work item stands, whose turn it is, and what comes next (--case: a case only)
+  locks [<component>]        The locks on shared e2e environments: who holds each, since when, and the id to take it over
   wait <work>                At G1, G3, or G4: waits, with no model running, until the human merges or sends it back, then prints the new status (--timeout <s>, --interval <s>)
   adr list                   The decision records, newest first, derived from their front matter (--applies-to x,y)
   epic branch <epic>         Create the epic branch of an agreed epic with two or more specs
@@ -335,6 +337,10 @@ export async function main(argv: string[], given: Io): Promise<number> {
     case "trace": {
       const [, area] = positionals;
       return guard(() => trace(io, area, { json, index: values.index === true }));
+    }
+    case "locks": {
+      const [, component] = positionals;
+      return guard(() => listLocks(io, component, { json }));
     }
     case "check":
       return guard(() => check(io, { json }));

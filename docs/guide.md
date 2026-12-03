@@ -391,6 +391,7 @@ The CLI commands you may run yourself:
 | `cupola change merge <work>` | Merge the work's ready changes on a git host |
 | `cupola change ready <work>` | Mark the work's change ready, as to merge an epic with cards still open on a git host |
 | `cupola trace [<area>]` | Requirements → tests → latest results (tests count once committed) |
+| `cupola locks [<component>]` | Who holds each shared e2e environment, since when, and the id to take it over once that session has ended |
 | `cupola doctor` | Check the configuration and installed files |
 | `cupola update` | Install or update Cupola's files |
 | `cupola setup claude\|host` | Claude Code permissions and code host settings, item by item |

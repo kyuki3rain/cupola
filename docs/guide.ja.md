@@ -302,6 +302,7 @@ Cupola はコンポーネント単位で動きます。そのため、リポジ�
 | `cupola change merge <work>` | git ホストにある、作業の準備のできた変更をマージする |
 | `cupola change ready <work>` | 作業の変更をレビュー可能にする（git ホストで、カードが残ったまま epic をマージするときなど） |
 | `cupola trace [<area>]` | 要件 → テスト → 最新の結果（テストはコミットしてから数えられます） |
+| `cupola locks [<component>]` | 共有 e2e 環境を誰がいつから押さえているかと、そのセッションが終わっていたときに引き継ぐための id |
 | `cupola doctor` | 設定と、入れたファイルを確かめる |
 | `cupola update` | Cupola のファイルを入れる、更新する |
 | `cupola setup claude\|host` | Claude Code の権限とコードホストの設定を、項目ごとに |

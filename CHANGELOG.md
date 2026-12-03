@@ -92,6 +92,9 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
   recording the outcome, as `cupola run next` already did, and `cupola-abort` says so in its report.
 - While a run is marked active, `cupola status` says who started it, in which session, and how long
   ago, and names the take-over command for when that session is gone.
+- `cupola locks [<component>]` lists the locks on shared e2e environments, read only: the
+  environment, the work, who holds it, in which session, since when and how long ago, and the id a run
+  takes it over with.
 - `cupola-init` fills `verification.test_reports` from where the project's test run writes JUnit XML,
   without asking, and says what it wrote (or what to add) in its report.
 - The guide explains `trust` (who is trusted by default, adding logins, and what it means with a `git`

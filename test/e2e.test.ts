@@ -228,6 +228,30 @@ describe("a shared e2e environment", () => {
       turn: "ai",
     });
 
+    // `cupola locks` lists who holds each, since when, and the id to take it over.
+    const listed = await cupola(dir, "s1", "locks", "api");
+    expect(listed.locks.map((l: { environment: string }) => l.environment)).toEqual([
+      "api.staging",
+      "api.staging-2",
+    ]);
+    expect(listed.locks[0]).toMatchObject({
+      component: "api",
+      repo: "acme/app",
+      work: "other-spec",
+      phase: "e2e",
+      who: "sam@example.com",
+      session: "s9",
+      since: "2026-11-20T09:00:00Z",
+      id: "other-11",
+    });
+    expect(listed.locks[0].ago).toMatch(/ ago$/);
+    await expect(cupola(dir, "s1", "locks", "web")).rejects.toThrow("not a component");
+    const text: string[] = [];
+    await main(["locks"], { out: (l) => text.push(l), err: () => {}, cwd: dir, env: {} });
+    expect(text[0]).toMatch(
+      /^api\.staging: other-spec \(e2e\), sam@example\.com, session s9, since 2026-11-20T09:00:00Z \(.+ ago\); .*--take-over other-11$/,
+    );
+
     // That session ended: the lock is taken over, and the checks run on it.
     const taken = await cupola(w, "s2", "run", "next", ID, "--take-over", "other-11");
     expect(taken).toMatchObject({ phase: "e2e", given: { locks: ["api.mail", "api.staging"] } });
