@@ -216,6 +216,10 @@ describe("a running epic", () => {
     git(draft, "push", "-q", "origin", "HEAD:main");
     const change = host.changes.get("cupola/shared-lists");
     if (change) change.state = "merged";
+    // Before the run takes R2 in, its status already shows where it will resume.
+    const before = await cupola(dir, "status", "shared-lists-api");
+    expect(before).toMatchObject({ status: "ai-working", run: { phase: "acceptance" } });
+    expect(before.next.text).toContain("R2 of shared-lists, agreed, redesigns it");
     const redo = await cupola(api, "run", "next", "shared-lists-api");
     expect(redo.phase).toBe("acceptance");
     const record = JSON.parse(

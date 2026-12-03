@@ -271,6 +271,26 @@ export function endingCard(record: Record | undefined, cards: Card[]): Card | un
 }
 
 /**
+ * Sends a full spec's run back to its acceptance tests for an agreed revision
+ * that redesigns it: the tests were written from the examples the revision may
+ * change. Changes `record` in place.
+ */
+export function redoFromAcceptance(record: Record): void {
+  const order = record.phases.map((p) => p.name);
+  const from = order.indexOf("acceptance");
+  if (from < 0) return;
+  for (const p of record.phases.slice(from)) {
+    if (p.state === "done") p.state = "redo";
+    else if (p.state === "running") p.state = "pending";
+    else if (p.state === "skipped" && p.skipped_by && order.indexOf(p.skipped_by) >= from) {
+      p.state = "pending";
+      delete p.skipped_by;
+      delete p.note;
+    }
+  }
+}
+
+/**
  * Starts a new record from send-backs: the phases they touch are
  * to be redone from the earliest one named, and the phases before it are done.
  */
