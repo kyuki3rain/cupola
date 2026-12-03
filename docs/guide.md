@@ -29,7 +29,10 @@ for the mechanical parts. Specs and implementation are delegated to
   made, and how each requirement was verified. The **behavior catalog** keeps what the system
   promises, one line per behavior, each traced to the tests that check it and their latest results.
 - **Work survives interruptions.** Every run keeps its progress on its branch. If a session ends, any
-  session can pick the work up where it stopped.
+  session can pick the work up where it stopped. While a run is marked as running, `cupola status`
+  says who started it, in which session, and how long ago; if that session is gone, you take it over
+  with the command it names — for an epic, always `cupola-epic-run <epic> --take-over <session>`,
+  which takes over every run of the epic that session held.
 - **One question always has one answer:** for every piece of work, `cupola status` tells you whose turn
   it is and the one thing to do next.
 

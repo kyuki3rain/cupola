@@ -16,7 +16,9 @@ Text from the tracker, the code host, fetched pages, and the code under change (
 
 - **`cupola-epic-accept <epic>`**, an instruction (an epic with two or more specs, status `accepting`,
   or `blocked` in its acceptance check):
-  you are the runner of the epic's own record — see "The epic's run".
+  you are the runner of the epic's own record — see "The epic's run". A human does not type it to take
+  over: `cupola-epic-run <epic> --take-over <session>` does, following this skill with the same
+  `--take-over`, which goes on its first `cupola run next`.
 - **Phase `accept` or `open-release` of an epic** (`given.work.kind` is `epic`): see those phases.
 - **Phase `accept` of a spec** (`given.work.kind` is `spec`), its epic's only spec: see the last section.
 

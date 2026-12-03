@@ -16,7 +16,7 @@ import {
 } from "../record.js";
 import { releaseChanges, releasesOf } from "../release.js";
 import { epicBranchName, specName, specNamesOf } from "../spec.js";
-import { askOf, blockedBy, deriveStatus, type StatusResult } from "../status.js";
+import { ago, askOf, blockedBy, deriveStatus, type StatusResult } from "../status.js";
 import type { CaseDoc } from "../tracker/tracker.js";
 import { gitTree, type Tree } from "../tree.js";
 import {
@@ -859,8 +859,8 @@ async function acceptance(
       next: active
         ? {
             kind: "nothing",
-            text: `The acceptance check is running (${active.who}, session ${active.session}). If that session has ended, resume with --take-over ${active.id}.`,
-            command: `cupola-epic-accept ${id} --take-over ${active.id}`,
+            text: `The acceptance check is running (${active.who}, session ${active.session}, ${ago(active.since) ?? `since ${active.since}`}). If that session has ended, take it over with \`cupola-epic-run ${id} --take-over ${active.session}\`.`,
+            command: `cupola-epic-run ${id} --take-over ${active.session}`,
           }
         : {
             kind: "run",
@@ -1411,9 +1411,15 @@ async function epicStatusOf(
       };
     } else if (running.length > 0) {
       turn = "ai";
+      // The epic's run's session takes over all its runners at once; a spec run by hand, its own.
+      const ran = epicRunSession(id, running);
+      const sessions = ran
+        ? [ran.session]
+        : [...new Set(running.map((s) => s.active?.session ?? ""))].filter(Boolean);
+      const takeOver = sessions.map((s) => `\`cupola-epic-run ${id} --take-over ${s}\``);
       next = {
         kind: "nothing",
-        text: `Running: ${running.map((s) => `${s.id} (session ${s.active?.session})`).join(", ")}. If a session has ended, resume its spec with \`cupola-spec-run <spec> --take-over <marker>\` (\`cupola status <spec>\` gives it).`,
+        text: `Running: ${running.map((s) => `${s.id} (session ${s.active?.session})`).join(", ")}. If that session has ended, take it over with ${takeOver.join(" or ")}.`,
       };
     } else if (each.some((s) => s.status === "waiting")) {
       turn = "ai";

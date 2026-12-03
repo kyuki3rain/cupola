@@ -5,8 +5,17 @@ description: After G1, creates an agreed Cupola epic's specs and runs every spec
 
 # cupola-epic-run
 
-An instruction a human gives after G1. Argument: the epic id. It never asks a question; if
-the run cannot go on, it stops and says why in the report.
+An instruction a human gives after G1. Argument: the epic id, and optionally `--take-over <session or
+marker id>` when `cupola status` named it: the human's judgment that the session that held the epic's
+runs has ended. It never asks a question; if the run cannot go on, it stops and says why in the report.
+
+**Taking over.** `--take-over <session>` takes over every marker of the epic held by that session —
+each spec's run (its runners' sessions are `<session>-<component>`) and the acceptance check's — and
+`--take-over <marker id>` that one marker. It is the only take-over a human gives for an epic: never
+check whether that session is alive, and never take over a marker the human did not name. A spec whose
+status shows `active` that it names counts as able to move (step 6), and its runner, the one-spec run
+(step 5), and the acceptance check (step 6.4) are given the same `--take-over` for their first
+`cupola run next`; the CLI matches it to each marker. Then the loop goes on as usual.
 
 Write what humans read — your report, change descriptions, replies on the change, cases, cards, catalog
 entries, docs, the documents of fixes and catalog specs — in the configured `language`; what only agents
@@ -28,7 +37,8 @@ research) — in English. IDs and keys stay English.
    the report under "For you to look at". `<paths.epics>` and `<paths.acceptance>` below are the
    directories in its `paths` (by default under `.cupola/`).
 2. `cupola status <epic> --json`:
-   - `next.command` is `cupola-epic-run <epic>`: go on.
+   - `next.command` is `cupola-epic-run <epic>` (with or without `--take-over`), or `--take-over` was
+     given: go on.
    - It has `spec` and `next.command` starts with `cupola-spec-run` (one spec, created): go to step 5.
    - `status` is `accepting` (two or more specs, every spec done): go on — step 4 writes any
      acceptance-check scripts still missing, and step 6 moves on to the acceptance.
@@ -87,7 +97,8 @@ research) — in English. IDs and keys stay English.
      `run` command can run them from that directory. It runs them (they fail now, while nothing
      is built; for an epic already `accepting`, they may pass), commits and pushes them to the epic branch (`accept: checks <epic>`),
      and lists them in its reply.
-5. **One spec:** follow the `cupola-spec-run` skill for `<spec>` in this session. Its report is this
+5. **One spec:** follow the `cupola-spec-run` skill for `<spec>` in this session (with `--take-over`,
+   when given). Its report is this
    skill's report; in "Where things stand", name the epic too: an epic with one spec takes its spec's
    statuses, and its G3 is also its release. Then step 8, waiting on the epic itself; nothing else.
 6. **Two or more — the session.** Choose a session name once: `cupola-<epic>-<unix seconds>`. Keep one
@@ -116,7 +127,8 @@ research) — in English. IDs and keys stay English.
       only for a runner. Whichever comes first wakes you;
       stop the watch if it is still going. Read only each ended runner's result line and take it off the running list. Loop.
    4. Stop when no runner is running, none can be started, and no spec has a `takeIn`. When `cupola status <epic> --json` is then
-      `accepting` — every spec done — follow the `cupola-epic-accept` skill for `<epic>` in this session;
+      `accepting` — every spec done — follow the `cupola-epic-accept` skill for `<epic>` in this session
+      (with `--take-over`, when given and the acceptance check's marker is the one it names);
       when its run stops at `waiting` because it added a fix spec, loop again (a shared environment in
       use: that skill waits for it).
 
@@ -124,7 +136,9 @@ research) — in English. IDs and keys stay English.
 
    > You are the spec runner for Cupola spec `<spec>` of epic `<epic>`. Follow the `cupola-spec-run`
    > skill for `<spec>`, with two differences: use the session name `<session>-<component>` instead of
-   > choosing one (its step 2), and instead of its report (step 6), reply with exactly one JSON line in
+   > choosing one (its step 2), with `--take-over <value>` on its first `cupola run next` (only when this
+   > session was given one and the spec's marker is one it names), and instead of its report (step 6),
+   > reply with exactly one JSON line in
    > the shape of `cupola template runner-result`: `{"spec": …, "stopped": "G2" | "G3" | "waiting" |
    > "blocked" | "not-a-fix", "note": …}`. Never ask questions.
 

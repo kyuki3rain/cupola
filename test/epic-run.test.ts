@@ -223,7 +223,32 @@ describe("an epic with two specs", () => {
     expect((await cupola(dir, "status", "shared-lists")).running).toMatchObject({
       session: "cupola-shared-lists-1763629200",
     });
-    expect((await cupola(dir, "status", "shared-lists-api")).status).toBe("ai-working");
+    const held = await cupola(dir, "status", "shared-lists-api");
+    expect(held.status).toBe("ai-working");
+    // The only take-over a human gives is the epic's run's, naming the session that held it.
+    expect(held.next).toMatchObject({
+      kind: "nothing",
+      command: "cupola-epic-run shared-lists --take-over cupola-shared-lists-1763629200-api",
+    });
+    const epicHeld = await cupola(dir, "status", "shared-lists");
+    expect(epicHeld.next.text).toContain(
+      "take it over with `cupola-epic-run shared-lists --take-over cupola-shared-lists-1763629200`",
+    );
+    // That session is gone: a new epic's run takes every marker of it over, by its session.
+    const takenOver = await cupola(
+      api,
+      "run",
+      "next",
+      "shared-lists-api",
+      "--session",
+      "cupola-shared-lists-1763700000-api",
+      "--take-over",
+      "cupola-shared-lists-1763629200",
+    );
+    expect(takenOver.phase).toBe("design");
+    expect((await cupola(dir, "status", "shared-lists")).running).toMatchObject({
+      session: "cupola-shared-lists-1763700000",
+    });
 
     // The provider's design is done (its tasks are approved): the consumer's design starts.
     const specJson = join(api, ".kiro", "specs", "shared-lists-api", "spec.json");

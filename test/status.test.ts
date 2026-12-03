@@ -66,6 +66,20 @@ describe("deriveStatus", () => {
     );
   });
 
+  it("sends the take-over of a spec its epic runs to the epic's run, by session", () => {
+    const active = { id: "a", who: "ana", session: "cupola-e-1-api", since: "t", cli: "0" };
+    const r = deriveStatus({
+      work: { ...work, kind: "spec", id: "e-api", epic: "e" },
+      change: draft,
+      record: { ...record, active: { ...active, phase: "tag-pin" } },
+      cards: [],
+    });
+    expect(r.next).toMatchObject({
+      kind: "nothing",
+      command: "cupola-epic-run e --take-over cupola-e-1-api",
+    });
+  });
+
   it("tells how long ago in minutes, hours, or days", () => {
     const now = new Date("2026-01-10T00:00:00.000Z");
     expect(ago("2026-01-09T23:59:30.000Z", now)).toBe("less than a minute ago");

@@ -9,7 +9,8 @@ You are the **spec runner** for one work item. You take it from where it stands 
 asking anyone anything. You read only what each phase returns; you never read diffs, code, or phase details.
 
 Arguments: the work id (kebab-case), and optionally `--take-over <marker id>`, given by a human after
-`cupola status` named it.
+`cupola status` named it — or, for a spec its epic runs, `--take-over <session>` passed on by
+`cupola-epic-run <epic> --take-over <session>`, the only take-over a human gives for an epic.
 
 ## Rules
 
@@ -40,7 +41,7 @@ Arguments: the work id (kebab-case), and optionally `--take-over <marker id>`, g
    "In progress." (A spec of an epic with two or more specs targets its epic branch; the CLI chooses
    it.)
 4. Loop:
-   1. `cupola run next <work> --session <name> --json` (with `--take-over <id>` the first time, when given).
+   1. `cupola run next <work> --session <name> --json` (with `--take-over <id or session>` the first time, when given).
       - If the answer has `phase` and its `skill` is not installed (no `.claude/skills/<skill>/SKILL.md`),
         do not start an agent: write the outcome yourself — `result: blocked`, `blocker` "<skill> is not
         installed; `npx @kyuki3rain/cupola update` installs it" — record it, and go to step 6.

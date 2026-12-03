@@ -376,13 +376,17 @@ export function deriveStatus({
 
   if (active) {
     const started = ago(active.since, now);
+    // A work its epic runs is taken over through the epic's run, by the session that held it.
+    const takeOver = work.epic
+      ? `cupola-epic-run ${work.epic} --take-over ${active.session}`
+      : `${resume} --take-over ${active.id}`;
     return aiWorking(run, {
       kind: "nothing",
       text:
         `Running ${phase ?? "its last steps"}: ${active.who} started it in session ${active.session}` +
         `${started ? `, ${started}` : ""} (${active.since}). ` +
-        `If that session is gone, take the run over with \`${resume} --take-over ${active.id}\`.`,
-      command: `${resume} --take-over ${active.id}`,
+        `If that session is gone, take the run over with \`${takeOver}\`.`,
+      command: takeOver,
     });
   }
   if (!record && finished) {

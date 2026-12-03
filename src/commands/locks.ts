@@ -8,7 +8,7 @@ import {
   removeLock,
 } from "../e2e.js";
 import type { Io } from "../io.js";
-import type { Runner } from "../record.js";
+import { type Runner, takeOverNames } from "../record.js";
 import { ago } from "../status.js";
 import { workspace } from "../workspace.js";
 
@@ -133,7 +133,10 @@ export async function claimEnvironments(
     // take-over.
     const mine = candidates.find((c) => locks.get(c.id)?.lock.work === claim.work);
     const free = candidates.find((c) => !locks.has(c.id));
-    const over = candidates.find((c) => locks.get(c.id)?.lock.id === claim.runner.takeOver);
+    const over = candidates.find((c) => {
+      const held = locks.get(c.id);
+      return held !== undefined && takeOverNames(claim.runner.takeOver, held.lock);
+    });
     if (mine) {
       const held = locks.get(mine.id) as HeldLock;
       const same = held.lock.session === claim.runner.session && held.lock.id === claim.marker;

@@ -12,6 +12,7 @@ import {
   RecordError,
   recordOutcome,
   serializeRecord,
+  takeOverNames,
 } from "../src/record.js";
 
 const runner = {
@@ -29,8 +30,8 @@ function catalog(): Record {
   );
 }
 
-function start(record: Record) {
-  const r = next(record, [], runner);
+function start(record: Record, by = runner) {
+  const r = next(record, [], by);
   if (r.action.kind !== "phase") throw new Error("expected a phase");
   return r;
 }
@@ -118,6 +119,20 @@ describe("next", () => {
     const taken = next(r, [], { ...other, takeOver: r.active?.id as string });
     expect(taken.record.active?.session).toBe("s2");
     expect(taken.record.events.map((e) => e.what)).toEqual(["taken-over", "restarted"]);
+  });
+
+  it("takes over a marker named by its session, or by the epic's run's session its runner came from", () => {
+    const epicRun = { ...runner, session: "cupola-e-1763629200-api" };
+    const { record: r } = start(catalog(), epicRun);
+    const other = { ...runner, session: "s2", who: "kim@example.com" };
+    expect(() => next(r, [], { ...other, takeOver: "cupola-e-176362920" })).toThrow(/--take-over/);
+    for (const takeOver of ["cupola-e-1763629200", "cupola-e-1763629200-api"]) {
+      const taken = next(r, [], { ...other, takeOver });
+      expect(taken.record.active?.session).toBe("s2");
+      expect(taken.record.events[0]).toMatchObject({ what: "taken-over" });
+    }
+    expect(takeOverNames("m1", { id: "m1", session: "x" })).toBe(true);
+    expect(takeOverNames(undefined, { id: "m1", session: "x" })).toBe(false);
   });
 
   it("stops at G2 while cards are unanswered, releasing the marker", () => {

@@ -92,6 +92,12 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
   recording the outcome, as `cupola run next` already did, and `cupola-abort` says so in its report.
 - While a run is marked active, `cupola status` says who started it, in which session, and how long
   ago, and names the take-over command for when that session is gone.
+- An epic is taken over in one place: `cupola-epic-run <epic> --take-over <session or marker id>`. With
+  a session, it takes over every marker of the epic that session held (each spec's run, whose runners'
+  sessions start with it, and the acceptance check); `cupola run next --take-over` accepts a session as
+  well as a marker id, for records and shared e2e locks alike. `cupola status` names that command for a
+  running spec of an epic, the epic's runners, and its acceptance check, instead of
+  `cupola-spec-run … --take-over` or `cupola-epic-accept … --take-over`.
 - `cupola locks [<component>]` lists the locks on shared e2e environments, read only: the
   environment, the work, who holds it, in which session, since when and how long ago, and the id a run
   takes it over with.

@@ -211,11 +211,26 @@ function bump(record: Record): Record {
   return record;
 }
 
+/**
+ * Whether a `--take-over` names this marker: by its id, or by the session holding it — the
+ * session itself, or one of its runners (`<session>-<component>`), as `cupola-epic-run <epic>
+ * --take-over <session>` names every marker of an epic's run at once.
+ */
+export function takeOverNames(
+  takeOver: string | undefined,
+  held: { id: string; session: string },
+): boolean {
+  if (!takeOver) return false;
+  return (
+    takeOver === held.id || takeOver === held.session || held.session.startsWith(`${takeOver}-`)
+  );
+}
+
 /** Takes over another session's marker when it is named; returns whether the record changed. */
 function claim(record: Record, runner: Runner): boolean {
   const held = record.active;
   if (held && held.session !== runner.session) {
-    if (runner.takeOver !== held.id) {
+    if (!takeOverNames(runner.takeOver, held)) {
       throw new RecordError(
         `${record.work.id} is being run by ${held.who} (session ${held.session}, since ${held.since}). ` +
           `If that session is gone, run again with --take-over ${held.id}`,
