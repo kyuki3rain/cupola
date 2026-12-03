@@ -137,6 +137,43 @@ describe("a case's status", () => {
       next: { command: "cupola-epic-create lists-cannot-be-shared" },
     });
 
+    // An epic under agreement works on it: the case follows it from the moment its change is open.
+    git(dir, "checkout", "-qb", "cupola/shared-lists");
+    mkdirSync(join(dir, ".cupola/epics", "shared-lists"), { recursive: true });
+    writeFileSync(join(dir, ".cupola/epics", "shared-lists", "epic.md"), epic("shared-lists"));
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "epic: shared-lists (draft)");
+    git(dir, "push", "-q", "origin", "HEAD:cupola/shared-lists");
+    git(dir, "checkout", "-q", "main");
+    // Pushed, but its change not open yet: no epic works on it.
+    expect((await cupola("status", "lists-cannot-be-shared")).status).toBe("open");
+    const opened = await host.openChange({
+      branch: "cupola/shared-lists",
+      base: "main",
+      title: "epic: shared-lists",
+      body: "",
+      draft: false,
+    });
+    expect(await cupola("status", "lists-cannot-be-shared", "--case")).toMatchObject({
+      status: "in-progress",
+      turn: "none",
+      epics: [{ id: "shared-lists", status: "awaiting-agreement", judged: false }],
+      next: { text: "It follows its epics: shared-lists (awaiting-agreement)." },
+    });
+    // Abandoned: its change closed, the case is open again.
+    await host.closeChange(opened.number, "not this way");
+    expect(await cupola("status", "lists-cannot-be-shared")).toMatchObject({
+      status: "open",
+      epics: [],
+      next: { command: "cupola-epic-create lists-cannot-be-shared" },
+    });
+    // Reopened and merged: agreed, and the case still follows it.
+    const change = host.changes.get("cupola/shared-lists");
+    if (!change) throw new Error("the epic change is gone");
+    change.state = "open";
+    expect((await cupola("status", "lists-cannot-be-shared")).status).toBe("in-progress");
+    change.state = "merged";
+
     // An agreed epic works on it: the case follows it.
     mkdirSync(join(dir, ".cupola/epics", "shared-lists"), { recursive: true });
     writeFileSync(join(dir, ".cupola/epics", "shared-lists", "epic.md"), epic("shared-lists"));

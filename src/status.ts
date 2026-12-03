@@ -57,7 +57,7 @@ export interface StatusResult {
   }[];
   /** For an epic carrying out its procedures: the one in progress, and how far it got. */
   procedure?: { runbook: string; done: string[]; stopped?: string };
-  /** For a case: its agreed epics and their statuses; `judged` when G5 found them not enough. */
+  /** For a case: its epics, agreed or under agreement, and their statuses; `judged` when G5 found them not enough. */
   epics?: { id: string; status: SpecStatus; judged: boolean }[];
   /** An epic's release changes across repositories, in merge order. */
   releases?: { repo: string; order: number; of: number; change: Change | null }[];

@@ -36,7 +36,11 @@ change is still awaiting agreement.
    are the directories in its `paths` (by default under `.cupola/`; `<paths.behavior>` holds one directory per component).
 2. **Read** before asking anything:
    - each case: `cupola work show <case> --json` (its "Solved when" criteria `S#` are what the epic must
-     answer);
+     answer), and `cupola status <case> --case --json`. A case `in-progress` already has an epic — under
+     agreement or agreed — named in its `epics` with that epic's status: create no second epic for it.
+     Report that epic and point to `cupola-epic-create <epic>` to change its draft while it is not agreed
+     (not on origin's default branch), or `cupola-epic-revise <epic>` once it is; go on with the other
+     cases, and when none is left, stop;
    - the components (`cupola doctor` lists them) and, for each the cases touch, `<paths.behavior>/<component>/README.md` (with several repositories, under that component's `checkout` from `cupola doctor --json`, as on its origin's default branch: `git -C <checkout> show origin/<default branch>:<path>`) and
      the areas involved (the current behavior, which requirements may have to keep; a component without
      that README has no catalog yet, so nothing is kept);

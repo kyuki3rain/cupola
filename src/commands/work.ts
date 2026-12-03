@@ -13,7 +13,7 @@ import { caseStatus, notSolvedMarker } from "./status.js";
 export interface WorkOptions {
   json: boolean;
   bodyFile?: string | undefined;
-  /** close: the case needs no work, and no agreed epic works on it. */
+  /** close: the case needs no work, and no epic works on it. */
   withoutEpic?: boolean;
 }
 
@@ -83,7 +83,7 @@ export async function workClose(io: Io, id: string, opts: WorkOptions): Promise<
   if (found.status !== "resolved" && found.status !== ready) {
     throw new Error(
       opts.withoutEpic
-        ? `${caseId} is ${found.status}: only a case no agreed epic works on is closed without one`
+        ? `${caseId} is ${found.status}: only a case no epic works on is closed without one`
         : `${caseId} is ${found.status}: a case is closed at G5, once its epics are done (one that needs no work: --without-epic)`,
     );
   }

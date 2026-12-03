@@ -111,7 +111,10 @@ A typical path, for a person called Aki:
    and what each component must provide. Aki corrects what is wrong. Every point that could have gone
    another way is listed in the epic; the weighty ones — those that change what users get, are hard to
    undo, or need someone else's judgment — become *decision cards* in the epic's folder, each readable
-   on its own, to be settled at G1. The AI opens the epic as a pull request.
+   on its own, to be settled at G1. The AI opens the epic as a pull request. From then on the case is
+   *in progress*: `cupola status <case>` names the epic and where it stands, and the case is open again
+   only if that pull request is closed without merging. Running `cupola-epic-create` on the case again
+   points to that epic instead of starting a second one.
 3. **G1 — Aki agrees.** Open cards come first: Aki (with whoever should weigh in) answers them with
    `cupola-decide <epic>`, and the AI updates the epic to match. Then Aki merges the pull request and
    starts the work: `cupola-epic-run <epic>`.

@@ -183,8 +183,11 @@ export function runsOn(branch: string, id: string): boolean {
   return branch === workBranchName(id) || branch === `epic/${id}`;
 }
 
+/** What every work item's branch starts with. */
+export const WORK_BRANCH_PREFIX = "cupola/";
+
 /** The branch a work item runs on; an internal convention of Cupola. */
 export function workBranchName(id: string): string {
   assertWorkId(id);
-  return `cupola/${id}`;
+  return `${WORK_BRANCH_PREFIX}${id}`;
 }

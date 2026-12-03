@@ -328,7 +328,7 @@ describe("an epic with procedures", () => {
     );
     await expect(
       cupola("work", "close", "old-lists-unshareable", "--body-file", line("x"), "--without-epic"),
-    ).rejects.toThrow(/only a case no agreed epic works on is closed without one/);
+    ).rejects.toThrow(/only a case no epic works on is closed without one/);
 
     // With a spec: the procedure waits for its release.
     git(dir, "pull", "-q", "origin", "main");

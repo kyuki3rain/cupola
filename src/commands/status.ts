@@ -22,10 +22,12 @@ import type { CaseDoc } from "../tracker/tracker.js";
 import { gitTree, type Tree } from "../tree.js";
 import {
   findSpecDocument,
+  isWorkId,
   MissingWorkError,
   readCards,
   readCardsIn,
   runDir,
+  WORK_BRANCH_PREFIX,
   workBranchName,
 } from "../work.js";
 import { locateWork, type Workspace, workspace } from "../workspace.js";
@@ -147,8 +149,10 @@ export function notSolvedMarker(epics: string[]): string {
 }
 
 /**
- * A case's agreed epics — those on origin's default branch that list it —
- * with their statuses. Undefined when the tracker has no such case.
+ * A case's epics with their statuses: the agreed ones — on origin's default
+ * branch — that list it, and those under agreement, whose epic change is open
+ * and whose draft on its branch lists it. Undefined when the tracker has no
+ * such case.
  */
 export async function caseEpics(
   io: Io,
@@ -175,12 +179,62 @@ export async function caseEpics(
     const of = await workStatus(io, root, config, epic);
     epics.push({ id: epic, status: of.status, judged: judged.has(epic) });
   }
+  for (const epic of await epicsUnderAgreement(io, root, config, caseId)) {
+    if (epics.some((e) => e.id === epic)) continue;
+    const of = await workStatus(io, root, config, epic);
+    epics.push({ id: epic, status: of.status, judged: judged.has(epic) });
+  }
   return { doc, epics };
 }
 
 /**
- * The status of a case: open until an agreed epic exists, in
- * progress while one is not done, awaiting resolution (G5) when all are, and
+ * The epics under agreement that list a case: a draft on its work branch on
+ * origin whose change is open. An epic whose change was closed is abandoned;
+ * one whose change was merged is agreed, and read from the default branch.
+ */
+async function epicsUnderAgreement(
+  io: Io,
+  root: string,
+  config: Config,
+  caseId: string,
+): Promise<string[]> {
+  const prefix = WORK_BRANCH_PREFIX;
+  const heads = await git(root, ["ls-remote", "--heads", "origin", `refs/heads/${prefix}*`]);
+  const ids = heads
+    .split("\n")
+    .map((line) => line.split("\t")[1] ?? "")
+    .filter((ref) => ref.startsWith(`refs/heads/${prefix}`))
+    .map((ref) => ref.slice(`refs/heads/${prefix}`.length))
+    .filter(isWorkId);
+  if (ids.length === 0) return [];
+  try {
+    await git(root, [
+      "fetch",
+      "--quiet",
+      "origin",
+      `+refs/heads/${prefix}*:refs/remotes/origin/${prefix}*`,
+    ]);
+  } catch {
+    // another fetch holds a ref: the tracking refs it writes are as fresh
+  }
+  const host = (io.host ?? codeHost)(root);
+  const found: string[] = [];
+  for (const id of ids.sort()) {
+    const branch = workBranchName(id);
+    const ref = `refs/remotes/origin/${branch}`;
+    if (!(await hasRef(root, ref))) continue;
+    const raw = await gitTree(root, ref).read(epicPath(config.paths, id));
+    if (raw === undefined) continue;
+    const front = EpicFront.safeParse(parseEpic(raw).front);
+    if (!front.success || !front.data.cases.includes(caseId)) continue;
+    if ((await host.findChange(branch))?.state === "open") found.push(id);
+  }
+  return found;
+}
+
+/**
+ * The status of a case: open until an epic lists it — agreed, or under
+ * agreement with its change open — in progress while one is not done, awaiting resolution (G5) when all are, and
  * resolved once closed. Epics G5 found not enough, and aborted ones, no longer
  * count, so the case is open again.
  */
@@ -221,7 +275,7 @@ export async function caseStatus(
       gate: null,
       next: {
         kind: "nothing",
-        text: "No agreed epic works on it; turn it into one when you choose.",
+        text: "No epic works on it, agreed or under agreement; turn it into one when you choose.",
         command: `cupola-epic-create ${id}`,
       },
     };

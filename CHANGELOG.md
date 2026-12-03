@@ -18,6 +18,9 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
   ask before `cupola change merge`.
 - Once a revision that redesigns a spec is agreed, `cupola status` shows the spec at its acceptance
   tests, where its run resumes, instead of the phase its record named before the run took it in.
+- A case is `in-progress` as soon as an epic listing it is under agreement (its epic change open), not
+  only once the epic is agreed: `cupola status <case>` names the epic, and `cupola-epic-create <case>`
+  points to it instead of starting a second epic. A closed epic change does not count.
 - The workflows' actions run on Node 24 (`actions/checkout` and `actions/setup-node` v7).
 - Approving a pull request on GitHub no longer sends the spec back at G3, even when the approval
   has a remark such as "LGTM". A comment or a request for changes still does.
