@@ -142,7 +142,7 @@ npx @kyuki3rain/cupola status <work>
 
 **作業を止められるのは人だけです。** epic は `cupola-abort <epic>` で止めます。fix とカタログの spec は、`cupola-decide` でカードに *abort* と答えて止めます。spec の PR を手で閉じても、何も記録されないので、そのどちらにもなりません。`cupola status` はその spec を *blocked*（あなたの番）として示し、選ぶよう求めます。epic を止める（`cupola-abort <epic>`）、改訂でその spec を外す（`cupola-epic-revise <epic>`）、または PR を開き直す、のどれかです。それまで epic はリリースへ進まず、case も open に戻りません。
 
-**実行が止まったとき（blocked）。** 認証の期限切れ、足りないツールや環境、終わらない CI など、AI の手に負えないことで実行が止まることがあります。実行は推測で進めずに止まり、`cupola status` はその作業を `blocked`（あなたの番）として、理由とともに示します。示された原因を直したら、前と同じコマンド（`cupola-spec-run <spec>`、`cupola-epic-run <epic>`、`cupola-epic-accept <epic>`）で再開します。epic は、止まった spec をゲートにある spec と並べて示します。
+**実行が止まったとき（blocked）。** 認証の期限切れ、足りないツールや環境、終わらない CI など、AI の手に負えないことで実行が止まることがあります。実行は推測で進めずに止まり、`cupola status` はその作業を `blocked`（あなたの番）として、理由とともに示します。示された原因を直したら、前と同じコマンド（`cupola-spec-run <spec>`、epic の中のもの（受け入れ確認を含む）は `cupola-epic-run <epic>`）で再開します。epic は、止まった spec をゲートにある spec と並べて示します。
 
 ### ゲートでの反応
 

@@ -197,8 +197,8 @@ release, and its case does not go back to open.
 **When a run is blocked.** Something outside the AI's control can stop a run: expired
 authentication, a missing tool or environment, CI that does not finish. The run does not guess; it
 stops, and `cupola status` shows the work as `blocked` — your turn, with the reason. Fix what it names,
-then resume it with the same command as before (`cupola-spec-run <spec>`, `cupola-epic-run <epic>`, or
-`cupola-epic-accept <epic>`). An epic shows its blocked specs alongside those at a gate.
+then resume it with the same command as before (`cupola-spec-run <spec>`, or `cupola-epic-run <epic>`
+for anything in an epic, its acceptance check included). An epic shows its blocked specs alongside those at a gate.
 
 ### Reacting at a gate
 

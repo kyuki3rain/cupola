@@ -855,7 +855,7 @@ async function acceptance(
           next: {
             kind: "run",
             text: `The acceptance check is blocked: ${blocked.blocker}. Fix that, then resume it.`,
-            command: `cupola-epic-accept ${id}`,
+            command: `cupola-epic-run ${id}`,
           },
         }),
       ),
@@ -872,7 +872,7 @@ async function acceptance(
         next: {
           kind: "nothing",
           text: `The acceptance check waits: ${environment}. It resumes when that is released.`,
-          command: `cupola-epic-accept ${id}`,
+          command: `cupola-epic-run ${id}`,
         },
       }),
     );
@@ -891,7 +891,7 @@ async function acceptance(
         : {
             kind: "run",
             text: "Every spec is done; run the acceptance check across specs and open the release.",
-            command: `cupola-epic-accept ${id}`,
+            command: `cupola-epic-run ${id}`,
           },
     }),
   );

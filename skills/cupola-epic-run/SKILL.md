@@ -132,7 +132,9 @@ research) — in English. IDs and keys stay English.
       stop the watch if it is still going. Read only each ended runner's result line and take it off the running list. Loop.
    4. Stop when no runner is running, none can be started, and no spec has a `takeIn`. When `cupola status <epic> --json` is then
       `accepting` — every spec done — follow the `cupola-epic-accept` skill for `<epic>` in this session
-      (with `--take-over`, when given and the acceptance check's marker is the one it names);
+      (with `--take-over`, when given and the acceptance check's marker is the one it names); also when it
+      is `blocked` by its acceptance check and `blocked.at` is earlier than the time in the session name
+      (the human fixed it and gave this instruction);
       when its run stops at `waiting` because it added a fix spec, loop again (a shared environment in
       use: that skill waits for it).
 

@@ -371,7 +371,7 @@ describe("an epic with two specs", () => {
     expect(await cupola(dir, "status", "shared-lists")).toMatchObject({
       status: "accepting",
       turn: "ai",
-      next: { command: "cupola-epic-accept shared-lists" },
+      next: { command: "cupola-epic-run shared-lists" },
     });
     await expect(cupola(dir, "worktree", "lists", "--epic-branch")).rejects.toThrow(
       /epic\/lists is not on origin/,
