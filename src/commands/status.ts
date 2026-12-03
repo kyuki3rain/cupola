@@ -1,5 +1,5 @@
 import { codeChanges } from "../code.js";
-import { type Config, epicPath, type Paths, resolveComponents } from "../config.js";
+import { type Config, epicCardsDir, epicPath, type Paths, resolveComponents } from "../config.js";
 import { E2E_PROFILE } from "../e2e.js";
 import { projectProfile } from "../e2e-project.js";
 import { EpicFront, parseEpic } from "../epic.js";
@@ -20,7 +20,14 @@ import { epicBranchName, specName, specNamesOf } from "../spec.js";
 import { deriveStatus, type StatusResult } from "../status.js";
 import type { CaseDoc } from "../tracker/tracker.js";
 import { gitTree, type Tree } from "../tree.js";
-import { findSpecDocument, MissingWorkError, readCards, runDir, workBranchName } from "../work.js";
+import {
+  findSpecDocument,
+  MissingWorkError,
+  readCards,
+  readCardsIn,
+  runDir,
+  workBranchName,
+} from "../work.js";
 import { locateWork, type Workspace, workspace } from "../workspace.js";
 import { recordsAbort } from "./epic.js";
 import { environmentsInUse } from "./locks.js";
@@ -160,13 +167,11 @@ export async function caseEpics(
   const agreed = gitTree(root, ref);
   const judged = judgedEpics(doc.text);
   const epics: NonNullable<StatusResult["epics"]> = [];
-  for (const file of (await agreed.list(config.paths.epics))
-    .filter((f) => f.endsWith(".md"))
-    .sort()) {
-    const raw = (await agreed.read(`${config.paths.epics}/${file}`)) ?? "";
+  for (const epic of (await agreed.dirs(config.paths.epics)).sort()) {
+    const raw = await agreed.read(epicPath(config.paths, epic));
+    if (raw === undefined) continue;
     const front = EpicFront.safeParse(parseEpic(raw).front);
     if (!front.success || !front.data.cases.includes(caseId)) continue;
-    const epic = file.slice(0, -3);
     const of = await workStatus(io, root, config, epic);
     epics.push({ id: epic, status: of.status, judged: judged.has(epic) });
   }
@@ -927,6 +932,26 @@ async function epicStatus(
   });
   // An open epic change — the first one, or a revision of an agreed epic — is G1.
   if (change?.state === "open") {
+    // Its cards are on its branch: those still open are what G1 has to settle first.
+    const open = (await readCardsIn(tree, epicCardsDir(config.paths, id)))
+      .filter((c) => !c.answered)
+      .map((c) => c.card);
+    const skill = agreed === undefined ? "cupola-epic-create" : "cupola-epic-revise";
+    if (open.length > 0) {
+      return {
+        ...result({
+          status: "awaiting-agreement",
+          turn: "human",
+          gate: "G1",
+          next: {
+            kind: "gate",
+            text: `Answer cards ${open.join(", ")} with cupola-decide ${id}, which has ${skill} reflect them in the epic (${change.url}); merge the change once no card is open.`,
+            command: start,
+          },
+        }),
+        cards: open,
+      };
+    }
     if (agreed === undefined) {
       return result({
         status: "awaiting-agreement",

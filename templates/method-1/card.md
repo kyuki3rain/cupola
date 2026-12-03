@@ -1,9 +1,9 @@
 ---
 kind: card
 method: 1
-card: {{n}}                     # 1, 2, … within this work item; never reused
+card: {{n}}                     # 1, 2, … within this work item (or epic); never reused; the file is <n>-<slug>.md
 type: decision                 # decision | direction | stop-fix | looks-wrong
-about: [{{E2 | X3 | C1 | <catalog-id> | operations.<item> | A4}}]
+about: [{{E2 | X3 | C1 | U1 | EA1 | <catalog-id> | operations.<item> | A4}}]
 because: {{requirement-meaning | unacceptable-failure | one-way-door | operations | contract | pointless | not-a-fix | looks-wrong}}
 recommended: A
 options:                       # id → what the CLI does when it is chosen
@@ -22,6 +22,9 @@ HUMAN layer: a person answers this without opening anything else.
 - cupola-decide writes `answer` and the "Answer" section; the author of that commit is who answered.
 - The PRECISE content (exact semantics adopted) is written by the next run into requirements.md as a D# entry,
   not here.
+- An EPIC's card (in <epic>/cards/, for G1) is read on its own by people who have not read the epic: the context
+  says what the epic is about. It is a `decision` whose options all `continue` (the answer is reflected in the
+  epic), and it adds a line on what the answer changes (the U#, X#, E#, C#, diagrams).
 -->
 
 # {{Question, ending in "?"}}

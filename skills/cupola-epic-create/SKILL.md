@@ -16,6 +16,12 @@ change is still awaiting agreement.
   correct it until the human agrees. Corner cases are not for this dialogue: they belong to the specs, the
   tests, and the catalog.
 - **Never decide a solution the cases did not ask for** without the human: scope is agreed here.
+- **Points vary in weight.** Every point a human might settle differently is one line under "Decisions" in
+  the epic. A **heavy** point gets a decision card in the epic's folder, put to G1: one where the option chosen
+  changes a use case, an example, a requirement, or a contract; one that is hard to undo (compatibility,
+  external assumptions, the shape of data that is kept); or one that needs context from outside the epic or
+  the judgment of someone not in this dialogue. The rest are settled here, or your recommendation is adopted
+  and marked `assumed`. The human may ask for a card for any point, or fold a card back into a line.
 - **Against the recommendation:** when the human chooses something other than what you recommended, ask
   once why. With a reason, record it with the `cupola-adr` skill (`from: epic-create <epic>`) after the epic
   change is open; without one, record nothing.
@@ -42,7 +48,10 @@ change is still awaiting agreement.
    - the runbooks on origin's default branch (`<paths.runbooks>/`, in the hub): procedures that already exist,
      to reuse when a case needs an operation rather than a change to the code.
    For an epic id: `cupola status <epic> --json` must be `draft` or `awaiting-agreement`; work on its
-   draft.
+   draft. **Sent by `cupola-decide`** after it recorded answers to the epic's cards: reflect each answered
+   card whose line under "Decisions" is still open — change the epic as the chosen option says (`other`: as
+   its "Answer" says), and write what was chosen on that line — then go on from step 5 (the change's body
+   updated, its "Cards" line included) and report. Ask only if an answer contradicts what was agreed.
 3. **Agree on the epic, in this order**, showing each piece as it will appear:
    1. *What it covers*: which cases and criteria, and what is left out (with reasons). Name the epic: a
       kebab-case name of the outcome (`shared-lists`). `cupola status <name> --json` must fail with `no work
@@ -77,8 +86,11 @@ change is still awaiting agreement.
       it nearly does, and write a new one otherwise; show its steps as the human will run them — what is
       done, how each is checked, when to stop, and which steps cannot be undone. A requirement met by the
       procedure's checks is `verify: procedure <runbook>`. An epic may have specs, procedures, or both.
-4. **Write** `<paths.epics>/<epic>.md` in the epic's worktree (`cupola worktree <epic> --json`; work inside its
-   `path`) from `cupola template epic`. Fill every `{{…}}`; delete optional parts that do not apply.
+   8. *Decisions*: every point settled along the way, one line each, and which are heavy (see the rules).
+      For each heavy point, ask whether it is decided now or put to G1 — G1 is where people not in this
+      dialogue can weigh in. Show each card as it will read.
+4. **Write** `<paths.epics>/<epic>/epic.md` in the epic's worktree (`cupola worktree <epic> --json`; work inside its
+   `path`) from `cupola template epic` — an epic is always a folder. Fill every `{{…}}`; delete optional parts that do not apply.
    - One component: no contracts and no composition; the `E#` entries are its contract.
    - Two or more: contracts per component (`C#` with `rev: 1`, `a#` assumptions and `g#` guarantees, only
      in that component's interface terms, guarantees in EARS wording), and the composition: one line per
@@ -94,6 +106,12 @@ change is still awaiting agreement.
      worktree as `<paths.runbooks>/<runbook>.md` — new from `cupola template runbook`, or the existing one
      revised — written in the configured `language`. Without specs, leave out `specs`, the examples
      (they are verified by a spec's acceptance tests), contracts, and composition.
+   - Cards: one per heavy point, `<paths.epics>/<epic>/cards/<n>-<slug>.md` from `cupola template card`,
+     numbered after the highest there, `type: decision`, every option `continue`, in the configured
+     `language`. Written for someone who has not read the epic: the context says what the epic is for, and
+     a line says what the answer changes (the `U#`, `X#`, `E#`, `C#`, diagrams). A point the human decided
+     in this dialogue gets its answer recorded as `cupola-decide` would (their words quoted, the reason when it
+     is not the recommendation); one put to G1 stays open. Its line under "Decisions" names the card.
 5. `cupola check --json` must pass; fix what it reports.
 6. **Composition check** (two or more components; skip for one): start a fresh agent (the Agent tool) —
    never check it yourself — and give it the epic file, the areas of the catalog it touches, the
@@ -105,11 +123,12 @@ change is still awaiting agreement.
    was agreed, and run the check again until it has no findings, or only notes the human accepted.
 7. Commit and push (`epic: <epic>`). Open the change, ready for G1:
    `cupola change open <epic> --title "Epic: <title>" --body-file <file> --ready`, the file written from
-   `cupola template changes/epic` (the marker filled in, "To agree" at most five lines, the composition
-   check's result, `n/a (one component)` for one). On a draft whose change is already open, pushing updates it.
+   `cupola template changes/epic` (the marker filled in, "To agree" at most five lines with the "Cards"
+   line when there are cards, the composition check's result, `n/a (one component)` for one). On a draft whose change is already open, pushing updates it.
 8. Record the ADRs from the dialogue (`cupola-adr`), if any.
-9. Report from `cupola template report`. *Next* is **Gate G1**: read the epic's human layer (and its
-   runbooks) and merge its change to agree, then `cupola-epic-run <epic>` — or, for an epic without
+9. Report from `cupola template report`. *Next* is **Gate G1**: with open cards, answer them first with
+   `cupola-decide <epic>` (it has the answers reflected here); read the epic's human layer (and its
+   runbooks) and merge its change to agree once no card is open, then `cupola-epic-run <epic>` — or, for an epic without
    specs, `cupola-operate <epic>`.
 10. **Waiting at the gate.** If this session stays open, it does not end at G1, G3, or G4: after the
     report, run `cupola wait <epic> --json` in the background. It returns when the human merges, sends back,

@@ -268,19 +268,20 @@ async function onOrigin(main: string, branch: string): Promise<boolean> {
   }
 }
 
-/** The epics of the hub, by the files of its epics directory on origin's default branch (or here). */
+/** The epics of the hub, by the folders of its epics directory on origin's default branch (or here). */
 async function hubEpicIds(ws: Workspace): Promise<string[]> {
   const base = await originDefaultBranch(ws.hub.main);
   const list = await git(ws.hub.main, [
     "ls-tree",
+    "-d",
     "--name-only",
     base ? `refs/remotes/origin/${base}` : "HEAD",
     `${ws.config.paths.epics}/`,
   ]).catch(() => "");
   return list
     .split("\n")
-    .filter((f) => f.endsWith(".md"))
-    .map((f) => f.slice(ws.config.paths.epics.length + 1, -3));
+    .filter((f) => f !== "")
+    .map((f) => f.slice(ws.config.paths.epics.length + 1));
 }
 
 /**

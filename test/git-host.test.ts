@@ -183,9 +183,9 @@ describe("code on a git host, with every document in the hub", () => {
       slug === "acme/acme-api" ? gitHost(root, slug) : undefined,
     );
     await m.cupola(m.hub, "workspace", "setup");
-    mkdirSync(join(m.hub, ".cupola/epics"), { recursive: true });
+    mkdirSync(join(m.hub, ".cupola/epics", "share"), { recursive: true });
     writeFileSync(
-      join(m.hub, ".cupola/epics/share.md"),
+      join(m.hub, ".cupola/epics/share/epic.md"),
       "---\nkind: epic\nmethod: 1\nid: share\ntitle: Share\ncases: [c]\ncompatibility: not-required\nspecs:\n  - component: api\n---\n\n# Share\n",
     );
     git(m.hub, "add", ".");

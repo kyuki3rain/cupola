@@ -35,8 +35,8 @@ commands run from the main checkout change only its list of worktrees, never its
    at all (`cupola-epic-create` found it so, or the human says so): then go to "Without an epic" below.
    Otherwise report its status and `next`, and stop.
 3. **Read** the case (`cupola work show <case> --json`): its "Solved when" criteria `S#`, and its Log. For
-   each epic in `epics` that is `done` and not `judged`, read `<paths.epics>/<epic>.md` on origin's default branch
-   (`git fetch origin`, `git show origin/<default branch>:<paths.epics>/<epic>.md`): which requirements `E#` cover
+   each epic in `epics` that is `done` and not `judged`, read `<paths.epics>/<epic>/epic.md` on origin's default branch
+   (`git fetch origin`, `git show origin/<default branch>:<paths.epics>/<epic>/epic.md`): which requirements `E#` cover
    each `S#` of this case (`covers: <case>#S<n>`), and what the "Cases" line says is not covered. Then
    `cupola trace --json`: the entries whose `origin` is `epic <epic> E<n>`, their `verified`, and their
    tests; and the "Verification" table of the change that released the epic (the merged spec change,
@@ -72,7 +72,7 @@ commands run from the main checkout change only its list of worktrees, never its
 A case that needs no work at all — already solved, working as intended, a duplicate, not reproducible.
 
 1. **Read** the case (`cupola work show <case> --json`). When an epic for it is still a draft or awaiting
-   agreement (a `<paths.epics>/` file that lists the case on a `cupola/<epic>` branch, `git ls-remote --heads
+   agreement (an epic in `<paths.epics>/` that lists the case on a `cupola/<epic>` branch, `git ls-remote --heads
    origin 'refs/heads/cupola/*'`), it is dropped first with `cupola-abort <epic>`, with the human's
    agreement; otherwise stop. Then check the reason against what it claims: the
    code and the catalog for "already solved" or "as intended" (`cupola trace --json`, the entries that

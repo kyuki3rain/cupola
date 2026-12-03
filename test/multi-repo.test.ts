@@ -118,8 +118,8 @@ ${specs}
 
 /** Agrees an epic on the hub's default branch. */
 function agree(hub: string, id: string, specs: string) {
-  mkdirSync(join(hub, ".cupola/epics"), { recursive: true });
-  writeFileSync(join(hub, ".cupola/epics", `${id}.md`), EPIC(id, specs));
+  mkdirSync(join(hub, ".cupola/epics", id), { recursive: true });
+  writeFileSync(join(hub, ".cupola/epics", id, "epic.md"), EPIC(id, specs));
   git(hub, "add", ".");
   git(hub, "commit", "-qm", `epic: ${id}`);
   git(hub, "push", "-q", "origin", "HEAD:main");
@@ -140,7 +140,9 @@ describe("a spec of a component in another repository", () => {
       created: true,
     });
     // The hub's epic is there to read, and not part of the component's branch.
-    expect(readFileSync(join(path, ".cupola/epics", "share.md"), "utf8")).toContain("id: share");
+    expect(readFileSync(join(path, ".cupola/epics", "share", "epic.md"), "utf8")).toContain(
+      "id: share",
+    );
     expect(git(path, "ls-files", ".cupola/epics")).toBe("");
     expect(git(path, "status", "--porcelain")).toBe("");
     // Found again from the hub, and from the clone, without naming the component.
