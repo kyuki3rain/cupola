@@ -84,6 +84,19 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
   existing cards stay valid). The skills fill it when the configuration, the steering, or the epic names
   someone responsible; `cupola status` shows it next to each open card, and the epic's change lists it.
 - Card answers are recorded only through `cupola-decide`, never read from comments on a change.
+- `cupola setup claude` also denies pushes to the repository's actual default branch (origin's HEAD),
+  not only to `main` and `master`.
+- A spec waiting on a revision of its epic under agreement is the human's turn: `cupola status` names
+  the epic change to read and merge at G1, instead of showing it as the AI's turn.
+- Aborting an epic stops a phase that was running: its `cupola run record` stops the run without
+  recording the outcome, as `cupola run next` already did, and `cupola-abort` says so in its report.
+- While a run is marked active, `cupola status` says who started it, in which session, and how long
+  ago, and names the take-over command for when that session is gone.
+- `cupola-init` fills `verification.test_reports` from where the project's test run writes JUnit XML,
+  without asking, and says what it wrote (or what to add) in its report.
+- The guide explains `trust` (who is trusted by default, adding logins, and what it means with a `git`
+  host and the `files` tracker), and that an empty repository's first commit is pushed to `main` by a
+  person before the pull-request-based setup.
 
 ## 0.1.0
 

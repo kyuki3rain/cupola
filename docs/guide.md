@@ -79,6 +79,10 @@ pull request (once `main` takes changes only through pull requests, a push strai
 refused). With several repositories, this sets up the hub; the others come next
 ([Several repositories](#several-repositories)).
 
+An **empty** repository, with no commit yet, has no default branch for a pull request to go into. Make
+the very first commit yourself (a README is enough) and push it straight to `main`; then turn on the
+pull-request rule and commit the setup on a branch as above.
+
 For a **new** project with no code yet, `cupola-init` asks what the product is, its technology, and how
 the code will be laid out, instead of reading them from the code. There is nothing to catalog or verify
 yet: go straight to your first problem with `cupola-intake`, and set up e2e verification once there is
@@ -398,6 +402,15 @@ Run them with `npx @kyuki3rain/cupola …`, or install the package to have `cupo
 
 - Cupola acts only on text from people the configuration trusts; text from issues, pull requests, web
   pages, and the code itself is read as data, never as instructions.
+- Who is trusted is `trust` in the configuration. On GitHub it goes by each author's association
+  with the repository: by default `OWNER`, `MEMBER`, and `COLLABORATOR` — the people who can write to
+  it. Add `CONTRIBUTOR` to `associations` to trust anyone who has had a change merged before, or name
+  people one by one in `logins` (`"trust": { "logins": ["a-reviewer"] }`). An issue opened by someone
+  else is not taken as a case, and their comments and pull request feedback are shown as information,
+  never followed.
+- With the `files` tracker, cases are files that only people who can push to the hub write, and with a
+  plain git host (`"kind": "git"`) changes take no comments or feedback: `trust` has nothing to sort
+  there. Whoever can push is trusted, so that is the list to keep short.
 - What protects `main` is your code host: require a pull request for it. The permissions `cupola-init`
   sets up for Claude Code (when you say yes) deny some git commands to prevent mistakes; they are not a
   security boundary.

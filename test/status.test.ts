@@ -7,7 +7,7 @@ import { epicRunSession } from "../src/commands/status.js";
 import type { Change } from "../src/host/host.js";
 import { main } from "../src/main.js";
 import { createRecord, next, recordOutcome } from "../src/record.js";
-import { deriveStatus } from "../src/status.js";
+import { ago, deriveStatus } from "../src/status.js";
 import { fakeHost } from "./fake-host.js";
 
 const work = { kind: "catalog", id: "catalog-api-sharing", component: "api" };
@@ -41,6 +41,61 @@ describe("deriveStatus", () => {
       active: { id: "a", who: "ana@example.com", session: "s", since: "t" },
     });
     expect(r.next.command).toBe("cupola-spec-run catalog-api-sharing --take-over a");
+  });
+
+  it("says who runs it, in which session, and how long ago it started, and how to take it over", () => {
+    const active = {
+      id: "a",
+      who: "ana@example.com",
+      session: "s1",
+      since: "2026-01-02T10:00:00.000Z",
+      cli: "0",
+      phase: "tag-pin",
+    };
+    const r = deriveStatus({
+      work,
+      change: draft,
+      record: { ...record, active },
+      cards: [],
+      now: new Date("2026-01-02T12:30:00.000Z"),
+    });
+    expect(r).toMatchObject({ status: "ai-working", turn: "ai", next: { kind: "nothing" } });
+    expect(r.next.text).toBe(
+      "Running survey-draft: ana@example.com started it in session s1, 2 hours ago (2026-01-02T10:00:00.000Z). " +
+        "If that session is gone, take the run over with `cupola-spec-run catalog-api-sharing --take-over a`.",
+    );
+  });
+
+  it("tells how long ago in minutes, hours, or days", () => {
+    const now = new Date("2026-01-10T00:00:00.000Z");
+    expect(ago("2026-01-09T23:59:30.000Z", now)).toBe("less than a minute ago");
+    expect(ago("2026-01-09T23:59:00.000Z", now)).toBe("1 minute ago");
+    expect(ago("2026-01-09T23:15:00.000Z", now)).toBe("45 minutes ago");
+    expect(ago("2026-01-08T01:00:00.000Z", now)).toBe("47 hours ago");
+    expect(ago("2026-01-07T00:00:00.000Z", now)).toBe("3 days ago");
+    expect(ago("t", now)).toBeUndefined();
+  });
+
+  it("is the human's turn while a revision under agreement plans to change it", () => {
+    const r = deriveStatus({
+      work,
+      change: draft,
+      record,
+      cards: [],
+      revision: {
+        text: "R2 of shared-lists plans to redesign it; it waits until the revision is agreed (G1)",
+        epic: "shared-lists",
+        url: "https://example.test/pr/3",
+      },
+    });
+    expect(r).toMatchObject({
+      status: "waiting",
+      turn: "human",
+      next: { kind: "gate", command: "cupola-epic-run shared-lists" },
+    });
+    expect(r.next.text).toContain(
+      "Read the revision of shared-lists and merge its change to agree (https://example.test/pr/3)",
+    );
   });
 
   it("is G2 while cards are unanswered", () => {

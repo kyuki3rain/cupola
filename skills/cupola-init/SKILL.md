@@ -59,6 +59,14 @@ which run this is.
    - Language: the one the project writes in, confirmed.
    - Time zone (`timezone`): the one the team dates its records in; `cupola init` wrote this machine's
      (an IANA name such as `Asia/Tokyo`), confirmed.
+   - Test reports (`verification.test_reports`), not asked: read from the project's test setup where
+     its test run writes JUnit XML — a reporter in the test runner's configuration or test script
+     (vitest's or jest's junit reporter and its output file, pytest's `--junitxml`,
+     `node --test --test-reporter=junit --test-reporter-destination=…`), or the build tool's fixed
+     place (Maven's `target/surefire-reports/*.xml`, Gradle's `build/test-results/**/*.xml`) — as
+     globs relative to the repository root, and write them. When nothing writes JUnit XML, leave it
+     empty. Either way, say in the report what was written and where it came from, or that it is
+     empty and what to add to the test run so that `cupola trace` and `cupola-ask` show latest results.
    Write what was agreed into `.cupola/config.json` and run `cupola update --json`.
    `cupola doctor --json` must report `ok`; with several repositories, no `problems`, and `pending`
    naming only the hub's setup and the other repositories — they are set up after the hub's setup is

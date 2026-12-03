@@ -545,7 +545,11 @@ export async function workStatus(
       : {}),
     ...(inEpic && pending
       ? {
-          revision: `R${pending.revision} of ${inEpic} plans to ${pending.plan} it; it waits until the revision is agreed (G1)`,
+          revision: {
+            text: `R${pending.revision} of ${inEpic} plans to ${pending.plan} it; it waits until the revision is agreed (G1)`,
+            epic: inEpic,
+            url: (await (io.host ?? codeHost)(hub).findChange(workBranchName(inEpic)))?.url,
+          },
         }
       : {}),
   });
@@ -1432,13 +1436,14 @@ async function epicStatusOf(
       ...(session ? { running: session } : {}),
     };
   }
+  // Only an epic with one spec gets here (two or more return above): its spec is not created yet.
   return result({
-    status: specs.length === 1 ? "ai-working" : "in-progress",
+    status: "ai-working",
     turn: "ai",
     gate: null,
     next: {
       kind: "run",
-      text: only ? "Agreed; create its spec and run it." : "Agreed; run its specs.",
+      text: "Agreed; create its spec and run it.",
       command: `cupola-epic-run ${id}`,
     },
   });

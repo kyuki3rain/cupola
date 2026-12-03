@@ -128,8 +128,11 @@ export interface StatusInput {
   waiting?: { for: string[]; resume: string };
   /** Its next phase needs a shared e2e environment another work holds: it waits. */
   environment?: string;
-  /** A revision of its epic under agreement plans to change this spec: it waits. */
-  revision?: string;
+  /**
+   * A revision of its epic under agreement plans to change this spec: it waits until a human
+   * agrees the revision at G1 by merging the epic's change.
+   */
+  revision?: { text: string; epic: string; url?: string | undefined };
   /** Why a spec of a running epic no longer runs: dropped by a revision, or its epic aborted. */
   dropped?: string;
   /**
@@ -137,6 +140,24 @@ export interface StatusInput {
    * epic's run sends its change back.
    */
   retake?: { text: string; command: string };
+  /** The time now, for how long ago a running phase started; the clock when not given. */
+  now?: Date;
+}
+
+/** How long ago `since` was, in words: "3 minutes ago"; undefined when it is not a time. */
+export function ago(since: string, now: Date = new Date()): string | undefined {
+  const at = Date.parse(since);
+  if (Number.isNaN(at)) return undefined;
+  const minutes = Math.max(0, Math.floor((now.getTime() - at) / 60_000));
+  const [n, unit] =
+    minutes < 1
+      ? [0, ""]
+      : minutes < 60
+        ? [minutes, "minute"]
+        : minutes < 48 * 60
+          ? [Math.floor(minutes / 60), "hour"]
+          : [Math.floor(minutes / (24 * 60)), "day"];
+  return n === 0 ? "less than a minute ago" : `${n} ${unit}${n === 1 ? "" : "s"} ago`;
 }
 
 /** What a person does at G3, by how its host lets them reach the change. */
@@ -191,6 +212,7 @@ export function deriveStatus({
   dropped,
   retake,
   environment,
+  now,
 }: StatusInput): StatusResult {
   const base = { work, change: change ?? null, cards: [] as number[], run: null };
   const id = work.id;
@@ -298,15 +320,21 @@ export function deriveStatus({
     );
   }
 
-  // A revision under agreement plans to change it: it waits, even at G3.
+  // A revision under agreement plans to change it: it waits, even at G3, for a human to agree
+  // the revision (G1) by merging the epic's change.
   if (revision && !record?.active) {
+    const where = revision.url ? ` (${revision.url})` : "";
     return {
       ...base,
       status: "waiting",
-      turn: "ai",
+      turn: "human",
       gate: null,
       run: null,
-      next: { kind: "nothing", text: `${revision}.` },
+      next: {
+        kind: "gate",
+        text: `${revision.text}. Read the revision of ${revision.epic} and merge its change to agree${where}; the epic's run then takes it in.`,
+        command: `cupola-epic-run ${revision.epic}`,
+      },
     };
   }
   if (retake) {
@@ -347,11 +375,13 @@ export function deriveStatus({
   const run = { phase, active };
 
   if (active) {
+    const started = ago(active.since, now);
     return aiWorking(run, {
       kind: "nothing",
       text:
-        `Running ${phase ?? "its last steps"} (${active.who}, session ${active.session}, since ${active.since}). ` +
-        `If that session has ended, resume with --take-over ${active.id}.`,
+        `Running ${phase ?? "its last steps"}: ${active.who} started it in session ${active.session}` +
+        `${started ? `, ${started}` : ""} (${active.since}). ` +
+        `If that session is gone, take the run over with \`${resume} --take-over ${active.id}\`.`,
       command: `${resume} --take-over ${active.id}`,
     });
   }

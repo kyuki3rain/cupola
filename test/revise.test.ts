@@ -202,10 +202,15 @@ describe("a running epic", () => {
       file("revise.md", "## To agree\n\n- R2\n"),
       "--ready",
     );
-    expect(await cupola(dir, "status", "shared-lists-api")).toMatchObject({
+    // Only a human agreeing the revision moves it: their turn, at the epic's change.
+    const waits = await cupola(dir, "status", "shared-lists-api");
+    expect(waits).toMatchObject({
       status: "waiting",
-      turn: "ai",
+      turn: "human",
+      next: { kind: "gate", command: "cupola-epic-run shared-lists" },
     });
+    expect(waits.next.text).toContain("R2 of shared-lists plans to redesign it");
+    expect(waits.next.text).toContain("merge its change to agree");
     expect((await cupola(dir, "status", "shared-lists-web")).status).not.toBe("waiting");
     expect(await cupola(api, "run", "next", "shared-lists-api")).toMatchObject({
       stopped: "waiting",
@@ -289,6 +294,28 @@ describe("a running epic", () => {
       filed: [],
       cupolaIssues: [],
     });
+    // A phase running when the epic was aborted stops at its record: the outcome is not kept.
+    const kept = readFileSync(
+      join(api, ".cupola", "runs", "shared-lists-api", "record.json"),
+      "utf8",
+    );
+    writeFileSync(
+      join(api, redo.given.outcome),
+      JSON.stringify({ phase: "acceptance", result: "done", note: "acceptance" }),
+    );
+    expect(
+      await cupola(api, "run", "record", "shared-lists-api", "--outcome", redo.given.outcome),
+    ).toEqual({
+      continue: false,
+      result: {
+        spec: "shared-lists-api",
+        stopped: "blocked",
+        note: "epic shared-lists is aborted; it does not run",
+      },
+    });
+    expect(
+      readFileSync(join(api, ".cupola", "runs", "shared-lists-api", "record.json"), "utf8"),
+    ).toBe(kept);
     // The aborted epic's specs no longer run.
     expect((await cupola(api, "run", "next", "shared-lists-api")).note).toBe(
       "epic shared-lists is aborted; it does not run",

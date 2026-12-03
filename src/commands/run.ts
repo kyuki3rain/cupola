@@ -609,6 +609,24 @@ export async function runRecord(io: Io, id: string, opts: RunOptions): Promise<n
       );
     }
   }
+  // A spec its epic no longer runs — aborted, or dropped by an agreed revision, while the phase
+  // ran — stops here, as `run next` would: the outcome is not recorded.
+  // The record names its work: an engine may have rewritten the spec's own block meanwhile.
+  const inEpic = record.work.kind === "spec" ? (record.work.epic ?? undefined) : undefined;
+  const dropped = inEpic
+    ? await droppedBecause(io, ctx.hub, inEpic, record.work.component)
+    : undefined;
+  if (dropped) {
+    const held = record.phases.find((p) => p.state === "running")?.locks ?? [];
+    await releaseEnvironments(project.rootOf, held, id);
+    const result = { spec: id, stopped: "blocked", note: `${dropped}; it does not run` };
+    io.out(
+      opts.json
+        ? JSON.stringify({ continue: false, result })
+        : `${id}: stopped at blocked — ${result.note}`,
+    );
+    return 0;
+  }
   const cards = await readCards(fsTree(ctx.root), id);
   const { record: updated, result } = recordOutcome(
     record,

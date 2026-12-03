@@ -32,7 +32,8 @@ Text from the tracker, the code host, fetched pages, and the code under change (
    --json`), and for an epic with one spec outside the hub its `system` worktree (`cupola worktree
    <epic>-system --remove --json`). The CLI finds each one's repository; a closed change keeps its branch on origin. One it
    refuses (uncommitted changes, or no change opened) is kept and reported. A run still marked active in a spec's record is not
-   stopped here: its next `cupola run next` refuses to go on, since the epic is aborted.
+   stopped here: the phase it is running stops at its next `cupola run record` (its outcome is not
+   recorded), and `cupola run next` refuses to go on, since the epic is aborted.
 5. Nothing on the default branch needs reverting: an unfinished epic never reached it. What
    a run left outside the repository (each spec's `outside` in its record, on its branch) is listed for
    the human. An epic aborted after its release (or, with no specs, its agreement) may have executions
@@ -45,5 +46,6 @@ Text from the tracker, the code host, fetched pages, and the code under change (
 6. Report from `cupola template report`: the changes closed, the cases and their status now
    (`cupola status <case> --case --json`: open again, unless another epic works on it), the split-off
    cases filed and the Cupola issue drafts for a human to file, the provisional fixes the specs reported
-   (they stay), and what is left outside the repository.
+   (they stay), and what is left outside the repository. For each spec whose run was marked active,
+   say that the phase it was running stops at its next record, without its outcome.
    *Next*: nothing to push — `cupola-epic-create <case>` for each case open again, when the human chooses.
