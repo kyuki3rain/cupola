@@ -9,7 +9,12 @@ import { github } from "../host/github.js";
 import type { Author, Change, CodeHost } from "../host/host.js";
 import type { Io } from "../io.js";
 import { currentProcedure, procedureRecords } from "../procedure.js";
-import { endingCard, parseRecord, type Record as RunRecord } from "../record.js";
+import {
+  endingCard,
+  parseRecord,
+  type Record as RunRecord,
+  redoFromAcceptance,
+} from "../record.js";
 import { releaseChanges, releasesOf } from "../release.js";
 import { epicBranchName, specName, specNamesOf } from "../spec.js";
 import { deriveStatus, type StatusResult } from "../status.js";
@@ -416,22 +421,29 @@ export async function workStatus(
     : [];
   const dropped = inEpic ? await droppedBecause(io, hub, inEpic, doc.component) : undefined;
   const redesign = inEpic ? await redesignToTakeIn(hub, tree, id) : undefined;
+  // The run takes an agreed redesign in before anything runs: shown as it will run, from the
+  // acceptance tests, not as the record says before it is taken in. A phase running now is shown
+  // as it is.
+  const retaken = redesign !== undefined && record !== undefined && !record.active;
+  const shown = retaken ? structuredClone(record) : record;
+  if (retaken && shown) redoFromAcceptance(shown);
   const pending =
     inEpic && change?.state !== "merged" && change?.state !== "closed"
       ? await pendingPlan(io, hub, inEpic, doc.component)
       : undefined;
-  const environment = await environmentWait(root, tree, record, id);
+  const environment = await environmentWait(root, tree, shown, id);
   const people = await peopleFeedback(host, change, record, ws.config);
   const left = change?.state === "merged" && (await untidy(root, branch));
   const derived = deriveStatus({
     work: { kind: doc.kind, id, component: doc.component },
     change,
-    record,
+    record: shown,
     cards,
     ...(people > 0 ? { feedback: people } : {}),
     ...(left ? { untidy: true } : {}),
     ...(environment ? { environment } : {}),
-    finished: subject === `cupola: ${id}: finish`,
+    // A finish followed by a redesign is not an interrupted finish: the run starts again.
+    finished: subject === `cupola: ${id}: finish` && redesign === undefined,
     ...(doc.epic && waitsFor.length > 0
       ? { waiting: { for: waitsFor, resume: `cupola-epic-run ${doc.epic}` } }
       : {}),
@@ -450,6 +462,15 @@ export async function workStatus(
         }
       : {}),
   });
+  if (retaken && derived.next.kind === "run") {
+    return {
+      ...derived,
+      next: {
+        ...derived.next,
+        text: `${derived.next.text} R${redesign} of ${inEpic}, agreed, redesigns it: the run takes it in first, so the record still shows the phases before it.`,
+      },
+    };
+  }
   // At G3 with every document in the hub, its code change is merged first.
   if (derived.gate === "G3" && change?.state === "open" && ws.config.documents === "hub") {
     const codes = (await codeChanges(io, ws, branch, [doc.component])).flatMap((c) =>

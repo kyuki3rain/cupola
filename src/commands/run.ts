@@ -33,6 +33,7 @@ import {
   RecordError,
   type Runner,
   recordOutcome,
+  redoFromAcceptance,
   serializeRecord,
 } from "../record.js";
 import { releaseBody, releasesOf } from "../release.js";
@@ -225,21 +226,8 @@ async function takeInRevisions(
     throw new Error(`cannot read the agreed ${epicFile} from origin to take its revisions in`);
   }
   const { epic } = epicFront(epicFile, agreed);
-  const order = record.phases.map((p) => p.name);
   const redesign = todo.find((t) => t.plan === "redesign");
-  if (redesign) {
-    // From the acceptance tests: they were written from the examples the revision may change.
-    const from = order.indexOf("acceptance");
-    for (const p of record.phases.slice(from)) {
-      if (p.state === "done") p.state = "redo";
-      else if (p.state === "running") p.state = "pending";
-      else if (p.state === "skipped" && p.skipped_by && order.indexOf(p.skipped_by) >= from) {
-        p.state = "pending";
-        delete p.skipped_by;
-        delete p.note;
-      }
-    }
-  }
+  if (redesign) redoFromAcceptance(record);
   record.events.push({
     at: ctx.runner.now,
     phase: redesign
