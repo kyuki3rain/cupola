@@ -17,6 +17,7 @@ export type SpecStatus =
   | "in-progress"
   | "aborted"
   | "ai-working"
+  | "blocked"
   | "awaiting-decision"
   | "awaiting-acceptance"
   | "operating"
@@ -50,6 +51,8 @@ export interface StatusResult {
    */
   unanswered?: { card: number; recommended: string | null; ask: string[] }[];
   next: Next;
+  /** For a blocked run: what stopped it and when, from its latest `blocked` event. */
+  blocked?: Blocked;
   /** For an epic with one spec that exists: the spec whose statuses the epic takes. */
   spec?: string;
   /** For an epic with two or more specs: each spec and its status. */
@@ -61,6 +64,8 @@ export interface StatusResult {
     active: { id: string; session: string } | null;
     /** Whether the epic's run can start a runner for it now. */
     movable: boolean;
+    /** For a blocked spec: what stopped its run, and when. */
+    blocked?: Blocked;
   }[];
   /** For an epic carrying out its procedures: the one in progress, and how far it got. */
   procedure?: { runbook: string; done: string[]; stopped?: string };
@@ -115,6 +120,28 @@ export function askOf(cards: Card[], open: number[]): Pick<StatusResult, "ask"> 
     .filter((c) => open.includes(c.card) && (c.ask?.length ?? 0) > 0)
     .map((c) => ({ card: c.card, ask: c.ask ?? [] }));
   return ask.length > 0 ? { ask } : {};
+}
+
+/**
+ * Why a run stopped on something outside the AI's control, while nothing has
+ * happened since: the record is not held, its latest event is `blocked`, and
+ * the phase it stopped at has not started again (a start, or any outcome
+ * after it, clears it). Undefined when it is not blocked.
+ */
+export function blockedBy(record: Record | undefined): Blocked | undefined {
+  if (!record || record.active) return undefined;
+  const last = record.events.at(-1);
+  if (last?.what !== "blocked") return undefined;
+  const at = record.phases.find((p) => p.name === last.phase);
+  if (at?.state !== "pending" || at.started) return undefined;
+  if (record.phases.some((p) => p.finished !== undefined && p.finished > last.at)) return undefined;
+  return { blocker: last.note?.replace(/\.\s*$/, "") || "no reason was given", at: last.at };
+}
+
+/** What stopped a blocked run, and when it stopped. */
+export interface Blocked {
+  blocker: string;
+  at: string;
 }
 
 export function deriveStatus({
@@ -301,6 +328,22 @@ export function deriveStatus({
       text: "The finish was interrupted; run again to finish.",
       command: resume,
     });
+  }
+  const blocked = blockedBy(record);
+  if (blocked) {
+    return {
+      ...base,
+      status: "blocked",
+      turn: "human",
+      gate: null,
+      run,
+      blocked,
+      next: {
+        kind: "run",
+        text: `Blocked at ${phase ?? "its last steps"}: ${blocked.blocker}. Fix that, then resume the run.`,
+        command: resume,
+      },
+    };
   }
   if (environment) {
     return {

@@ -27,7 +27,7 @@ card led here — the card (`<spec>#<n>`) and its answer.
 
 1. `cupola doctor --json` must report `ok`; `<paths.epics>` and `<paths.runbooks>` below are the directories
    in its `paths` (by default under `.cupola/`). `cupola status <epic> --json` must be a running epic
-   (`ai-working` with a `spec`, `in-progress`, `accepting`, `awaiting-decision`, or `operating`), or a revision of one
+   (`ai-working` with a `spec`, `blocked`, `in-progress`, `accepting`, `awaiting-decision`, or `operating`), or a revision of one
    under agreement (`awaiting-agreement` on an agreed epic: change that draft); otherwise report its
    status and `next`, and stop. **Sent by `cupola-decide`** after it recorded answers to the revision's
    cards: reflect them as `cupola-epic-create` step 2 says, then go on from step 5 and report.

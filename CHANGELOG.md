@@ -27,6 +27,9 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
 - A case is `in-progress` as soon as an epic listing it is under agreement (its epic change open), not
   only once the epic is agreed: `cupola status <case>` names the epic, and `cupola-epic-create <case>`
   points to it instead of starting a second epic. A closed epic change does not count.
+- A run stopped by something outside the AI's control shows as `blocked` in `cupola status`: the
+  human's turn, with the reason and the command that resumes it. An epic does not start a blocked spec
+  again on its own, and lists it among the specs waiting for you.
 - The workflows' actions run on Node 24 (`actions/checkout` and `actions/setup-node` v7).
 - Approving a pull request on GitHub no longer sends the spec back at G3, even when the approval
   has a remark such as "LGTM". A comment or a request for changes still does.

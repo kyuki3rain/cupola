@@ -36,8 +36,8 @@ function key(r: StatusResult): string {
  * model running, until a work item at a gate of its epic's lifecycle (G1, G3,
  * G4) moves on — the human merged, sent it back, or closed it — and prints
  * its new status. A work at no such gate is not waited on: running,
- * done, at G2 (answered in the session), or a case (G5 is the case's own,
- * judged later).
+ * done, at G2 (answered in the session), blocked (the human fixes it, then
+ * resumes the run), or a case (G5 is the case's own, judged later).
  */
 export async function wait(io: Io, id: string, opts: WaitOptions): Promise<number> {
   const timeout = seconds(opts.timeout, "--timeout");

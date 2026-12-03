@@ -181,6 +181,12 @@ ADRs, so the AI learns your reasons. Choosing the recommendation records nothing
 **Stopping work.** Only a person stops work: `cupola-abort <epic>` for an epic; a fix or a catalog
 spec is stopped by answering *abort* on its card in `cupola-decide`.
 
+**When a run is blocked.** Something outside the AI's control can stop a run: expired
+authentication, a missing tool or environment, CI that does not finish. The run does not guess; it
+stops, and `cupola status` shows the work as `blocked` — your turn, with the reason. Fix what it names,
+then resume it with the same command as before (`cupola-spec-run <spec>`, `cupola-epic-run <epic>`, or
+`cupola-epic-accept <epic>`). An epic shows its blocked specs alongside those at a gate.
+
 ## Other everyday work
 
 ### Anything you notice or want

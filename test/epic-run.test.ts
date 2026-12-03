@@ -153,6 +153,58 @@ describe("an epic with two specs", () => {
       { id: "shared-lists-web", status: "waiting", gate: null, active: null, movable: false },
     ]);
 
+    // A run stopped by something outside the AI's control: the human's turn, and nothing moves.
+    const stuck = await cupola(api, "run", "next", "shared-lists-api");
+    expect(stuck.phase).toBe("acceptance");
+    writeFileSync(
+      join(api, stuck.given.outcome),
+      JSON.stringify({
+        phase: "acceptance",
+        result: "blocked",
+        blocker: "authentication to the test database expired",
+        note: "stopped",
+      }),
+    );
+    await cupola(api, "run", "record", "shared-lists-api", "--outcome", stuck.given.outcome);
+    expect(await cupola(dir, "status", "shared-lists-api")).toMatchObject({
+      status: "blocked",
+      turn: "human",
+      blocked: { blocker: "authentication to the test database expired" },
+      next: { kind: "run", command: "cupola-spec-run shared-lists-api" },
+    });
+    // Nothing to wait for: the human fixes it and resumes the run.
+    expect(await cupola(dir, "wait", "shared-lists-api")).toMatchObject({
+      waited: false,
+      changed: false,
+      status: { status: "blocked" },
+    });
+    const blockedEpic = await cupola(dir, "status", "shared-lists");
+    expect(blockedEpic).toMatchObject({
+      status: "in-progress",
+      turn: "human",
+      next: { kind: "run", command: "cupola-epic-run shared-lists" },
+    });
+    expect(blockedEpic.next.text).toContain("authentication to the test database expired");
+    expect(blockedEpic.specs[0]).toMatchObject({
+      id: "shared-lists-api",
+      status: "blocked",
+      movable: false,
+    });
+    // Resumed once it is fixed: the phase runs again, and the spec is no longer blocked.
+    const again = await cupola(api, "run", "next", "shared-lists-api");
+    expect(again.phase).toBe("acceptance");
+    expect((await cupola(dir, "status", "shared-lists")).specs[0]).toMatchObject({
+      id: "shared-lists-api",
+      status: "ai-working",
+      active: { session: "s1" },
+    });
+    writeFileSync(
+      join(api, again.given.outcome),
+      JSON.stringify({ phase: "acceptance", result: "done", note: "2 tests" }),
+    );
+    await cupola(api, "run", "record", "shared-lists-api", "--outcome", again.given.outcome);
+    expect((await cupola(dir, "status", "shared-lists-api")).status).toBe("ai-working");
+
     // The provider's design is done (its tasks are approved): the consumer's design starts.
     const specJson = join(api, ".kiro", "specs", "shared-lists-api", "spec.json");
     const json = JSON.parse(readFileSync(specJson, "utf8"));

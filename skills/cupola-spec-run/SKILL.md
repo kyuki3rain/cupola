@@ -25,8 +25,10 @@ Arguments: the work id (kebab-case), and optionally `--take-over <marker id>`, g
 
 ## Steps
 
-1. `cupola status <work> --json`. Go on only when `turn` is `ai` and `next.command` starts with
-   `cupola-spec-run`. Otherwise do not run anything: report the status and its `next`, and stop.
+1. `cupola status <work> --json`. Go on only when `next.command` starts with `cupola-spec-run` and
+   `turn` is `ai`, or `status` is `blocked` (an earlier run stopped on its `blocked.blocker`; a human
+   fixed it and gave this instruction). Otherwise do not run anything: report the status and its
+   `next`, and stop.
 2. Choose a session name once, for this whole run: `cupola-<work id>-<unix seconds>`. Pass it as
    `--session <name>` to every `cupola run` command below.
 3. `cupola worktree <work> --json` gives the worktree `path`. Run every command below inside it.

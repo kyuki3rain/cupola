@@ -83,12 +83,15 @@ research) — in English. IDs and keys stay English.
 5. **One spec:** follow the `cupola-spec-run` skill for `<spec>` in this session. Its report is this
    skill's report; in "Where things stand", name the epic too: an epic with one spec takes its spec's
    statuses, and its G3 is also its release. Then step 8, waiting on the epic itself; nothing else.
-6. **Two or more — the session.** Choose a session name once: `cupola-<epic>-<unix seconds>`. Keep two
-   lists while you run: the specs whose runner is running now, and the specs whose runner reported
-   `blocked` in this session. Loop:
-   1. `cupola status <epic> --json`. A spec can move when its entry in `specs` has `movable: true`, it has
-      no runner running now, and it is not on the blocked list — a spec whose runner ended at `waiting`
-      moves again once its status says so.
+6. **Two or more — the session.** Choose a session name once: `cupola-<epic>-<unix seconds>`. Keep one
+   list while you run: the specs whose runner is running now. Loop:
+   1. `cupola status <epic> --json`. A spec can move when its entry in `specs` has `movable: true` and it
+      has no runner running now — a spec whose runner ended at `waiting` moves again once its status says
+      so. A spec whose runner stopped at `blocked` has the status `blocked` (with `blocked.blocker`) and
+      is never `movable`: it waits for a human to fix what stopped it. Such a spec can move too when it
+      was blocked before this session started (`blocked.at` is earlier than the time in the session
+      name): the human fixed it and gave this instruction. One blocked during this session does not
+      move again here.
    2. Start one background agent per spec that can move, with the prompt below, so that at most
       `run.max_parallel` (`.cupola/config.json`, default 5) run at once. After a runner reported a cause
       outside its spec (a usage limit, expired authentication), start no more: let the running ones
@@ -99,8 +102,7 @@ research) — in English. IDs and keys stay English.
       `cupola status <epic> --json` once a minute and exits when a spec that is not running has
       `movable: true` (in Claude Code, the Bash tool's `run_in_background`, or a Monitor). Whichever
       comes first wakes you. Read only each ended
-      runner's result line; take it off the running list, and put it on the blocked list when it says
-      `blocked`. Loop.
+      runner's result line and take it off the running list. Loop.
    4. Stop when no runner is running and none can be started. When `cupola status <epic> --json` is then
       `accepting` — every spec done — follow the `cupola-epic-accept` skill for `<epic>` in this session;
       when its run stops at `waiting` because it added a fix spec, loop again (a shared environment in
@@ -118,8 +120,8 @@ research) — in English. IDs and keys stay English.
    line per spec, where it stopped. *Where things stand*: the epic *in progress*, and each spec's status.
    *For you to look at*: each spec at G2 (its cards) or G3 (its change), and the epic's cards taken as
    recommended (`unanswered`, step 3). *Next*: the gates, each with its
-   command (`cupola-decide <spec>`, or merge and `cupola-complete <spec>`); when a spec is blocked,
-   its blocker and `cupola-epic-run <epic>` once it is cleared; at G4, the release change to merge, then
+   command (`cupola-decide <spec>`, or merge and `cupola-complete <spec>`); for each spec whose status is
+   `blocked`, its `blocker` from `cupola status`, and `cupola-epic-run <epic>` once it is fixed; at G4, the release change to merge, then
    `cupola-complete <epic>`.
 8. **Waiting at the gate.** If this session stays open, it does not end at G1, G3, or G4: after the
    report, run `cupola wait <epic> --json` when the epic itself is at G1, G3, or G4, otherwise `cupola wait <spec> --json` for each spec at G3, each in the background. Each returns when the human merges, sends back,

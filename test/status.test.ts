@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Change } from "../src/host/host.js";
 import { main } from "../src/main.js";
-import { createRecord } from "../src/record.js";
+import { createRecord, next, recordOutcome } from "../src/record.js";
 import { deriveStatus } from "../src/status.js";
 import { fakeHost } from "./fake-host.js";
 
@@ -132,6 +132,51 @@ describe("deriveStatus", () => {
       next: { kind: "run", command: `cupola-complete ${work.id}` },
     });
     expect(deriveStatus({ work, change: merged, record, cards: [] }).next.kind).toBe("nothing");
+  });
+
+  describe("a run stopped at blocked", () => {
+    const runner = { who: "ana@example.com", session: "s1", cli: "0", now: "2026-11-19T00:00:00Z" };
+    const at = (now: string) => ({ ...runner, now, commit: "abc1234" });
+    const started = next(record, [], runner).record;
+    const blocked = recordOutcome(
+      started,
+      { phase: "survey-draft", result: "blocked", blocker: "gh auth expired.", note: "stopped" },
+      at("2026-11-19T00:10:00Z"),
+    ).record;
+
+    it("is the human's turn, with its reason and the command that resumes it", () => {
+      const r = deriveStatus({ work, change: draft, record: blocked, cards: [] });
+      expect(r).toMatchObject({
+        status: "blocked",
+        turn: "human",
+        gate: null,
+        blocked: { blocker: "gh auth expired", at: "2026-11-19T00:10:00Z" },
+        next: { kind: "run", command: "cupola-spec-run catalog-api-sharing" },
+      });
+      expect(r.next.text).toBe(
+        "Blocked at survey-draft: gh auth expired. Fix that, then resume the run.",
+      );
+    });
+
+    it("is no longer blocked once the run resumes, or the phase is done", () => {
+      const resumed = next(blocked, [], { ...runner, now: "2026-11-19T01:00:00Z" }).record;
+      expect(deriveStatus({ work, change: draft, record: resumed, cards: [] }).status).toBe(
+        "ai-working",
+      );
+      // The session that resumed it ended before recording anything: not blocked either.
+      const left = { ...resumed, active: null };
+      expect(deriveStatus({ work, change: draft, record: left, cards: [] }).status).toBe(
+        "ai-working",
+      );
+      const done = recordOutcome(
+        resumed,
+        { phase: "survey-draft", result: "done", note: "ok" },
+        at("2026-11-19T01:10:00Z"),
+      ).record;
+      const r = deriveStatus({ work, change: draft, record: done, cards: [] });
+      expect(r).toMatchObject({ status: "ai-working", turn: "ai" });
+      expect(r.blocked).toBeUndefined();
+    });
   });
 });
 

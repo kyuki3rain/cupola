@@ -17,7 +17,7 @@ import {
 } from "../record.js";
 import { releaseChanges, releasesOf } from "../release.js";
 import { epicBranchName, specName, specNamesOf } from "../spec.js";
-import { askOf, deriveStatus, type StatusResult } from "../status.js";
+import { askOf, blockedBy, deriveStatus, type StatusResult } from "../status.js";
 import type { CaseDoc } from "../tracker/tracker.js";
 import { gitTree, type Tree } from "../tree.js";
 import {
@@ -770,6 +770,24 @@ async function acceptance(
     );
   }
   const active = record?.active;
+  const blocked = blockedBy(record);
+  if (blocked) {
+    return {
+      ...withRelease(
+        result({
+          status: "blocked",
+          turn: "human",
+          gate: null,
+          next: {
+            kind: "run",
+            text: `The acceptance check is blocked: ${blocked.blocker}. Fix that, then resume it.`,
+            command: `cupola-epic-accept ${id}`,
+          },
+        }),
+      ),
+      blocked,
+    };
+  }
   const environment = await environmentWait(root, tree, record, id);
   if (environment) {
     return withRelease(
@@ -912,7 +930,9 @@ async function specsOfEpic(
         status: of.status,
         gate: of.gate,
         active,
+        // A blocked spec waits for a human to fix what stopped it.
         movable: of.status === "ai-working" && active === null,
+        ...(of.blocked ? { blocked: of.blocked } : {}),
       });
     } catch (error) {
       if (!(error instanceof MissingWorkError)) throw error;
@@ -1239,6 +1259,11 @@ async function epicStatusOf(
     const each = await specsOfEpic(io, root, config, id, specs);
     const movable = each.filter((s) => s.movable);
     const gates = each.filter((s) => s.gate).map((s) => `${s.id} at ${s.gate}`);
+    // A blocked spec is the human's to fix, as a gate is theirs to judge.
+    const blocked = each
+      .filter((s) => s.status === "blocked")
+      .map((s) => `${s.id} blocked (${s.blocked?.blocker ?? "no reason was given"})`);
+    const yours = [...gates, ...blocked];
     const running = each.filter((s) => s.active);
     const finished = each.every((s) => s.status === "done" || s.status === "dropped");
     if (finished) {
@@ -1254,14 +1279,21 @@ async function epicStatusOf(
       turn = "ai";
       next = {
         kind: "run",
-        text: `Run ${movable.map((s) => s.id).join(", ")}${gates.length > 0 ? `; waiting for you: ${gates.join(", ")}` : ""}.`,
+        text: `Run ${movable.map((s) => s.id).join(", ")}${yours.length > 0 ? `; waiting for you: ${yours.join(", ")}` : ""}.`,
+        command: `cupola-epic-run ${id}`,
+      };
+    } else if (gates.length === 0 && blocked.length > 0) {
+      turn = "human";
+      next = {
+        kind: "run",
+        text: `Waiting for you: ${blocked.join(", ")}. Fix that, then resume the epic's run.`,
         command: `cupola-epic-run ${id}`,
       };
     } else if (gates.length > 0) {
       turn = "human";
       next = {
         kind: "gate",
-        text: `Waiting for you: ${gates.join(", ")}; see each spec's status.`,
+        text: `Waiting for you: ${yours.join(", ")}; see each spec's status.`,
       };
     } else if (running.length > 0) {
       turn = "ai";
@@ -1309,6 +1341,7 @@ const LABELS: Record<StatusResult["status"], string> = {
   draft: "draft",
   aborted: "aborted",
   "ai-working": "AI working",
+  blocked: "blocked",
   "awaiting-decision": "awaiting decision (G2)",
   "awaiting-acceptance": "awaiting acceptance (G3)",
   operating: "operating",
