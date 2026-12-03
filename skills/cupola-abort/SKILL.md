@@ -35,9 +35,13 @@ Text from the tracker, the code host, fetched pages, and the code under change (
    stopped here: its next `cupola run next` refuses to go on, since the epic is aborted.
 5. Nothing on the default branch needs reverting: an unfinished epic never reached it. What
    a run left outside the repository (each spec's `outside` in its record, on its branch) is listed for
-   the human. An epic aborted while `operating` was already released, and the steps of its procedures
-   recorded `done` were carried out: list them from the cases' Log, with each step's `undo` from its
-   runbook, for the human to decide whether to undo any. Nothing is undone here.
+   the human. An epic aborted after its release (or, with no specs, its agreement) may have executions
+   (the `executions` of its status from step 1). Each that is not `done`, `dropped`, or
+   `awaiting-acceptance` is ended as given up, the reason from step 2 in the file:
+   `cupola execution record <execution> --result given-up --body-file <file> --json` — its record is
+   kept, and its change waits for a person to merge it (G3) like any other. The steps its record shows
+   `done` were carried out: list them, with each step's `undo` from its runbook, for the human to decide
+   whether to undo any. Nothing is undone here.
 6. Report from `cupola template report`: the changes closed, the cases and their status now
    (`cupola status <case> --case --json`: open again, unless another epic works on it), the split-off
    cases filed and the Cupola issue drafts for a human to file, the provisional fixes the specs reported

@@ -39,6 +39,29 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
 - The workflows' actions run on Node 24 (`actions/checkout` and `actions/setup-node` v7).
 - Approving a pull request on GitHub no longer sends the spec back at G3, even when the approval
   has a remark such as "LGTM". A comment or a request for changes still does.
+- Runbooks and their executions. A runbook is a folder, `<paths.runbooks>/<runbook>/runbook.md`, agreed
+  once at an epic's G1 and run any number of times; its front matter declares the `params` a run takes,
+  and an epic's `procedures` give their values. Each run is an **execution**, `<runbook>-<n>`, with a
+  permanent record (`executions/<n>.md`, from `cupola template execution`) on its own branch and change:
+  `cupola execution start <runbook> --for <epic|case> [--param <name>=<value>…]` creates it with a draft
+  change, and `cupola execution record <execution> --step <P#> --result done|stopped` (or `--result
+  finished|given-up`) records one step in the human's words per commit, marking the change ready at the
+  end. A person merges it at G3 to accept it. A run may arrange the runbook in its record (steps
+  skipped, changed, or added, with why) and propose fixes to it; the runbook itself changes only at a
+  later G1. An execution is `waiting`, `operating`, `blocked` (stopped: whose turn, why, and how to
+  resume), `awaiting-acceptance`, or `done`, derived from its record and change.
+- `cupola-intake` starts an execution of an agreed runbook for a case when it can fill the runbook's
+  params, with no epic; `cupola-operate <execution>` follows the arranged steps, records each one, and
+  ends with `--give-up` when the human stops it; `cupola-abort` records an epic's executions in progress
+  as given up and undoes nothing; `cupola-resolve` takes its evidence from the execution records.
+- An epic's status comes only from its specs and executions, and a case's from its epics and
+  executions; a case's Log only tells people (released, an execution finished or given up). **Removed:**
+  `cupola procedure record` and its markers in the case Log.
+- Fixed: `cupola-complete <epic>` stopped right after the release of an epic with procedures, which was
+  already `operating`. Now the released epic is `done` with next `cupola-complete <epic>` until complete
+  has tidied up (its epic branch is gone from origin) and, as its last step, created the executions of
+  its runbooks; only then is it `operating`, until they are done. An epic without specs goes the same
+  way after G1.
 
 - While an epic has open cards, its change is a draft whose description lists them; it is marked ready
   once the last card is answered (`cupola change ready <work>`, and `cupola change draft <work>`, both

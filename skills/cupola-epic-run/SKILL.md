@@ -35,7 +35,8 @@ research) — in English. IDs and keys stay English.
    - `status` is `awaiting-agreement` with `specs` (a revision under agreement): go on with the specs
      that can move; the ones the revision changes wait.
    - Otherwise do not run anything: report the status and its `next`, and stop. An epic without specs is
-     never run here: once agreed it is `operating`, and its `next` is `cupola-operate <epic>`.
+     never run here: once agreed, its `next` is `cupola-complete <epic>`, which creates the executions of
+     its procedures; it is `operating` while they run (`cupola-operate <execution>`).
 3. Read `<paths.epics>/<epic>/epic.md` from origin's default branch (`git fetch origin`, then
    `git show origin/<default branch>:<paths.epics>/<epic>/epic.md`). Run this skill from the hub: with several
    repositories, every `cupola` command below finds each component's repository itself (the clones

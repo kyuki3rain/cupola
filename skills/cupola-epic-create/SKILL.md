@@ -87,10 +87,13 @@ change is still awaiting agreement.
       (`after`). What the cases need beyond the code — an operation on the running system (a migration,
       a backfill, a production setting) or outside it (a setting in another service, access, a request to
       another team) — is a **procedure**: a runbook a human carries out after the specs are released, or
-      right after G1 when there are none. Reuse an existing runbook as it is when it fits, revise it when
-      it nearly does, and write a new one otherwise; show its steps as the human will run them — what is
-      done, how each is checked, when to stop, and which steps cannot be undone. A requirement met by the
-      procedure's checks is `verify: procedure <runbook>`. An epic may have specs, procedures, or both.
+      right after G1 when there are none, once per procedure — each run is an execution, recorded next to
+      the runbook and accepted at G3. Reuse an existing runbook as it is when it fits, revise it when it
+      nearly does (taking in the "Runbook fixes" its past executions proposed), and write a new one
+      otherwise; show its steps as the human will run them — what is done, how each is checked, when to
+      stop, and which steps cannot be undone — and what differs between runs (its `params`: a tenant, a
+      date), with the values this epic gives them. A requirement met by the procedure's checks is
+      `verify: procedure <runbook>`. An epic may have specs, procedures, or both.
    8. *Decisions*: every point settled along the way, one line each, and which are heavy (see the rules).
       For each heavy point, ask whether it is decided now or put to G1 — G1 is where people not in this
       dialogue can weigh in. Show each card as it will read.
@@ -107,9 +110,9 @@ change is still awaiting agreement.
      showing it to the human.
    - A requirement that keeps several cataloged behaviors lists them all in `keeps`. Entries the epic makes
      untrue are left as they are: its specs retire them.
-   - Procedures: without any, delete the template's `procedures` block. Otherwise `procedures` in the front matter, in the order they run, and each runbook in the same
-     worktree as `<paths.runbooks>/<runbook>.md` — new from `cupola template runbook`, or the existing one
-     revised — written in the configured `language`. Without specs, leave out `specs`, the examples
+   - Procedures: without any, delete the template's `procedures` block. Otherwise `procedures` in the front matter, in the order they run, each with the `params` values its runbook declares, and each runbook in the same
+     worktree as `<paths.runbooks>/<runbook>/runbook.md` — new from `cupola template runbook`, or the existing one
+     revised (never its `executions/`) — written in the configured `language`. Without specs, leave out `specs`, the examples
      (they are verified by a spec's acceptance tests), contracts, and composition.
    - Cards: one per heavy point, `<paths.epics>/<epic>/cards/<n>-<slug>.md` from `cupola template card`,
      numbered after the highest there, `type: decision`, every option `continue`, in the configured
@@ -141,7 +144,7 @@ change is still awaiting agreement.
    `cupola-decide <epic>` (it has the answers reflected here; `cupola-decide <epic> <card>…` answers only
    some, as when a card asks someone else); read the epic's human layer (and its
    runbooks) and merge its change to agree once no card is open, then `cupola-epic-run <epic>` — or, for an epic without
-   specs, `cupola-operate <epic>`.
+   specs, `cupola-complete <epic>`, which creates its executions.
 10. **Waiting at the gate.** If this session stays open, it does not end at G1, G3, or G4: after the
     report, run `cupola wait <epic> --json` in the background. It returns when the human merges, sends back,
     or closes the change, and nothing runs while it waits. When it returns `changed`, read its `next` (after a merge at G3 or G4, the gate's own command, such as `cupola-complete`):

@@ -159,8 +159,8 @@ way. While a session is open at G1, G3, or G4, it can wait for your merge in the
 |---|---|---|
 | **G1 Agreement** | The epic's pull request: use cases, examples, requirements, what each component provides, and the decision cards left for G1 (a draft while any is open). | Answer open cards with `cupola-decide <epic> [<card>…]`; merge once none is open. To change it, run `cupola-epic-create` on it again. |
 | **G2 Decision** | Decision cards, each with a recommendation. | `cupola-decide <spec>`, and answer. |
-| **G3 Acceptance** | A spec's pull request: what changes for users, the assumptions made, how each requirement was verified, what needs your confirmation. | Merge it, then `cupola-complete <spec>`; or send it back. |
-| **G4 Release** | The release pull requests of an epic with several specs. | Merge them, then `cupola-complete <epic>`. |
+| **G3 Acceptance** | A spec's pull request: what changes for users, the assumptions made, how each requirement was verified, what needs your confirmation. For an execution of a runbook, its record: each step and what its check showed, and how it was arranged. | Merge it, then `cupola-complete <work>`; or send it back. |
+| **G4 Release** | The release pull requests of an epic with several specs. | Merge them, then `cupola-complete <epic>`, which also starts the executions of the epic's runbooks. |
 | **G5 Resolution** | The case's "solved" criteria next to what was delivered and verified. | `cupola-resolve <case>`. |
 
 **Sending a change back at G3.** Two ways, whichever is easier:
@@ -224,9 +224,32 @@ behavior that looks wrong. You accept the catalog's pull request at G3.
 
 ### Work that isn't code
 
-An epic may include *procedures* — a data migration, a setting changed by hand. They are agreed at
-G1 as runbooks, and `cupola-operate <epic>` walks you through them step by step, asking for an explicit
-go before anything that cannot be undone.
+Some work is done by a person on the running system or outside the code: a data migration, a setting
+changed by hand, rotating a customer's keys. It is written as a **runbook** — the steps, how to tell
+each worked, when to stop, and which cannot be undone — and agreed once, at the G1 of the epic that
+needs it. Each time someone carries it out is an **execution**, with a record of its own that stays.
+
+- **As part of an epic.** The epic lists its runbooks as *procedures*, and gives the values a runbook
+  needs (its *params*, such as the tenant). After the release (G4, or G3 for an epic with one spec; G1
+  for an epic with nothing to build), `cupola status <epic>` names `cupola-complete <epic>`: it tidies
+  up and, last, creates one execution per runbook, each with a draft pull request.
+- **On its own.** When you ask for something an agreed runbook does ("rotate Acme's keys"),
+  `cupola-intake` files the case and starts an execution right away — the runbook is already the
+  agreement, as the catalog is for a fix. If the runbook doesn't fit, or a value it needs is unknown,
+  the case goes to an epic instead.
+
+Then `cupola-operate <execution>` walks you through it one step at a time and records each step in
+your words as a commit on its pull request, so anyone can see how far it got. It asks for an explicit go
+before a step that cannot be undone. When a check fails, the execution is *blocked*: its status says
+why, and whoever runs `cupola-operate <execution>` next — you or a colleague — resumes at that step.
+A run that needs something done differently says so in its record (*arranged*: a step skipped,
+changed, or added, with why); the runbook itself only changes at a later G1, and the record lists the
+fixes it proposes. To stop, `cupola-operate <execution> --give-up`; nothing done is undone, and the
+record keeps what was done.
+
+At the end the pull request is ready for **G3**: someone who can accept the result reads the record
+and merges it, then `cupola-complete <execution>`. The epic is done when all its executions are, and
+the case then waits for G5, where the records are the evidence.
 
 ## Verifying on a running system
 
@@ -332,7 +355,7 @@ You mostly give **skills** in Claude Code; they call the CLI themselves.
 | Tidy up after a merge and move on | `cupola-complete <work>` |
 | Change a running epic | `cupola-epic-revise <epic>` |
 | Judge whether a problem is gone | `cupola-resolve <case>` |
-| Carry out an epic's procedures | `cupola-operate <epic>` |
+| Carry out a runbook, one step at a time | `cupola-operate <execution>` |
 | Stop an epic | `cupola-abort <epic>` |
 | Ask how the system behaves | `cupola-ask` |
 | Record how an area behaves today | `cupola-catalog <component> [<area>]` |

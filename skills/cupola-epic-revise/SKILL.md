@@ -49,10 +49,13 @@ card led here — the card (`<spec>#<n>`) and its answer.
       - `drop`: its change is closed; its branch is kept.
       Recommend from what each spec already did. For an epic with one spec, the plans are `continue`,
       `redesign`, or — when nothing of it is still wanted — aborting the epic (`cupola-abort`) instead.
-   3. *Procedures*, when they change: the runbook's steps as they will read. Steps recorded `done` in the
-      cases' Log stay done, and the procedure resumes after the last of them: change only steps not yet
-      carried out, and add a step for anything already done that has to be done again. Procedures may be
-      added or removed; steps keep their IDs.
+   3. *Procedures*, when they change: the runbook's steps as they will read, and the `params` the epic
+      gives. An execution already created keeps the runbook's version it started from (its `version`): what
+      it needs differently now is arranged in its own record (`cupola-operate`); the revised runbook is
+      what later executions follow. Take in the "Runbook fixes" that executions of it proposed. Procedures
+      may be added — once the epic is released, `cupola-complete <epic>` creates the new one's execution,
+      as its status says — or removed: an execution of a removed one is given up
+      (`cupola-operate <execution> --give-up`). Steps keep their IDs.
 4. **Write** in the epic's worktree, on the agreed text: when origin still has `cupola/<epic>` from the
    first G1, delete it first (`git push origin --delete cupola/<epic>`, and the local branch); then
    `cupola worktree <epic> --json` starts it from origin's default branch (a revision under agreement:
@@ -61,7 +64,8 @@ card led here — the card (`<spec>#<n>`) and its answer.
    `<epic>-<component>-2`, …); and the entry `### R<n> <what changed and why, one line>` under
    "Revisions" (`n` after the highest; the epic's first revision is `R2`) with `- changed: <IDs>`,
    `- from: card <spec>#<n>` when a card led here, and one line per component, `- <component>: <plan>`.
-   A changed runbook is edited in the same worktree (`<paths.runbooks>/<runbook>.md`).
+   A changed runbook is edited in the same worktree (`<paths.runbooks>/<runbook>/runbook.md`; never its
+   `executions/`).
    The revision's points go under "Decisions"; its heavy ones get cards in `<paths.epics>/<epic>/cards/`,
    numbered after the highest there (the cards of earlier agreements stay as they are), written as in
    `cupola-epic-create` step 4.
