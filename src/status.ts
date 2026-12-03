@@ -1,4 +1,4 @@
-import type { Change } from "./host/host.js";
+import type { Change, Reach } from "./host/host.js";
 import { type Card, endingCard, pendingSendBacks, type Record } from "./record.js";
 
 /**
@@ -66,8 +66,8 @@ export interface StatusResult {
 export interface StatusInput {
   work: { kind: string; id: string; component: string };
   change: Change | undefined;
-  /** Where a person reads the change, as its host says; its `url` when not given. */
-  where?: string;
+  /** How a person reaches the change, as its host says; its page when not given. */
+  reach?: Reach;
   record: Record | undefined;
   cards: Card[];
   /** The branch ends with a finish commit: the record is gone, but the change may not be ready yet. */
@@ -94,10 +94,18 @@ export interface StatusInput {
   retake?: { text: string; command: string };
 }
 
+/** What a person does at G3, by how its host lets them reach the change. */
+function g3Text(id: string, reach: Reach): string {
+  const back = reach.feedback
+    ? `by leaving feedback on the change, or with \`cupola-decide ${id}\``
+    : `with \`cupola-decide ${id}\``;
+  return `Read "Needs confirmation" in ${reach.read}, ${reach.merge}, then run the command; or send it back ${back}.`;
+}
+
 export function deriveStatus({
   work,
   change,
-  where,
+  reach,
   record,
   cards,
   finished,
@@ -242,7 +250,7 @@ export function deriveStatus({
       gate: "G3",
       next: {
         kind: "gate",
-        text: `Read "Needs confirmation" in ${where ?? change.url}, merge it, then run the command; or send it back by leaving feedback on the change, or with \`cupola-decide ${id}\`.`,
+        text: g3Text(id, reach ?? { read: change.url, merge: "merge it", feedback: true }),
         command: `cupola-complete ${id}`,
       },
     };

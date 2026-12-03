@@ -64,7 +64,7 @@ Commands:
   run end <work>             Carry out a card that ends the run: abort, or file a case (to-case)
   worktree <work>            Create or find the work's worktree (--from <ref>; --epic-branch for an epic's own; --remove after the merge; --component <name> for work in that component's repository)
   change open <work>         Push the work's branch and open its change, a draft unless --ready (--title, --body-file)
-  change show <work>         The work's change
+  change show <work>         The work's change (--release: the epic's release, from any branch)
   change draft <work>        Turn the change back into a draft (a send-back)
   change close <work>        Close the change without merging, its branch kept (--body-file <why>)
   change merge <work>        For people: merge the ready changes on a git host, each as one commit (--release: the epic's release)

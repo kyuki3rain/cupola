@@ -2,7 +2,7 @@
 ## To agree
 
 <!-- G1 reads this section and the epic's human layer. One line each, at most five. -->
-- Read the use cases and examples in [`{{epic-path}}`]({{link: an absolute URL to the file on the change's branch, as the code host shows it}}) — {{n}} use cases, {{n}} examples.
+- Read the use cases and examples in [`{{epic-path}}`]({{link: the file on the change's branch as the code host shows it; when the change's url is not a web address (a host without pages), no link: write the path and "on branch <the change's branch>"}}) — {{n}} use cases, {{n}} examples.
 - **Accept explicitly:** {{EA1 one line}} · {{compatibility deviation, if any}}
 - **Cards:** {{n}} — {{card 1: question — open | answered}} · … (merge once none is open; delete this line when there are none)
 - **Not covered:** {{case-id}} S3 — {{reason}}

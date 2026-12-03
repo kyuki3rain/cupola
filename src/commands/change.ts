@@ -269,9 +269,11 @@ async function changeBranch(root: string, id: string): Promise<string> {
  * `cupola change show <work>`: the work item's change, or null. For a person,
  * it reads as the change: its title, state, where it is, its code changes, and
  * its description, which on a host without pages is nowhere else to read.
+ * With `--release`, the epic's release changes, whichever branch is checked out.
  */
 export async function changeShow(io: Io, id: string, opts: ChangeOptions): Promise<number> {
   const root = await repoRoot(io.cwd);
+  if (opts.release) return releaseShow(io, root, id, opts);
   const host = (io.host ?? codeHost)(root);
   const branch = await changeBranch(root, id);
   const change = await host.findChange(branch);
@@ -287,19 +289,88 @@ export async function changeShow(io: Io, id: string, opts: ChangeOptions): Promi
     return 0;
   }
   io.out(
-    [
-      change.title || `the change of ${id}`,
-      `${stateOf(change)}: ${change.url}`,
-      ...codes.map((c) =>
+    readable(
+      change,
+      `the change of ${id}`,
+      codes.map((c) =>
         c.change
           ? `code in ${c.slug}, ${stateOf(c.change)}: ${c.change.url}`
           : `code in ${c.slug}: no change yet`,
       ),
-      "",
-      body?.trim() || "(no description)",
-    ].join("\n"),
+      body,
+    ),
   );
   return 0;
+}
+
+/** `cupola change show <epic> --release`: each release change, in merge order, with its description. */
+async function releaseShow(io: Io, root: string, id: string, opts: ChangeOptions) {
+  const ws = await workspace(io);
+  const items =
+    ws.repos.length > 1
+      ? await epicReleases(io, ws, id)
+      : await (async () => {
+          const host = (io.host ?? codeHost)(root);
+          const change = await host.findChange(epicBranchName(id));
+          return change ? [{ repo: ws.here.slug, host, change }] : [];
+        })();
+  const shown = [];
+  for (const it of items)
+    shown.push({ repo: it.repo, change: it.change, body: await it.host.body(it.change.number) });
+  if (opts.json) {
+    io.out(JSON.stringify(shown.map((s) => ({ repo: s.repo, ...s.change, body: s.body }))));
+    return 0;
+  }
+  io.out(
+    shown.length === 0
+      ? `${id} has no release change`
+      : shown
+          .map((s, i) =>
+            readable(
+              s.change,
+              `the release of ${id}`,
+              [`release ${i + 1} of ${shown.length}, in ${s.repo}`],
+              s.body,
+            ),
+          )
+          .join("\n\n"),
+  );
+  return 0;
+}
+
+/** A change as a person reads it: title, state and name, more lines, then its description. */
+function readable(change: Change, untitled: string, more: string[], body: string | undefined) {
+  return [
+    change.title || untitled,
+    `${stateOf(change)}: ${change.url}`,
+    ...more,
+    "",
+    body?.trim() || "(no description)",
+  ].join("\n");
+}
+
+/** An epic's release changes across the workspace's repositories, in merge order: those opened. */
+async function epicReleases(
+  io: Io,
+  ws: Workspace,
+  id: string,
+): Promise<{ repo: string; host: CodeHost; change: Change }[]> {
+  const branch = epicBranchName(id);
+  const path = epicPath(ws.config.paths, id);
+  const raw =
+    (await git(ws.hub.main, ["show", `refs/remotes/origin/${branch}:${path}`]).catch(
+      () => undefined,
+    )) ?? (await fsTree(ws.hub.main).read(path));
+  if (raw === undefined) throw new Error(`${path} is not on ${branch}`);
+  const releases = await releaseChanges(
+    io,
+    ws,
+    id,
+    releasesOf(ws, epicFront(path, raw).front.specs),
+  );
+  return releases.flatMap((r) =>
+    r.change ? [{ repo: r.repo.slug, host: r.host, change: r.change }] : [],
+  );
 }
 
 /** A change's state as a person reads it. */
@@ -323,22 +394,7 @@ export async function changeMerge(io: Io, id: string, opts: ChangeOptions): Prom
   const ws =
     config.documents === "hub" || branch === epicBranchName(id) ? await workspace(io) : undefined;
   if (branch === epicBranchName(id) && ws && ws.repos.length > 1) {
-    const path = epicPath(ws.config.paths, id);
-    const hubTree = fsTree(ws.hub.main);
-    const raw =
-      (await git(ws.hub.main, ["show", `refs/remotes/origin/${branch}:${path}`]).catch(
-        () => undefined,
-      )) ?? (await hubTree.read(path));
-    if (raw === undefined) throw new Error(`${path} is not on ${branch}`);
-    const releases = await releaseChanges(
-      io,
-      ws,
-      id,
-      releasesOf(ws, epicFront(path, raw).front.specs),
-    );
-    items = releases.flatMap((r) =>
-      r.change ? [{ repo: r.repo.slug, host: r.host, change: r.change }] : [],
-    );
+    items = await epicReleases(io, ws, id);
   } else {
     const host = (io.host ?? codeHost)(root);
     const change = await host.findChange(branch);

@@ -496,7 +496,7 @@ export async function workStatus(
   const derived = deriveStatus({
     work: { kind: doc.kind, id, component: doc.component },
     change,
-    ...(change ? { where: await host.where(change, id) } : {}),
+    ...(change ? { reach: await host.reach(change, id) } : {}),
     record: shown,
     cards,
     ...(people > 0 ? { feedback: people } : {}),
@@ -748,6 +748,11 @@ async function acceptance(
     const k = pendingRelease
       ? `${pendingRelease.order} of ${pendingRelease.of} (${pendingRelease.repo.slug})`
       : "";
+    const { read, merge } = await (pendingRelease?.host ?? (io.host ?? codeHost)(root)).reach(
+      release,
+      id,
+      { release: true },
+    );
     return withRelease(
       result({
         status: "awaiting-release",
@@ -756,8 +761,8 @@ async function acceptance(
         next: {
           kind: "gate",
           text: each
-            ? `Read "Release" on ${release.url} and merge it, release ${k}${merged > 0 ? `, after the ${merged} merged before it are deployed` : ""}; merge the rest in order, then run the command.`
-            : `Read "Release" on ${release.url} and merge it to release the epic, then run the command.`,
+            ? `Read "Release" in ${read} and ${merge}, release ${k}${merged > 0 ? `, after the ${merged} merged before it are deployed` : ""}; merge the rest in order, then run the command.`
+            : `Read "Release" in ${read} and ${merge} to release the epic, then run the command.`,
           command: `cupola-complete ${id}`,
         },
       }),

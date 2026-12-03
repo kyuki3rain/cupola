@@ -231,8 +231,40 @@ describe("a change on a git host, for a person", () => {
 
     const status = JSON.parse(await cupola(dir, "status", ID, "--json"));
     expect(status).toMatchObject({ status: "awaiting-acceptance", gate: "G3" });
-    expect(status.next.text).toContain(`Read "Needs confirmation" in \`cupola change show ${ID}\``);
-    expect(status.next.text).not.toContain("acme/app#1");
+    expect(status.next.text).toBe(
+      `Read "Needs confirmation" in \`cupola change show ${ID}\`, merge it with \`cupola change merge ${ID}\`, then run the command; or send it back with \`cupola-decide ${ID}\`.`,
+    );
+
+    // An epic's release is found from any branch, and read the same way.
+    git(dir, "push", "-q", "origin", `HEAD:refs/heads/epic/share`);
+    forgetRemotes();
+    await gitHost(dir, "acme/app").openChange({
+      branch: "epic/share",
+      base: "main",
+      title: "Release share",
+      body: "## Release\n\nShares lists.\n",
+      draft: false,
+    });
+    const release = await cupola(dir, "change", "show", "share", "--release");
+    expect(release.split("\n").slice(0, 3)).toEqual([
+      "Release share",
+      "open: acme/app#2",
+      "release 1 of 1, in acme/app",
+    ]);
+    expect(release).toContain("Shares lists.");
+    expect(await cupola(dir, "change", "show", "other", "--release")).toBe(
+      "other has no release change",
+    );
+  });
+
+  it("says how a person reads and merges a change, and that it takes no feedback", async () => {
+    const host = gitHost(repo().dir, "acme/app");
+    const change = { number: 1, url: "acme/app#1", state: "open" as const, draft: false };
+    expect(await host.reach(change, "share", { release: true })).toEqual({
+      read: "`cupola change show share --release`",
+      merge: "merge it with `cupola change merge share --release`",
+      feedback: false,
+    });
   });
 });
 

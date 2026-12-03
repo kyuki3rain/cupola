@@ -54,6 +54,16 @@ export interface Check {
   state: "pass" | "fail" | "pending" | "skipping" | "cancel";
 }
 
+/** How a person reaches a work's change on its host, for the texts that send them there. */
+export interface Reach {
+  /** Where they read it: its page, or the command that prints it. */
+  read: string;
+  /** How they merge it, as words that follow "and" or a comma: "merge it", or the command that does. */
+  merge: string;
+  /** Whether they can send it back by leaving feedback on the change itself. */
+  feedback: boolean;
+}
+
 /** A change on a host where people merge on the host itself, not through `cupola change merge`. */
 export class MergedOnHost extends Error {}
 
@@ -72,10 +82,11 @@ export interface CodeHost {
   /** The description of a change. */
   body(number: number): Promise<string>;
   /**
-   * Where a person reads the change of a work item, for status texts: its page
-   * on a host that has pages, or the command that prints it on one that does not.
+   * How a person reads, merges, and sends back the change of a work item (with
+   * `release`, an epic's release), for status texts: on a host with pages, its
+   * page; on one without, the commands that do it.
    */
-  where(change: Change, work: string): Promise<string>;
+  reach(change: Change, work: string, opts?: { release?: boolean }): Promise<Reach>;
   /** Replaces the description of a change. */
   setBody(number: number, body: string): Promise<void>;
   /** Marks a draft change ready for review: its gate. */

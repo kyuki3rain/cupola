@@ -16,10 +16,12 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
   `cupola/changes` branch, and a person merges them with `cupola change merge <work>`, each as one
   commit; any merge that brings the branch into its base counts too. `cupola init` makes Claude Code
   ask before `cupola change merge`.
-- Where a person reads a change comes from its host: on a `git` host, `cupola status` points to
-  `cupola change show <work>`, which now prints the change for a person — title, state, where it is,
-  and its description — instead of only its name. The guide no longer says GitHub and `gh` are needed
-  for a repository on a `git` host.
+- How a person reads, merges, and sends back a change comes from its host: on a `git` host, the G3
+  and G4 texts of `cupola status` point to `cupola change show <work>` (`--release` for an epic's
+  release, from any branch) and `cupola change merge`, and offer no feedback on the change. `cupola
+  change show` now prints the change for a person — title, state, where it is, and its description —
+  instead of only its name. The guide no longer says GitHub and `gh` are needed for a repository on a
+  `git` host.
 - Once a revision that redesigns a spec is agreed, `cupola status` shows the spec at its acceptance
   tests, where its run resumes, instead of the phase its record named before the run took it in.
 - A case is `in-progress` as soon as an epic listing it is under agreement (its epic change open), not

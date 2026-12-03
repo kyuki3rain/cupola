@@ -57,8 +57,8 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
     async body(number) {
       return byNumber(number).body;
     },
-    async where(change) {
-      return change.url;
+    async reach(change) {
+      return { read: change.url, merge: "merge it", feedback: true };
     },
     async setBody(number, body) {
       byNumber(number).body = body;

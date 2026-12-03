@@ -250,8 +250,9 @@ but its origin, on any git server:
 - `url` is where `cupola workspace setup` clones it from, when it is not on the hub's host.
 - Its changes are kept on its branch `cupola/changes`, one file each, and are read like any other
   change; nothing goes on its default branch but your merges.
-- A change has no page to open: `cupola change show <work>` prints it — title, state, and description —
-  and `cupola status` points there at the gates.
+- A change has no page to open: `cupola change show <work>` prints it — title, state, and description
+  (`cupola change show <epic> --release` for an epic's release) — and `cupola status` points there at
+  the gates. No feedback can be left on it: send it back with `cupola-decide <work>`.
 - You merge them with `cupola change merge <work>` (`cupola change merge <epic> --release` for an epic's release): each
   ready change becomes one commit on its base, code before the hub. A change on GitHub in the same work
   is named for you to merge there. A merge done any other way counts too, as long as the branch is in
@@ -324,7 +325,7 @@ The CLI commands you may run yourself:
 |---|---|
 | `cupola status <work>` | Where it stands, whose turn, what next |
 | `cupola wait <work>` | Wait for your merge or send-back at a gate |
-| `cupola change show <work>` | The work's change: title, state, where it is, and its description |
+| `cupola change show <work>` | The work's change: title, state, where it is, and its description (`--release`: the epic's release) |
 | `cupola change merge <work>` | Merge the work's ready changes on a git host |
 | `cupola trace [<area>]` | Requirements → tests → latest results (tests count once committed) |
 | `cupola doctor` | Check the configuration and installed files |

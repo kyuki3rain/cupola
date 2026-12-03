@@ -62,6 +62,18 @@ describe("deriveStatus", () => {
       next: { command: "cupola-complete catalog-api-sharing" },
     });
     expect(r.next.text).toContain(ready.url);
+    expect(r.next.text).toContain("by leaving feedback on the change");
+    // A host that takes no feedback: the send-back is the dialogue alone.
+    const plain = deriveStatus({
+      work,
+      change: ready,
+      reach: { read: "`show it`", merge: "merge it with `merge it`", feedback: false },
+      record: undefined,
+      cards: [],
+    });
+    expect(plain.next.text).toBe(
+      'Read "Needs confirmation" in `show it`, merge it with `merge it`, then run the command; or send it back with `cupola-decide catalog-api-sharing`.',
+    );
   });
 
   it("resumes from a send-back even while the change is still ready", () => {

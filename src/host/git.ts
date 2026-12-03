@@ -151,9 +151,14 @@ export function gitHost(root: string, slug: string): CodeHost {
     async body(number) {
       return (await recordOf(number)).body;
     },
-    async where(_change, work) {
-      // No page to open: the CLI prints the change.
-      return `\`cupola change show ${work}\``;
+    async reach(_change, work, opts) {
+      // No page to open and no feedback to leave: the CLI prints and merges the change.
+      const of = `${work}${opts?.release ? " --release" : ""}`;
+      return {
+        read: `\`cupola change show ${of}\``,
+        merge: `merge it with \`cupola change merge ${of}\``,
+        feedback: false,
+      };
     },
     async setBody(number, body) {
       await update(

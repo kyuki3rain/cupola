@@ -265,8 +265,8 @@ export function github(cwd: string): CodeHost {
       return JSON.parse(await gh(cwd, ["pr", "view", String(number), "--json", "body"]))
         .body as string;
     },
-    async where(change) {
-      return change.url;
+    async reach(change) {
+      return { read: change.url, merge: "merge it", feedback: true };
     },
     async setBody(number, body) {
       await withBody(body, (file) => gh(cwd, ["pr", "edit", String(number), "--body-file", file]));
