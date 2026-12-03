@@ -60,7 +60,7 @@ for a judgment there, so these are not gates.
 
 | Gate | Status | What the human does |
 |------|--------|---------------------|
-| **G1 Agreement** | epic *awaiting agreement* | Agrees on the epic — its use cases, examples, requirements, contracts, and external assumptions — by merging the `epic` change. Also for every revision. |
+| **G1 Agreement** | epic *awaiting agreement* | Agrees on the epic — its use cases, examples, requirements, contracts, and external assumptions — by merging the `epic` change, after answering its decision cards with `cupola-decide` when it has any. Also for every revision. |
 | **G2 Decision** | spec *awaiting decision* | Answers decision cards with `cupola-decide`. Only when there are cards; otherwise the run passes straight through. |
 | **G3 Acceptance** | spec *awaiting acceptance* | Reads the needs-confirmation items and merges the `spec` change, or sends it back with `cupola-decide`. |
 | **G4 Release** | epic *awaiting release* | Merges the `release` changes, which puts the epic on `main` and so into production. For an epic with one spec, G3 is the release and there is no separate G4. |
@@ -68,8 +68,10 @@ for a judgment there, so these are not gates.
 
 - **A decision card** states the question, explains the relevant context first,
   lists the options with their consequences, and marks one as recommended.
-  Cards are files on the spec's branch; answers are written into them by
-  `cupola-decide` and read by the next run.
+  Cards are files — an epic's in its folder ([2.4](#24-epics)), a spec's on
+  the spec's branch; answers are written into them by `cupola-decide` and
+  read by the next run. **Card is the one name for a point put to a human**,
+  at G1 as at G2.
 - **Sending back at G3 is also a card.** The human states what is wrong in
   `cupola-decide`, which records it as an answered card on the spec's branch.
   The next run reads it like any other answer. Comments on the change are not
@@ -123,9 +125,10 @@ Where work items are stored is decided by the tracker ([4](#4-code-host-tracker-
 
 ### 2.4 Epics
 
-An epic is the document a human agrees to at G1. It lives in the hub as
-`epics/<id>.md` and is agreed by merging an `epic` change. **It is written to
-be read by humans first**: diagrams and examples carry the meaning, and the
+An epic is the document a human agrees to at G1. It lives in the hub as a
+folder, `epics/<id>/`, always — the document is `epic.md`, and its decision
+cards are under `cards/`. It is agreed by merging an `epic` change. **It is
+written to be read by humans first**: diagrams and examples carry the meaning, and the
 lists that the AI works from are derived from them.
 
 | Section | Contents |
@@ -140,6 +143,7 @@ lists that the AI works from are derived from them.
 | External assumptions | Assumptions no contract discharges — external services, payment providers, the clock. A human accepts them explicitly at G1. |
 | Compatibility | `required` or `not-required`, defaulting to the operations profile ([6.1](#61-operations-profile)). A deviation from the default, with its reason, is accepted explicitly at G1. With `required`, every changed boundary serves both the old and the new form, and removing the old form is drafted here as a case, agreed with the epic and filed when the epic is done ([2.13](#213-branches-and-release)). |
 | Specs | One spec per component, with the contracts it implements and the order between specs. The number of specs decides how the epic is integrated ([2.13](#213-branches-and-release)). |
+| Decisions | Every point the epic settled that a human might settle differently, one line each: what it is, what was adopted, and its card when it has one. Points settled by adopting the recommendation are listed as assumptions, so that they can be challenged at G1. |
 | Out of scope | Cases or criteria left out, with reasons. |
 | Method version | The version of the method the epic was written under. |
 
@@ -170,6 +174,34 @@ repositories one by one breaks nothing in between.
 A single-component epic writes requirements and contracts as one list and
 omits the composition section.
 
+**Decision cards of an epic.** Points vary widely in weight, so not every
+point becomes a card. `cupola-epic-create` lists every point under Decisions
+and writes a card, `cards/<slug>.md`, only for a point that
+
+- changes the shape of a use case, an example, a requirement, or a contract
+  depending on the option chosen;
+- is hard to undo later — compatibility, external assumptions, the shape of
+  data that is kept; or
+- needs context from outside the epic, or the judgment of someone other than
+  the person in the dialogue.
+
+The human can override this in the dialogue, asking for a card for a point or
+folding a card back into a line. A card has the form of every decision card
+([2.2](#22-gates)), and is written to be read on its own by someone who has
+not read the epic: it is what is put in front of people when the point is
+discussed at G1. It also states what the answer affects — the `E#`, `C#`,
+examples, and diagrams that change with it.
+
+Cards may still be open when the `epic` change is opened; settling them is
+what G1 is for. `cupola-decide` records the answers, and running
+`cupola-epic-create` (or `cupola-epic-revise`) again reflects them in the
+epic, has the composition checked again, and updates the change. The change
+lists its cards and whether each is answered; it is merged only when none is
+open, and the epic stays *awaiting agreement* until then. What follows from an
+answer is written only in the epic; the card keeps the question, the options,
+and the reason for the answer, so that after G1 it remains the record of why
+the epic is shaped as it is. A revision adds its own cards to the same folder.
+
 When an epic's change is merged, its specs are created; an epic with one spec
 is its own spec ([2.13](#213-branches-and-release)). Entries enter the
 behavior catalog ([2.7](#27-behavior-catalog)) as the work lands: contracts
@@ -196,7 +228,7 @@ code host).
 
 | Kind | Produced by | Targets | Contents |
 |------|-------------|---------|----------|
-| `epic` | `cupola-epic-create`, `cupola-epic-revise` | hub `main` | The epic document (G1) |
+| `epic` | `cupola-epic-create`, `cupola-epic-revise` | hub `main` | The epic's folder: the document and its decision cards (G1) |
 | `spec` | `cupola-spec-design` … `cupola-e2e-test` | the epic branch of its repository (`main` when the epic has one spec) | Everything for one spec: `brief.md`, `requirements.md` with decisions and assumptions, `design.md`, `research.md`, `tasks.md`, code, tests, the catalog, and developer docs (G3) |
 | `release` | `cupola-epic-accept` | `main` of each repository the epic touches | The epic branch, after its acceptance check passed (G4) |
 | `system` | `cupola-epic-accept` | hub `main` | The epic's system catalog entries and acceptance-check scripts, when the epic has no branch in the hub ([2.4](#24-epics)). Merged at the release gate (G4, or G3 for an epic with one spec) |
@@ -846,9 +878,9 @@ It is re-runnable: on later runs it checks what exists and fills only the gaps.
 | Skill | Kind | Role |
 |-------|------|------|
 | `cupola-intake` | dialogue | The single entry point for anything noticed or wanted. Routes it using the catalog: violates a cataloged behavior → `cupola-fix`; a requirement or contract problem in a running epic → `cupola-epic-revise`; a new problem → files a case (removing solutions); no behavior change involved → nothing, with the reason shown to the human. |
-| `cupola-epic-create` | dialogue | Creates one epic from cases: decides what to bundle and what to split, draws use cases and interactions, agrees on examples, writes requirements, contracts, composition, and external assumptions, has the composition checked, and opens the `epic` change (G1). |
-| `cupola-epic-revise` | dialogue | Changes a running epic. States what happens to each affected spec and opens the `epic` change (G1). |
-| `cupola-decide` | dialogue | Presents the open decision cards of a spec, records the answers, and reports what runs next (G2). At G3, records a send-back as an answered card. |
+| `cupola-epic-create` | dialogue | Creates one epic from cases: decides what to bundle and what to split, draws use cases and interactions, agrees on examples, writes requirements, contracts, composition, and external assumptions, lists the decisions and writes cards for the heavy ones, has the composition checked, and opens the `epic` change (G1). Run again on an open change, reflects the answered cards. |
+| `cupola-epic-revise` | dialogue | Changes a running epic. States what happens to each affected spec, writes cards for the heavy points, and opens the `epic` change (G1). Run again on an open change, reflects the answered cards. |
+| `cupola-decide` | dialogue | Presents the open decision cards of an epic (G1) or a spec (G2), records the answers, and reports what runs next. At G3, records a send-back as an answered card. |
 | `cupola-spec-design` | execution | Writes the blind acceptance tests from the epic's examples within its component, then runs the spec engine from brief to design. Classifies open points; ends with cards when there are any. |
 | `cupola-spec-impl` | execution | Runs the spec engine's tasks and implementation, tags tests, writes contract tests, runs the mutation check, updates the spec and the catalog, and handles problems found ([2.10](#210-problems-found-during-work)). |
 | `cupola-review` | execution | Drives the configured reviewer within its budget, fixes derivable findings, escalates direction-changing ones, and confirms CI is green. |
@@ -947,7 +979,7 @@ previous version, so running epics finish under the rules they started with.
 | `.claude/skills/kiro-*/`, `.kiro/settings/` | cc-sdd, patched by Cupola | Re-applied by `update` |
 | `.kiro/steering/` | project | Created once |
 | `behavior/` | project | Grown by changes |
-| `epics/` | project | hub only |
+| `epics/` | project | hub only; one folder per epic ([2.4](#24-epics)) |
 | `.cupola/config.json` | project | |
 | `.cupola/manifest.json` | Cupola | Hashes of managed files, to detect local edits |
 | `.cupola/work/` | project | `files` tracker only |
@@ -1043,8 +1075,9 @@ is proven first, however strict.
 ## Open questions
 
 - The exact format of the epic document, of its diagrams, and of a decision
-  card. This is where most of the method's usability is decided, and it will
-  be refined by writing real epics.
+  card, and where the line falls between a point that gets a card and one
+  that stays a line under Decisions. This is where most of the method's
+  usability is decided, and it will be refined by writing real epics.
 - How much of the composition check can be made mechanical, and how much stays
   with an agent.
 - Default review budgets, and how oscillation is detected.
