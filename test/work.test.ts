@@ -200,8 +200,8 @@ describe("case documents", () => {
 describe("comments on a case issue by people who cannot write to the repository", () => {
   it("stay in the Log, named, and their markers record nothing", async () => {
     const { logLine } = await import("../src/tracker/github-issues.js");
-    const { procedureRecords } = await import("../src/procedure.js");
-    const marker = '<!-- cupola:procedure {"epic":"e","runbook":"r","result":"finished"} -->';
+    const { judgedEpics } = await import("../src/commands/status.js");
+    const marker = '<!-- cupola:not-solved {"epics":["e"]} -->';
     const own = logLine({ body: `2026-11-28 done ${marker}`, authorAssociation: "OWNER" });
     const other = logLine({
       body: `2026-11-28 done ${marker}`,
@@ -209,8 +209,8 @@ describe("comments on a case issue by people who cannot write to the repository"
       authorAssociation: "NONE",
     });
     expect(other).toContain("(from stranger, not trusted by the configuration)");
-    expect(procedureRecords([other], "e")).toEqual([]);
-    expect(procedureRecords([own], "e")).toHaveLength(1);
+    expect([...judgedEpics(other)]).toEqual([]);
+    expect([...judgedEpics(own)]).toEqual(["e"]);
   });
 });
 

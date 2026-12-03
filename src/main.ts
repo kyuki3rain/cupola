@@ -17,8 +17,8 @@ import {
   changeShow,
 } from "./commands/change.js";
 import { epicAbort, epicBranch, epicSync } from "./commands/epic.js";
+import { executionRecord, executionStart } from "./commands/execution.js";
 import { initCommand, updateCommand } from "./commands/install.js";
-import { procedureRecord } from "./commands/procedure.js";
 import { runEnd, runFinish, runNext, runRecord } from "./commands/run.js";
 import { claudeItems, SQUASH_JQ, setup } from "./commands/setup.js";
 import { specInit } from "./commands/spec.js";
@@ -89,7 +89,8 @@ Commands:
   epic branch <epic>         Create the epic branch of an agreed epic with two or more specs
   epic sync <epic>           Merge origin's default branch into the epic branch
   epic abort <epic>          Carry out an abort: close the epic's changes, record it on its cases (--body-file <reason>)
-  procedure record <epic> <runbook>  Record a step of an operating epic's procedure on its cases (--step <P#> --result done|stopped, or --result finished; --body-file <line>)
+  execution start <runbook>  Start an execution of an agreed runbook: its record on its own branch, a draft change (--for <epic|case>; --param <name>=<value> for each param, for a case)
+  execution record <execution>  Record a step in the human's words (--step <P#|X#> --result done|stopped), or the end (--result finished|given-up, marks the change ready); --body-file <line>
   spec path <spec>           Where the spec engine keeps a spec's documents
   spec init <spec>           Create a spec of an agreed epic on its branch (--epic <epic>)
 
@@ -146,6 +147,8 @@ export async function main(argv: string[], given: Io): Promise<number> {
       case: { type: "boolean" },
       "epic-branch": { type: "boolean" },
       step: { type: "string" },
+      for: { type: "string" },
+      param: { type: "string", multiple: true },
       result: { type: "string" },
       "without-epic": { type: "boolean" },
     },
@@ -360,20 +363,22 @@ export async function main(argv: string[], given: Io): Promise<number> {
         "cupola epic branch <epic> | epic sync <epic> | epic abort <epic> --body-file <f>",
       );
     }
-    case "procedure": {
-      const [, sub, epic, runbook] = positionals;
-      if (sub === "record" && epic && runbook) {
-        return guard(() =>
-          procedureRecord(io, epic, runbook, {
-            json,
-            bodyFile: str(values["body-file"]),
-            step: str(values.step),
-            result: str(values.result),
-          }),
-        );
-      }
+    case "execution": {
+      const [, sub, id] = positionals;
+      const opts = {
+        json,
+        for: str(values.for),
+        params: Array.isArray(values.param)
+          ? values.param.filter((p): p is string => typeof p === "string")
+          : [],
+        bodyFile: str(values["body-file"]),
+        step: str(values.step),
+        result: str(values.result),
+      };
+      if (sub === "start" && id) return guard(() => executionStart(io, id, opts));
+      if (sub === "record" && id) return guard(() => executionRecord(io, id, opts));
       return usage(
-        "cupola procedure record <epic> <runbook> (--step <P#> --result done|stopped | --result finished) --body-file <f>",
+        "cupola execution start <runbook> --for <epic|case> [--param <name>=<value>…] | execution record <execution> (--step <P#> --result done|stopped | --result finished|given-up) --body-file <f>",
       );
     }
     case "spec": {

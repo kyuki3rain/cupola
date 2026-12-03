@@ -9,8 +9,9 @@ specs:                          # one per spec; `after` = this spec's design wai
   - component: {{component}}    # feature name is derived: <epic-id>-<component>, then -2, -3, … for follow-ups
   - component: {{component}}
     after: [{{component}}]
-procedures:                     # optional: runbooks a human carries out after the specs are released, in this order;
-  - runbook: {{runbook-id}}     # <id>.md in the hub's runbooks, reused or written with this epic. No specs: only procedures
+procedures:                     # optional: runbooks a human carries out after the specs are released (no specs: once agreed), in this order, one execution each
+  - runbook: {{runbook-id}}     # <paths.runbooks>/<id>/runbook.md, reused or written with this epic. No specs: only procedures
+    params: {{{name}}: {{value}}}  # the value of each param the runbook declares; omit when it declares none
 ---
 
 <!--

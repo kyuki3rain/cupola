@@ -8,7 +8,7 @@ import { repoRoot } from "../repo.js";
 import { trackerFor } from "../tracker/index.js";
 import { fromDraft, type Tracker } from "../tracker/tracker.js";
 import { workspace } from "../workspace.js";
-import { caseStatus, notSolvedMarker } from "./status.js";
+import { caseStatus, judgedEpics, notSolvedMarker } from "./status.js";
 
 export interface WorkOptions {
   json: boolean;
@@ -117,7 +117,14 @@ export async function workReopen(io: Io, id: string, opts: WorkOptions): Promise
   const found = await caseStatus(io, root, await loadConfig(root), id);
   if (!found) throw new Error(`no case ${id}`);
   const caseId = found.work.id;
-  const epics = found.epics ?? [];
+  // Its epics and executions alike: the marker names each work judged.
+  const judgedBefore = judgedEpics((await (await trackerOf(io)).show(caseId))?.text ?? "");
+  const epics = [
+    ...(found.epics ?? []),
+    ...(found.executions ?? []).flatMap((e) =>
+      e.id ? [{ id: e.id, status: e.status, judged: judgedBefore.has(e.id) }] : [],
+    ),
+  ];
   // Run again after a lost answer: every done epic is judged, and the case is open.
   if (found.status === "open" && epics.some((e) => e.status === "done" && e.judged)) {
     const left = epics.filter((e) => e.status === "done" && !e.judged);

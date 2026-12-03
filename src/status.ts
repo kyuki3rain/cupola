@@ -2,8 +2,9 @@ import type { Change, Reach } from "./host/host.js";
 import { type Card, endingCard, pendingSendBacks, type Record } from "./record.js";
 
 /**
- * The derived status of a fix, fix spec, or catalog spec. It is
- * never stored: it comes from the change, the progress record, and the cards.
+ * The derived status of a work item: a fix, fix spec, catalog spec, spec,
+ * epic, case, or execution. It is never stored: it comes from the change, the
+ * progress record, the cards, and the documents.
  */
 export type SpecStatus =
   | "accepting"
@@ -79,10 +80,29 @@ export interface StatusResult {
    * has running now (named `<session>-<component>`). An epic's run keeps no marker of its own.
    */
   running?: { session: string; specs: string[] };
-  /** For an epic carrying out its procedures: the one in progress, and how far it got. */
-  procedure?: { runbook: string; done: string[]; stopped?: string };
-  /** For a case: its epics, agreed or under agreement, and their statuses; `judged` when G5 found them not enough. */
-  epics?: { id: string; status: SpecStatus; judged: boolean }[];
+  /** For an execution: its runbook, what it is for, and how far it got. */
+  execution?: {
+    runbook: string;
+    for: string;
+    params: { [name: string]: string | number | boolean };
+    result: "finished" | "given-up" | null;
+    /** The steps it carries out, in order, as arranged. */
+    steps: string[];
+    done: string[];
+    stopped?: string;
+    next?: string;
+  };
+  /**
+   * For an epic: an execution per runbook of its procedures, in their order (none
+   * yet: `id` null, `not-created`). For a case: the executions for it.
+   */
+  executions?: { id: string | null; runbook: string; status: SpecStatus | "not-created" }[];
+  /**
+   * For a case: its epics, agreed or under agreement, and their statuses; `judged` when G5
+   * found them not enough; `pending`, the runbooks of a released epic whose executions are
+   * not created yet (`cupola-complete` creates them).
+   */
+  epics?: { id: string; status: SpecStatus; judged: boolean; pending?: string[] }[];
   /** An epic's release changes across repositories, in merge order. */
   releases?: { repo: string; order: number; of: number; change: Change | null }[];
 }

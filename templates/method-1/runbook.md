@@ -1,16 +1,22 @@
 ---
 kind: runbook
 method: 1
-id: {{runbook-id}}              # kebab-case name, never reused; also the file name (<id>.md in the hub's runbooks)
+id: {{runbook-id}}              # kebab-case name, never reused; also its folder (<paths.runbooks>/<id>/runbook.md)
 title: "{{one line: what the procedure does}}"   # inside the quotes, write \" for a quote
 applies-to: [{{component}}]     # the components whose running system or surroundings it operates on
+params:                         # what one run is given, each with what it means; {} when nothing
+  {{name}}: "{{what it is, e.g. the tenant whose keys are rotated}}"
 ---
 
 <!--
 FORMAT NOTES (for agents)
 - A runbook is the procedure a human carries out on the running system or outside the code: a data
   migration, a backfill, a production setting, access for someone, a request to another team. It is
-  written so the next person can repeat it, and kept: a later epic reuses it as it is, or revises it.
+  written so the next person can repeat it, agreed at an epic's G1, and kept: each run of it is an
+  execution, recorded next to it (`executions/<n>.md`), and a later epic reuses it as it is, or revises it.
+- params: what differs between runs (a tenant, a date, a list), by name. The steps name them as
+  `<name>`; each execution records their values. A runbook with no params takes `params: {}`. An epic
+  gives the values in its `procedures`; a case's execution takes them from the case (cupola-intake).
 - Humans read and run it: write it in the configured language. Keys and IDs stay English.
 - Two layers. Before the precise-layer marker: what it is for, when it is used, who runs it, and what
   it needs. After it: the steps, in order.
