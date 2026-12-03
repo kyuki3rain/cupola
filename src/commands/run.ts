@@ -18,7 +18,7 @@ import {
   pushBranch,
   workBranch,
 } from "../git.js";
-import { github } from "../host/github.js";
+import { codeHost } from "../host/index.js";
 import type { Io } from "../io.js";
 import { phaseDef } from "../method/v1.js";
 import {
@@ -304,7 +304,7 @@ export async function runNext(io: Io, id: string, opts: RunOptions): Promise<num
   // Only a work whose run has a review phase, at its gate (G4 still sends back only in dialogue).
   let toDraft: (() => Promise<void>) | undefined;
   if (!loaded && sendBacks.length === 0 && doc.kind !== "epic") {
-    const host = (io.host ?? github)(ctx.root);
+    const host = (io.host ?? codeHost)(ctx.root);
     const change = await host.findChange(ctx.branch);
     const people = await peopleFeedback(host, change, loaded, config);
     if (change && people > 0) {
@@ -339,7 +339,7 @@ export async function runNext(io: Io, id: string, opts: RunOptions): Promise<num
   if (toDraft) await toDraft();
   if (!loaded && sendBacks.length === 0) {
     // Without a record, a ready or finished change means the run already reached its gate.
-    const change = await (io.host ?? github)(ctx.root).findChange(ctx.branch);
+    const change = await (io.host ?? codeHost)(ctx.root).findChange(ctx.branch);
     if (change && (change.state !== "open" || !change.draft)) {
       const gate =
         ctx.branch === epicBranchName(id) ? "awaiting release (G4)" : "awaiting acceptance (G3)";
@@ -669,7 +669,7 @@ export async function runRecord(io: Io, id: string, opts: RunOptions): Promise<n
 export async function runFinish(io: Io, id: string, opts: RunOptions): Promise<number> {
   const ctx = await context(io, id, opts);
   const body = opts.bodyFile ? await readBody(io.cwd, opts.bodyFile) : undefined;
-  const host = (io.host ?? github)(ctx.root);
+  const host = (io.host ?? codeHost)(ctx.root);
   const change = await host.findChange(ctx.branch);
   if (change?.state !== "open") {
     throw new Error(`${id} has no open change; open it with \`cupola change open ${id}\``);
@@ -816,7 +816,7 @@ export async function runEnd(io: Io, id: string, opts: RunOptions): Promise<numb
   if (ending.effect === "revise-epic") {
     throw new Error(`card ${ending.card} chose to revise the epic: that is \`cupola-epic-revise\``);
   }
-  const host = (io.host ?? github)(root);
+  const host = (io.host ?? codeHost)(root);
   const change = await host.findChange(branch);
   // Problems the run found are filed either way. The stop-fix card's own case
   // is filed only by to-case: abort leaves it unfiled.
@@ -979,7 +979,7 @@ const CODE_LIST = "Merged first, each into its own repository:";
 async function pushCode(io: Io, ctx: Context, id: string): Promise<string[]> {
   if (ctx.ws.config.documents !== "hub" || ctx.branch === epicBranchName(id)) return [];
   try {
-    const hub = await (io.host ?? github)(ctx.root).findChange(ctx.branch);
+    const hub = await (io.host ?? codeHost)(ctx.root).findChange(ctx.branch);
     if (hub?.state !== "open") return [];
     const opened = await openCodeChanges(io, ctx.ws, ctx.root, id, ctx.branch, {
       title: `Code: ${id}`,
@@ -1007,7 +1007,7 @@ async function finishCode(
   change: { number: number; url: string; state: "open" | "merged" | "closed"; draft: boolean },
 ): Promise<string[]> {
   if (ctx.ws.config.documents !== "hub" || ctx.branch === epicBranchName(id)) return [];
-  const host = (io.host ?? github)(ctx.root);
+  const host = (io.host ?? codeHost)(ctx.root);
   // Everything committed in a code repository is pushed to its change before it is offered at G3.
   await mountWork(ctx.ws, ctx.root, id, ctx.branch);
   const opened = await openCodeChanges(io, ctx.ws, ctx.root, id, ctx.branch, {

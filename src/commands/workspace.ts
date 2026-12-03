@@ -3,10 +3,11 @@ import { existsSync } from "node:fs";
 import { appendFile, mkdir, readdir, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { cloneUrlOf } from "../config.js";
 import { git } from "../git.js";
 import { repoOf } from "../host/github.js";
 import type { Io } from "../io.js";
-import { checkoutDirs, cloneDir, workspaceOfHub } from "../workspace.js";
+import { checkoutDirs, cloneDir, sameUrl, workspaceOfHub } from "../workspace.js";
 
 const run = promisify(execFile);
 
@@ -52,7 +53,12 @@ export async function workspaceSetup(io: Io, opts: { json: boolean }): Promise<n
     let cloned = false;
     if (!existsSync(dir)) {
       try {
-        await run("git", ["clone", "--quiet", cloneUrl(hubUrl, slug), dir]);
+        await run("git", [
+          "clone",
+          "--quiet",
+          cloneUrlOf(ws.config, slug) ?? cloneUrl(hubUrl, slug),
+          dir,
+        ]);
         cloned = true;
       } catch (error) {
         results.push({ repo: slug, dir, cloned, problem: `clone failed: ${firstLine(error)}` });
@@ -62,12 +68,17 @@ export async function workspaceSetup(io: Io, opts: { json: boolean }): Promise<n
       results.push({ repo: slug, dir, cloned, problem: `${dir} exists and is not a git checkout` });
       continue;
     }
-    const origin = repoOf(await git(dir, ["remote", "get-url", "origin"]).catch(() => ""));
+    const originUrl = await git(dir, ["remote", "get-url", "origin"]).catch(() => "");
+    const origin = repoOf(originUrl);
     const named = await git(dir, ["config", "--get", "cupola.repo"]).catch(() => "");
-    const local = /^(\/|file:|\.)/.test(
-      await git(dir, ["remote", "get-url", "origin"]).catch(() => ""),
-    );
-    if (!local && origin !== slug.toLowerCase() && named.toLowerCase() !== slug.toLowerCase()) {
+    const local = /^(\/|file:|\.)/.test(originUrl);
+    const byUrl = sameUrl(cloneUrlOf(ws.config, slug), originUrl);
+    if (
+      !local &&
+      !byUrl &&
+      origin !== slug.toLowerCase() &&
+      named.toLowerCase() !== slug.toLowerCase()
+    ) {
       results.push({
         repo: slug,
         dir,

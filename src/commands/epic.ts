@@ -5,7 +5,7 @@ import { epicPath, loadConfig, pathsAt } from "../config.js";
 import { today } from "../day.js";
 import { parseFrontMatter } from "../frontmatter.js";
 import { git, originDefaultBranch } from "../git.js";
-import { github } from "../host/github.js";
+import { codeHost } from "../host/index.js";
 import type { Io } from "../io.js";
 import { parseRecord } from "../record.js";
 import { epicBranchName, epicFront, specNamesOf } from "../spec.js";
@@ -294,7 +294,7 @@ export async function epicAbort(
   const closed: string[] = [];
   // Every repository the epic touches: its epic branch's change and its specs'.
   for (const repo of repos) {
-    const host = (io.host ?? github)(repo.main);
+    const host = (io.host ?? codeHost)(repo.main);
     for (const branch of branches) {
       const change = await host.findChange(branch);
       if (change?.state !== "open") continue;

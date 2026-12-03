@@ -31,6 +31,18 @@ const component = z.strictObject({
   role: z.string().min(1),
 });
 
+/** A code host adapter: GitHub, or plain git, which needs nothing but the repository's origin. */
+export const HOST_KINDS = ["github", "git"] as const;
+export type HostKind = (typeof HOST_KINDS)[number];
+const host = z.strictObject({ kind: z.enum(HOST_KINDS) });
+
+/** What a repository has of its own, apart from the project's: its host, and where it is cloned from. */
+const repository = z.strictObject({
+  host: host.optional(),
+  /** The clone URL, when it is not the hub's with another `owner/name` (another host). */
+  url: z.string().min(1).optional(),
+});
+
 const board = z.strictObject({
   kind: z.literal("github-projects"),
   owner: z.string().min(1),
@@ -105,7 +117,10 @@ export const configSchema = z
       .optional(),
     hub: repoSlug,
     components: z.array(component).min(1),
-    host: z.strictObject({ kind: z.literal("github") }),
+    /** The code host of every repository that does not name its own in `repositories`. */
+    host,
+    /** Per repository (`owner/name`): its own host and clone URL. */
+    repositories: z.record(repoSlug, repository).default({}),
     tracker: z.strictObject({ kind: z.enum(["github-issues", "files"]) }),
     engine: z.strictObject({ kind: z.literal("cc-sdd") }),
     board: board.optional(),
@@ -172,6 +187,37 @@ export const configSchema = z
       }
       places.add(place);
     });
+    const repos = [config.hub, ...config.components.map((c) => c.repo ?? config.hub)].map((r) =>
+      r.toLowerCase(),
+    );
+    for (const slug of Object.keys(config.repositories)) {
+      if (!repos.includes(slug.toLowerCase()))
+        ctx.addIssue({
+          code: "custom",
+          path: ["repositories", slug],
+          message: "is neither the hub nor a component's repository",
+        });
+    }
+    const hubKind = hostKindOf(config, config.hub);
+    if (config.tracker.kind === "github-issues" && hubKind !== "github")
+      ctx.addIssue({
+        code: "custom",
+        path: ["tracker", "kind"],
+        message: `github-issues needs the hub on GitHub; its host is ${hubKind}: use files`,
+      });
+    if (config.board && hubKind !== "github")
+      ctx.addIssue({
+        code: "custom",
+        path: ["board"],
+        message: `a GitHub project needs the hub on GitHub; its host is ${hubKind}`,
+      });
+    const plain = [...new Set(repos)].filter((r) => hostKindOf(config, r) === "git");
+    if (plain.length > 0 && config.review.reviewer !== "subagent")
+      ctx.addIssue({
+        code: "custom",
+        path: ["review", "reviewer"],
+        message: `${plain.join(", ")} ${plain.length > 1 ? "are" : "is"} on a git host, which has no reviewer to ask: use subagent`,
+      });
     if (config.documents !== "hub") return;
     // Code repositories are mounted in the hub's tree by their names: each name is its own place
     // there.
@@ -249,6 +295,25 @@ export function resolveComponents(config: Config): ResolvedComponent[] {
       code: { repo, dir, path },
     };
   });
+}
+
+/** What `repositories` says of a repository, matched case-insensitively. */
+function repositoryOf(
+  config: Pick<Config, "repositories">,
+  slug: string,
+): z.infer<typeof repository> | undefined {
+  const key = Object.keys(config.repositories).find((k) => k.toLowerCase() === slug.toLowerCase());
+  return key === undefined ? undefined : config.repositories[key];
+}
+
+/** The code host of a repository: its own, or the project's. */
+export function hostKindOf(config: Pick<Config, "host" | "repositories">, slug: string): HostKind {
+  return repositoryOf(config, slug)?.host?.kind ?? config.host.kind;
+}
+
+/** The clone URL a repository names for itself, if any. */
+export function cloneUrlOf(config: Pick<Config, "repositories">, slug: string): string | undefined {
+  return repositoryOf(config, slug)?.url;
 }
 
 /** The directory a repository is cloned into under the hub: its last path segment. */

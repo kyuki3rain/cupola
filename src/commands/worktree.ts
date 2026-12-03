@@ -2,8 +2,8 @@ import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { mountWork } from "../code.js";
 import { git, originDefaultBranch } from "../git.js";
-import { github } from "../host/github.js";
 import type { Change } from "../host/host.js";
+import { codeHost } from "../host/index.js";
 import type { Io } from "../io.js";
 import { assertWorkId, workBranchName } from "../work.js";
 import { locateWork, type Workspace, workspace } from "../workspace.js";
@@ -206,7 +206,7 @@ export async function worktreeRemove(
     branch,
     opts.epicBranch ? undefined : opts.component,
   );
-  const change = await (io.host ?? github)(main).findChange(branch);
+  const change = await (io.host ?? codeHost)(main).findChange(branch);
   if (change?.state !== "merged" && change?.state !== "closed") {
     throw new Error(
       `${id}'s change is ${change ? change.state : "not opened"}; worktrees are removed after the merge`,
@@ -413,7 +413,7 @@ async function epicBranchRepos(
     out.push({
       slug,
       main,
-      change: (await (io.host ?? github)(main).findChange(`epic/${id}`)) ?? undefined,
+      change: (await (io.host ?? codeHost)(main).findChange(`epic/${id}`)) ?? undefined,
     });
   }
   return out;

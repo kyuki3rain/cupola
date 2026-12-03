@@ -4,6 +4,14 @@ Cupola follows [Semantic Versioning](https://semver.org/). Before 1.0, a minor v
 behavior; a patch version only fixes. Documents Cupola writes record their format as `method`: work in
 flight keeps its method until done, and `cupola update` moves the rest forward.
 
+## Unreleased
+
+- A repository can name its own code host and clone URL (`repositories` in `.cupola/config.json`).
+- A `git` host, which needs nothing but the repository's origin: changes are kept on its
+  `cupola/changes` branch, and a person merges them with `cupola change merge <work>`, each as one
+  commit; any merge that brings the branch into its base counts too. `cupola init` makes Claude Code
+  ask before `cupola change merge`.
+
 ## 0.1.0
 
 First public release.

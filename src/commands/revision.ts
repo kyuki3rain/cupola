@@ -3,7 +3,7 @@ import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { epicPath, pathsAt } from "../config.js";
 import { git, originDefaultBranch } from "../git.js";
-import { github } from "../host/github.js";
+import { codeHost } from "../host/index.js";
 import type { Io } from "../io.js";
 import type { Card } from "../record.js";
 import { writeInside } from "../safe-write.js";
@@ -35,7 +35,7 @@ export async function agreedEpicText(root: string, epic: string): Promise<string
 
 /** The draft of a revision under agreement (its `epic` change is open), or undefined. */
 async function draftEpicText(io: Io, root: string, epic: string): Promise<string | undefined> {
-  const change = await (io.host ?? github)(root).findChange(workBranchName(epic));
+  const change = await (io.host ?? codeHost)(root).findChange(workBranchName(epic));
   if (change?.state !== "open") return undefined;
   return (await workTree(root, workBranchName(epic))).tree.read(
     epicPath(await pathsAt(root), epic),

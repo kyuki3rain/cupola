@@ -1,6 +1,7 @@
-import type { Config } from "../config.js";
+import { type Config, cloneUrlOf } from "../config.js";
 import { git } from "../git.js";
 import { repoOf } from "../host/github.js";
+import { sameUrl } from "../workspace.js";
 import { filesTracker } from "./files.js";
 import { githubIssues } from "./github-issues.js";
 import type { Tracker } from "./tracker.js";
@@ -21,7 +22,13 @@ export async function trackerFor(root: string, config: Config): Promise<Tracker>
   // A local path names no hosted repository to compare with the hub: taken as the hub.
   const local = /^(\/|file:|[A-Za-z]:[\\/]|\.)/.test(url);
   const origin = repoOf(url);
-  if (!local && origin !== config.hub.toLowerCase()) {
+  // A hub on another host names its clone URL, or was recorded as the hub by `workspace setup`.
+  const named = await git(root, ["config", "--get", "cupola.repo"]).catch(() => "");
+  const isHub =
+    origin === config.hub.toLowerCase() ||
+    sameUrl(cloneUrlOf(config, config.hub), url) ||
+    named.toLowerCase() === config.hub.toLowerCase();
+  if (!local && !isHub) {
     throw new Error(
       `the files tracker keeps cases in the hub ${config.hub}, but origin here is ${origin ?? "missing"}; run from the hub's checkout`,
     );

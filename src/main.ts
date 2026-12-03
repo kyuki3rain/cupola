@@ -10,6 +10,7 @@ import {
   changeClose,
   changeDraft,
   changeFeedback,
+  changeMerge,
   changeOpen,
   changeReview,
   changeShow,
@@ -24,13 +25,15 @@ import { status } from "./commands/status.js";
 import { check, trace } from "./commands/trace.js";
 import { wait } from "./commands/wait.js";
 import { workClose, workFile, workList, workLog, workReopen, workShow } from "./commands/work.js";
-import { workspaceSetup } from "./commands/workspace.js";
+import { cloneUrl, workspaceSetup } from "./commands/workspace.js";
 import { worktree, worktreeRemove } from "./commands/worktree.js";
 import {
   CONFIG_PATH,
   type Config,
   ConfigError,
+  cloneUrlOf,
   DEFAULT_PATHS,
+  hostKindOf,
   loadConfig,
   parseConfig,
   resolveComponents,
@@ -64,6 +67,7 @@ Commands:
   change show <work>         The work's change
   change draft <work>        Turn the change back into a draft (a send-back)
   change close <work>        Close the change without merging, its branch kept (--body-file <why>)
+  change merge <work>        For people: merge the ready changes on a git host, each as one commit (--release: the epic's release)
   change review <work>       Ask the configured reviewer to review the change
   change feedback <work>     Open feedback, and whether the reviewer answered (--since <time>, --wait <seconds>)
   change answer <work>       Answer feedback (--feedback <id> --body-file <file> [--settle])
@@ -113,6 +117,7 @@ export async function main(argv: string[], given: Io): Promise<number> {
       "body-file": { type: "string" },
       base: { type: "string" },
       ready: { type: "boolean" },
+      release: { type: "boolean" },
       from: { type: "string" },
       index: { type: "boolean" },
       "applies-to": { type: "string", multiple: true },
@@ -271,6 +276,7 @@ export async function main(argv: string[], given: Io): Promise<number> {
         show: changeShow,
         draft: changeDraft,
         close: changeClose,
+        merge: changeMerge,
         review: changeReview,
         feedback: changeFeedback,
         answer: changeAnswer,
@@ -278,7 +284,7 @@ export async function main(argv: string[], given: Io): Promise<number> {
       }[sub ?? ""];
       if (!run || !id) {
         return usage(
-          "cupola change open|show|draft|close|review|reviews|reply|checks <work> [options]",
+          "cupola change open|show|draft|close|merge|review|reviews|reply|checks <work> [options]",
         );
       }
       const opts = {
@@ -291,6 +297,7 @@ export async function main(argv: string[], given: Io): Promise<number> {
         feedback: str(values.feedback),
         settle: values.settle === true,
         ready: values.ready === true,
+        release: values.release === true,
       };
       return guard(() => run(io, id, opts));
     }
@@ -578,26 +585,55 @@ async function driftWarnings(root: string): Promise<string[]> {
 }
 
 /** The code host (`doctor --host`): authentication, and squash merges on every repository. */
+function derivedUrl(hubUrl: string, slug: string): string | undefined {
+  try {
+    return hubUrl ? cloneUrl(hubUrl, slug) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function hostWarnings(root: string, config: Config): Promise<string[]> {
+  // Every repository a change is merged into, code included.
+  const all = reposOf(config);
+  const plain = all.filter((slug) => hostKindOf(config, slug) === "git");
+  const slugs = all.filter((slug) => !plain.includes(slug));
+  const out: string[] = [];
+  // A git host is reached through origin; its URL is the one it names, or the hub's with its name.
+  const hubUrl = await git(root, ["remote", "get-url", "origin"]).catch(() => "");
+  for (const slug of plain) {
+    const url = cloneUrlOf(config, slug) ?? derivedUrl(hubUrl, slug);
+    if (!url) {
+      out.push(`${slug}: no clone URL; name it in repositories.${slug}.url`);
+      continue;
+    }
+    try {
+      await git(root, ["ls-remote", "--heads", url], { timeoutMs: 30_000 });
+    } catch {
+      out.push(`${slug}: ${url} cannot be reached (git's credentials for it)`);
+    }
+  }
+  if (slugs.length === 0) return out;
   try {
     await gh(root, ["auth", "status"]);
   } catch {
-    return ["the code host is not authenticated: `gh auth login`"];
+    return [...out, "the code host is not authenticated: `gh auth login`"];
   }
-  // Every repository a change is merged into, code included.
-  const slugs = reposOf(config);
   const squashes = await Promise.all(
     slugs.map((slug) =>
       gh(root, ["api", `repos/${slug}`, "--jq", SQUASH_JQ]).catch(() => undefined),
     ),
   );
-  return slugs.flatMap((slug, i) => {
-    const squash = squashes[i];
-    if (squash === undefined) return [`${slug}: its settings could not be read`];
-    if (squash !== "true")
-      return [`${slug} does not squash merges titled by the change: \`cupola setup host\``];
-    return [];
-  });
+  return [
+    ...out,
+    ...slugs.flatMap((slug, i) => {
+      const squash = squashes[i];
+      if (squash === undefined) return [`${slug}: its settings could not be read`];
+      if (squash !== "true")
+        return [`${slug} does not squash merges titled by the change: \`cupola setup host\``];
+      return [];
+    }),
+  ];
 }
 
 /**

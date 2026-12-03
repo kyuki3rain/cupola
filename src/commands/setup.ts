@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { loadConfig } from "../config.js";
+import { hostKindOf, loadConfig } from "../config.js";
 import { gh } from "../host/github.js";
 import type { Io } from "../io.js";
 import { repoRoot } from "../repo.js";
@@ -131,11 +131,12 @@ export const CLAUDE_DENY = [
 ];
 
 /**
- * The CLI's operations that only a human decides, prompted each time: closing a case (G5). Only
+ * The CLI's operations that only a human decides, prompted each time: closing a case (G5), and
+ * merging a change on a git host (G3, G4). Only
  * what no execution skill runs: `cupola change close` (a dropped spec, in `cupola-epic-run`) and
  * `cupola epic abort` (`cupola-abort`, on a human's instruction) run without a prompt.
  */
-export const CLAUDE_ASK = ["work close"].flatMap((c) => [
+export const CLAUDE_ASK = ["work close", "change merge"].flatMap((c) => [
   `Bash(cupola ${c}*)`,
   `Bash(npx @kyuki3rain/cupola ${c}*)`,
 ]);
@@ -326,7 +327,22 @@ export const SQUASH_JQ = '.allow_squash_merge and .squash_merge_commit_title == 
 async function host(root: string, apply: boolean): Promise<SetupItem[]> {
   const config = await loadConfig(root);
   const items: SetupItem[] = [];
-  for (const slug of reposOf(config)) {
+  const onGithub = reposOf(config).filter((slug) => hostKindOf(config, slug) === "github");
+  for (const slug of reposOf(config).filter((s) => !onGithub.includes(s))) {
+    // A git host has no settings to read: people merge through Cupola, one commit per change.
+    items.push({
+      id: `squash merge ${slug}`,
+      state: "ok",
+      detail: "a git host: people merge with `cupola change merge`, one commit per change",
+    });
+    items.push({
+      id: `pull requests required ${slug}`,
+      state: "manual",
+      detail:
+        "a git host: let only the people who merge push to its default branch, on the git server",
+    });
+  }
+  for (const slug of onGithub) {
     let squash: boolean | undefined;
     try {
       squash = (await gh(root, ["api", `repos/${slug}`, "--jq", SQUASH_JQ])) === "true";
@@ -376,7 +392,7 @@ async function host(root: string, apply: boolean): Promise<SetupItem[]> {
       });
     }
   }
-  for (const slug of reposOf(config)) items.push(await pullRequestRequired(root, slug));
+  for (const slug of onGithub) items.push(await pullRequestRequired(root, slug));
   return items;
 }
 

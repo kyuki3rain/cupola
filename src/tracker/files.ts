@@ -1,8 +1,6 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { branchStore } from "../branch-store.js";
 import { parseFrontMatter } from "../frontmatter.js";
-import { git, gitWith } from "../git.js";
+import { git } from "../git.js";
 import {
   appendLog,
   type CaseDoc,
@@ -25,31 +23,9 @@ const TIP = "refs/cupola/work-tip";
  * case is visible to everyone.
  */
 export function filesTracker(root: string): Tracker {
-  /** origin's tip of the branch, fetched; undefined while no case was ever filed. */
-  async function tip(): Promise<string | undefined> {
-    try {
-      await git(root, [
-        "ls-remote",
-        "--exit-code",
-        "--heads",
-        "origin",
-        `refs/heads/${WORK_BRANCH}`,
-      ]);
-    } catch (error) {
-      if ((error as { code?: number }).code === 2) return undefined;
-      throw new Error(`cannot reach origin to read ${WORK_BRANCH}; try again when it is reachable`);
-    }
-    await git(root, ["fetch", "--quiet", "origin", `+refs/heads/${WORK_BRANCH}:${TIP}`]);
-    return git(root, ["rev-parse", TIP]);
-  }
-
-  async function read(commit: string, id: string): Promise<string | undefined> {
-    try {
-      return await git(root, ["show", `${commit}:${DIR}/${id}.md`]);
-    } catch {
-      return undefined;
-    }
-  }
+  const store = branchStore(root, WORK_BRANCH, TIP);
+  const tip = () => store.tip();
+  const read = (commit: string, id: string) => store.read(commit, `${DIR}/${id}.md`);
 
   const summary = (id: string, text: string): CaseSummary => {
     const { data } = parseFrontMatter(text);
@@ -71,47 +47,10 @@ export function filesTracker(root: string): Tracker {
     change: (old: string | undefined, retried: boolean) => string | undefined,
     message: string,
   ) {
-    for (let attempt = 0; ; attempt++) {
-      const parent = await tip();
-      const text = change(parent ? await read(parent, id) : undefined, attempt > 0);
-      if (text === undefined) return;
-      const dir = await mkdtemp(join(tmpdir(), "cupola-work-"));
-      try {
-        const env = { GIT_INDEX_FILE: join(dir, "index") };
-        await gitWith(root, parent ? ["read-tree", parent] : ["read-tree", "--empty"], { env });
-        const blob = await gitWith(root, ["hash-object", "-w", "--stdin"], { input: text });
-        await gitWith(
-          root,
-          ["update-index", "--add", "--cacheinfo", `100644,${blob},${DIR}/${id}.md`],
-          { env },
-        );
-        const tree = await gitWith(root, ["write-tree"], { env });
-        const commit = await gitWith(
-          root,
-          ["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", message],
-          { env },
-        );
-        try {
-          await git(root, ["push", "--quiet", "origin", `${commit}:refs/heads/${WORK_BRANCH}`]);
-          return;
-        } catch (error) {
-          const stderr = (error as { stderr?: string }).stderr ?? "";
-          // Only a race is retried: someone else's case landed first. Anything else is reported.
-          const raced = /non-fast-forward|fetch first|\(stale info\)/.test(stderr);
-          if (!raced || attempt >= 2) {
-            const detail =
-              stderr
-                .split("\n")
-                .map((l) => l.trim())
-                .filter((l) => /^(!|error:|fatal:|remote:)/.test(l) && !/^remote:\s*$/.test(l))
-                .join("; ") || "unknown reason";
-            throw new Error(`could not push ${WORK_BRANCH} to origin (${detail})`);
-          }
-        }
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    }
+    await store.write(async (parent, retried) => {
+      const text = change(parent ? await read(parent, id) : undefined, retried);
+      return text === undefined ? undefined : { path: `${DIR}/${id}.md`, text };
+    }, message);
   }
 
   return {

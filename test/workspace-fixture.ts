@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { CodeHost } from "../src/host/host.js";
 import { main } from "../src/main.js";
 import { fakeHost } from "./fake-host.js";
 
@@ -46,7 +47,11 @@ export interface MultiRepo {
  * configuration (and the hub with its epics), and the hub cloned. Hosts are
  * fake, one per repository, found by the checkout's `cupola.repo` or origin.
  */
-export function multiRepo(config: object = MULTI_CONFIG): MultiRepo {
+export function multiRepo(
+  config: object = MULTI_CONFIG,
+  /** A real host for some repositories (by `owner/name`), the others staying fake. */
+  real?: (slug: string, root: string) => CodeHost | undefined,
+): MultiRepo {
   const base = mkdtempSync(join(tmpdir(), "cupola-multi-"));
   const remotes = new Map<string, string>();
   const slugs = [
@@ -103,6 +108,8 @@ export function multiRepo(config: object = MULTI_CONFIG): MultiRepo {
       cwd,
       env: { CUPOLA_SESSION: "s1" },
       host: (root) => {
+        const own = real?.(slugOf(root), root);
+        if (own) return own;
         const h = hosts.get(slugOf(root));
         if (!h) throw new Error(`no fake host for ${root}`);
         return h;
