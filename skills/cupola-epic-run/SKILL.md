@@ -148,9 +148,6 @@ research) — in English. IDs and keys stay English.
    > the shape of `cupola template runner-result`: `{"spec": …, "stopped": "decision" | "acceptance" | "waiting" |
    > "blocked" | "not-a-fix", "note": …}`. Never ask questions.
 
-   A runner on an earlier Cupola version says `G2`, `G3`, or `G4` instead: read them as `decision`,
-   `acceptance`, and `release`.
-
 7. **Report** from `cupola template report`, with `cupola status <epic> --json`: *Done in this run*: one
    line per spec, where it stopped. *Where things stand*: the epic *in progress*, and each spec's status.
    *For you to look at*: each spec awaiting a decision (its cards) or at acceptance (its change), and the epic's cards taken as

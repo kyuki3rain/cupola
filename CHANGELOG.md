@@ -91,9 +91,8 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
   `awaiting-agreement` is now `awaiting-start`. A decision is no longer a gate (G2) but an interrupt the
   AI raises mid-run: `awaiting-decision` keeps its name, with `gate` null, like `blocked`. `cupola run
   next`, `run record`, and `run finish` say `stopped` `decision`, `acceptance`, or `release` instead of
-  `G2`, `G3`, or `G4` (a runner's result in `cupola template runner-result` likewise; the epic's run still
-  reads the old values from a runner on an earlier version). Nothing stored changes: statuses are
-  derived, and a progress record never held where its run stopped. The guide has the gates in one
+  `G2`, `G3`, or `G4`, and so does a runner's result
+  (`cupola template runner-result`). The guide has the gates in one
   table, then interrupts: from the AI (a decision, blocked) and from people (reactions).
 - The epic's run takes in agreed revisions and merged specs on every loop, before it starts runners:
   `cupola status <epic>` marks each spec it must handle first (`takeIn`: `close` the change of a

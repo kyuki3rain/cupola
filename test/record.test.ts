@@ -209,30 +209,6 @@ describe("recordOutcome", () => {
     expect(r.active).toBeNull();
   });
 
-  it("reads a record written when stops were numbered (G2, G3): the stop is derived, and named", () => {
-    // A record never stores where its run stopped; one written before the gates had names, at a
-    // decision or with every phase done, is read as it is and its stop comes out by name.
-    const atCards = record(
-      start(catalog()).record,
-      outcome("survey-draft", { result: "cards", cards: ["1-q.md"] }),
-      [card(1, { type: "looks-wrong" })],
-    ).record;
-    const written = serializeRecord(atCards);
-    expect(written).not.toMatch(/"G[1-5]"|stopped/);
-    const read = parseRecord(written);
-    expect(next(read, [card(1, { type: "looks-wrong" })], runner).action).toMatchObject({
-      stopped: "decision",
-    });
-
-    let done = catalog();
-    for (const p of ["survey-draft", "tag-pin", "mutation", "review"]) {
-      done = record(start(done).record, outcome(p)).record;
-    }
-    expect(next(parseRecord(serializeRecord(done)), [], runner).action).toMatchObject({
-      stopped: "acceptance",
-    });
-  });
-
   it("runs a full spec's impl again once its cards are answered, but goes on after design", () => {
     const spec = createRecord(
       { kind: "spec", id: "shared-lists-api", epic: "shared-lists", component: "api" },
