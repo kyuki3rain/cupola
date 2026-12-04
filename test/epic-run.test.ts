@@ -145,6 +145,7 @@ describe("an epic with two specs", () => {
     );
     expect(record.active).toBeNull();
     expect(await cupola(dir, "status", "shared-lists-web")).toMatchObject({
+      work: { kind: "spec", id: "shared-lists-web", epic: "shared-lists" },
       status: "waiting",
       next: { command: "cupola-epic-run shared-lists" },
     });
@@ -152,6 +153,102 @@ describe("an epic with two specs", () => {
       { id: "shared-lists-api", status: "ai-working", gate: null, active: null, movable: true },
       { id: "shared-lists-web", status: "waiting", gate: null, active: null, movable: false },
     ]);
+
+    // A run stopped by something outside the AI's control: the human's turn, and nothing moves.
+    const stuck = await cupola(api, "run", "next", "shared-lists-api");
+    expect(stuck.phase).toBe("acceptance");
+    writeFileSync(
+      join(api, stuck.given.outcome),
+      JSON.stringify({
+        phase: "acceptance",
+        result: "blocked",
+        blocker: "authentication to the test database expired",
+        note: "stopped",
+      }),
+    );
+    await cupola(api, "run", "record", "shared-lists-api", "--outcome", stuck.given.outcome);
+    expect(await cupola(dir, "status", "shared-lists-api")).toMatchObject({
+      status: "blocked",
+      turn: "human",
+      blocked: { blocker: "authentication to the test database expired" },
+      next: { kind: "run", command: "cupola-spec-run shared-lists-api" },
+    });
+    // Nothing to wait for: the human fixes it and resumes the run.
+    expect(await cupola(dir, "wait", "shared-lists-api")).toMatchObject({
+      waited: false,
+      changed: false,
+      status: { status: "blocked" },
+    });
+    const blockedEpic = await cupola(dir, "status", "shared-lists");
+    expect(blockedEpic).toMatchObject({
+      status: "in-progress",
+      turn: "human",
+      next: { kind: "run", command: "cupola-epic-run shared-lists" },
+    });
+    expect(blockedEpic.next.text).toContain("authentication to the test database expired");
+    expect(blockedEpic.specs[0]).toMatchObject({
+      id: "shared-lists-api",
+      status: "blocked",
+      movable: false,
+    });
+    // Resumed once it is fixed — by the epic's run, whose runner is named after its session:
+    // the phase runs again, the spec is no longer blocked, and the epic shows its run running.
+    const runner = ["--session", "cupola-shared-lists-1763629200-api"];
+    const again = await cupola(api, "run", "next", "shared-lists-api", ...runner);
+    expect(again.phase).toBe("acceptance");
+    const resumed = await cupola(dir, "status", "shared-lists");
+    expect(resumed.specs[0]).toMatchObject({
+      id: "shared-lists-api",
+      status: "ai-working",
+      active: { session: "cupola-shared-lists-1763629200-api" },
+    });
+    expect(resumed.running).toEqual({
+      session: "cupola-shared-lists-1763629200",
+      specs: ["shared-lists-api"],
+    });
+    writeFileSync(
+      join(api, again.given.outcome),
+      JSON.stringify({ phase: "acceptance", result: "done", note: "2 tests" }),
+    );
+    await cupola(
+      api,
+      "run",
+      "record",
+      "shared-lists-api",
+      "--outcome",
+      again.given.outcome,
+      ...runner,
+    );
+    // Between its phases the runner keeps its marker: the epic's run is still seen running.
+    expect((await cupola(dir, "status", "shared-lists")).running).toMatchObject({
+      session: "cupola-shared-lists-1763629200",
+    });
+    const held = await cupola(dir, "status", "shared-lists-api");
+    expect(held.status).toBe("ai-working");
+    // The only take-over a human gives is the epic's run's, naming the session that held it.
+    expect(held.next).toMatchObject({
+      kind: "nothing",
+      command: "cupola-epic-run shared-lists --take-over cupola-shared-lists-1763629200-api",
+    });
+    const epicHeld = await cupola(dir, "status", "shared-lists");
+    expect(epicHeld.next.text).toContain(
+      "take it over with `cupola-epic-run shared-lists --take-over cupola-shared-lists-1763629200`",
+    );
+    // That session is gone: a new epic's run takes every marker of it over, by its session.
+    const takenOver = await cupola(
+      api,
+      "run",
+      "next",
+      "shared-lists-api",
+      "--session",
+      "cupola-shared-lists-1763700000-api",
+      "--take-over",
+      "cupola-shared-lists-1763629200",
+    );
+    expect(takenOver.phase).toBe("design");
+    expect((await cupola(dir, "status", "shared-lists")).running).toMatchObject({
+      session: "cupola-shared-lists-1763700000",
+    });
 
     // The provider's design is done (its tasks are approved): the consumer's design starts.
     const specJson = join(api, ".kiro", "specs", "shared-lists-api", "spec.json");
@@ -274,7 +371,7 @@ describe("an epic with two specs", () => {
     expect(await cupola(dir, "status", "shared-lists")).toMatchObject({
       status: "accepting",
       turn: "ai",
-      next: { command: "cupola-epic-accept shared-lists" },
+      next: { command: "cupola-epic-run shared-lists" },
     });
     await expect(cupola(dir, "worktree", "lists", "--epic-branch")).rejects.toThrow(
       /epic\/lists is not on origin/,
@@ -301,7 +398,7 @@ describe("an epic with two specs", () => {
       skill: "cupola-epic-accept",
       given: { work: { kind: "epic", mode: "epic" }, epic: ".cupola/epics/shared-lists/epic.md" },
     });
-    // A wrong composition stops the check with a card: the epic waits for the human at G2.
+    // A wrong composition stops the check with a card: the epic waits for the human with a decision.
     const cardDir = join(hub, ".cupola", "runs", "shared-lists", "cards");
     mkdirSync(cardDir, { recursive: true });
     writeFileSync(
@@ -313,7 +410,7 @@ describe("an epic with two specs", () => {
     git(hub, "push", "-q");
     expect(await cupola(dir, "status", "shared-lists")).toMatchObject({
       status: "awaiting-decision",
-      gate: "G2",
+      gate: null,
       cards: [1],
       next: { command: "cupola-decide shared-lists" },
     });
@@ -343,13 +440,13 @@ describe("an epic with two specs", () => {
       JSON.stringify({ phase: "open-release", result: "done", note: "release opened" }),
     );
     await cupola(hub, "run", "record", "shared-lists", "--outcome", open.given.outcome);
-    expect((await cupola(hub, "run", "next", "shared-lists")).stopped).toBe("G4");
+    expect((await cupola(hub, "run", "next", "shared-lists")).stopped).toBe("release");
     writeFileSync(join(base, "release.md"), "## Release\n\n- Merge it.\n");
     await cupola(hub, "run", "finish", "shared-lists", "--body-file", join(base, "release.md"));
     expect(await cupola(dir, "status", "shared-lists")).toMatchObject({
       status: "awaiting-release",
       turn: "human",
-      gate: "G4",
+      gate: "release",
       next: { command: "cupola-complete shared-lists" },
     });
     merged("epic/shared-lists", 10, "main");

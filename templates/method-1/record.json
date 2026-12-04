@@ -1,5 +1,5 @@
 {
-  "$comment": "Progress record. Written only by `cupola run record` (and `cupola run next` for the marker); agents never edit it by hand. Lives on the work's branch, removed in the last commit before the change is marked ready (for an epic's own record, before G4). `phases` is the method's phase table for the work's mode: full is shown here, and in full mode `accept` is `skipped` unless the epic has one spec. Mode `epic` (an epic with two or more specs): `accept`, `open-release`.",
+  "$comment": "Progress record. Written only by `cupola run record` (and `cupola run next` for the marker); agents never edit it by hand. Lives on the work's branch, removed in the last commit before the change is marked ready (for an epic's own record, before release). `phases` is the method's phase table for the work's mode: full is shown here, and in full mode `accept` is `skipped` unless the epic has one spec. Mode `epic` (an epic with two or more specs): `accept`, `open-release`.",
   "kind": "record",
   "method": 1,
   "work": {
@@ -9,10 +9,10 @@
     "component": "{{component}}",
     "mode": "{{full | fix | catalog | epic}}"
   },
-  "lineage": "{{uuid, fixed when the record is created; a send-back starts a new record with a new lineage}}",
+  "lineage": "{{uuid, fixed when the record is created; a No-Go starts a new record with a new lineage}}",
   "serial": 0,
   "started_from": {
-    "card": "{{send-back card number, or null}}"
+    "card": "{{No-Go card number, or null}}"
   },
   "active": null,
   "phases": [

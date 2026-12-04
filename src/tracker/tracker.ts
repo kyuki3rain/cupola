@@ -25,7 +25,7 @@ export interface Tracker {
   /** Appends one line to a case's Log (a comment on an issue). */
   log(id: string, line: string): Promise<void>;
   /**
-   * Resolves a case at G5: appends the line to its Log and closes it (`closed`).
+   * Resolves a case at resolution: appends the line to its Log and closes it (`closed`).
    * A case already closed is left as it is, and the answer is false.
    */
   close(id: string, line: string, day: string): Promise<boolean>;

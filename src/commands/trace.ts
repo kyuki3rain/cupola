@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { checkAdrs } from "../adr.js";
 import { behaviorDirs, loadCatalog, renderIndex } from "../catalog.js";
@@ -23,10 +23,18 @@ import {
 } from "../config.js";
 import { checkProfile, E2E_PROFILE } from "../e2e.js";
 import { checkEpic, parseEpic } from "../epic.js";
+import { checkExecution } from "../execution.js";
 import { git, originDefaultBranch } from "../git.js";
 import type { Io } from "../io.js";
 import { repoRoot } from "../repo.js";
-import { checkRunbook } from "../runbook.js";
+import {
+  checkRunbook,
+  executionsDir,
+  parseRunbook,
+  RUNBOOK_FILE,
+  RunbookFront,
+  runbookPath,
+} from "../runbook.js";
 import { writeInside } from "../safe-write.js";
 import {
   buildTrace,
@@ -212,14 +220,15 @@ async function checkEpics(root: string, config: Config): Promise<Problem[]> {
   // Outside the hub, the epics are copies of the hub's agreed ones: checked in the hub.
   if (!existsSync(dir) || (await hubEpics(root, config))) return [];
   const components = resolveComponents(config).map((c) => c.name);
-  const books = join(root, config.paths.runbooks);
-  const runbooks = new Set(
-    existsSync(books)
-      ? (await readdir(books)).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3))
-      : [],
-  );
-  const problems: Problem[] = [];
   const here = fsTree(root);
+  const runbooks = new Map<string, string[]>();
+  for (const id of await here.dirs(config.paths.runbooks)) {
+    const raw = await here.read(runbookPath(config.paths, id));
+    if (raw === undefined) continue;
+    const front = RunbookFront.safeParse(parseRunbook(raw).front);
+    runbooks.set(id, front.success ? Object.keys(front.data.params) : []);
+  }
+  const problems: Problem[] = [];
   // An epic is a folder: its document and its cards.
   for (const f of (await here.list(epics)).filter((f) => f.endsWith(".md")).sort()) {
     problems.push({
@@ -245,8 +254,8 @@ async function checkEpics(root: string, config: Config): Promise<Problem[]> {
 
 /**
  * An epic's decision cards: numbered files `<n>-<slug>.md`, each a `decision`
- * whose options all continue — at G1 an answer is reflected in the epic, it
- * starts or ends nothing. Open cards are no problem: G1 is where they are answered.
+ * whose options all continue — at the start gate an answer is reflected in the epic, it
+ * starts or ends nothing. Open cards are no problem: the start gate is where they are answered.
  */
 async function checkEpicCards(root: string, dir: string): Promise<Problem[]> {
   const problems: Problem[] = [];
@@ -282,10 +291,36 @@ async function checkRunbooks(root: string, config: Config): Promise<Problem[]> {
   if (!existsSync(dir) || (await hubEpics(root, config))) return [];
   const components = resolveComponents(config).map((c) => c.name);
   const problems: Problem[] = [];
-  for (const f of (await readdir(dir)).filter((f) => f.endsWith(".md")).sort()) {
-    problems.push(
-      ...checkRunbook(`${runbooks}/${f}`, await readFile(join(dir, f), "utf8"), components),
-    );
+  const here = fsTree(root);
+  // A runbook is a folder: its document and its executions.
+  for (const f of (await here.list(runbooks)).filter((f) => f.endsWith(".md")).sort()) {
+    problems.push({
+      file: `${runbooks}/${f}`,
+      message: `a runbook is a folder: move it to ${runbooks}/${f.slice(0, -3)}/${RUNBOOK_FILE}`,
+    });
+  }
+  for (const id of (await here.dirs(runbooks)).sort()) {
+    const path = runbookPath(config.paths, id);
+    const raw = await here.read(path);
+    if (raw === undefined) {
+      problems.push({
+        file: `${runbooks}/${id}`,
+        message: `no ${RUNBOOK_FILE}: a runbook's folder holds it`,
+      });
+      continue;
+    }
+    problems.push(...checkRunbook(path, raw, components));
+    const steps = parseRunbook(raw).steps.map((s) => s.id);
+    const dir = executionsDir(config.paths, id);
+    for (const f of (await here.list(dir)).sort()) {
+      if (!/^\d+\.md$/.test(f)) {
+        problems.push({ file: `${dir}/${f}`, message: "an execution is numbered: <n>.md" });
+        continue;
+      }
+      problems.push(
+        ...checkExecution(`${dir}/${f}`, (await here.read(`${dir}/${f}`)) ?? "", steps),
+      );
+    }
   }
   return problems;
 }

@@ -12,12 +12,21 @@ import {
   changeFeedback,
   changeMerge,
   changeOpen,
+  changeReady,
   changeReview,
   changeShow,
 } from "./commands/change.js";
 import { epicAbort, epicBranch, epicSync } from "./commands/epic.js";
+import { executionRecord, executionStart } from "./commands/execution.js";
 import { initCommand, updateCommand } from "./commands/install.js";
-import { procedureRecord } from "./commands/procedure.js";
+import { listLocks } from "./commands/locks.js";
+import {
+  reactionAdd,
+  reactionList,
+  reactionReply,
+  tryRemove,
+  tryStart,
+} from "./commands/reaction.js";
 import { runEnd, runFinish, runNext, runRecord } from "./commands/run.js";
 import { claudeItems, SQUASH_JQ, setup } from "./commands/setup.js";
 import { specInit } from "./commands/spec.js";
@@ -48,7 +57,14 @@ import { type Io, terminalIo } from "./io.js";
 import { repoRoot } from "./repo.js";
 import { templateKinds, templatePath } from "./templates.js";
 import { version } from "./version.js";
-import { identifyRepo, reposOf, slugsOf, type Workspace, workspace } from "./workspace.js";
+import {
+  identifyRepo,
+  NotClonedError,
+  reposOf,
+  slugsOf,
+  type Workspace,
+  workspace,
+} from "./workspace.js";
 
 const USAGE = `Usage: cupola <command> [options]
 
@@ -56,7 +72,7 @@ Commands:
   init                       Write .cupola/config.json and install Cupola (--config-file <file>, or --hub, --component name[:path[:role]], --language, --tracker, --reviewer). The dialogue is the cupola-init skill
   setup claude|host          What Claude Code and the code host need, item by item (--apply makes the items it can; claude: --scope project|local, --subagents <n>)
   update                     Install or update Cupola's files (--keep <path>, --take-new <path> for local edits; a directory chooses every file under it)
-  doctor                     Validate the configuration and its copies, managed files edited here, Claude Code's permissions and limits, e2e environments (--host: also the code host's authentication and squash merges)
+  doctor                     Validate the configuration and its copies, managed files edited here, Claude Code's permissions and limits, e2e environments; repositories still to set up are listed as pending (--host: also the code host's authentication and squash merges)
   workspace setup            Clone the other repositories under the hub (several repositories)
   run next <work>            The next phase of a work item and what it is given
   run record <work>          Record a phase's outcome (--outcome <file>)
@@ -64,30 +80,38 @@ Commands:
   run end <work>             Carry out a card that ends the run: abort, or file a case (to-case)
   worktree <work>            Create or find the work's worktree (--from <ref>; --epic-branch for an epic's own; --remove after the merge; --component <name> for work in that component's repository)
   change open <work>         Push the work's branch and open its change, a draft unless --ready (--title, --body-file)
-  change show <work>         The work's change
-  change draft <work>        Turn the change back into a draft (a send-back)
+  change show <work>         The work's change (--release: the epic's release, from any branch)
+  change draft <work>        Turn the change back into a draft: after a No-Go, or an epic's change while cards are open (--body-file: describe it anew)
+  change ready <work>        Mark the change ready for its gate: an epic's change once no card is open (--body-file: describe it anew)
   change close <work>        Close the change without merging, its branch kept (--body-file <why>)
   change merge <work>        For people: merge the ready changes on a git host, each as one commit (--release: the epic's release)
   change review <work>       Ask the configured reviewer to review the change
-  change feedback <work>     Open feedback, and whether the reviewer answered (--since <time>, --wait <seconds>)
-  change answer <work>       Answer feedback (--feedback <id> --body-file <file> [--settle])
+  change feedback <work>     The reviewer's open feedback, and whether it answered (--since <time>, --wait <seconds>)
+  change answer <work>       Answer the reviewer's feedback (--feedback <id> --body-file <file> [--settle])
+  reaction list <work>       The reactions of the work's gate (comment, try, No-Go), on its change and from sessions, and which are not processed
+  reaction reply <work>      Answer a reaction, which processes it (--reaction <id> --body-file <file>; a session's needs no body)
+  reaction add <work>        Keep a reaction given in a session for the next gate (--kind comment|try|no-go [--body-file <words>] [--who <name>])
+  try start <work>           A try branch from the change's head, pushed, in a worktree of its own
+  try remove <work>          Delete the work's tries once its gate is passed
   change checks <work>       The change's CI result (--wait <seconds>)
   work list                  Every case in the tracker, open and closed
   work show <case>           A case's document
   work file                  File a case or a run's case draft (--body-file <file>)
   work log <case>            Append a line to a case's Log (--body-file <file>)
-  work close <case>          G5: the problem is gone; log the human's words and close the case (--body-file <file>; --without-epic for a case that needs no work)
-  work reopen <case>         G5: not solved yet; log why, and the epics judged no longer count (--body-file <file>)
+  work close <case>          Resolution: the problem is gone; log the human's words and close the case (--body-file <file>; --without-epic for a case that needs no work)
+  work reopen <case>         Resolution: not solved yet; log why, and the epics judged no longer count (--body-file <file>)
   template <kind>            Print a template this method serves (card, changes/catalog, …)
   trace [<area>]             Requirements → tests → latest results (--index regenerates the catalog index)
   check                      Self-check the catalog and Cupola documents before opening a change
   status <work>              Where a work item stands, whose turn it is, and what comes next (--case: a case only)
-  wait <work>                At G1, G3, or G4: waits, with no model running, until the human merges or sends it back, then prints the new status (--timeout <s>, --interval <s>)
+  locks [<component>]        The locks on shared e2e environments: who holds each, since when, and the id to take it over
+  wait <work>                At start, acceptance, or release: waits, with no model running, until the human merges, reacts, or closes the change, then prints the new status (--timeout <s>, --interval <s>)
   adr list                   The decision records, newest first, derived from their front matter (--applies-to x,y)
   epic branch <epic>         Create the epic branch of an agreed epic with two or more specs
   epic sync <epic>           Merge origin's default branch into the epic branch
   epic abort <epic>          Carry out an abort: close the epic's changes, record it on its cases (--body-file <reason>)
-  procedure record <epic> <runbook>  Record a step of an operating epic's procedure on its cases (--step <P#> --result done|stopped, or --result finished; --body-file <line>)
+  execution start <runbook>  Start an execution of an agreed runbook: its record on its own branch, a draft change (--for <epic|case>; --param <name>=<value> for each param, for a case)
+  execution record <execution>  Record a step in the human's words (--step <P#|X#> --result done|stopped), or the end (--result finished|given-up, marks the change ready); --body-file <line>
   spec path <spec>           Where the spec engine keeps a spec's documents
   spec init <spec>           Create a spec of an agreed epic on its branch (--epic <epic>)
 
@@ -127,6 +151,9 @@ export async function main(argv: string[], given: Io): Promise<number> {
       timeout: { type: "string" },
       interval: { type: "string" },
       feedback: { type: "string" },
+      reaction: { type: "string" },
+      kind: { type: "string" },
+      who: { type: "string" },
       settle: { type: "boolean" },
       keep: { type: "string", multiple: true },
       "take-new": { type: "string", multiple: true },
@@ -144,6 +171,8 @@ export async function main(argv: string[], given: Io): Promise<number> {
       case: { type: "boolean" },
       "epic-branch": { type: "boolean" },
       step: { type: "string" },
+      for: { type: "string" },
+      param: { type: "string", multiple: true },
       result: { type: "string" },
       "without-epic": { type: "boolean" },
     },
@@ -275,6 +304,7 @@ export async function main(argv: string[], given: Io): Promise<number> {
         open: changeOpen,
         show: changeShow,
         draft: changeDraft,
+        ready: changeReady,
         close: changeClose,
         merge: changeMerge,
         review: changeReview,
@@ -284,7 +314,7 @@ export async function main(argv: string[], given: Io): Promise<number> {
       }[sub ?? ""];
       if (!run || !id) {
         return usage(
-          "cupola change open|show|draft|close|merge|review|reviews|reply|checks <work> [options]",
+          "cupola change open|show|draft|ready|close|merge|review|feedback|answer|checks <work> [options]",
         );
       }
       const opts = {
@@ -298,6 +328,28 @@ export async function main(argv: string[], given: Io): Promise<number> {
         settle: values.settle === true,
         ready: values.ready === true,
         release: values.release === true,
+      };
+      return guard(() => run(io, id, opts));
+    }
+    case "reaction":
+    case "try": {
+      const [, sub, id] = positionals;
+      const run =
+        command === "reaction"
+          ? { list: reactionList, reply: reactionReply, add: reactionAdd }[sub ?? ""]
+          : { start: tryStart, remove: tryRemove }[sub ?? ""];
+      if (!run || !id)
+        return usage(
+          command === "reaction"
+            ? "cupola reaction list|reply|add <work> [options]"
+            : "cupola try start|remove <work>",
+        );
+      const opts = {
+        json,
+        reaction: str(values.reaction),
+        kind: str(values.kind),
+        who: str(values.who),
+        bodyFile: str(values["body-file"]),
       };
       return guard(() => run(io, id, opts));
     }
@@ -322,6 +374,10 @@ export async function main(argv: string[], given: Io): Promise<number> {
     case "trace": {
       const [, area] = positionals;
       return guard(() => trace(io, area, { json, index: values.index === true }));
+    }
+    case "locks": {
+      const [, component] = positionals;
+      return guard(() => listLocks(io, component, { json }));
     }
     case "check":
       return guard(() => check(io, { json }));
@@ -357,20 +413,22 @@ export async function main(argv: string[], given: Io): Promise<number> {
         "cupola epic branch <epic> | epic sync <epic> | epic abort <epic> --body-file <f>",
       );
     }
-    case "procedure": {
-      const [, sub, epic, runbook] = positionals;
-      if (sub === "record" && epic && runbook) {
-        return guard(() =>
-          procedureRecord(io, epic, runbook, {
-            json,
-            bodyFile: str(values["body-file"]),
-            step: str(values.step),
-            result: str(values.result),
-          }),
-        );
-      }
+    case "execution": {
+      const [, sub, id] = positionals;
+      const opts = {
+        json,
+        for: str(values.for),
+        params: Array.isArray(values.param)
+          ? values.param.filter((p): p is string => typeof p === "string")
+          : [],
+        bodyFile: str(values["body-file"]),
+        step: str(values.step),
+        result: str(values.result),
+      };
+      if (sub === "start" && id) return guard(() => executionStart(io, id, opts));
+      if (sub === "record" && id) return guard(() => executionRecord(io, id, opts));
       return usage(
-        "cupola procedure record <epic> <runbook> (--step <P#> --result done|stopped | --result finished) --body-file <f>",
+        "cupola execution start <runbook> --for <epic|case> [--param <name>=<value>…] | execution record <execution> (--step <P#> --result done|stopped | --result finished|given-up) --body-file <f>",
       );
     }
     case "spec": {
@@ -513,20 +571,29 @@ async function doctor(io: Io, json: boolean, host = false): Promise<number> {
       ...c,
       checkout: across.checkouts.get(c.repo),
     }));
-    const ok = across.problems.length === 0;
+    // Repositories not set up yet are not problems: the setup goes on, and doctor is ok once it is done.
+    const ok = across.problems.length === 0 && across.pending.length === 0;
     if (json) {
       io.out(
         JSON.stringify({
           ok,
           problems: across.problems,
+          pending: across.pending,
           warnings,
           components: listed,
           paths: config.paths,
         }),
       );
     } else {
-      io.out(ok ? "Configuration is valid." : "Configuration has problems:");
+      io.out(
+        ok
+          ? "Configuration is valid."
+          : across.problems.length > 0
+            ? "Configuration has problems:"
+            : "Configuration is valid; repositories still to set up:",
+      );
       for (const p of across.problems) io.out(`problem: ${p}`);
+      for (const p of across.pending) io.out(`pending: ${p}`);
       const where = (repo: string, path: string, checkout: string | undefined) =>
         `${repo} ${path}${checkout ? ` (${checkout})` : ""}`;
       for (const c of listed)
@@ -679,32 +746,37 @@ async function e2eWarnings(
 /**
  * With several repositories: every repository is cloned under
  * the hub, and its copy of the configuration on origin's default branch is the
- * hub's. A copy that differs is a problem: it would route work elsewhere.
+ * hub's. A copy that differs is a problem: it would route work elsewhere. A
+ * repository not cloned yet, or with no copy on its default branch yet, is
+ * pending: the setup is not done, nothing is wrong.
  */
 async function acrossRepositories(
   io: Io,
   config: Config,
 ): Promise<{
   problems: string[];
+  pending: string[];
   warnings: string[];
   checkouts: Map<string, string>;
   here: string | undefined;
 }> {
   const problems: string[] = [];
+  const pending: string[] = [];
   const warnings: string[] = [];
   const checkouts = new Map<string, string>();
   const slugs = slugsOf(config);
   if (slugs.length === 1) {
     checkouts.set(config.hub, ".");
-    if (reposOf(config).length > 1) await codeRepositories(io, problems, warnings, checkouts);
-    return { problems, warnings, checkouts, here: config.hub };
+    if (reposOf(config).length > 1)
+      await codeRepositories(io, problems, pending, warnings, checkouts);
+    return { problems, pending, warnings, checkouts, here: config.hub };
   }
   let ws: Workspace;
   try {
     ws = await workspace(io);
   } catch (error) {
     problems.push((error as Error).message);
-    return { problems, warnings, checkouts, here: undefined };
+    return { problems, pending, warnings, checkouts, here: undefined };
   }
   const want = canonicalJson(config);
   // Each repository is checked at once; the results are gathered in the configuration's order.
@@ -712,6 +784,7 @@ async function acrossRepositories(
     slugs.map(async (slug) => {
       const r = {
         problems: [] as string[],
+        pending: [] as string[],
         warnings: [] as string[],
         main: undefined as string | undefined,
       };
@@ -719,7 +792,7 @@ async function acrossRepositories(
       try {
         main = ws.checkout(slug).main;
       } catch (error) {
-        r.problems.push((error as Error).message);
+        (error instanceof NotClonedError ? r.pending : r.problems).push((error as Error).message);
         return r;
       }
       // Absolute: skills run `git -C <checkout>` from any worktree.
@@ -744,8 +817,10 @@ async function acrossRepositories(
         raw = undefined;
       }
       if (raw === undefined) {
-        r.problems.push(
-          `${slug} has no ${CONFIG_PATH} on origin's default branch: copy the hub's there`,
+        r.pending.push(
+          slug === config.hub
+            ? `${slug} has no ${CONFIG_PATH} on origin's ${branch} yet: merge the setup there`
+            : `${slug} has no ${CONFIG_PATH} on origin's ${branch} yet: install Cupola there with the hub's configuration (\`cupola init --config-file ${join(ws.hub.main, CONFIG_PATH)}\` in a worktree of it) and merge it`,
         );
         return r;
       }
@@ -773,9 +848,10 @@ async function acrossRepositories(
     if (!r) return;
     if (r.main !== undefined) checkouts.set(slug, r.main);
     problems.push(...r.problems);
+    pending.push(...r.pending);
     warnings.push(...r.warnings);
   });
-  return { problems, warnings, checkouts, here: ws.here.slug };
+  return { problems, pending, warnings, checkouts, here: ws.here.slug };
 }
 
 /**
@@ -786,6 +862,7 @@ async function acrossRepositories(
 async function codeRepositories(
   io: Io,
   problems: string[],
+  pending: string[],
   warnings: string[],
   checkouts: Map<string, string>,
 ): Promise<void> {
@@ -801,7 +878,7 @@ async function codeRepositories(
     try {
       main = ws.checkout(slug).main;
     } catch (error) {
-      problems.push((error as Error).message);
+      (error instanceof NotClonedError ? pending : problems).push((error as Error).message);
       continue;
     }
     checkouts.set(slug, main);

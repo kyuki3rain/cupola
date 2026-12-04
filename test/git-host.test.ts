@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { hostKindOf, parseConfig } from "../src/config.js";
 import { forgetRemotes } from "../src/git.js";
 import { CHANGES_BRANCH, gitHost } from "../src/host/git.js";
+import { main } from "../src/main.js";
 import { git, MULTI_CONFIG, multiRepo } from "./workspace-fixture.js";
 
 /** A bare remote with `main`, and a clone of it with an author. */
@@ -167,6 +168,105 @@ describe("a repository's own host", () => {
     expect(problems({ ...base, repositories: { "acme/other": {} } })).toEqual([
       "repositories.acme/other: is neither the hub nor a component's repository",
     ]);
+  });
+});
+
+describe("a change on a git host, for a person", () => {
+  const ID = "catalog-app-sharing";
+
+  /** Runs the CLI in `cwd` against the repository's git host, as a person would (no `--json`). */
+  async function cupola(cwd: string, ...argv: string[]) {
+    const out: string[] = [];
+    await main(argv, {
+      out: (l) => out.push(l),
+      err: (l) => out.push(l),
+      cwd,
+      env: { CUPOLA_SESSION: "s1" },
+      host: (root) => gitHost(root, "acme/app"),
+    });
+    return out.join("\n");
+  }
+
+  it("is read with `cupola change show`, which the acceptance status points to", async () => {
+    const { dir } = repo();
+    git(dir, "checkout", "-q", "main");
+    mkdirSync(join(dir, ".cupola"));
+    writeFileSync(
+      join(dir, ".cupola", "config.json"),
+      JSON.stringify({
+        version: 1,
+        language: "en",
+        hub: "acme/app",
+        components: [{ name: "app", path: ".", role: "App" }],
+        host: { kind: "git" },
+        tracker: { kind: "files" },
+        engine: { kind: "cc-sdd" },
+        review: { reviewer: "subagent" },
+      }),
+    );
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "cupola");
+    git(dir, "push", "-q", "origin", "HEAD:main");
+    git(dir, "remote", "set-head", "origin", "main");
+    git(dir, "checkout", "-q", "-b", `cupola/${ID}`);
+    mkdirSync(join(dir, ".cupola", "specs"));
+    writeFileSync(
+      join(dir, ".cupola", "specs", `${ID}.md`),
+      `---\nkind: catalog\nmethod: 1\nid: ${ID}\ncomponent: app\narea: sharing\nfiled: 2026-11-19\nfiled-by: cupola-catalog\n---\n\n# Catalog app / sharing\n`,
+    );
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "file catalog spec");
+    const body = join(dir, "..", "body.md");
+    writeFileSync(body, "## Needs confirmation\n\n1. 4 entries describe sharing.\n");
+    await cupola(dir, "change", "open", ID, "--title", "Catalog app/sharing", "--body-file", body);
+    await gitHost(dir, "acme/app").markReady(1);
+
+    // Not a page anyone can open: the change is printed whole, its description included.
+    const shown = await cupola(dir, "change", "show", ID);
+    expect(shown.split("\n").slice(0, 2)).toEqual(["Catalog app/sharing", "open: acme/app#1"]);
+    expect(shown).toContain("1. 4 entries describe sharing.");
+    expect(await cupola(dir, "change", "show", "catalog-app-other")).toBe(
+      "catalog-app-other has no change",
+    );
+
+    const status = JSON.parse(await cupola(dir, "status", ID, "--json"));
+    expect(status).toMatchObject({ status: "awaiting-acceptance", gate: "acceptance" });
+    expect(status.next.text).toBe(
+      `Read "Needs confirmation" in \`cupola change show ${ID}\`, merge it with \`cupola change merge ${ID}\`, then run the command; or comment, ask for a try, or give a No-Go with \`cupola-decide ${ID}\`.`,
+    );
+
+    // An epic's release is found from any branch, and read the same way.
+    git(dir, "push", "-q", "origin", `HEAD:refs/heads/epic/share`);
+    forgetRemotes();
+    await gitHost(dir, "acme/app").openChange({
+      branch: "epic/share",
+      base: "main",
+      title: "Release share",
+      body: "## Release\n\nShares lists.\n",
+      draft: false,
+    });
+    const release = await cupola(dir, "change", "show", "share", "--release");
+    expect(release.split("\n").slice(0, 3)).toEqual([
+      "Release share",
+      "open: acme/app#2",
+      "release 1 of 1, in acme/app",
+    ]);
+    expect(release).toContain("Shares lists.");
+    expect(await cupola(dir, "change", "show", "other", "--release")).toBe(
+      "other has no release change",
+    );
+  });
+
+  it("says how a person reads and merges a change, and that it takes no reactions", async () => {
+    const host = gitHost(repo().dir, "acme/app");
+    const change = { number: 1, url: "acme/app#1", state: "open" as const, draft: false };
+    expect(await host.reach(change, "share", { release: true })).toEqual({
+      read: "`cupola change show share --release`",
+      merge: "merge it with `cupola change merge share --release`",
+      reactions: false,
+    });
+    expect(await host.reactions(1, () => true)).toEqual([]);
+    await expect(host.reply(1, "x", "y")).rejects.toThrow(/people react in a session/);
   });
 });
 

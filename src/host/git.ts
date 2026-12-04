@@ -32,7 +32,7 @@ interface Record {
  * merges, into which base, its title, description, and whether it is a draft
  * or closed. It is merged by `cupola change merge` as one squashed commit on
  * the base, or by any merge that brings the branch into the base. It has no
- * reviewers, no feedback, and no CI.
+ * reviewers, no feedback, no reactions (people react in a session), and no CI.
  */
 export function gitHost(root: string, slug: string): CodeHost {
   const store = branchStore(root, CHANGES_BRANCH, TIP);
@@ -113,6 +113,7 @@ export function gitHost(root: string, slug: string): CodeHost {
     return {
       number: r.number,
       url,
+      title: r.title,
       state,
       draft: state === "open" && r.draft,
       ...(head ? { head } : {}),
@@ -149,6 +150,15 @@ export function gitHost(root: string, slug: string): CodeHost {
     },
     async body(number) {
       return (await recordOf(number)).body;
+    },
+    async reach(_change, work, opts) {
+      // No page to open and nothing to react on: the CLI prints and merges the change.
+      const of = `${work}${opts?.release ? " --release" : ""}`;
+      return {
+        read: `\`cupola change show ${of}\``,
+        merge: `merge it with \`cupola change merge ${of}\``,
+        reactions: false,
+      };
     },
     async setBody(number, body) {
       await update(
@@ -188,6 +198,12 @@ export function gitHost(root: string, slug: string): CodeHost {
     },
     async answer(_number, id) {
       throw new Error(`no feedback ${id} on a git host`);
+    },
+    async reactions() {
+      return [];
+    },
+    async reply(_number, id) {
+      throw new Error(`no reaction ${id} on a git host: people react in a session`);
     },
     async hasCi() {
       return false;

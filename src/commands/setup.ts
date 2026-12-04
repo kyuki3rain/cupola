@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { hostKindOf, loadConfig } from "../config.js";
+import { originDefaultBranch } from "../git.js";
 import { gh } from "../host/github.js";
 import type { Io } from "../io.js";
 import { repoRoot } from "../repo.js";
@@ -61,6 +62,16 @@ export const CLAUDE_ALLOW = ["Bash(npx @kyuki3rain/cupola *)", "Bash(cupola *)",
  * also matches an ordinary command only returns a denial the run can work
  * around (a commit message reworded), but such matches are kept rare.
  */
+/** A push to one of these branches, by name, `:<branch>`, or `refs/heads/<branch>`. */
+function pushTo(branches: string[]): string[] {
+  return [
+    ...branches.flatMap((b) => [`push * ${b}`, `push * ${b} *`]),
+    ...branches.flatMap((b) => [`push *:${b}`, `push *:${b} *`]),
+    ...branches.flatMap((b) => [`push *refs/heads/${b}`, `push *refs/heads/${b} *`]),
+  ];
+}
+// `main` and `master` always: the default branch of a repository whose origin cannot be read.
+const PUSH_TO_DEFAULT = pushTo(["main", "master"]);
 const GIT_DENIED = [
   "--config-env*",
   "remote add*",
@@ -72,18 +83,7 @@ const GIT_DENIED = [
   "push * +*",
   "push --mirror*",
   "push * --mirror*",
-  "push * main",
-  "push * main *",
-  "push * master",
-  "push * master *",
-  "push *:main",
-  "push *:main *",
-  "push *:master",
-  "push *:master *",
-  "push *refs/heads/main",
-  "push *refs/heads/main *",
-  "push *refs/heads/master",
-  "push *refs/heads/master *",
+  ...PUSH_TO_DEFAULT,
   "push http*",
   "push * http*",
   "push git@*",
@@ -125,14 +125,24 @@ const GIT_C_CONFIG = [
     "url",
   ].map((section) => `config ${section}.*`),
 ];
-export const CLAUDE_DENY = [
-  ...["-c *", "config *", ...GIT_DENIED].map((r) => `Bash(git ${r})`),
-  ...[...GIT_C_CONFIG, ...GIT_DENIED].map((r) => `Bash(git -C * ${r})`),
-];
+/**
+ * The deny rules, for a repository whose default branch is `defaultBranch`: pushes to it are
+ * denied as pushes to `main` and `master` are, in the same forms.
+ */
+export function claudeDeny(defaultBranch?: string): string[] {
+  const extra =
+    defaultBranch && !["main", "master"].includes(defaultBranch) ? pushTo([defaultBranch]) : [];
+  const denied = [...GIT_DENIED, ...extra];
+  return [
+    ...["-c *", "config *", ...denied].map((r) => `Bash(git ${r})`),
+    ...[...GIT_C_CONFIG, ...denied].map((r) => `Bash(git -C * ${r})`),
+  ];
+}
+export const CLAUDE_DENY = claudeDeny();
 
 /**
- * The CLI's operations that only a human decides, prompted each time: closing a case (G5), and
- * merging a change on a git host (G3, G4). Only
+ * The CLI's operations that only a human decides, prompted each time: closing a case (resolution), and
+ * merging a change on a git host (acceptance, release). Only
  * what no execution skill runs: `cupola change close` (a dropped spec, in `cupola-epic-run`) and
  * `cupola epic abort` (`cupola-abort`, on a human's instruction) run without a prompt.
  */
@@ -146,6 +156,11 @@ const LISTS = [
   { key: "deny", prefix: "deny", rules: CLAUDE_DENY, have: "denied" },
   { key: "ask", prefix: "ask", rules: CLAUDE_ASK, have: "asked each time" },
 ] as const;
+
+/** The lists, with pushes to the repository's default branch denied too. */
+function listsFor(defaultBranch: string | undefined) {
+  return LISTS.map((l) => (l.key === "deny" ? { ...l, rules: claudeDeny(defaultBranch) } : l));
+}
 
 type Rules = { allow?: string[]; deny?: string[]; ask?: string[] };
 type Settings = { permissions?: Rules; env?: Record<string, string> };
@@ -191,8 +206,20 @@ async function readSettings(file: string): Promise<Settings | "invalid"> {
  */
 export async function claudeItems(
   root: string,
-  opts: { home: string; env: NodeJS.ProcessEnv; subagents?: number | undefined; target?: string },
+  opts: {
+    home: string;
+    env: NodeJS.ProcessEnv;
+    subagents?: number | undefined;
+    target?: string;
+    /** origin's default branch; read from origin when not given. */
+    defaultBranch?: string | undefined;
+  },
 ): Promise<SetupItem[]> {
+  const defaultBranch =
+    "defaultBranch" in opts
+      ? opts.defaultBranch
+      : await originDefaultBranch(root, { timeoutMs: 15_000, retry: false });
+  const lists = listsFor(defaultBranch);
   const files = settingsFiles(root, opts.home);
   const read = await Promise.all(files.map((f) => readSettings(f.file)));
   const all = read.filter((s): s is Settings => s !== "invalid");
@@ -209,7 +236,7 @@ export async function claudeItems(
     return s && s !== "invalid" ? [s] : [];
   });
   const where = opts.target ?? ".claude/settings.json";
-  const items: SetupItem[] = LISTS.flatMap((list) => {
+  const items: SetupItem[] = lists.flatMap((list) => {
     const set = new Set(all.flatMap((s) => s.permissions?.[list.key] ?? []));
     return list.rules.map(
       (rule): SetupItem => ({

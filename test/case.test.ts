@@ -59,7 +59,7 @@ specs:
 `;
 
 describe("a case's Log", () => {
-  it("names the epics G5 judged not enough, and a closed case says when", () => {
+  it("names the epics resolution judged not enough, and a closed case says when", () => {
     const text = `${CASE}- 2026-12-01 not solved yet after shared-lists: Sam still sees nothing ${notSolvedMarker(["shared-lists"])}\n`;
     expect([...judgedEpics(text)]).toEqual(["shared-lists"]);
     expect(judgedEpics(`${CASE}- <!-- cupola:not-solved {broken} -->`).size).toBe(0);
@@ -71,7 +71,7 @@ describe("a case's Log", () => {
 });
 
 describe("a case's status", () => {
-  it("follows its agreed epics to G5, and is resolved or open again by the judgment", async () => {
+  it("follows its agreed epics to resolution, and is resolved or open again by the judgment", async () => {
     const git = (cwd: string, ...args: string[]) =>
       execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
     const base = mkdtempSync(join(tmpdir(), "cupola-case-"));
@@ -137,6 +137,43 @@ describe("a case's status", () => {
       next: { command: "cupola-epic-create lists-cannot-be-shared" },
     });
 
+    // An epic under agreement works on it: the case follows it from the moment its change is open.
+    git(dir, "checkout", "-qb", "cupola/shared-lists");
+    mkdirSync(join(dir, ".cupola/epics", "shared-lists"), { recursive: true });
+    writeFileSync(join(dir, ".cupola/epics", "shared-lists", "epic.md"), epic("shared-lists"));
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "epic: shared-lists (draft)");
+    git(dir, "push", "-q", "origin", "HEAD:cupola/shared-lists");
+    git(dir, "checkout", "-q", "main");
+    // Pushed, but its change not open yet: no epic works on it.
+    expect((await cupola("status", "lists-cannot-be-shared")).status).toBe("open");
+    const opened = await host.openChange({
+      branch: "cupola/shared-lists",
+      base: "main",
+      title: "epic: shared-lists",
+      body: "",
+      draft: false,
+    });
+    expect(await cupola("status", "lists-cannot-be-shared", "--case")).toMatchObject({
+      status: "in-progress",
+      turn: "none",
+      epics: [{ id: "shared-lists", status: "awaiting-start", judged: false }],
+      next: { text: "It follows its epics: shared-lists (awaiting-start)." },
+    });
+    // Abandoned: its change closed, the case is open again.
+    await host.closeChange(opened.number, "not this way");
+    expect(await cupola("status", "lists-cannot-be-shared")).toMatchObject({
+      status: "open",
+      epics: [],
+      next: { command: "cupola-epic-create lists-cannot-be-shared" },
+    });
+    // Reopened and merged: agreed, and the case still follows it.
+    const change = host.changes.get("cupola/shared-lists");
+    if (!change) throw new Error("the epic change is gone");
+    change.state = "open";
+    expect((await cupola("status", "lists-cannot-be-shared")).status).toBe("in-progress");
+    change.state = "merged";
+
     // An agreed epic works on it: the case follows it.
     mkdirSync(join(dir, ".cupola/epics", "shared-lists"), { recursive: true });
     writeFileSync(join(dir, ".cupola/epics", "shared-lists", "epic.md"), epic("shared-lists"));
@@ -150,24 +187,24 @@ describe("a case's status", () => {
     });
     await expect(
       cupola("work", "reopen", "lists-cannot-be-shared", "--body-file", line("no")),
-    ).rejects.toThrow(/is in-progress: a case is judged at G5/);
+    ).rejects.toThrow(/is in-progress: a case is judged at resolution/);
     await expect(
       cupola("work", "close", "lists-cannot-be-shared", "--body-file", line("done?")),
-    ).rejects.toThrow(/is in-progress: a case is closed at G5/);
+    ).rejects.toThrow(/is in-progress: a case is closed at resolution/);
 
-    // Released: G5.
+    // Released: resolution.
     merged("shared-lists-api");
     expect(await cupola("status", "lists-cannot-be-shared")).toMatchObject({
       status: "awaiting-resolution",
       turn: "human",
-      gate: "G5",
+      gate: "resolution",
       next: { command: "cupola-resolve lists-cannot-be-shared" },
     });
-    // G5 is the case's own lifecycle, judged later: nothing waits on it.
+    // Resolution is the case's own lifecycle, judged later: nothing waits on it.
     expect(await cupola("wait", "lists-cannot-be-shared")).toMatchObject({
       waited: false,
       changed: false,
-      status: { gate: "G5" },
+      status: { gate: "resolution" },
     });
 
     // Not solved: the epic no longer counts, and the case is open again.
@@ -189,7 +226,7 @@ describe("a case's status", () => {
       await cupola("work", "reopen", "lists-cannot-be-shared", "--body-file", line("again")),
     ).toEqual({ reopened: "lists-cannot-be-shared", epics: [] });
 
-    // A second epic, released: G5 again, then resolved.
+    // A second epic, released: resolution again, then resolved.
     mkdirSync(join(dir, ".cupola/epics", "shared-lists-invites"), { recursive: true });
     writeFileSync(
       join(dir, ".cupola/epics", "shared-lists-invites", "epic.md"),

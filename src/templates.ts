@@ -6,7 +6,8 @@ import { METHOD } from "./method/v1.js";
 /** Templates a run writes from, served from the package per method. */
 const RUN_TEMPLATES = [
   "card",
-  "send-back",
+  "no-go",
+  "reaction",
   "case-draft",
   "cupola-issue-draft",
   "phase-outcome",

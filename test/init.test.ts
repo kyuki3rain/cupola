@@ -3,7 +3,13 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CLAUDE_ALLOW, CLAUDE_ASK, CLAUDE_DENY, claudeItems } from "../src/commands/setup.js";
+import {
+  CLAUDE_ALLOW,
+  CLAUDE_ASK,
+  CLAUDE_DENY,
+  claudeDeny,
+  claudeItems,
+} from "../src/commands/setup.js";
 import { main } from "../src/main.js";
 
 function repo(): string {
@@ -280,6 +286,28 @@ describe("setup claude", () => {
     expect(JSON.parse(readFileSync(join(dir, ".claude", "settings.json"), "utf8"))).toEqual({
       env: { CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "100" },
     });
+  });
+
+  it("denies pushes to origin's default branch as well as to main and master", async () => {
+    const dir = repo();
+    const home = mkdtempSync(join(tmpdir(), "cupola-home-"));
+    execFileSync("git", ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"], {
+      cwd: dir,
+    });
+    const deny = (await claudeItems(dir, { home, env: {} }))
+      .filter((i) => i.id.startsWith("deny "))
+      .map((i) => i.id.slice("deny ".length));
+    expect(deny).toEqual(claudeDeny("trunk"));
+    for (const rule of [
+      "Bash(git push * trunk)",
+      "Bash(git push *:trunk *)",
+      "Bash(git -C * push *refs/heads/trunk)",
+      "Bash(git push * main)",
+      "Bash(git -C * push *:master)",
+    ])
+      expect(deny).toContain(rule);
+    // main and master are not repeated when one of them is the default branch.
+    expect(claudeDeny("main")).toEqual(CLAUDE_DENY);
   });
 
   it("reads a limit as Claude Code does: local over project over user, and says when it is not a number", async () => {

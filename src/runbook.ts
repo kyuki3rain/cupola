@@ -4,14 +4,35 @@ import { PRECISE, stripComments } from "./epic.js";
 import { parseFrontMatter } from "./frontmatter.js";
 
 /**
- * A runbook: the procedure an epic runs on the running system
- * or outside the code, kept in the hub (`paths.runbooks`) so that later epics reuse
- * it. Front matter, then steps `P#` with `- key: value` bullets.
+ * A runbook: a procedure a human carries out on the running system or outside
+ * the code, agreed once at an epic's start and run any number of times. It is a
+ * folder in the hub (`<paths.runbooks>/<id>/`): `runbook.md`, front matter then
+ * steps `P#` with `- key: value` bullets, and `executions/<n>.md`, one record
+ * per run of it.
  */
 
 const KEBAB = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const STEP = /^P\d+$/;
 const KEYS = ["do", "check", "stop-if", "undo"];
+const PARAM = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+
+/** The name of a runbook's document inside its folder. */
+export const RUNBOOK_FILE = "runbook.md";
+
+/** A runbook's document, relative to the hub's root. */
+export function runbookPath(paths: { runbooks: string }, id: string): string {
+  return `${paths.runbooks}/${id}/${RUNBOOK_FILE}`;
+}
+
+/** Where a runbook's executions are, relative to the hub's root. */
+export function executionsDir(paths: { runbooks: string }, runbook: string): string {
+  return `${paths.runbooks}/${runbook}/executions`;
+}
+
+/** The record of one execution of a runbook. */
+export function executionPath(paths: { runbooks: string }, runbook: string, n: number): string {
+  return `${executionsDir(paths, runbook)}/${n}.md`;
+}
 
 export const RunbookFront = z.strictObject({
   kind: z.literal("runbook"),
@@ -19,6 +40,10 @@ export const RunbookFront = z.strictObject({
   id: z.string().regex(KEBAB, "a kebab-case name"),
   title: z.string().min(1),
   "applies-to": z.array(z.string().min(1)).min(1),
+  /** What one run is given, by name, with what it means: each execution records their values. */
+  params: z
+    .record(z.string().regex(PARAM, "param names are kebab-case"), z.string().min(1))
+    .default({}),
 });
 export type RunbookFront = z.infer<typeof RunbookFront>;
 
@@ -97,9 +122,9 @@ export function checkRunbook(file: string, raw: string, components: string[]): P
     for (const issue of front.error.issues)
       p(`front matter ${issue.path.join(".") || "(root)"}: ${issue.message}`);
   }
-  const name = file.split("/").at(-1)?.replace(/\.md$/, "");
+  const name = file.split("/").at(-2);
   if (front.success && front.data.id !== name)
-    p(`id is ${front.data.id}, but the file is ${name}.md`);
+    p(`id is ${front.data.id}, but its folder is ${name}`);
   for (const c of front.success ? front.data["applies-to"] : [])
     if (!components.includes(c)) p(`applies-to: ${c} is not a configured component`);
   if (!book.precise) p("no `<!-- precise layer -->` marker, so no step is read");

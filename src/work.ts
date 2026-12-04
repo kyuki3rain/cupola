@@ -134,14 +134,20 @@ export async function readCardsIn(tree: Tree, dir: string): Promise<Card[]> {
       throw new WorkError(`${where}: not a card`);
     }
     const type = String(data.type ?? "");
-    if (type === "send-back") {
+    if (type === "no-go") {
+      // Answered once it says where to go back: written so by a gate that read the No-Go, or by
+      // cupola-decide when the No-Go had no content and the card asked its giver.
+      const redo = str(data.redo);
+      const effect = redo === undefined ? null : redo === "revision" ? "revise-epic" : "continue";
       cards.push({
         card: data.card,
         type,
         file,
-        effect: "continue",
-        answered: true,
-        redo: str(data.redo),
+        effect,
+        answered: effect !== null,
+        redo,
+        take: str(data.take),
+        ask: asked(data.ask),
       });
       continue;
     }
@@ -164,9 +170,20 @@ export async function readCardsIn(tree: Tree, dir: string): Promise<Card[]> {
       answered: effect !== null,
       offers,
       case: type === "stop-fix" ? str(data.case) : undefined,
+      recommended: str(data.recommended),
+      ask: asked(data.ask),
     });
   }
   return cards.sort((a, b) => a.card - b.card);
+}
+
+/** A card's `ask:`: a list, or one value (commas separate several); free text, kept as written. */
+function asked(value: unknown): string[] {
+  const all = Array.isArray(value) ? value : value === null || value === undefined ? [] : [value];
+  return all
+    .flatMap((v) => String(v ?? "").split(","))
+    .map((v) => v.trim())
+    .filter((v) => v !== "");
 }
 
 function str(value: unknown): string | undefined {
@@ -183,8 +200,11 @@ export function runsOn(branch: string, id: string): boolean {
   return branch === workBranchName(id) || branch === `epic/${id}`;
 }
 
+/** What every work item's branch starts with. */
+export const WORK_BRANCH_PREFIX = "cupola/";
+
 /** The branch a work item runs on; an internal convention of Cupola. */
 export function workBranchName(id: string): string {
   assertWorkId(id);
-  return `cupola/${id}`;
+  return `${WORK_BRANCH_PREFIX}${id}`;
 }

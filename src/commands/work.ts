@@ -8,12 +8,12 @@ import { repoRoot } from "../repo.js";
 import { trackerFor } from "../tracker/index.js";
 import { fromDraft, type Tracker } from "../tracker/tracker.js";
 import { workspace } from "../workspace.js";
-import { caseStatus, notSolvedMarker } from "./status.js";
+import { caseStatus, judgedEpics, notSolvedMarker } from "./status.js";
 
 export interface WorkOptions {
   json: boolean;
   bodyFile?: string | undefined;
-  /** close: the case needs no work, and no agreed epic works on it. */
+  /** close: the case needs no work, and no epic works on it. */
   withoutEpic?: boolean;
 }
 
@@ -70,7 +70,7 @@ export async function workLog(io: Io, id: string, opts: WorkOptions): Promise<nu
 }
 
 /**
- * `cupola work close <case> --body-file <f>`: G5 found the problem gone. The
+ * `cupola work close <case> --body-file <f>`: resolution found the problem gone. The
  * human's words go to the Log, and the case is closed.
  */
 export async function workClose(io: Io, id: string, opts: WorkOptions): Promise<number> {
@@ -83,8 +83,8 @@ export async function workClose(io: Io, id: string, opts: WorkOptions): Promise<
   if (found.status !== "resolved" && found.status !== ready) {
     throw new Error(
       opts.withoutEpic
-        ? `${caseId} is ${found.status}: only a case no agreed epic works on is closed without one`
-        : `${caseId} is ${found.status}: a case is closed at G5, once its epics are done (one that needs no work: --without-epic)`,
+        ? `${caseId} is ${found.status}: only a case no epic works on is closed without one`
+        : `${caseId} is ${found.status}: a case is closed at resolution, once its epics are done (one that needs no work: --without-epic)`,
     );
   }
   const day = await today(io);
@@ -107,7 +107,7 @@ export async function workClose(io: Io, id: string, opts: WorkOptions): Promise<
 }
 
 /**
- * `cupola work reopen <case> --body-file <f>`: G5 found the problem not gone.
+ * `cupola work reopen <case> --body-file <f>`: resolution found the problem not gone.
  * The reason goes to the Log with the epics judged, which then no longer
  * count, so the case is open again.
  */
@@ -117,7 +117,14 @@ export async function workReopen(io: Io, id: string, opts: WorkOptions): Promise
   const found = await caseStatus(io, root, await loadConfig(root), id);
   if (!found) throw new Error(`no case ${id}`);
   const caseId = found.work.id;
-  const epics = found.epics ?? [];
+  // Its epics and executions alike: the marker names each work judged.
+  const judgedBefore = judgedEpics((await (await trackerOf(io)).show(caseId))?.text ?? "");
+  const epics = [
+    ...(found.epics ?? []),
+    ...(found.executions ?? []).flatMap((e) =>
+      e.id ? [{ id: e.id, status: e.status, judged: judgedBefore.has(e.id) }] : [],
+    ),
+  ];
   // Run again after a lost answer: every done epic is judged, and the case is open.
   if (found.status === "open" && epics.some((e) => e.status === "done" && e.judged)) {
     const left = epics.filter((e) => e.status === "done" && !e.judged);
@@ -128,7 +135,7 @@ export async function workReopen(io: Io, id: string, opts: WorkOptions): Promise
   }
   if (found.status !== "awaiting-resolution") {
     throw new Error(
-      `${caseId} is ${found.status}: a case is judged at G5, once all its epics are done`,
+      `${caseId} is ${found.status}: a case is judged at resolution, once all its epics are done`,
     );
   }
   const judged = epics.filter((e) => e.status === "done" && !e.judged).map((e) => e.id);

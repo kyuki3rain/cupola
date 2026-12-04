@@ -6,22 +6,161 @@ flight keeps its method until done, and `cupola update` moves the rest forward.
 
 ## 0.2.0
 
+### Epics and decision cards
+
 - An epic is a folder: `<paths.epics>/<epic>/epic.md`, with its decision cards in `cards/`. Every point
-  the epic settled is listed under "Decisions"; the weighty ones become cards, settled at G1 with
-  `cupola-decide <epic>` before the epic is merged. `cupola status` lists an epic's open cards at G1.
+  the epic settled is listed under "Decisions"; the weighty ones become cards, settled at the epic's start
+  with `cupola-decide <epic>` before the epic is merged. `cupola status` lists an epic's open cards there.
   **Moving:** an epic written as `<paths.epics>/<epic>.md` moves to `<paths.epics>/<epic>/epic.md`
   (`cupola check` says which); nothing else in it changes.
+- While an epic has open cards, its change is a draft whose description lists them; it is marked ready
+  once the last card is answered (`cupola change ready <work>`, and `cupola change draft <work>`, both
+  with `--body-file` to describe the change anew). Best effort: where the host refuses drafts, the change
+  is left as it is and nothing fails.
+- An epic merged with cards still open counts as agreed, and the work goes on: each open card is taken as
+  settled on its recommended option. `cupola status <epic>` keeps listing them (`unanswered`) without
+  changing the status or what comes next, and the runs say which option was taken in their reports and
+  in each spec's "Needs confirmation", for acceptance.
+- `cupola-decide <work> <card>…` answers only the cards named; without card numbers, every open card in
+  order, as before.
+- A card may name who should answer it: `ask:` in its front matter (logins or roles, optional, so
+  existing cards stay valid). The skills fill it when the configuration, the steering, or the epic names
+  someone responsible; `cupola status` shows it next to each open card, and the epic's change lists it.
+- Card answers are recorded only through `cupola-decide`, never read from comments on a change.
+- An ADR is no longer a change of its own: `cupola-adr` commits it into the change of the work the choice
+  came from (the epic's change for the epic's dialogues and cards, the spec's or fix's change for decision
+  cards, the e2e change, the setup in `cupola-init`), and it is merged with that work. Only a dialogue
+  with no change of its own (`cupola-resolve`, or `cupola-adr` run directly) still opens `adr-<id>`.
+  `cupola adr list` reads ADRs once merged, as before.
+
+### Reacting at the gates
+
+- Reactions at the gates replace sending back. At an epic's gates (start, acceptance, release) a person reacts on the change or in a
+  session (`cupola-decide <work>`, now the gate dialogue for every kind): a **comment** is answered and
+  changes nothing (a request gets "to change it, give a No-Go"); a **try** (`/cupola try …` on GitHub)
+  has the new `cupola-try` build each variant on a branch of its own (`cupola-try/<work>/<n>`, removed by
+  `cupola-complete`) and reply with one comparison, the work and its status unchanged; a **No-Go** (a
+  review that requests changes on GitHub, or said explicitly in a session) is the only one that changes
+  the work. It reads its words and the gate's comments since the last No-Go, and goes back: at the start the AI
+  redraws the epic itself, at acceptance to the phase that needs it (a `no-go` card, from `cupola template
+  no-go`, replaces the `send-back` card; for an execution, back to a step), at release to a revision of the
+  epic. A No-Go with no content becomes a card asking whoever gave it. Approving is no reaction; nor is a
+  comment or a review that comments any longer a send-back.
+- Reactions are processed only at a gate. A session waiting there (`cupola wait` now also wakes on a new
+  reaction) runs the new `cupola-respond <work>`; with none waiting, `cupola status` lists the reactions
+  not processed (`reactions`), keeps the gate's status, and names `cupola-respond <work>` next. What is
+  said while a run goes on — on its draft change, or in the session — waits for the next gate: a
+  session's reactions are kept with `cupola reaction add` in `.cupola/runs/<work>/reactions/`, which
+  `cupola run finish` keeps for the gate. New commands: `cupola reaction list|reply|add`, `cupola try
+  start|remove`. The code host adapter reads reactions and replies to them; a `git` host takes none.
+  `cupola change feedback` and `change answer` now serve only the review phase's reviewer.
+- A change with more remarks than Cupola can read is no longer taken as having none: `cupola status`
+  says its reactions could not be read (`unread`) and are not processed.
+
+### Runbooks and their executions
+
+- Runbooks and their executions. A runbook is a folder, `<paths.runbooks>/<runbook>/runbook.md`, agreed
+  once at an epic's start and run any number of times; its front matter declares the `params` a run takes,
+  and an epic's `procedures` give their values. Each run is an **execution**, `<runbook>-<n>`, with a
+  permanent record (`executions/<n>.md`, from `cupola template execution`) on its own branch and change:
+  `cupola execution start <runbook> --for <epic|case> [--param <name>=<value>…]` creates it with a draft
+  change, and `cupola execution record <execution> --step <P#> --result done|stopped` (or `--result
+  finished|given-up`) records one step in the human's words per commit, marking the change ready at the
+  end. A person merges it at acceptance to accept it. A run may arrange the runbook in its record (steps
+  skipped, changed, or added, with why) and propose fixes to it; the runbook itself changes only at a
+  later epic's start. An execution is `waiting`, `operating`, `blocked` (stopped: whose turn, why, and how to
+  resume), `awaiting-acceptance`, or `done`, derived from its record and change.
+- `cupola-intake` starts an execution of an agreed runbook for a case when it can fill the runbook's
+  params, with no epic; `cupola-operate <execution>` follows the arranged steps, records each one, and
+  ends with `--give-up` when the human stops it; `cupola-abort` records an epic's executions in progress
+  as given up and undoes nothing; `cupola-resolve` takes its evidence from the execution records.
+- An epic's status comes only from its specs and executions, and a case's from its epics and
+  executions; a case's Log only tells people (released, an execution finished or given up). **Removed:**
+  `cupola procedure record` and its markers in the case Log.
+- Fixed: `cupola-complete <epic>` stopped right after the release of an epic with procedures, which was
+  already `operating`. Now the released epic is `done` with next `cupola-complete <epic>` until complete
+  has tidied up (its epic branch is gone from origin) and, as its last step, created the executions of
+  its runbooks; only then is it `operating`, until they are done. An epic without specs goes the same
+  way after its start.
+
+### Runs and their status
+
+- Gates are named, not numbered: an epic's **start**, **acceptance** (of a spec, or of an execution's
+  record), and **release**, and a case's **resolution** (G1, G3, G4, and G5 before). `gate` in `cupola
+  status --json` carries the name (`start`, `acceptance`, `release`, `resolution`), and the status
+  `awaiting-agreement` is now `awaiting-start`. A decision is no longer a gate (G2) but an interrupt the
+  AI raises mid-run: `awaiting-decision` keeps its name, with `gate` null, like `blocked`. `cupola run
+  next`, `run record`, and `run finish` say `stopped` `decision`, `acceptance`, or `release` instead of
+  `G2`, `G3`, or `G4`, and so does a runner's result
+  (`cupola template runner-result`). The guide has the gates in one
+  table, then interrupts: from the AI (a decision, blocked) and from people (reactions).
+- The epic's run takes in agreed revisions and merged specs on every loop, before it starts runners:
+  `cupola status <epic>` marks each spec it must handle first (`takeIn`: `close` the change of a
+  dropped spec, `draft` the change of a spec redesigned at acceptance), which is not movable until then, and
+  names the epic's run while its runners run (`running`); a spec's status names its epic
+  (`work.epic`). Answering a decision card of a spec in an epic resumes the epic's run, or leaves the spec to
+  the one already running, instead of running only that spec.
+- Once a revision that redesigns a spec is agreed, `cupola status` shows the spec at its acceptance
+  tests, where its run resumes, instead of the phase its record named before the run took it in.
+- A case is `in-progress` as soon as an epic listing it is under agreement (its epic change open), not
+  only once the epic is agreed: `cupola status <case>` names the epic, and `cupola-epic-create <case>`
+  points to it instead of starting a second epic. A closed epic change does not count.
+- A run stopped by something outside the AI's control shows as `blocked` in `cupola status`: the
+  human's turn, with the reason and the command that resumes it. An epic does not start a blocked spec
+  again on its own, and lists it among the specs waiting for you.
+- A spec of an epic whose change was closed by hand, with nothing recorded, is no longer `dropped`: it is
+  `blocked`, your turn, offering `cupola-abort <epic>`, a revision that drops it, or reopening the
+  change. Its epic does not go on to the acceptance check meanwhile, and its case does not go back to
+  `open`.
+- A spec waiting on a revision of its epic under agreement is the human's turn: `cupola status` names
+  the epic change to read and merge at its start, instead of showing it as the AI's turn.
+- Aborting an epic stops a phase that was running: its `cupola run record` stops the run without
+  recording the outcome, as `cupola run next` already did, and `cupola-abort` says so in its report.
+- While a run is marked active, `cupola status` says who started it, in which session, and how long
+  ago, and names the take-over command for when that session is gone.
+- An epic is taken over in one place: `cupola-epic-run <epic> --take-over <session or marker id>`. With
+  a session, it takes over every marker of the epic that session held (each spec's run, whose runners'
+  sessions start with it, and the acceptance check); `cupola run next --take-over` accepts a session as
+  well as a marker id, for records and shared e2e locks alike. `cupola status` names that command for a
+  running spec of an epic, the epic's runners, and its acceptance check, instead of
+  `cupola-spec-run … --take-over` or `cupola-epic-accept … --take-over`. A blocked or
+  waiting acceptance check is resumed with `cupola-epic-run <epic>` too; `cupola-epic-accept` is a phase
+  of the epic's run, not something a person types.
+- `cupola locks [<component>]` lists the locks on shared e2e environments, read only: the
+  environment, the work, who holds it, in which session, since when and how long ago, and the id a run
+  takes it over with.
+
+### Hosts and setup
+
+- Several repositories are set up hub first: `cupola-init` sets up the hub, and once it is merged, run
+  again, clones the others and, with `documents: "repositories"`, installs Cupola in each with the hub's
+  configuration (`cupola init --config-file`) and that repository's own steering, as a change for its
+  owners to merge. `cupola doctor` lists what is still to set up (the hub's setup not merged, a
+  repository not cloned or without Cupola) as `pending`, apart from `problems`; it is ok once nothing
+  is pending. `cupola-steering` writes a component's steering in its own repository. A setup with
+  `documents: "hub"` is for trying Cupola out and does not move to `repositories` later.
 - A repository can name its own code host and clone URL (`repositories` in `.cupola/config.json`).
 - A `git` host, which needs nothing but the repository's origin: changes are kept on its
   `cupola/changes` branch, and a person merges them with `cupola change merge <work>`, each as one
   commit; any merge that brings the branch into its base counts too. `cupola init` makes Claude Code
   ask before `cupola change merge`.
-- Once a revision that redesigns a spec is agreed, `cupola status` shows the spec at its acceptance
-  tests, where its run resumes, instead of the phase its record named before the run took it in.
-- The workflows' actions run on Node 24 (`actions/checkout` and `actions/setup-node` v7).
+- How a person reads, merges, and reacts on a change comes from its host: on a `git` host, the acceptance
+  and release texts of `cupola status` point to `cupola change show <work>` (`--release` for an epic's
+  release, from any branch) and `cupola change merge`, and offer reactions only in a session. `cupola
+  change show` now prints the change for a person — title, state, where it is, and its description —
+  instead of only its name. The guide no longer says GitHub and `gh` are needed for a repository on a
+  `git` host.
+- `cupola setup claude` also denies pushes to the repository's actual default branch (origin's HEAD),
+  not only to `main` and `master`.
+- `cupola-init` fills `verification.test_reports` from where the project's test run writes JUnit XML,
+  without asking, and says what it wrote (or what to add) in its report.
+- The guide explains `trust` (who is trusted by default, adding logins, and what it means with a `git`
+  host and the `files` tracker), and that an empty repository's first commit is pushed to `main` by a
+  person before the pull-request-based setup.
 
-Known limitation: nothing stops an epic from being merged at G1 while one of its cards is still open;
-answer every card before merging.
+### Other
+
+- The workflows' actions run on Node 24 (`actions/checkout` and `actions/setup-node` v7).
 
 ## 0.1.0
 

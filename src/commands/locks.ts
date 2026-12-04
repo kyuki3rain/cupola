@@ -7,7 +7,10 @@ import {
   readLocks,
   removeLock,
 } from "../e2e.js";
-import type { Runner } from "../record.js";
+import type { Io } from "../io.js";
+import { type Runner, takeOverNames } from "../record.js";
+import { ago } from "../status.js";
+import { workspace } from "../workspace.js";
 
 /**
  * Taking and releasing the locks of shared e2e environments for a phase.
@@ -130,7 +133,10 @@ export async function claimEnvironments(
     // take-over.
     const mine = candidates.find((c) => locks.get(c.id)?.lock.work === claim.work);
     const free = candidates.find((c) => !locks.has(c.id));
-    const over = candidates.find((c) => locks.get(c.id)?.lock.id === claim.runner.takeOver);
+    const over = candidates.find((c) => {
+      const held = locks.get(c.id);
+      return held !== undefined && takeOverNames(claim.runner.takeOver, held.lock);
+    });
     if (mine) {
       const held = locks.get(mine.id) as HeldLock;
       const same = held.lock.session === claim.runner.session && held.lock.id === claim.marker;
@@ -227,4 +233,84 @@ export async function environmentsInUse(
     }
   }
   return undefined;
+}
+
+/** A shared environment's lock, as `cupola locks` lists it. */
+export interface ListedLock {
+  environment: string;
+  component: string;
+  repo: string;
+  work: string;
+  phase: string;
+  who: string;
+  session: string;
+  since: string;
+  /** How long ago it was taken, in words. */
+  ago: string | null;
+  /** The id `--take-over` names, once a human judges that the session has ended. */
+  id: string;
+}
+
+/**
+ * `cupola locks [<component>]`: the locks on shared e2e environments, read from origin of each
+ * repository that keeps a component's work. Read only: nothing is taken or released.
+ */
+export async function listLocks(
+  io: Io,
+  component: string | undefined,
+  opts: { json: boolean },
+): Promise<number> {
+  const ws = await workspace(io);
+  if (component !== undefined && !ws.config.components.some((c) => c.name === component))
+    throw new Error(`${component} is not a component of the configuration`);
+  const now = io.now?.() ?? new Date();
+  const locks: ListedLock[] = [];
+  const unreachable: string[] = [];
+  for (const slug of ws.slugs) {
+    let root: string;
+    try {
+      root = slug === ws.here.slug ? ws.root : ws.checkout(slug).main;
+    } catch {
+      unreachable.push(`${slug}: not cloned (\`cupola workspace setup\`)`);
+      continue;
+    }
+    let held: Map<string, HeldLock>;
+    try {
+      held = await readLocks(root);
+    } catch {
+      unreachable.push(`${slug}: its origin could not be read`);
+      continue;
+    }
+    for (const [environment, { lock }] of held) {
+      // An environment is named `<component>.<name>`.
+      const of = environment.split(".")[0] ?? "";
+      if (component !== undefined && of !== component) continue;
+      locks.push({
+        environment,
+        component: of,
+        repo: slug,
+        work: lock.work,
+        phase: lock.phase,
+        who: lock.who,
+        session: lock.session,
+        since: lock.since,
+        ago: ago(lock.since, now) ?? null,
+        id: lock.id,
+      });
+    }
+  }
+  locks.sort((a, b) => a.environment.localeCompare(b.environment));
+  if (opts.json) {
+    io.out(JSON.stringify({ locks, ...(unreachable.length > 0 ? { unreachable } : {}) }));
+    return 0;
+  }
+  if (locks.length === 0) io.out("No shared e2e environment is locked.");
+  for (const l of locks) {
+    io.out(
+      `${l.environment}: ${l.work} (${l.phase}), ${l.who}, session ${l.session}, since ${l.since}` +
+        `${l.ago ? ` (${l.ago})` : ""}; if that session has ended, its run takes it over with --take-over ${l.id}`,
+    );
+  }
+  for (const u of unreachable) io.out(`not read: ${u}`);
+  return 0;
 }

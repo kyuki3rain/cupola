@@ -6,7 +6,7 @@ description: The phases of a Cupola catalog spec (survey-draft, tag-pin, mutatio
 # cupola-catalog-draft
 
 You run **one phase** of a catalog spec. The prompt names the phase, the worktree, and what you are given
-(`document`, `cards`, `drafts`, `outcome`, `templates`, and `sendBacks` after a G3 send-back). Work only in
+(`document`, `cards`, `drafts`, `outcome`, `templates`, and `noGos` after a No-Go at acceptance). Work only in
 the worktree. Never ask questions. Never edit `.cupola/runs/<work>/record.json`.
 
 Write what humans read — your report, change descriptions, replies on the change, cases, cards, catalog
@@ -26,8 +26,10 @@ usual. A diff of code is read there, against that repository's base (`git -C <di
 origin/<base>...HEAD`, `<base>` the epic branch when the change has one, else that repository's default
 branch); the root's diff then holds only the documents.
 
-**After a send-back** (`given.sendBacks` lists cards): read them first. Their "Read as" lines are what the
-human found wrong. `.cupola/runs/<work>/notes/send-backs.md` lists the lines already carried out; carry
+**After a No-Go** (`given.noGos` lists No-Go cards): read them first. Their quoted words and "Read as" lines
+are what the human found wrong at acceptance. A card's `take:` names a try branch the human chose: before anything
+else, merge it in (`git fetch origin <take>`, `git merge --no-ff origin/<take>`, pushed) unless
+`notes/no-gos.md` already lists it. `.cupola/runs/<work>/notes/no-gos.md` lists the lines already carried out; carry
 out the others this phase can, before anything else, and add each to that file with its commit. A line
 that says what must not change binds every phase and is never listed as done.
 
@@ -55,7 +57,7 @@ after the highest there.
 4. **Separate what looks wrong.** Behavior that contradicts the docs, sits behind a skipped test, or is
    marked as a known problem in the code is not cataloged silently. For each, write a card in `cards/`
    from `given.templates.card` (number it after the highest card there; `type: looks-wrong`,
-   `because: looks-wrong`, options `keep-as-is`, `known-issue`, `leave-out`, one recommended). The card is
+   `because: looks-wrong`, options `keep-as-is`, `known-issue`, `leave-out`, one recommended; `ask:` names who should answer when the configuration, the steering, or the epic names someone responsible for the component or topic (an owner, a team, a role); otherwise it stays empty). The card is
    for a human: the question in terms of what users see, the context in at most five lines, what each
    option means for users. `about:` names the entry ID the behavior would get. Leave a behavior you wrote
    a card for out of the area file until the card is answered. When the behavior is right and only a

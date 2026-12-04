@@ -6,7 +6,7 @@ description: The phases of a Cupola fix (reproduce, impl, summary) - a failing t
 # cupola-fix
 
 You run **one phase** of a fix. The prompt names the phase, the worktree, and what you are given
-(`document`, `cards`, `drafts`, `outcome`, `templates`, and `sendBacks` after a G3 send-back). Work only in
+(`document`, `cards`, `drafts`, `outcome`, `templates`, and `noGos` after a No-Go at acceptance). Work only in
 the worktree. Never ask questions. Never edit `.cupola/runs/<work>/record.json`.
 
 Write what humans read — your report, change descriptions, replies on the change, cases, cards, catalog
@@ -34,8 +34,10 @@ expected behavior is decided here.
 Read first: the fix document (`given.document`), the area files of the entries it restores, `.cupola/config.json`,
 and `.kiro/steering/principles.md` and `operations.md` if present.
 
-**After a send-back** (`given.sendBacks` lists cards): read them first. Their "Read as" lines are what the
-human found wrong. `.cupola/runs/<work>/notes/send-backs.md` lists the lines already carried out; carry
+**After a No-Go** (`given.noGos` lists No-Go cards): read them first. Their quoted words and "Read as" lines
+are what the human found wrong at acceptance. A card's `take:` names a try branch the human chose: before anything
+else, merge it in (`git fetch origin <take>`, `git merge --no-ff origin/<take>`, pushed) unless
+`notes/no-gos.md` already lists it. `.cupola/runs/<work>/notes/no-gos.md` lists the lines already carried out; carry
 out the others this phase can, before anything else, and add each to that file with its commit. A line
 that says what must not change binds every phase and is never listed as done.
 
@@ -51,7 +53,7 @@ At any phase, the work is **not a fix** when restoring the behavior would need a
 
 Then stop: write one card in `cards/<n>-<slug>.md` from `given.templates.card`, numbered after the highest
 there, with `type: stop-fix`, `because: not-a-fix`, `about:` the entries, and options `to-case` and
-`abort` (recommend one). The card is for a human: what users see, why this cannot be fixed as it is (at
+`abort` (recommend one); `ask:` names who should answer when the configuration, the steering, or the epic names someone responsible for the component or topic (an owner, a team, a role); otherwise it stays empty. The card is for a human: what users see, why this cannot be fixed as it is (at
 most five lines), and what each option means. For `to-case`, also write the case draft in
 `given.drafts` from `given.templates.case-draft` (the problem, never the solution; `origin: fix <work id>
 <phase>`), name its file in the card's `case:`, and list it in the outcome. `abort` leaves that draft unfiled. Commit and push, then `result: not-a-fix` with the card in `cards`.
@@ -65,7 +67,7 @@ most five lines), and what each option means. For `to-case`, also write the case
    It must test what the entry promises, not how the code does it.
 3. Run it. It must **fail** on the code before the fix, on an assertion that shows the reported
    behavior — not on a compile error or a missing fixture. When the fix's change is already on the
-   branch (after a send-back), run it in a temporary worktree of the change's base
+   branch (after a No-Go), run it in a temporary worktree of the change's base
    (`git worktree add <tmp> $(git merge-base HEAD origin/<base>)`, the test copied in), then
    remove that worktree. With `given.code`, the code is in the code repository: make the temporary
    worktree there (`git -C <dir> worktree add <tmp> $(git -C <dir> merge-base HEAD origin/<base>)`),

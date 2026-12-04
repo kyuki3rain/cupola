@@ -35,7 +35,8 @@ workflow on top of cc-sdd. See [README.md](README.md) and the user guide in
   rather than stored on a board.
 - Branch names, diff scopes, and change templates are internal conventions of
   the skills. Cupola installs no CI guard and no `.github/` templates.
-- Humans judge only at gates (G1–G5 in the guide); otherwise they only start
+- Humans judge only at gates (start, acceptance, release, resolution in the
+  guide) and when the AI raises a decision; otherwise they only start
   work. Execution skills never ask
   questions mid-run; if a run cannot proceed without asking, the gate is in
   the wrong place. Every skill ends its report with where things stand and
@@ -45,7 +46,7 @@ workflow on top of cc-sdd. See [README.md](README.md) and the user guide in
 - `main` is deployed and the epic is the release unit. An epic with one spec
   is treated as that spec and released by merging it; an epic with two or
   more specs always integrates on epic branches and is released by merging
-  them into `main` (G4).
+  them into `main` (the release gate).
 - Keep the human-facing status small: one "your turn" status per gate; phase
   details live in the progress record, not in the status.
 - Every status has exactly one thing to do next, and every skill is either an

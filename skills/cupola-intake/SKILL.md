@@ -1,6 +1,6 @@
 ---
 name: cupola-intake
-description: The single entry point for anything a human noticed or wants in a Cupola project. Routes it using the behavior catalog - files a fix and starts its run, suggests cataloging an uncataloged area first, files a case, or explains why nothing is needed. Use as "cupola-intake <what you noticed>", e.g. "cupola-intake sharing with Sam@Example.com gives Sam a second share".
+description: The single entry point for anything a human noticed or wants in a Cupola project. Routes it using the behavior catalog and the agreed runbooks - files a fix and starts its run, files a case and starts an execution of an agreed runbook that settles it, suggests cataloging an uncataloged area first, files a case, or explains why nothing is needed. Use as "cupola-intake <what you noticed>", e.g. "cupola-intake sharing with Sam@Example.com gives Sam a second share".
 ---
 
 # cupola-intake
@@ -24,7 +24,7 @@ when `cupola-complete` hands over a known issue).
 ## Steps
 
 1. `cupola doctor --json` must report `ok`; otherwise report its problems and stop. `<paths.behavior>`
-   below is the catalog's directory in its `paths`, at the repository root, one directory per component (by default `.cupola/behavior`).
+   below is the catalog's directory in its `paths`, at the repository root, one directory per component (by default `.cupola/behavior`); `<paths.runbooks>`, the hub's runbooks (by default `.cupola/runbooks`).
 2. **Find the area.** Read `<paths.behavior>/<component>/README.md` of each component (with several repositories, under that component's `checkout` from `cupola doctor --json`, as on its origin's default branch: `git -C <checkout> show origin/<default branch>:<path>`) (the `components` in the doctor
    output) and pick the area the problem is in; then read that area's file. A component without that
    README has no catalog yet (a new project): no area is cataloged, and nothing contradicts an entry. `cupola trace <area> --json`
@@ -40,6 +40,13 @@ when `cupola-complete` hands over a known issue).
      project, everything — is not this: it is a case (below).
    - **It works as the catalog says**, and the human expected otherwise: show the entry; if they want the
      behavior changed, that is a new problem — a case.
+   - **An agreed runbook does it**: the request is an operation an existing runbook carries out — on the
+     running system or outside the code, such as rotating a tenant's keys — with nothing in the code to
+     change. Read the runbooks on origin's default branch (`<paths.runbooks>/<runbook>/runbook.md`): its
+     title, human layer, `applies-to`, and `params`. Only when the report gives a value for every param
+     (or the human does, asked once): a **case with an execution** (below). The runbook is the agreement,
+     as a catalog entry is for a fix: no epic, no start gate. When a param cannot be filled, or the runbook does
+     not cover what is asked, it is a case for an epic (below), which writes or revises the runbook.
    - **Anything else** — a new need, a behavior to change, a problem across components: a **case**
      (below).
    - A requirement or contract problem in a running epic goes to `cupola-epic-revise`.
@@ -62,6 +69,16 @@ when `cupola-complete` hands over a known issue).
    the first line of `cupola template changes/fix` (the marker, filled in) and `## Needs confirmation` with
    one line, "Fix in progress."
 5. Start the run: follow the `cupola-spec-run` skill for `<id>` in this session.
+
+## Filing a case with an execution
+
+1. File the case as in "Filing a case" below; "Solved when" is what the execution makes true, and the
+   runbook goes under "Candidates for an epic" as what settles it.
+2. `cupola execution start <runbook> --for <case> --param <name>=<value> … --json`, one `--param` per
+   param the runbook declares. It creates the execution — its record on its own branch, with a draft
+   change — and the case is now `in-progress`. Never write a secret as a param: name where it comes from.
+3. Report the case and the execution. *Next*: `cupola-operate <execution>` — the human carries it out,
+   step by step.
 
 ## Filing a case
 

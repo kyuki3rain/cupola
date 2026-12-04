@@ -85,7 +85,7 @@ const recordOf = (dir: string) =>
   );
 
 describe("cupola run", () => {
-  it("runs a catalog spec phase by phase to G3, committing and pushing the record", async () => {
+  it("runs a catalog spec phase by phase to acceptance, committing and pushing the record", async () => {
     const { dir, remote } = project();
 
     const first = await cupola(dir, "run", "next", "catalog-api-sharing");
@@ -124,7 +124,7 @@ describe("cupola run", () => {
     const end = await cupola(dir, "run", "next", "catalog-api-sharing");
     expect(end.json).toEqual({
       spec: "catalog-api-sharing",
-      stopped: "G3",
+      stopped: "acceptance",
       note: "every phase is done; look back over the record, then finish with `cupola run finish`",
     });
     expect(recordOf(dir).active).toBeNull();
@@ -134,7 +134,7 @@ describe("cupola run", () => {
     );
   });
 
-  it("stops at G2 until the cards are answered", async () => {
+  it("stops at a decision until the cards are answered", async () => {
     const { dir } = project();
     await cupola(dir, "run", "next", "catalog-api-sharing");
     const cards = join(dir, ".cupola", "runs", "catalog-api-sharing", "cards");
@@ -159,9 +159,9 @@ describe("cupola run", () => {
     );
     expect(recorded.json).toEqual({
       continue: false,
-      result: { spec: "catalog-api-sharing", stopped: "G2", note: "1 card" },
+      result: { spec: "catalog-api-sharing", stopped: "decision", note: "1 card" },
     });
-    expect((await cupola(dir, "run", "next", "catalog-api-sharing")).json.stopped).toBe("G2");
+    expect((await cupola(dir, "run", "next", "catalog-api-sharing")).json.stopped).toBe("decision");
 
     writeFileSync(join(cards, "1-q.md"), card("A"));
     expect((await cupola(dir, "run", "next", "catalog-api-sharing")).json.phase).toBe("tag-pin");
@@ -267,7 +267,7 @@ describe("cupola run", () => {
     );
   });
 
-  it("resumes a sent-back fix from the phase the send-back names", async () => {
+  it("resumes a fix a No-Go sent back from the phase it names", async () => {
     const { dir } = project();
     const specs = join(dir, ".cupola", "specs");
     writeFileSync(
@@ -279,11 +279,11 @@ describe("cupola run", () => {
     mkdirSync(cards, { recursive: true });
     writeFileSync(
       join(cards, "3-twice.md"),
-      "---\nkind: card\nmethod: 1\ncard: 3\ntype: send-back\nabout: [sharing.once]\nredo: impl\n---\n\n# Twice\n",
+      "---\nkind: card\nmethod: 1\ncard: 3\ntype: no-go\nabout: [sharing.once]\nredo: impl\n---\n\n# Twice\n",
     );
     const result = await cupola(dir, "run", "next", "share-twice");
     expect(result.json.phase).toBe("impl");
-    expect(result.json.given.sendBacks).toEqual([".cupola/runs/share-twice/cards/3-twice.md"]);
+    expect(result.json.given.noGos).toEqual([".cupola/runs/share-twice/cards/3-twice.md"]);
     const record = JSON.parse(
       readFileSync(join(dir, ".cupola/runs/share-twice/record.json"), "utf8"),
     );
@@ -301,21 +301,23 @@ describe("cupola run", () => {
     expect(taken.json).toMatchObject({ phase: "survey-draft", restarted: true });
   });
 
-  it("starts again from a send-back written after the run reached G3", async () => {
+  it("starts again from a No-Go written after the run reached acceptance", async () => {
     const { dir } = project();
     for (const phase of ["survey-draft", "tag-pin", "mutation", "review"]) {
       await cupola(dir, "run", "next", "catalog-api-sharing");
       const o = writeOutcome(dir, { phase, result: "done", note: "ok" });
       await cupola(dir, "run", "record", "catalog-api-sharing", "--outcome", o);
     }
-    expect((await cupola(dir, "run", "next", "catalog-api-sharing")).json.stopped).toBe("G3");
+    expect((await cupola(dir, "run", "next", "catalog-api-sharing")).json.stopped).toBe(
+      "acceptance",
+    );
     const lineage = recordOf(dir).lineage;
 
     const cards = join(dir, ".cupola", "runs", "catalog-api-sharing", "cards");
     mkdirSync(cards, { recursive: true });
     writeFileSync(
       join(cards, "1-wrong.md"),
-      "---\nkind: card\nmethod: 1\ncard: 1\ntype: send-back\nabout: [sharing.x]\nredo: tag-pin\n---\n\n# Wrong\n",
+      "---\nkind: card\nmethod: 1\ncard: 1\ntype: no-go\nabout: [sharing.x]\nredo: tag-pin\n---\n\n# Wrong\n",
     );
     expect((await cupola(dir, "run", "next", "catalog-api-sharing")).json.phase).toBe("tag-pin");
     expect(recordOf(dir).lineage).not.toBe(lineage);

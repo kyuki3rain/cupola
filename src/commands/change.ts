@@ -25,7 +25,7 @@ export interface ChangeOptions {
   title?: string | undefined;
   bodyFile?: string | undefined;
   base?: string | undefined;
-  /** Open the change ready, not as a draft: an `epic` change is read at G1 as soon as it is open. */
+  /** Open the change ready, not as a draft: an `epic` change is read at the start gate as soon as it is open. */
   ready?: boolean;
   /** `change merge`: the epic's release (its `epic/<id>` branches), not its own change. */
   release?: boolean;
@@ -124,16 +124,20 @@ export async function changeOpen(io: Io, id: string, opts: ChangeOptions): Promi
       return 0;
     }
   }
-  const change =
-    existing?.state === "open"
-      ? existing
-      : await host.openChange({
-          branch,
-          base,
-          title: opts.title,
-          body,
-          draft: !opts.ready,
-        });
+  const open = (draft: boolean) =>
+    host.openChange({ branch, base, title: opts.title ?? "", body, draft });
+  let change: Change;
+  if (existing?.state === "open") change = existing;
+  else {
+    try {
+      change = await open(!opts.ready);
+    } catch (error) {
+      // An epic's change is a draft only while cards are open, at best: where the host
+      // cannot open drafts, it opens ready.
+      if (opts.ready || !(await isEpic(root, id))) throw error;
+      change = await open(false);
+    }
+  }
   const opened = ws0
     ? await openCodeChanges(io, ws0, root, id, branch, {
         title: opts.title,
@@ -265,28 +269,117 @@ async function changeBranch(root: string, id: string): Promise<string> {
   return workBranchName(id);
 }
 
-/** `cupola change show <work>`: the work item's change, or null. */
+/**
+ * `cupola change show <work>`: the work item's change, or null. For a person,
+ * it reads as the change: its title, state, where it is, its code changes, and
+ * its description, which on a host without pages is nowhere else to read.
+ * With `--release`, the epic's release changes, whichever branch is checked out.
+ */
 export async function changeShow(io: Io, id: string, opts: ChangeOptions): Promise<number> {
   const root = await repoRoot(io.cwd);
+  if (opts.release) return releaseShow(io, root, id, opts);
   const host = (io.host ?? codeHost)(root);
   const branch = await changeBranch(root, id);
   const change = await host.findChange(branch);
   const codes = change ? await codeOfHere(io, root, id, branch) : [];
-  if (!opts.json) {
-    io.out(
-      change
-        ? [change.url, ...codes.flatMap((c) => (c.change ? [c.change.url] : []))].join("\n")
-        : `${id} has no change`,
-    );
+  // The description too: after the merge it is where the run's account of the work lives.
+  const body = change ? await host.body(change.number) : undefined;
+  if (opts.json) {
+    io.out(JSON.stringify(change ? { ...withCode(change, codes), body } : null));
     return 0;
   }
-  // The description too: after the merge it is where the run's account of the work lives.
+  if (!change) {
+    io.out(`${id} has no change`);
+    return 0;
+  }
   io.out(
-    JSON.stringify(
-      change ? { ...withCode(change, codes), body: await host.body(change.number) } : null,
+    readable(
+      change,
+      `the change of ${id}`,
+      codes.map((c) =>
+        c.change
+          ? `code in ${c.slug}, ${stateOf(c.change)}: ${c.change.url}`
+          : `code in ${c.slug}: no change yet`,
+      ),
+      body,
     ),
   );
   return 0;
+}
+
+/** `cupola change show <epic> --release`: each release change, in merge order, with its description. */
+async function releaseShow(io: Io, root: string, id: string, opts: ChangeOptions) {
+  const ws = await workspace(io);
+  const items =
+    ws.repos.length > 1
+      ? await epicReleases(io, ws, id)
+      : await (async () => {
+          const host = (io.host ?? codeHost)(root);
+          const change = await host.findChange(epicBranchName(id));
+          return change ? [{ repo: ws.here.slug, host, change }] : [];
+        })();
+  const shown = [];
+  for (const it of items)
+    shown.push({ repo: it.repo, change: it.change, body: await it.host.body(it.change.number) });
+  if (opts.json) {
+    io.out(JSON.stringify(shown.map((s) => ({ repo: s.repo, ...s.change, body: s.body }))));
+    return 0;
+  }
+  io.out(
+    shown.length === 0
+      ? `${id} has no release change`
+      : shown
+          .map((s, i) =>
+            readable(
+              s.change,
+              `the release of ${id}`,
+              [`release ${i + 1} of ${shown.length}, in ${s.repo}`],
+              s.body,
+            ),
+          )
+          .join("\n\n"),
+  );
+  return 0;
+}
+
+/** A change as a person reads it: title, state and name, more lines, then its description. */
+function readable(change: Change, untitled: string, more: string[], body: string | undefined) {
+  return [
+    change.title || untitled,
+    `${stateOf(change)}: ${change.url}`,
+    ...more,
+    "",
+    body?.trim() || "(no description)",
+  ].join("\n");
+}
+
+/** An epic's release changes across the workspace's repositories, in merge order: those opened. */
+async function epicReleases(
+  io: Io,
+  ws: Workspace,
+  id: string,
+): Promise<{ repo: string; host: CodeHost; change: Change }[]> {
+  const branch = epicBranchName(id);
+  const path = epicPath(ws.config.paths, id);
+  const raw =
+    (await git(ws.hub.main, ["show", `refs/remotes/origin/${branch}:${path}`]).catch(
+      () => undefined,
+    )) ?? (await fsTree(ws.hub.main).read(path));
+  if (raw === undefined) throw new Error(`${path} is not on ${branch}`);
+  const releases = await releaseChanges(
+    io,
+    ws,
+    id,
+    releasesOf(ws, epicFront(path, raw).front.specs),
+  );
+  return releases.flatMap((r) =>
+    r.change ? [{ repo: r.repo.slug, host: r.host, change: r.change }] : [],
+  );
+}
+
+/** A change's state as a person reads it. */
+function stateOf(change: Change): string {
+  return change.state === "open" && change.draft ? "draft" : change.state;
 }
 
 /**
@@ -305,22 +398,7 @@ export async function changeMerge(io: Io, id: string, opts: ChangeOptions): Prom
   const ws =
     config.documents === "hub" || branch === epicBranchName(id) ? await workspace(io) : undefined;
   if (branch === epicBranchName(id) && ws && ws.repos.length > 1) {
-    const path = epicPath(ws.config.paths, id);
-    const hubTree = fsTree(ws.hub.main);
-    const raw =
-      (await git(ws.hub.main, ["show", `refs/remotes/origin/${branch}:${path}`]).catch(
-        () => undefined,
-      )) ?? (await hubTree.read(path));
-    if (raw === undefined) throw new Error(`${path} is not on ${branch}`);
-    const releases = await releaseChanges(
-      io,
-      ws,
-      id,
-      releasesOf(ws, epicFront(path, raw).front.specs),
-    );
-    items = releases.flatMap((r) =>
-      r.change ? [{ repo: r.repo.slug, host: r.host, change: r.change }] : [],
-    );
+    items = await epicReleases(io, ws, id);
   } else {
     const host = (io.host ?? codeHost)(root);
     const change = await host.findChange(branch);
@@ -367,7 +445,7 @@ export async function changeMerge(io: Io, id: string, opts: ChangeOptions): Prom
  * a command interrupted halfway, or a change a human merged first, still
  * reaches the others. `change` is the hub's change, whatever its state.
  */
-async function openChangeOf(io: Io, id: string) {
+export async function openChangeOf(io: Io, id: string) {
   const root = await repoRoot(io.cwd);
   const host = (io.host ?? codeHost)(root);
   const branch = await changeBranch(root, id);
@@ -397,25 +475,102 @@ function seconds(value: string | undefined): number {
   return n;
 }
 
-/** `cupola change draft <work>`: turns the change back into a draft, as a send-back does. */
-export async function changeDraft(io: Io, id: string, opts: ChangeOptions): Promise<number> {
-  const { change, all, codes } = await openChangeOf(io, id);
-  // Code merged already cannot take rework: what was sent back goes into a fix of its own.
-  const merged = codes.filter((c) => c.change?.state === "merged");
-  if (merged.length > 0)
-    throw new Error(
-      `the code change of ${id} is merged already (${merged.map((c) => c.change?.url).join(", ")}): rework cannot go into it; file a case for a fix instead`,
-    );
-  for (const c of all) if (!c.change.draft) await c.host.markDraft(c.change.number);
+/** Whether the work is an epic: its document is in this checkout. */
+async function isEpic(root: string, id: string): Promise<boolean> {
+  try {
+    return (await fsTree(root).read(epicPath((await loadConfig(root)).paths, id))) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/** Replaces the description of the work's own change when a file is given. */
+async function describeAnew(
+  io: Io,
+  all: { host: CodeHost; change: Change; repo: string | undefined }[],
+  bodyFile: string | undefined,
+): Promise<void> {
+  if (!bodyFile) return;
+  const body = await readBody(io.cwd, bodyFile);
+  const own = all.find((c) => c.repo === undefined);
+  if (!own) throw new Error("the work's own change is not open: its description cannot change");
+  await own.host.setBody(own.change.number, body);
+}
+
+/**
+ * `cupola change ready <work> [--body-file <f>]`: describes the change anew
+ * when a file is given, then marks it ready for its gate — an epic's change
+ * once none of its cards is open. Best effort: a host that refuses leaves the
+ * change as it is, and the output says so; nothing fails because of it.
+ */
+export async function changeReady(io: Io, id: string, opts: ChangeOptions): Promise<number> {
+  const { change, all } = await openChangeOf(io, id);
+  await describeAnew(io, all, opts.bodyFile);
+  const skipped: string[] = [];
+  for (const c of all) {
+    if (!c.change.draft) continue;
+    try {
+      await c.host.markReady(c.change.number);
+    } catch (error) {
+      skipped.push(`${c.change.url}: ${(error as Error).message.split("\n")[0]}`);
+    }
+  }
   const urls = all.map((c) => c.change.url);
   io.out(
     opts.json
       ? JSON.stringify({
           ...change,
-          ...(change.state === "open" ? { draft: true } : {}),
-          drafted: urls,
+          ...(change.state === "open" && skipped.length === 0 ? { draft: false } : {}),
+          ready: urls,
+          ...(skipped.length > 0 ? { skipped } : {}),
         })
-      : `${urls.join(", ")} ${urls.length > 1 ? "are drafts" : "is a draft"} again`,
+      : [
+          `${urls.join(", ")} ${urls.length > 1 ? "are" : "is"} ready`,
+          ...skipped.map((s) => `not marked ready (left as it is): ${s}`),
+        ].join("\n"),
+  );
+  return 0;
+}
+
+/**
+ * `cupola change draft <work> [--body-file <f>]`: turns the change back into a
+ * draft, as a No-Go does, describing it anew when a file is given. For an
+ * epic's change (kept a draft while cards are open) it is best effort: a host
+ * that refuses leaves it as it is.
+ */
+export async function changeDraft(io: Io, id: string, opts: ChangeOptions): Promise<number> {
+  const { root, change, all, codes } = await openChangeOf(io, id);
+  // Code merged already cannot take rework: what a No-Go asks goes into a fix of its own.
+  const merged = codes.filter((c) => c.change?.state === "merged");
+  if (merged.length > 0)
+    throw new Error(
+      `the code change of ${id} is merged already (${merged.map((c) => c.change?.url).join(", ")}): rework cannot go into it; file a case for a fix instead`,
+    );
+  await describeAnew(io, all, opts.bodyFile);
+  const epic = await isEpic(root, id);
+  const skipped: string[] = [];
+  for (const c of all) {
+    if (c.change.draft) continue;
+    try {
+      await c.host.markDraft(c.change.number);
+    } catch (error) {
+      if (!epic) throw error;
+      skipped.push(`${c.change.url}: ${(error as Error).message.split("\n")[0]}`);
+    }
+  }
+  const urls = all.map((c) => c.change.url);
+  io.out(
+    opts.json
+      ? JSON.stringify({
+          ...change,
+          ...(change.state === "open" && skipped.length === 0 ? { draft: true } : {}),
+          drafted: urls,
+          ...(skipped.length > 0 ? { skipped } : {}),
+        })
+      : [
+          `${urls.join(", ")} ${urls.length > 1 ? "are drafts" : "is a draft"}`,
+          ...skipped.map((s) => `not made a draft (left as it is): ${s}`),
+        ].join("\n"),
   );
   return 0;
 }
@@ -477,9 +632,11 @@ function time(value: string, flag: string): number {
 
 /**
  * `cupola change feedback <work> [--since <time>] [--wait <seconds>]`: the
- * open feedback on the work's changes that someone trusted wrote, and whether
- * the configured reviewer has answered since `since`. With `--wait`, polls
- * until it has, or the time is up. What anyone else wrote is counted under
+ * review phase's findings — the open feedback the configured reviewer opened,
+ * with the replies someone trusted wrote in it — and whether the reviewer has
+ * answered since `since`. With `--wait`, polls until it has, or the time is
+ * up. What people opened is a reaction, processed at the gate (`cupola
+ * reaction`), not here; replies by anyone untrusted are counted under
  * `others`, never shown.
  */
 export async function changeFeedback(io: Io, id: string, opts: ChangeOptions): Promise<number> {
@@ -498,7 +655,9 @@ export async function changeFeedback(io: Io, id: string, opts: ChangeOptions): P
     );
     const waiting = opts.wait !== undefined && !answered;
     if (!waiting || now() >= deadline) {
-      const open = got.flatMap((g) => g.feedback).filter((f) => f.open);
+      const open = got
+        .flatMap((g) => g.feedback)
+        .filter((f) => f.open && (!ok(f) || byReviewer(f, reviewer)));
       const shown = open
         .filter((f) => ok(f))
         .map((f) => ({
@@ -542,9 +701,10 @@ export async function changeFeedback(io: Io, id: string, opts: ChangeOptions): P
 
 /**
  * `cupola change answer <work> --feedback <id> --body-file <f> [--settle]`:
- * answers open feedback that `change feedback` shows; with `--settle`, also
- * closes it (fixed, declined, or already answered). Feedback that goes to a
- * human is answered without `--settle`, and stays open.
+ * answers open feedback of the reviewer that `change feedback` shows; with
+ * `--settle`, also closes it (fixed, declined, or already answered). Feedback
+ * that goes to a human is answered without `--settle`, and stays open. What a
+ * person opened is a reaction: `cupola reaction reply` answers it at the gate.
  */
 export async function changeAnswer(io: Io, id: string, opts: ChangeOptions): Promise<number> {
   if (!opts.feedback) throw new Error("give the feedback to answer: --feedback <id>");
@@ -559,10 +719,9 @@ export async function changeAnswer(io: Io, id: string, opts: ChangeOptions): Pro
       (f) => f.id === opts.feedback && f.open && ok(f),
     );
     if (!item) continue;
-    // A person settles what they opened; Cupola settles only what the reviewer did.
-    if (opts.settle && !byReviewer(item, reviewer)) {
+    if (!byReviewer(item, reviewer)) {
       throw new Error(
-        `${item.id} was opened by ${item.author}, not the reviewer: answer it without --settle`,
+        `${item.id} was opened by ${item.author}, not the reviewer: it is a reaction, answered at the gate with \`cupola reaction reply\``,
       );
     }
     await c.host.answer(c.change.number, item.id, body, opts.settle === true);

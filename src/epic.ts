@@ -30,9 +30,17 @@ export const EpicFront = z
         }),
       )
       .default([]),
-    /** Procedures run after the specs are released, in this order. */
+    /**
+     * Runbooks carried out after the specs are released (or, with no specs, once
+     * agreed), in this order: one execution each, given these params.
+     */
     procedures: z
-      .array(z.strictObject({ runbook: z.string().regex(KEBAB, "runbook ids are kebab-case") }))
+      .array(
+        z.strictObject({
+          runbook: z.string().regex(KEBAB, "runbook ids are kebab-case"),
+          params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+        }),
+      )
       .default([]),
   })
   .refine((f) => f.specs.length + f.procedures.length > 0, {
@@ -212,8 +220,8 @@ export function checkEpic(
   file: string,
   raw: string,
   components: string[],
-  /** The runbooks in the hub, when known. */
-  runbooks?: Set<string>,
+  /** The runbooks in the hub, when known, each with the params it declares. */
+  runbooks?: Map<string, string[]>,
 ): Problem[] {
   const problems: Problem[] = [];
   const p = (message: string, line?: number) =>
@@ -240,6 +248,15 @@ export function checkEpic(
     if (procedures.indexOf(r) !== i) p(`procedures: ${r} is listed twice`);
     if (runbooks && !runbooks.has(r)) p(`procedures: no runbook ${r}`);
   });
+  for (const r of fm?.procedures ?? []) {
+    const declared = runbooks?.get(r.runbook);
+    if (!declared) continue;
+    const given = Object.keys(r.params ?? {});
+    const missing = declared.filter((k) => !given.includes(k));
+    const unknown = given.filter((k) => !declared.includes(k));
+    if (missing.length > 0) p(`procedures: ${r.runbook} needs params ${missing.join(", ")}`);
+    if (unknown.length > 0) p(`procedures: ${r.runbook} has no params ${unknown.join(", ")}`);
+  }
   for (const s of fm?.specs ?? []) {
     if (!components.includes(s.component)) p(`specs: ${s.component} is not a configured component`);
     for (const a of s.after ?? [])

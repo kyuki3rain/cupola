@@ -202,10 +202,15 @@ describe("a running epic", () => {
       file("revise.md", "## To agree\n\n- R2\n"),
       "--ready",
     );
-    expect(await cupola(dir, "status", "shared-lists-api")).toMatchObject({
+    // Only a human agreeing the revision moves it: their turn, at the epic's change.
+    const waits = await cupola(dir, "status", "shared-lists-api");
+    expect(waits).toMatchObject({
       status: "waiting",
-      turn: "ai",
+      turn: "human",
+      next: { kind: "gate", command: "cupola-epic-run shared-lists" },
     });
+    expect(waits.next.text).toContain("R2 of shared-lists plans to redesign it");
+    expect(waits.next.text).toContain("merge its change to agree");
     expect((await cupola(dir, "status", "shared-lists-web")).status).not.toBe("waiting");
     expect(await cupola(api, "run", "next", "shared-lists-api")).toMatchObject({
       stopped: "waiting",
@@ -250,6 +255,16 @@ describe("a running epic", () => {
       stopped: "blocked",
       note: "R3 of shared-lists drops it; it does not run",
     });
+    // The epic's run is told to take R3 in: the dropped spec's change is still open.
+    const dropping = await cupola(dir, "status", "shared-lists");
+    expect(dropping.specs[1]).toMatchObject({
+      id: "shared-lists-web",
+      status: "dropped",
+      movable: false,
+      takeIn: "close",
+    });
+    expect(dropping.next).toMatchObject({ kind: "run", command: "cupola-epic-run shared-lists" });
+    expect(dropping.next.text).toMatch(/^Close the change of shared-lists-web/);
     await cupola(
       paths.web as string,
       "change",
@@ -259,6 +274,8 @@ describe("a running epic", () => {
       file("drop.md", "Dropped by R3.\n"),
     );
     expect((await cupola(dir, "status", "shared-lists-web")).status).toBe("dropped");
+    // Taken in once: the next loop of the epic's run finds nothing more to do for it.
+    expect((await cupola(dir, "status", "shared-lists")).specs[1]).not.toHaveProperty("takeIn");
 
     // Abort: the epic's open changes close, and its case records it and opens again.
     expect(
@@ -277,6 +294,28 @@ describe("a running epic", () => {
       filed: [],
       cupolaIssues: [],
     });
+    // A phase running when the epic was aborted stops at its record: the outcome is not kept.
+    const kept = readFileSync(
+      join(api, ".cupola", "runs", "shared-lists-api", "record.json"),
+      "utf8",
+    );
+    writeFileSync(
+      join(api, redo.given.outcome),
+      JSON.stringify({ phase: "acceptance", result: "done", note: "acceptance" }),
+    );
+    expect(
+      await cupola(api, "run", "record", "shared-lists-api", "--outcome", redo.given.outcome),
+    ).toEqual({
+      continue: false,
+      result: {
+        spec: "shared-lists-api",
+        stopped: "blocked",
+        note: "epic shared-lists is aborted; it does not run",
+      },
+    });
+    expect(
+      readFileSync(join(api, ".cupola", "runs", "shared-lists-api", "record.json"), "utf8"),
+    ).toBe(kept);
     // The aborted epic's specs no longer run.
     expect((await cupola(api, "run", "next", "shared-lists-api")).note).toBe(
       "epic shared-lists is aborted; it does not run",
@@ -290,4 +329,102 @@ describe("a running epic", () => {
       await cupola(dir, "epic", "abort", "shared-lists", "--body-file", file("why.md", "Again.\n")),
     ).toMatchObject({ epic: "shared-lists", closed: [], logged: [] });
   }, 60_000); // many git and push operations: slower on CI
+
+  it("does not take a spec whose change was closed by hand as dropped", async () => {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    const base = mkdtempSync(join(tmpdir(), "cupola-closed-"));
+    const remote = join(base, "remote.git");
+    const dir = join(base, "app");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+    execFileSync("git", ["clone", "-q", remote, dir], { stdio: "ignore" });
+    git(dir, "config", "user.email", "ana@example.com");
+    git(dir, "config", "user.name", "Ana");
+    mkdirSync(join(dir, ".cupola"));
+    writeFileSync(
+      join(dir, ".cupola", "config.json"),
+      JSON.stringify({
+        version: 1,
+        language: "en",
+        hub: "acme/app",
+        components: [
+          { name: "api", role: "API" },
+          { name: "web", path: "web", role: "Web" },
+        ],
+        host: { kind: "github" },
+        tracker: { kind: "files" },
+        engine: { kind: "cc-sdd" },
+        review: { reviewer: "subagent" },
+      }),
+    );
+    mkdirSync(join(dir, ".kiro", "settings", "templates", "specs"), { recursive: true });
+    writeFileSync(join(dir, ".kiro", "settings", "templates", "specs", "init.json"), INIT);
+    mkdirSync(join(dir, ".cupola/epics", "shared-lists"), { recursive: true });
+    writeFileSync(join(dir, ".cupola/epics", "shared-lists", "epic.md"), epic());
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "init, and the agreed epic");
+    git(dir, "push", "-q", "origin", "HEAD:main");
+    git(dir, "remote", "set-head", "origin", "main");
+    const host = fakeHost();
+    const cupola = async (cwd: string, ...argv: string[]) => {
+      const out: string[] = [];
+      const code = await main([...argv, "--json"], {
+        out: (l) => out.push(l),
+        err: (l) => out.push(l),
+        cwd,
+        env: { CUPOLA_SESSION: "s1" },
+        host: () => host,
+      });
+      if (code !== 0) throw new Error(out.join("\n"));
+      return JSON.parse(out.join("\n"));
+    };
+    writeFileSync(join(base, "case.md"), CASE);
+    await cupola(dir, "work", "file", "--body-file", join(base, "case.md"));
+    writeFileSync(join(base, "body.md"), "In progress.\n");
+    await cupola(dir, "epic", "branch", "shared-lists");
+    for (const c of ["api", "web"]) {
+      const spec = `shared-lists-${c}`;
+      const path = (await cupola(dir, "worktree", spec, "--from", "origin/epic/shared-lists"))
+        .path as string;
+      await cupola(path, "spec", "init", spec, "--epic", "shared-lists");
+      await cupola(
+        path,
+        "change",
+        "open",
+        spec,
+        "--title",
+        spec,
+        "--body-file",
+        join(base, "body.md"),
+      );
+    }
+
+    // Someone closes the web spec's change on the host, and nothing records why.
+    const web = host.changes.get("cupola/shared-lists-web");
+    if (web) web.state = "closed";
+    const spec = await cupola(dir, "status", "shared-lists-web");
+    expect(spec).toMatchObject({
+      status: "blocked",
+      turn: "human",
+      blocked: { blocker: expect.stringContaining("closed by hand") },
+    });
+    expect(spec.next.text).toContain("cupola-abort shared-lists");
+    expect(spec.next.text).toContain("cupola-epic-revise shared-lists");
+    expect(spec.next.text).toContain("reopen the change");
+
+    // The other spec released into the epic branch: the epic still does not go on to accepting.
+    const api = host.changes.get("cupola/shared-lists-api");
+    if (api) api.state = "merged";
+    const epicStatus = await cupola(dir, "status", "shared-lists");
+    expect(epicStatus.status).toBe("in-progress");
+    expect(epicStatus.specs).toEqual([
+      expect.objectContaining({ id: "shared-lists-api", status: "done" }),
+      expect.objectContaining({ id: "shared-lists-web", status: "blocked", movable: false }),
+    ]);
+    expect(epicStatus.next.text).toContain("closed by hand");
+    // Nor does the case go back to open: it follows its epic.
+    expect(await cupola(dir, "status", "lists-cannot-be-shared")).toMatchObject({
+      status: "in-progress",
+    });
+  }, 60_000);
 });

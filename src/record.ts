@@ -36,7 +36,7 @@ const phase = z.strictObject({
   started: z.string().optional(),
   finished: z.string().optional(),
   note: z.string().optional(),
-  /** For a skipped phase: the phase whose outcome skipped it, so that a send-back keeps the skip. */
+  /** For a skipped phase: the phase whose outcome skipped it, so that a No-Go keeps the skip. */
   skipped_by: z.string().optional(),
   /** The shared e2e environments its plan needs (an id, or `pool:<name>`); `run next` locks them. */
   needs: z.array(z.string()).optional(),
@@ -123,7 +123,7 @@ export const outcomeSchema = z
 
 export type Outcome = z.infer<typeof outcomeSchema>;
 
-export type Stopped = "G2" | "G3" | "G4" | "waiting" | "blocked" | "not-a-fix";
+export type Stopped = "decision" | "acceptance" | "release" | "waiting" | "blocked" | "not-a-fix";
 
 export class RecordError extends Error {
   constructor(message: string) {
@@ -211,11 +211,26 @@ function bump(record: Record): Record {
   return record;
 }
 
+/**
+ * Whether a `--take-over` names this marker: by its id, or by the session holding it — the
+ * session itself, or one of its runners (`<session>-<component>`), as `cupola-epic-run <epic>
+ * --take-over <session>` names every marker of an epic's run at once.
+ */
+export function takeOverNames(
+  takeOver: string | undefined,
+  held: { id: string; session: string },
+): boolean {
+  if (!takeOver) return false;
+  return (
+    takeOver === held.id || takeOver === held.session || held.session.startsWith(`${takeOver}-`)
+  );
+}
+
 /** Takes over another session's marker when it is named; returns whether the record changed. */
 function claim(record: Record, runner: Runner): boolean {
   const held = record.active;
   if (held && held.session !== runner.session) {
-    if (runner.takeOver !== held.id) {
+    if (!takeOverNames(runner.takeOver, held)) {
       throw new RecordError(
         `${record.work.id} is being run by ${held.who} (session ${held.session}, since ${held.since}). ` +
           `If that session is gone, run again with --take-over ${held.id}`,
@@ -238,26 +253,35 @@ export interface Card {
   card: number;
   type: string;
   file: string;
-  /** The chosen option's effect, or null while unanswered. Send-backs count as answered. */
+  /** The chosen option's effect, or null while unanswered. A No-Go card is answered once it names `redo`. */
   effect: string | null;
   answered: boolean;
-  /** Send-back only: the earliest phase to redo. */
+  /** No-Go only: the earliest phase to redo (`epic` at the start gate, `revision` at release). */
   redo?: string | undefined;
-  /** How the record names it, when it is not a card file (feedback on the change). */
-  label?: string | undefined;
+  /** No-Go only: the try branch whose diff the run takes in. */
+  take?: string | undefined;
   /** The effects the card's options offer. */
   offers?: string[] | undefined;
   /** Stop-fix only: the case draft (in `drafts/`) that `to-case` files and `abort` leaves unfiled. */
   case?: string | undefined;
+  /** The option the card recommends. */
+  recommended?: string | undefined;
+  /** Who should answer it (`ask:`): logins or roles, as written; empty when it names nobody. */
+  ask?: string[] | undefined;
 }
 
 /** Effects of an answer that end the run; `cupola-decide` carries them out. */
 const ENDING_EFFECTS = new Set(["revise-epic", "abort", "to-case"]);
 
-/** Send-backs written after the record started, oldest first. */
-export function pendingSendBacks(record: Record | undefined, cards: Card[]): Card[] {
+/**
+ * No-Go cards of a work's acceptance, answered (they name the phase to redo) and
+ * written after the record started, oldest first.
+ */
+export function pendingNoGos(record: Record | undefined, cards: Card[]): Card[] {
   const since = record?.started_from.card ?? 0;
-  return cards.filter((c) => c.type === "send-back" && c.card > since);
+  return cards.filter(
+    (c) => c.type === "no-go" && c.answered && c.effect === "continue" && c.card > since,
+  );
 }
 
 /**
@@ -291,13 +315,13 @@ export function redoFromAcceptance(record: Record): void {
 }
 
 /**
- * Starts a new record from send-backs: the phases they touch are
+ * Starts a new record from No-Go cards: the phases they touch are
  * to be redone from the earliest one named, and the phases before it are done.
  */
-export function createFromSendBacks(
+export function createFromNoGos(
   work: NewWork,
   maxRounds: number,
-  sendBacks: Card[],
+  noGos: Card[],
   now: string,
   previous?: Record,
   /** Whether `previous` is the record a finish removed: its drafts are filed already. */
@@ -310,18 +334,18 @@ export function createFromSendBacks(
     if (!finished) record.drafts = [...previous.drafts];
   }
   const order = record.phases.map((p) => p.name);
-  for (const c of sendBacks) {
+  for (const c of noGos) {
     if (!order.includes(c.redo ?? "")) {
       throw new RecordError(
-        `send-back card ${c.card}: redo must name a phase of this work, not ${String(c.redo)}`,
+        `No-Go card ${c.card}: redo must name a phase of this work, not ${String(c.redo)}`,
       );
     }
   }
-  const from = Math.min(...sendBacks.map((c) => order.indexOf(c.redo as string)));
+  const from = Math.min(...noGos.map((c) => order.indexOf(c.redo as string)));
   record.phases.forEach((p, i) => {
     if (i < from && p.state !== "skipped") {
       p.state = "done";
-      p.note = "done before the send-back";
+      p.note = "done before the No-Go";
     }
     // A later phase skipped by a phase that does not run again stays skipped.
     const before = previous?.phases.find((q) => q.name === p.name);
@@ -331,15 +355,14 @@ export function createFromSendBacks(
         Object.assign(p, { state: "skipped", note: before.note, skipped_by: before.skipped_by });
     }
   });
-  const numbers = sendBacks.map((c) => c.card).sort((a, b) => a - b);
-  // Feedback on the change is no card: with none before it, the record starts from no card.
+  const numbers = noGos.map((c) => c.card).sort((a, b) => a - b);
   record.started_from.card = numbers.at(-1) || null;
   record.events.push({
     at: now,
     phase: order[from] as string,
-    what: "sent-back",
+    what: "no-go",
     note:
-      sendBacks.map((c) => c.label ?? `card ${c.card}`).join(", ") +
+      noGos.map((c) => `card ${c.card}`).join(", ") +
       (previous ? ` (after lineage ${previous.lineage})` : ""),
   });
   return record;
@@ -368,7 +391,7 @@ export function next(
 
   const unanswered = cards.filter((c) => !c.answered).map((c) => c.card);
   if (unanswered.length > 0) {
-    return stop("G2", `cards waiting for a decision: ${unanswered.join(", ")}`);
+    return stop("decision", `cards waiting for a decision: ${unanswered.join(", ")}`);
   }
   const ending = endingCard(record, cards);
   if (ending) {
@@ -384,7 +407,7 @@ export function next(
     const spent = record.events.filter((e) => e.what === "review-budget-spent").at(-1);
     return stop(
       // An epic's own run ends at the release gate.
-      record.work.mode === "epic" ? "G4" : "G3",
+      record.work.mode === "epic" ? "release" : "acceptance",
       spent
         ? `every phase is done; review budget spent: ${spent.note ?? ""}`
         : "every phase is done; look back over the record, then finish with `cupola run finish`",
@@ -577,7 +600,7 @@ export function recordOutcome(
         what: outcome.result === "cards" ? "card" : "not-a-fix",
         note: (outcome.cards ?? []).join(", ") || outcome.note,
       });
-      return stop(outcome.result === "cards" ? "G2" : "not-a-fix", outcome.note);
+      return stop(outcome.result === "cards" ? "decision" : "not-a-fix", outcome.note);
     case "blocked":
       finish("pending");
       record.events.push({

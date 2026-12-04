@@ -200,8 +200,8 @@ describe("case documents", () => {
 describe("comments on a case issue by people who cannot write to the repository", () => {
   it("stay in the Log, named, and their markers record nothing", async () => {
     const { logLine } = await import("../src/tracker/github-issues.js");
-    const { procedureRecords } = await import("../src/procedure.js");
-    const marker = '<!-- cupola:procedure {"epic":"e","runbook":"r","result":"finished"} -->';
+    const { judgedEpics } = await import("../src/commands/status.js");
+    const marker = '<!-- cupola:not-solved {"epics":["e"]} -->';
     const own = logLine({ body: `2026-11-28 done ${marker}`, authorAssociation: "OWNER" });
     const other = logLine({
       body: `2026-11-28 done ${marker}`,
@@ -209,8 +209,8 @@ describe("comments on a case issue by people who cannot write to the repository"
       authorAssociation: "NONE",
     });
     expect(other).toContain("(from stranger, not trusted by the configuration)");
-    expect(procedureRecords([other], "e")).toEqual([]);
-    expect(procedureRecords([own], "e")).toHaveLength(1);
+    expect([...judgedEpics(other)]).toEqual([]);
+    expect([...judgedEpics(own)]).toEqual(["e"]);
   });
 });
 
@@ -224,6 +224,7 @@ describe("who wrote a review or comment on GitHub", () => {
         nodes: [
           {
             id: "R1",
+            state: "COMMENTED",
             author: copilot,
             authorAssociation: "NONE",
             body: "Two problems.",
@@ -231,6 +232,7 @@ describe("who wrote a review or comment on GitHub", () => {
           },
           {
             id: "R2",
+            state: "APPROVED",
             author: ana,
             authorAssociation: "OWNER",
             body: "",
@@ -298,6 +300,39 @@ describe("who wrote a review or comment on GitHub", () => {
     expect(got.answers.map((a) => a.author)).toEqual(["Copilot", "ana"]);
   });
 
+  it("takes an approval's remark as an answer, not as feedback", async () => {
+    const { feedbackOf } = await import("../src/host/github.js");
+    const ana = { login: "ana", __typename: "User" };
+    const review = (id: string, state: string, at: string | null) => ({
+      id,
+      state,
+      author: ana,
+      authorAssociation: "OWNER",
+      body: "LGTM",
+      submittedAt: at,
+    });
+    const got = feedbackOf({
+      reviews: {
+        nodes: [
+          review("A", "APPROVED", "2026-11-28T01:00:00Z"),
+          review("C", "COMMENTED", "2026-11-28T02:00:00Z"),
+          review("X", "CHANGES_REQUESTED", "2026-11-28T03:00:00Z"),
+          review("D", "DISMISSED", "2026-11-28T04:00:00Z"),
+          review("P", "PENDING", null),
+        ],
+      },
+      reviewThreads: { nodes: [] },
+      comments: { nodes: [] },
+    });
+    expect(got.feedback.map((f) => f.id)).toEqual(["review:C", "review:X"]);
+    expect(got.answers.map((a) => a.at)).toEqual([
+      "2026-11-28T01:00:00Z",
+      "2026-11-28T02:00:00Z",
+      "2026-11-28T03:00:00Z",
+      "2026-11-28T04:00:00Z",
+    ]);
+  });
+
   it("honors a mark only when someone trusted wrote it", async () => {
     const { feedbackOf } = await import("../src/host/github.js");
     const copilot = { login: "Copilot", __typename: "Bot" };
@@ -308,6 +343,7 @@ describe("who wrote a review or comment on GitHub", () => {
           nodes: [
             {
               id: "R1",
+              state: "CHANGES_REQUESTED",
               author: copilot,
               authorAssociation: "NONE",
               body: "Fix it.",
@@ -394,43 +430,106 @@ describe("whom the configuration trusts", () => {
   });
 });
 
-describe("feedback a person left on a change at its gate", () => {
-  it("sends it back until answered, and again when the person replies", async () => {
-    const { feedbackOf } = await import("../src/host/github.js");
-    const { fromPeople } = await import("../src/feedback.js");
-    const { DEFAULT_TRUST } = await import("../src/trust.js");
-    const ana = { login: "ana", __typename: "User" };
-    const copilot = { login: "Copilot", __typename: "Bot" };
-    const remark = (author: typeof ana, body: string, at: string) => ({
-      author,
-      authorAssociation: author === ana ? "MEMBER" : "NONE",
+describe("reactions on a GitHub change", () => {
+  const ana = { login: "ana", __typename: "User" };
+  const review = (id: string, state: string, body: string) => ({
+    id,
+    state,
+    author: ana,
+    authorAssociation: "MEMBER",
+    body,
+    submittedAt: `2026-11-28T0${id.length}:00:00Z`,
+  });
+  const pr = (
+    reviews: ReturnType<typeof review>[],
+    comments: unknown[] = [],
+    threads: unknown[] = [],
+  ) =>
+    ({
+      reviews: { nodes: reviews },
+      reviewThreads: { nodes: threads },
+      comments: { nodes: comments },
+    }) as Parameters<typeof import("../src/host/github.js").reactionsOf>[0];
+
+  it("reads review states: Request changes is a No-Go, a comment a comment, an approval nothing", async () => {
+    const { reactionsOf } = await import("../src/host/github.js");
+    const got = reactionsOf(
+      pr([
+        review("A", "APPROVED", "LGTM"),
+        review("CC", "CHANGES_REQUESTED", ""),
+        review("CCC", "COMMENTED", "Why 30 seconds?"),
+        review("CCCC", "COMMENTED", ""),
+        review("DDDDD", "DISMISSED", "old"),
+      ]),
+    );
+    expect(got.map((r) => [r.id, r.kind, r.body, r.answered])).toEqual([
+      ["review:CC", "no-go", "", false],
+      ["review:CCC", "comment", "Why 30 seconds?", false],
+    ]);
+  });
+
+  it("reads /cupola try as a try, wherever it is written, and Cupola's replies as answers", async () => {
+    const { reactionsOf } = await import("../src/host/github.js");
+    const comment = (id: string, body: string, at: string) => ({
+      id,
+      author: ana,
+      authorAssociation: "MEMBER",
       body,
       createdAt: at,
     });
-    const pr = (...comments: ReturnType<typeof remark>[]) => ({
-      reviews: { nodes: [] },
-      reviewThreads: {
-        nodes: [
-          { id: "T1", isResolved: false, path: "a.ts", line: 1, comments: { nodes: comments } },
+    const got = reactionsOf(
+      pr(
+        [],
+        [
+          comment("C1", "/cupola try Redis and memory; compare p95", "2026-11-28T01:00:00Z"),
+          comment("C2", "Nice.", "2026-11-28T02:00:00Z"),
+          comment(
+            "C3",
+            "Built both.\n\n<!-- cupola:answer --> <!-- cupola:on comment:C1 -->",
+            "2026-11-28T03:00:00Z",
+          ),
+        ],
+        [
           {
-            id: "T2",
+            id: "T1",
             isResolved: false,
             path: "a.ts",
-            line: 2,
-            comments: { nodes: [remark(copilot, "Escalated", "2026-11-28T00:00:00Z")] },
+            line: 4,
+            comments: {
+              nodes: [
+                comment("x", "/cupola try a shorter timeout", "2026-11-28T04:00:00Z"),
+                comment("y", "On it.\n\n<!-- cupola:answer -->", "2026-11-28T05:00:00Z"),
+              ],
+            },
           },
         ],
-      },
-      comments: { nodes: [] },
-    });
-    const ok = (a: { association: string; bot: boolean }) => a.bot || a.association === "MEMBER";
-    const people = (p: ReturnType<typeof pr>) =>
-      fromPeople(feedbackOf(p, ok).feedback, "copilot", DEFAULT_TRUST).map((f) => f.id);
-    const asked = remark(ana, "Say who can share.", "2026-11-28T01:00:00Z");
-    const answer = remark(ana, "Done.\n\n<!-- cupola:answer -->", "2026-11-28T02:00:00Z");
-    const again = remark(ana, "Not quite.", "2026-11-28T03:00:00Z");
-    expect(people(pr(asked))).toEqual(["thread:T1"]);
-    expect(people(pr(asked, answer))).toEqual([]);
-    expect(people(pr(asked, answer, again))).toEqual(["thread:T1"]);
+      ),
+    );
+    expect(got.map((r) => [r.id, r.kind, r.answered, r.place?.line ?? null])).toEqual([
+      ["comment:C1", "try", true, null],
+      ["comment:C2", "comment", false, null],
+      ["thread:T1", "try", true, 4],
+    ]);
+  });
+
+  it("counts an answer only when someone trusted wrote it", async () => {
+    const { reactionsOf } = await import("../src/host/github.js");
+    const stranger = { login: "zed", __typename: "User" };
+    const got = reactionsOf(
+      pr(
+        [review("CC", "CHANGES_REQUESTED", "No")],
+        [
+          {
+            id: "C9",
+            author: stranger,
+            authorAssociation: "NONE",
+            body: "<!-- cupola:answer --> <!-- cupola:on review:CC -->",
+            createdAt: "2026-11-28T09:00:00Z",
+          },
+        ],
+      ),
+      (a) => a.association === "MEMBER",
+    );
+    expect(got.map((r) => [r.id, r.answered])).toEqual([["review:CC", false]]);
   });
 });

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readFile, rm } from "node:fs/promises";
+import { readdir, readFile, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { mountWork } from "../code.js";
 import { type Config, epicPath, loadConfig, resolveComponents } from "../config.js";
@@ -22,13 +22,13 @@ import { codeHost } from "../host/index.js";
 import type { Io } from "../io.js";
 import { phaseDef } from "../method/v1.js";
 import {
-  createFromSendBacks,
+  createFromNoGos,
   createRecord,
   endingCard,
   next,
   parseOutcome,
   parseRecord,
-  pendingSendBacks,
+  pendingNoGos,
   type Record,
   RecordError,
   type Runner,
@@ -63,7 +63,7 @@ import {
   revisionsToApply,
   snapshotEpic,
 } from "./revision.js";
-import { peopleFeedback, waitingFor } from "./status.js";
+import { waitingFor } from "./status.js";
 import { trackerOf } from "./work.js";
 import { worktree } from "./worktree.js";
 
@@ -286,38 +286,24 @@ export async function runNext(io: Io, id: string, opts: RunOptions): Promise<num
     // An epic with one spec runs its acceptance check in that spec's run.
     onlySpecOfEpic: epic ? epic.front.specs.length === 1 : false,
   };
-  const sendBacks = pendingSendBacks(loaded, cards);
-  // Feedback a person left on the change, with no run going, sends it back as a card does:
-  // the review phase answers it, and may send the work back further.
-  // Only a work whose run has a review phase, at its gate (G4 still sends back only in dialogue).
+  // A No-Go a gate processed is a card: the run goes back to the phase it names.
+  const noGos = pendingNoGos(loaded, cards);
   let toDraft: (() => Promise<void>) | undefined;
-  if (!loaded && sendBacks.length === 0 && doc.kind !== "epic") {
+  if (!loaded && noGos.length > 0) {
     const host = (io.host ?? codeHost)(ctx.root);
     const change = await host.findChange(ctx.branch);
-    const people = await peopleFeedback(host, change, loaded, config);
-    if (change && people > 0) {
-      sendBacks.push({
-        card: Math.max(0, ...cards.map((c) => c.card)),
-        type: "send-back",
-        file: "",
-        effect: null,
-        answered: true,
-        redo: "review",
-        label: `feedback on the change (${people})`,
-      });
-      // Back to draft once the record exists, so that a failure leaves the change at its gate.
-      toDraft = () => host.markDraft(change.number);
-    }
+    // Back to draft once the record exists, so that a failure leaves the change at its gate.
+    if (change?.state === "open" && !change.draft) toDraft = () => host.markDraft(change.number);
   }
-  // A send-back starts a new record, with a new lineage, even over a finished one; the
+  // A No-Go starts a new record, with a new lineage, even over a finished one; the
   // record the finish removed still says what is owed and which phases were skipped.
-  const finished = !loaded && sendBacks.length > 0 ? await finishedRecord(ctx, id) : undefined;
+  const finished = !loaded && noGos.length > 0 ? await finishedRecord(ctx, id) : undefined;
   const record =
-    sendBacks.length > 0
-      ? createFromSendBacks(
+    noGos.length > 0
+      ? createFromNoGos(
           work,
           config.review.max_rounds,
-          sendBacks,
+          noGos,
           ctx.runner.now,
           loaded ?? finished,
           !loaded && finished !== undefined,
@@ -325,12 +311,11 @@ export async function runNext(io: Io, id: string, opts: RunOptions): Promise<num
       : (loaded ?? createRecord(work, config.review.max_rounds));
   const created = record !== loaded;
   if (toDraft) await toDraft();
-  if (!loaded && sendBacks.length === 0) {
+  if (!loaded && noGos.length === 0) {
     // Without a record, a ready or finished change means the run already reached its gate.
     const change = await (io.host ?? codeHost)(ctx.root).findChange(ctx.branch);
     if (change && (change.state !== "open" || !change.draft)) {
-      const gate =
-        ctx.branch === epicBranchName(id) ? "awaiting release (G4)" : "awaiting acceptance (G3)";
+      const gate = ctx.branch === epicBranchName(id) ? "awaiting release" : "awaiting acceptance";
       const where = change.state === "open" ? gate : change.state;
       throw new Error(
         `${id} is ${where} at ${change.url}; there is nothing to run (see \`cupola status ${id}\`)`,
@@ -349,7 +334,7 @@ export async function runNext(io: Io, id: string, opts: RunOptions): Promise<num
     ) {
       const result = {
         spec: id,
-        stopped: ctx.branch === epicBranchName(id) ? "G4" : "G3",
+        stopped: ctx.branch === epicBranchName(id) ? "release" : "acceptance",
         resume: "finish",
         note: `the finish was interrupted; run \`cupola run finish ${id}\` again (the description is already written)`,
       };
@@ -503,8 +488,10 @@ export async function runNext(io: Io, id: string, opts: RunOptions): Promise<num
     return 0;
   }
 
-  // Finishing clears the cards, so every send-back here belongs to this run's restart.
-  const sentBack = cards.filter((c) => c.type === "send-back").sort((a, b) => a.card - b.card);
+  // Finishing clears the cards, so every No-Go card here belongs to this run's restart.
+  const noGoCards = cards
+    .filter((c) => c.type === "no-go" && c.effect === "continue")
+    .sort((a, b) => a.card - b.card);
   // The only spec of an epic outside the hub writes the epic's own files (its system catalog
   // entries) in the hub, on a branch of their own merged with it: the `system` change.
   let hubFiles: string | undefined;
@@ -555,9 +542,9 @@ export async function runNext(io: Io, id: string, opts: RunOptions): Promise<num
     // Code in a repository of its own, mounted here: committed and pushed there, not at the root.
     ...(mounts.length > 0 ? { code: mounts.map((m) => ({ repo: m.slug, dir: m.dir })) } : {}),
     ...(doc.kind === "spec" ? { spec: specPath(id) } : {}),
-    // A run restarted at G3: the send-back cards say what the human found wrong.
-    ...(sentBack.length > 0
-      ? { sendBacks: sentBack.map((c) => join(ctx.dir, "cards", c.file)) }
+    // A run restarted at acceptance: the No-Go cards say what the human found wrong.
+    ...(noGoCards.length > 0
+      ? { noGos: noGoCards.map((c) => join(ctx.dir, "cards", c.file)) }
       : {}),
   };
   if (opts.json) {
@@ -609,6 +596,24 @@ export async function runRecord(io: Io, id: string, opts: RunOptions): Promise<n
       );
     }
   }
+  // A spec its epic no longer runs — aborted, or dropped by an agreed revision, while the phase
+  // ran — stops here, as `run next` would: the outcome is not recorded.
+  // The record names its work: an engine may have rewritten the spec's own block meanwhile.
+  const inEpic = record.work.kind === "spec" ? (record.work.epic ?? undefined) : undefined;
+  const dropped = inEpic
+    ? await droppedBecause(io, ctx.hub, inEpic, record.work.component)
+    : undefined;
+  if (dropped) {
+    const held = record.phases.find((p) => p.state === "running")?.locks ?? [];
+    await releaseEnvironments(project.rootOf, held, id);
+    const result = { spec: id, stopped: "blocked", note: `${dropped}; it does not run` };
+    io.out(
+      opts.json
+        ? JSON.stringify({ continue: false, result })
+        : `${id}: stopped at blocked — ${result.note}`,
+    );
+    return 0;
+  }
   const cards = await readCards(fsTree(ctx.root), id);
   const { record: updated, result } = recordOutcome(
     record,
@@ -652,7 +657,7 @@ export async function runRecord(io: Io, id: string, opts: RunOptions): Promise<n
 /**
  * `cupola run finish <work> --body-file <f>`: after the runner has looked back
  * over the record, removes the run directory in a last commit,
- * writes the change description, and marks the change ready: G3.
+ * writes the change description, and marks the change ready: acceptance.
  */
 export async function runFinish(io: Io, id: string, opts: RunOptions): Promise<number> {
   const ctx = await context(io, id, opts);
@@ -725,11 +730,12 @@ export async function runFinish(io: Io, id: string, opts: RunOptions): Promise<n
       change.number,
       releases.length > 1 ? releaseBody(described, hubRelease(), releases) : described,
     );
-    await rm(assertInsideRepository(ctx.root, ctx.dir), { recursive: true, force: true });
+    // Reactions given in a session while it ran are kept: the gate it now reaches processes them.
+    await removeRunDir(ctx.root, ctx.dir);
     await commitPaths(ctx.root, ctx.branch, [ctx.dir], finishCommit);
   }
 
-  // The system change first: if it cannot be opened, the spec is not offered at G3 alone.
+  // The system change first: if it cannot be opened, the spec is not offered for acceptance alone.
   const work = record?.work ?? finishedWork;
   const system =
     work?.kind === "spec" &&
@@ -764,7 +770,7 @@ export async function runFinish(io: Io, id: string, opts: RunOptions): Promise<n
   }
   // Every repository's release change, in the order they are merged.
   const changes = released.sort((a, b) => a.order - b.order).map((r) => r.url);
-  const gate = ctx.branch === epicBranchName(id) ? "G4" : "G3";
+  const gate = ctx.branch === epicBranchName(id) ? "release" : "acceptance";
   const where =
     changes.length > 1
       ? `${changes.join(", then ")} (merged in this order)`
@@ -774,7 +780,7 @@ export async function runFinish(io: Io, id: string, opts: RunOptions): Promise<n
   const result = {
     spec: id,
     stopped: gate,
-    note: `ready for ${gate === "G4" ? "release" : "acceptance"}: ${where}${system ? `, with the system change ${system}` : ""}`,
+    note: `ready for ${gate === "release" ? "release" : "acceptance"}: ${where}${system ? `, with the system change ${system}` : ""}`,
     ...(system ? { system } : {}),
     ...(changes.length > 1 ? { changes } : {}),
     ...(code.length > 0 ? { code } : {}),
@@ -996,7 +1002,7 @@ async function finishCode(
 ): Promise<string[]> {
   if (ctx.ws.config.documents !== "hub" || ctx.branch === epicBranchName(id)) return [];
   const host = (io.host ?? codeHost)(ctx.root);
-  // Everything committed in a code repository is pushed to its change before it is offered at G3.
+  // Everything committed in a code repository is pushed to its change before it is offered for acceptance.
   await mountWork(ctx.ws, ctx.root, id, ctx.branch);
   const opened = await openCodeChanges(io, ctx.ws, ctx.root, id, ctx.branch, {
     title: `Code: ${id}`,
@@ -1161,4 +1167,16 @@ async function epicBranchWorktrees(
     out[c] = path === "." ? root : join(root, path);
   }
   return out;
+}
+
+/** Removes a run's directory, all but the reactions kept for its gate. */
+async function removeRunDir(root: string, dir: string): Promise<void> {
+  const full = assertInsideRepository(root, dir);
+  if (!existsSync(full)) return;
+  const entries = await readdir(full);
+  if (!entries.includes("reactions")) return rm(full, { recursive: true, force: true });
+  for (const entry of entries) {
+    if (entry === "reactions") continue;
+    await rm(join(full, entry), { recursive: true, force: true });
+  }
 }

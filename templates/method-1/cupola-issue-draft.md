@@ -10,7 +10,7 @@ draft: true                      # never filed by a skill: the text leaves the p
 
 ## What happened
 
-{{the skill or phase, what it did, what that cost (send-backs, redone phases, rounds)}}
+{{the skill or phase, what it did, what that cost (No-Gos, redone phases, rounds)}}
 
 ## What would have helped
 

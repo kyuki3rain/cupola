@@ -1,7 +1,7 @@
 <!-- cupola:change {"kind":"catalog","work":"{{catalog-id}}","component":"{{component}}","area":"{{area}}","method":1} -->
 ## Needs confirmation
 
-<!-- G3 reads only this. Merging makes these entries agreed behavior. An item worth a closer look ends with " — [explainer](<url>)". -->
+<!-- Acceptance reads only this. Merging makes these entries agreed behavior. An item worth a closer look ends with " — [explainer](<url>)". -->
 1. {{n}} entries describe what `{{area}}` does now — read the "What users do here" lines in [`{{area-path}}`]({{link}}).
 2. Looks wrong, decided on cards: {{entry — kept / known issue (fix filed on merge) / left out}}
 3. Important entries still unverified: {{area.name}}, … — {{why they could not be pinned}}

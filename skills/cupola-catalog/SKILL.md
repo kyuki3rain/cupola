@@ -6,7 +6,7 @@ description: Files a Cupola catalog spec that records how one area of a componen
 # cupola-catalog
 
 Records the existing behavior of one component's area, so that it becomes the agreed behavior once the
-human accepts it at G3. It changes no behavior.
+human accepts it at its acceptance gate. It changes no behavior.
 
 Arguments: `<component> [<area>]`. The component must be in `.cupola/config.json`.
 

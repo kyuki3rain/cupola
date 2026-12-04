@@ -9,14 +9,15 @@ specs:                          # one per spec; `after` = this spec's design wai
   - component: {{component}}    # feature name is derived: <epic-id>-<component>, then -2, -3, … for follow-ups
   - component: {{component}}
     after: [{{component}}]
-procedures:                     # optional: runbooks a human carries out after the specs are released, in this order;
-  - runbook: {{runbook-id}}     # <id>.md in the hub's runbooks, reused or written with this epic. No specs: only procedures
+procedures:                     # optional: runbooks a human carries out after the specs are released (no specs: once agreed), in this order, one execution each
+  - runbook: {{runbook-id}}     # <paths.runbooks>/<id>/runbook.md, reused or written with this epic. No specs: only procedures
+    params: {{{name}}: {{value}}}  # the value of each param the runbook declares; omit when it declares none
 ---
 
 <!--
 FORMAT NOTES (for agents; delete nothing above the first heading)
 - Two layers. Everything before the precise-layer marker line (below) is the HUMAN layer:
-  read at G1, told through use cases (who, how, what they get). No corner cases there.
+  read at the start gate, told through use cases (who, how, what they get). No corner cases there.
 - After that line is the PRECISE layer for agents and the CLI: contracts, composition,
   revisions. One fact per line, stable IDs, no narrative.
 - An ENTRY is a heading whose first token is an ID (U1, X1, E1, EA1, C1, R2), followed by
@@ -24,7 +25,7 @@ FORMAT NOTES (for agents; delete nothing above the first heading)
   the configured language. The CLI finds entries by ID, never by section heading, so section
   headings may be translated.
 - IDs are numbered within this epic and never renumbered or reused, even when an entry is removed
-  (write `- removed: <reason>` instead of deleting it after G1).
+  (write `- removed: <reason>` instead of deleting it after the start gate).
 - A single-component epic has no C# entries and no Composition: its E# entries are its contract.
 -->
 
@@ -88,7 +89,7 @@ sequenceDiagram
 
 ## To accept
 
-<!-- Everything a human must accept explicitly at G1, beyond the use cases. Omit empty subsections. -->
+<!-- Everything a human must accept explicitly at the start gate, beyond the use cases. Omit empty subsections. -->
 
 ### EA1 {{external assumption: what we rely on that no contract discharges}}
 - on: {{external service, provider, clock, …}}
@@ -103,9 +104,9 @@ sequenceDiagram
 ## Decisions
 
 <!-- Every point this epic settled that a human might settle differently, one line each: what it is, what was
-     adopted, and how. `card <n>` = put to G1 as cards/<n>-<slug>.md (open until answered; once answered, the
+     adopted, and how. `card <n>` = put to the start gate as cards/<n>-<slug>.md (open until answered; once answered, the
      line says what was chosen and the epic above follows it). `assumed` = the recommendation, adopted without a
-     card: listed so that G1 can challenge it. What follows from an answer is written in the epic, never only in
+     card: listed so that the start gate can challenge it. What follows from an answer is written in the epic, never only in
      its card. -->
 - {{point}} — {{what was adopted}} (card {{n}})
 - {{point}} — {{what was adopted}} (assumed)

@@ -1,7 +1,7 @@
 <!-- cupola:change {"kind":"release","work":"{{epic-id}}","repo":"{{owner/repo}}","order":{{1}},"of":{{3}},"method":1} -->
 ## Release
 
-<!-- G4 reads only this. -->
+<!-- Release reads only this. -->
 - Merge order: **{{1}} of {{3}}** — {{repo A}} → {{repo B}} → {{repo C}}. Merge this after {{previous}} is deployed.
 - Between merges: {{compatibility required: nothing breaks; old form marked deprecated | not-required: <what is broken, for how long>}}
 - {{for unacceptable failures: the cases' "solved" criteria to confirm, one line each}}
