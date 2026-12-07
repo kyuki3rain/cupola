@@ -9,6 +9,8 @@ export interface Io {
   env?: NodeJS.ProcessEnv;
   /** Current time, injectable for tests. */
   now?: () => Date;
+  /** What is piped in, injectable for tests. */
+  stdin?: () => Promise<string>;
   /** Waits, injectable for tests. */
   sleep?: (ms: number) => Promise<void>;
   /** The code host adapter for a repository, injectable for tests. */

@@ -1,0 +1,234 @@
+import { z } from "zod";
+import { METHOD } from "../method/v1.js";
+
+/**
+ * The events of the log (docs/model.md, "Events"). An event is a fact, never
+ * rewritten; everything else (open messages, whose turn, states) is derived
+ * from them in commit order. The envelope is the same for all kinds; the rest
+ * is the kind's own payload.
+ *
+ * Where the model says an event "refers to" another (an answer to the message
+ * it answers, a release to its request), the writer gives the thing an `id`
+ * when it creates it, and the later event carries that id.
+ */
+
+const id = z.string().min(1);
+const text = z.string();
+
+export const ABOUT_KINDS = ["project", "case", "work", "spec"] as const;
+
+/** What an event is about: the project, a case, a work, or one spec of an epic. */
+export const About = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("project") }),
+  z.strictObject({ kind: z.literal("case"), id }),
+  z.strictObject({ kind: z.literal("work"), id }),
+  z.strictObject({ kind: z.literal("spec"), work: id, spec: id }),
+]);
+export type About = z.infer<typeof About>;
+
+/** Who wrote the event: a person, or an AI session and the CLI version it ran. */
+export const By = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("person"), id }),
+  z.strictObject({ kind: z.literal("ai"), session: id, cli: id }),
+]);
+export type By = z.infer<typeof By>;
+
+/** Where it came through: a session, or an adapter with the host's own ID of the input. */
+export const Via = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("session"), session: id }),
+  z.strictObject({ kind: z.literal("adapter"), adapter: id, hostId: id }),
+]);
+export type Via = z.infer<typeof Via>;
+
+const envelope = {
+  at: z.iso.datetime({ offset: true }),
+  by: By,
+  via: Via,
+  about: About,
+  method: z.number().int().positive(),
+};
+
+function event<K extends string, P extends z.ZodRawShape>(kind: K, payload: P) {
+  return z.strictObject({ ...envelope, kind: z.literal(kind), ...payload });
+}
+
+/** The gates of the method, by their ids. */
+export const Gate = z.enum(["G1", "G2", "G3"]);
+export type Gate = z.infer<typeof Gate>;
+
+export const WORK_KINDS = ["epic", "catalog", "operation"] as const;
+export const WorkKind = z.enum(WORK_KINDS);
+export type WorkKind = z.infer<typeof WorkKind>;
+
+/** How a phase ended. */
+export const Outcome = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("done") }),
+  z.strictObject({ kind: z.literal("redo"), from: id }),
+  z.strictObject({ kind: z.literal("blocked") }),
+  z.strictObject({ kind: z.literal("needs-resource"), resource: id }),
+  z.strictObject({ kind: z.literal("skipped"), phases: z.array(id).min(1) }),
+]);
+export type Outcome = z.infer<typeof Outcome>;
+
+/** What a message is for (docs/model.md, `message.opened`). */
+export const MESSAGE_KINDS = [
+  "gate",
+  "question",
+  "blocked",
+  "hold-question",
+  "confirmation",
+  "no-go-follow-up",
+  "reply",
+] as const;
+export const MessageKind = z.enum(MESSAGE_KINDS);
+export type MessageKind = z.infer<typeof MessageKind>;
+
+/** The options of the hold question, by key. Stopping and rethinking are only ever these answers. */
+export const HOLD_OPTIONS = { goOn: "go-on", rethink: "rethink", stop: "stop" } as const;
+/** The options of a confirmation, by key. */
+export const CONFIRM_OPTIONS = { confirm: "confirm", cancel: "cancel" } as const;
+/** The answer to a gate that is not the merge: No-Go. */
+export const REJECT_OPTION = "reject";
+
+/**
+ * What a confirmation asks the person to confirm: an answer to another
+ * message, or a hold. Only confirming it moves anything, so a misreading of
+ * free text never can.
+ */
+export const Proposal = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("answer"), message: id, option: id, why: text.optional() }),
+  z.strictObject({ kind: z.literal("hold") }),
+]);
+export type Proposal = z.infer<typeof Proposal>;
+
+export const Reading = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("reply") }),
+  z.strictObject({ kind: z.literal("answer"), message: id, option: id }),
+  z.strictObject({ kind: z.literal("hold") }),
+]);
+export type Reading = z.infer<typeof Reading>;
+
+const Option = z.strictObject({ key: id, label: text.optional() });
+
+export const EventSchema = z.discriminatedUnion("kind", [
+  // Things and links
+  event("case.opened", {
+    /** Where the case's text lives: an adapter's tracker and its reference. */
+    tracker: z.strictObject({ adapter: id, ref: id }),
+    from: text,
+  }),
+  // about = the case
+  event("case.linked", { work: id }),
+  event("case.unlinked", { work: id }),
+  event("case.resolved", { outcome: z.enum(["met", "not-met", "withdrawn"]), reason: text }),
+  event("work.created", {
+    work: id,
+    workKind: WorkKind,
+    component: id,
+    from: text,
+    cases: z.array(id),
+    /** For an operation: its released runbook and the parameters it is given. */
+    runbook: id.optional(),
+    params: z.record(z.string(), z.string()).optional(),
+  }),
+  event("spec.mode-raised", { reason: text }),
+  // Progress
+  event("phase.started", { phase: id, session: id }),
+  event("phase.finished", { phase: id, outcome: Outcome, note: text.optional() }),
+  event("outside.created", { id, what: text, cleanup: text.optional() }),
+  event("outside.cleaned", { outside: id }),
+  event("step.recorded", {
+    step: id,
+    result: z.enum(["ok", "failed", "stopped", "undone"]),
+    checks: z.array(text).optional(),
+    /** A departure from the runbook, with its reason. */
+    departure: text.optional(),
+    /** The runbook's last step: the operation ends when it is recorded. */
+    last: z.boolean().optional(),
+  }),
+  // Talk
+  event("words.received", { id, text }),
+  event("words.interpreted", { words: id, reading: Reading }),
+  event("message.opened", {
+    id,
+    messageKind: MessageKind,
+    text,
+    blocking: z.boolean(),
+    /** A person; anyone trusted when absent. */
+    addressee: id.optional(),
+    options: z.array(Option),
+    recommendation: id.optional(),
+    /** For a confirmation: what confirming it does. */
+    proposal: Proposal.optional(),
+    /** For a gate: which one, so that its merge or No-Go closes it. */
+    gate: Gate.optional(),
+  }),
+  event("choice.made", { message: id, option: id, why: text.optional() }),
+  // Host facts
+  event("change.opened", { change: id, repo: id, ref: id, gate: Gate }),
+  event("change.merged", { change: id }),
+  event("change.closed", { change: id }),
+  // Exclusive use
+  event("lock.requested", { id, resource: id }),
+  event("lock.released", { request: id, reason: text.optional() }),
+]);
+
+export type Event = z.infer<typeof EventSchema>;
+export type EventKind = Event["kind"];
+export type EventOf<K extends EventKind> = Extract<Event, { kind: K }>;
+
+export const EVENT_KINDS = EventSchema.options.map((o) => o.shape.kind.value) as EventKind[];
+
+/** An event as the log returns it: with the commit that carries it, whose order is the order. */
+export interface LoggedEvent {
+  commit: string;
+  event: Event;
+}
+
+/** The kinds whose payload carries an `id` the writer chooses (others refer to it). */
+export const KINDS_WITH_ID: EventKind[] = [
+  "words.received",
+  "message.opened",
+  "lock.requested",
+  "outside.created",
+];
+
+export function parseEvent(value: unknown): Event {
+  return EventSchema.parse(value);
+}
+
+export function aboutKey(about: About): string {
+  switch (about.kind) {
+    case "project":
+      return "project";
+    case "case":
+      return `case:${about.id}`;
+    case "work":
+      return `work:${about.id}`;
+    case "spec":
+      return `spec:${about.work}/${about.spec}`;
+  }
+}
+
+/** The `about` of an `aboutKey`; undefined when the text is not one. */
+export function parseAboutKey(key: string): About | undefined {
+  if (key === "project") return { kind: "project" };
+  const [kind, rest] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
+  if (rest === "" || key.indexOf(":") < 0) return undefined;
+  if (kind === "case") return { kind: "case", id: rest };
+  if (kind === "work") return { kind: "work", id: rest };
+  if (kind === "spec") {
+    const [work, spec, extra] = rest.split("/");
+    if (work && spec && extra === undefined) return { kind: "spec", work, spec };
+  }
+  return undefined;
+}
+
+/** What a new event is given when its writer leaves it out. */
+export interface Defaults {
+  at: string;
+  by: By;
+  via: Via;
+}
+
+export { METHOD };

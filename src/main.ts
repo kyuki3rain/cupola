@@ -47,6 +47,7 @@ import {
   parseConfig,
   resolveComponents,
 } from "./config.js";
+import { CORE_GROUP, coreCommand } from "./core/cli.js";
 import { today } from "./day.js";
 import { E2E_PROFILE, parseProfile } from "./e2e.js";
 import { CC_SDD_VERSION, ENGINE_LANGUAGE, specPath } from "./engine/cc-sdd.js";
@@ -106,6 +107,7 @@ Commands:
   status <work>              Where a work item stands, whose turn it is, and what comes next (--case: a case only)
   locks [<component>]        The locks on shared e2e environments: who holds each, since when, and the id to take it over
   wait <work>                At start, acceptance, or release: waits, with no model running, until the human merges, reacts, or closes the change, then prints the new status (--timeout <s>, --interval <s>)
+  core append|status|wait    The event log of the model Cupola is moving to (append: an event as JSON on stdin or --file <file>; status [<about>]; wait --until <condition> [--timeout <s>] [--interval <s>])
   adr list                   The decision records, newest first, derived from their front matter (--applies-to x,y)
   epic branch <epic>         Create the epic branch of an agreed epic with two or more specs
   epic sync <epic>           Merge origin's default branch into the epic branch
@@ -175,6 +177,9 @@ export async function main(argv: string[], given: Io): Promise<number> {
       param: { type: "string", multiple: true },
       result: { type: "string" },
       "without-epic": { type: "boolean" },
+      file: { type: "string" },
+      until: { type: "string" },
+      by: { type: "string" },
     },
   });
   const [command] = positionals;
@@ -203,6 +208,18 @@ export async function main(argv: string[], given: Io): Promise<number> {
   }
 
   switch (command) {
+    case CORE_GROUP:
+      return guard(() =>
+        coreCommand(io, positionals.slice(1), {
+          json,
+          file: str(values.file),
+          until: str(values.until),
+          by: str(values.by),
+          session: str(values.session),
+          timeout: str(values.timeout),
+          interval: str(values.interval),
+        }),
+      );
     case "init":
     case "update": {
       const list = (v: unknown) =>

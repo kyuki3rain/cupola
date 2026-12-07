@@ -29,8 +29,28 @@ export interface BranchStore {
       retried: boolean,
     ) => Promise<{ path: string; text: string } | undefined>,
     message: string,
-  ): Promise<void>;
+    retry?: RetryPolicy,
+  ): Promise<string | undefined>;
+  /**
+   * The commits of the branch's first-parent history, oldest first, with the
+   * files each added or changed. Given `since`, only the commits after it.
+   * Nothing is fetched: call `tip` first.
+   */
+  history(since?: string): Promise<{ commit: string; files: string[] }[]>;
 }
+
+/** How a write that lost a race tries again. */
+export interface RetryPolicy {
+  /** How many pushes are tried in all. */
+  attempts: number;
+  /** How long to wait after the n-th lost race (from 0), in milliseconds. */
+  delayMs?: (attempt: number) => number;
+  /** Waits, injectable for tests. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** The first store's own limit, kept for what writes through it today. */
+const THREE_TRIES: RetryPolicy = { attempts: 3 };
 
 export function branchStore(root: string, branch: string, trackingRef: string): BranchStore {
   async function tip(): Promise<string | undefined> {
@@ -58,11 +78,29 @@ export function branchStore(root: string, branch: string, trackingRef: string): 
         .split("\n")
         .filter((p) => p !== "");
     },
-    async write(change, message) {
+    async history(since) {
+      const range = since ? [`${since}..${trackingRef}`] : [trackingRef];
+      const out = await git(root, [
+        "log",
+        "--first-parent",
+        "--reverse",
+        "--name-only",
+        "--format=%x01%H",
+        ...range,
+      ]);
+      return out
+        .split("\x01")
+        .filter((chunk) => chunk.trim() !== "")
+        .map((chunk) => {
+          const [commit = "", ...files] = chunk.split("\n").filter((l) => l.trim() !== "");
+          return { commit: commit.trim(), files: files.map((f) => f.trim()) };
+        });
+    },
+    async write(change, message, retry = THREE_TRIES) {
       for (let attempt = 0; ; attempt++) {
         const parent = await tip();
         const file = await change(parent, attempt > 0);
-        if (file === undefined) return;
+        if (file === undefined) return undefined;
         const dir = await mkdtemp(join(tmpdir(), "cupola-store-"));
         try {
           const env = { GIT_INDEX_FILE: join(dir, "index") };
@@ -81,13 +119,21 @@ export function branchStore(root: string, branch: string, trackingRef: string): 
           );
           try {
             await git(root, ["push", "--quiet", "origin", `${commit}:refs/heads/${branch}`]);
-            return;
+            return commit;
           } catch (error) {
             const stderr = (error as { stderr?: string }).stderr ?? "";
-            // Only a race is retried: someone else's write landed first. Anything else is reported.
-            const raced = /non-fast-forward|fetch first|\(stale info\)/.test(stderr);
-            if (!raced || attempt >= 2)
+            // Only a race is retried: someone else's write landed first (or created the branch first).
+            // Anything else is reported.
+            const raced =
+              /non-fast-forward|fetch first|\(stale info\)|reference already exists|but expected/.test(
+                stderr,
+              );
+            if (!raced || attempt + 1 >= retry.attempts)
               throw new Error(`could not push ${branch} to origin (${pushProblem(stderr)})`);
+            // A little waiting, so that many writers do not keep colliding in step.
+            const wait = retry.delayMs?.(attempt) ?? 0;
+            if (wait > 0)
+              await (retry.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))))(wait);
           }
         } finally {
           await rm(dir, { recursive: true, force: true });

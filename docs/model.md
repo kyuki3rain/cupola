@@ -218,7 +218,7 @@ stateDiagram-v2
   Running --> Done: the last gate is passed (an operation: its last step recorded)
   BeforeG1 --> Held: hold confirmed
   Running --> Held: hold confirmed
-  Held --> Running: go on
+  Held --> Running: go on (back to where it was held from)
   Held --> BeforeG1: rethink (epic only)
   Held --> Stopped: stop, with a reason
 ```
@@ -228,6 +228,8 @@ stateDiagram-v2
 - **Hold** is the only way a person stops a work. A person says "wait" in any words; the AI shows it
   back as a hold, and the hold is recorded only when the person confirms. Running specs stop at their
   next phase boundary.
+- **Where it goes back to.** "Go on" returns the work to the state it was held from: a draft held
+  before G1 returns to before G1, not to running.
 - **The hold question.** A hold opens a blocking AI → person message to the person who held: **go on**,
   **rethink** (epics only: a revision that goes back through G1, deciding for each spec whether it is
   kept, redone, or dropped), or **stop**. Stopping a work is only ever this answer, given explicitly,
@@ -333,7 +335,7 @@ Every event has the same envelope: its place in the order (one file, ordered by 
 | Progress | `phase.started` | The work or spec, the phase, the session running it. |
 | | `phase.finished` | The outcome (done, redo from a named phase, blocked, needs a resource, later phases skipped) and a note. |
 | | `outside.created`, `outside.cleaned` | Something made outside the repositories (a cloud resource, say), and its cleanup. |
-| | `step.recorded` | One runbook step of an operation: its result, its checks, any stop or undo, and any departure with the reason. |
+| | `step.recorded` | One runbook step of an operation: its result, its checks, any stop or undo, any departure with the reason, and whether it was the last step. |
 | Talk | `words.received` | A person's words as written: author, text, target, host ID. |
 | | `words.interpreted` | How the AI read them: a reply only, a proposed answer to a message, or a proposed hold. |
 | | `message.opened` | An AI → person message: its kind (gate, question, blocked, hold question, confirmation of a reading, follow-up to a No-Go, reply), blocking, addressee, options, recommendation. |
@@ -348,6 +350,12 @@ Every event has the same envelope: its place in the order (one file, ordered by 
   choices move a work" is the code itself.
 - **Merges are read from git** by the CLI, not reported by an adapter, so the gates work on a plain git
   server. Only closing a change unmerged comes from an adapter.
+- **Ids**: a message, a piece of words, a lock request and an outside resource carry an id their writer
+  chooses; answers, releases and changes refer to them by it.
+- **A confirmation applies what it confirms**: choosing `confirm` on a message that proposes a reading
+  (an answer to another message, or a hold) records that proposal as the confirming person's own
+  choice, through the same validation.
+- **A gate's changes are opened together**, so that its answer is not complete early.
 - **Words keep their text**: they are evidence when a case is judged, and can be read again.
 - **No ingest cursor**: host input is deduplicated by its host ID, and where to read from is derived.
 - **The list of specs** is not an event: it is read from the epic's document as merged at G1.
