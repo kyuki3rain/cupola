@@ -1,9 +1,7 @@
 # Cupola model
 
-> **Status: target design.** This is the model Cupola is moving to. The [guide](guide.md) and the code
-> still describe the current method; they will be rewritten to match. Nothing needs migrating: no work
-> is in flight, so the new model replaces the current one outright, and the rule that work in flight
-> keeps its method and documents are migrated (in AGENTS.md) does not apply to this change.
+> **Status: implemented.** The [guide](guide.md) teaches this model and the code follows it. Nothing
+> needs migrating: no work was in flight, so it replaced the earlier method outright.
 
 Japanese: [model.ja.md](model.ja.md)
 

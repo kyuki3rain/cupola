@@ -1,8 +1,8 @@
 # Changelog
 
 Cupola follows [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may change
-behavior; a patch version only fixes. Documents Cupola writes record their format as `method`: work in
-flight keeps its method until done, and `cupola update` moves the rest forward.
+behavior; a patch version only fixes. Documents Cupola writes record their format as `method`; a migration moves
+them forward when a second method exists.
 
 ## Unreleased
 

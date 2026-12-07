@@ -324,8 +324,6 @@ and a gate is answered only when all are merged.
   ],
   "host": { "kind": "github" },
   "tracker": { "kind": "github-issues" },
-  "engine": { "kind": "cc-sdd" },
-  "review": { "reviewer": "subagent" },
   "trust": { "logins": ["alice", "bob"] }
 }
 ```
@@ -344,8 +342,8 @@ and a gate is answered only when all are merged.
 | `paths` | Where Cupola keeps its documents (by default under `.cupola/`). |
 | `verification` | `test_reports`: globs of JUnit XML your test run writes, for `cupola trace`. |
 
-The configuration still accepts `review`, `run`, `models`, `board`, and `trust.associations`; the flow
-does not read them.
+Unknown keys are rejected, so a configuration from the earlier method (`review`, `run`, `models`,
+`board`, `engine`) must drop them. `trust.associations` is accepted, but nothing applies it yet.
 
 ## Commands
 

@@ -13,7 +13,7 @@ sections 2 and 4, so every skill reports the same thing for the same state.
 - epic {{epic-id}}: {{status}}
 
 ## For you to look at
-- cards: {{n}} on {{spec}} — {{question, one line each}}{{ — explainer: <url>, when it has one}}
+- open questions: {{n}} on {{spec}} — {{question, one line each}}{{ — recommendation taken, when non-blocking}}
 - needs confirmation: {{where to read the change, as `cupola status` names it}} ({{n}} items){{; explainers: <url>, … when any}}
 - case drafts filed: {{case-id — one line}}
 - provisional fixes: {{entry — case}}
@@ -22,6 +22,6 @@ sections 2 and 4, so every skill reports the same thing for the same state.
 
 ## Next
 {{exactly one of:}}
-- **Your turn ({{start | acceptance | release | resolution — a gate; or decision}}):** {{what to judge}}, at {{where to read the change | cards}}. Then: `{{command with real IDs}}`
+- **Your turn ({{G1 | G2 | G3 | resolution — a gate; or a question}}):** {{what to judge}}, at {{where to read the change | the open question}}. Then: `{{command with real IDs}}`
 - **Run:** `{{command with real IDs}}`
 - **Nothing to push.**{{ Available when you choose: `command with real IDs` — one line each; …, when the skill lists any}}

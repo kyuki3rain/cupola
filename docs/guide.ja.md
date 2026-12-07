@@ -219,8 +219,6 @@ Cupola はコンポーネント単位で動くので、1 つのリポジトリ�
   ],
   "host": { "kind": "github" },
   "tracker": { "kind": "github-issues" },
-  "engine": { "kind": "cc-sdd" },
-  "review": { "reviewer": "subagent" },
   "trust": { "logins": ["alice", "bob"] }
 }
 ```
@@ -239,7 +237,8 @@ Cupola はコンポーネント単位で動くので、1 つのリポジトリ�
 | `paths` | Cupola の文書の置き場所（既定は `.cupola/` の下）。 |
 | `verification` | `test_reports`: テスト実行が書く JUnit XML の glob。`cupola trace` が使います。 |
 
-設定は `review`、`run`、`models`、`board`、`trust.associations` もまだ受け付けますが、フローはこれらを読みません。
+知らないキーは拒まれます。以前の進め方の設定（`review`、`run`、`models`、`board`、`engine`）からは、それらを
+消す必要があります。`trust.associations` は受け付けますが、まだ何も適用しません。
 
 ## コマンド
 
