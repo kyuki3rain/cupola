@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
+import { adapterRun, warn, withAdapters } from "../adapters/wiring.js";
 import type { Io } from "../io.js";
 import { repoRoot } from "../repo.js";
 import { version } from "../version.js";
@@ -93,11 +94,11 @@ export async function coreCommand(io: Io, args: string[], opts: CoreOptions): Pr
     case "append":
       return append(io, await log(), opts);
     case "status":
-      return status(io, rest[0], opts);
+      return withAdapters(io, () => status(io, rest[0], opts));
     case "wait":
       return wait(io, await log(), opts);
     case "sync":
-      return syncCommand(io, opts);
+      return withAdapters(io, () => syncCommand(io, opts));
     case "choose":
       return choose(io, rest[0], rest[1], opts);
     case "say":
@@ -112,7 +113,9 @@ export async function coreCommand(io: Io, args: string[], opts: CoreOptions): Pr
     case "epic":
       return epicCommand(io, rest[0], rest[1], opts);
     case "run":
-      return runCommand(io, rest[0], rest[1], opts);
+      return rest[0] === "next"
+        ? withAdapters(io, () => runCommand(io, rest[0], rest[1], opts))
+        : runCommand(io, rest[0], rest[1], opts);
     default:
       io.err(USAGE);
       return 1;
@@ -275,7 +278,15 @@ async function wait(io: Io, log: Log, opts: CoreOptions): Promise<number> {
   };
   const timeout = seconds(opts.timeout, "--timeout");
   const interval = seconds(opts.interval, "--interval") ?? INTERVAL_S;
+  const warned = new Set<string>();
+  const adapters = await adapterRun(io);
   const result = await waitUntil(log, condition, {
+    ...(adapters ? { adapters } : {}),
+    // The same warning at every reading is said once.
+    onWarning: (w) => {
+      if (!warned.has(w)) warn(io, w);
+      warned.add(w);
+    },
     trusted: await trustAt(await logRoot(io), io.env),
     ...(timeout === undefined ? {} : { timeoutMs: timeout * 1000 }),
     intervalMs: interval * 1000,

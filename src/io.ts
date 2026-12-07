@@ -1,3 +1,4 @@
+import type { Adapter } from "./core/sync.js";
 import type { EngineGenerator } from "./engine/cc-sdd.js";
 import type { CodeHost } from "./host/host.js";
 import type { Tracker } from "./tracker/tracker.js";
@@ -17,6 +18,8 @@ export interface Io {
   host?: (root: string) => CodeHost;
   /** The tracker adapter for the hub, injectable for tests. */
   tracker?: (root: string) => Tracker;
+  /** The adapters of the project at a root, injectable for tests (the real ones come from its configuration). */
+  adapters?: (root: string) => Promise<Adapter[]>;
   /** Produces the spec engine's files, injectable for tests (the real one runs npx). */
   engine?: EngineGenerator;
 }

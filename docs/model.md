@@ -425,7 +425,8 @@ own business.
   that its origin makes no difference.
 - **Inside the adapter**: everything host-specific. For example, the GitHub adapter shows a `confirm`
   option as a comment asking for a 👍, turns a 👍 on it into the choice `confirm`, and keeps a change a
-  draft exactly while a blocking message is open. It reconciles the host to the current state instead
+  draft exactly while a blocking message is open (the change's own gate message, which waits for the
+  merge, does not count). It reconciles the host to the current state instead
   of reacting to single events, so a missed or repeated run corrects itself.
 - **Cupola still judges.** It checks every choice (the message is open, the key is one of its options,
   the author may answer) and counts only trusted authors, decided at derivation so that changing the

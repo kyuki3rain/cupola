@@ -1,0 +1,131 @@
+import { gh, withBody } from "../host/github.js";
+
+/**
+ * What the GitHub adapter needs of GitHub beyond `CodeHost` (which knows pull requests, not
+ * conversations): the comments on a pull request, the reactions on a comment, and who closed
+ * it. Kept as a small interface so that tests fake it, and as `gh api` calls so that Cupola
+ * still needs nothing but the GitHub CLI.
+ */
+export interface HostComment {
+  /** The host's id for it. */
+  id: string;
+  author: string;
+  /** A bot account (which no person can sign up as). */
+  bot: boolean;
+  body: string;
+  at: string;
+}
+
+export interface HostReaction {
+  id: string;
+  author: string;
+  bot: boolean;
+  /** GitHub's name for the emoji: `+1`, `-1`, `heart`, ... */
+  content: string;
+}
+
+export interface Forum {
+  /** The comments on the pull request, oldest first. */
+  comments(number: number): Promise<HostComment[]>;
+  /** Adds a comment; returns its id. */
+  post(number: number, body: string): Promise<string>;
+  /** Replaces a comment's body. */
+  edit(commentId: string, body: string): Promise<void>;
+  /** The reactions on a comment. */
+  reactions(commentId: string): Promise<HostReaction[]>;
+  /** Who closed the pull request last, when the host says. */
+  closedBy(number: number): Promise<string | undefined>;
+}
+
+/** `gh api --jq` prints one compact JSON value per line. */
+function lines<T>(out: string): T[] {
+  return out === "" ? [] : out.split("\n").map((l) => JSON.parse(l) as T);
+}
+
+interface RawComment {
+  id: number;
+  login: string | null;
+  type: string | null;
+  body: string | null;
+  at: string;
+}
+
+interface RawReaction {
+  id: number;
+  login: string | null;
+  type: string | null;
+  content: string;
+}
+
+/** The forum of the repository checked out at `dir` (`gh` fills `{owner}/{repo}` from its remote). */
+export function ghForum(dir: string): Forum {
+  const who = (r: { login: string | null; type: string | null }) => ({
+    author: r.login ?? "",
+    bot: r.type === "Bot",
+  });
+  return {
+    async comments(number) {
+      const out = await gh(dir, [
+        "api",
+        "--paginate",
+        `repos/{owner}/{repo}/issues/${number}/comments`,
+        "--jq",
+        ".[] | {id, login: .user.login, type: .user.type, body, at: .created_at}",
+      ]);
+      return lines<RawComment>(out).map((c) => ({
+        id: String(c.id),
+        ...who(c),
+        body: c.body ?? "",
+        at: c.at,
+      }));
+    },
+    async post(number, body) {
+      return withBody(body, (file) =>
+        gh(dir, [
+          "api",
+          `repos/{owner}/{repo}/issues/${number}/comments`,
+          "-F",
+          `body=@${file}`,
+          "--jq",
+          ".id",
+        ]),
+      );
+    },
+    async edit(commentId, body) {
+      await withBody(body, (file) =>
+        gh(dir, [
+          "api",
+          "-X",
+          "PATCH",
+          `repos/{owner}/{repo}/issues/comments/${commentId}`,
+          "-F",
+          `body=@${file}`,
+        ]),
+      );
+    },
+    async reactions(commentId) {
+      const out = await gh(dir, [
+        "api",
+        "--paginate",
+        `repos/{owner}/{repo}/issues/comments/${commentId}/reactions`,
+        "--jq",
+        ".[] | {id, login: .user.login, type: .user.type, content}",
+      ]);
+      return lines<RawReaction>(out).map((r) => ({
+        id: String(r.id),
+        ...who(r),
+        content: r.content,
+      }));
+    },
+    async closedBy(number) {
+      const out = await gh(dir, [
+        "api",
+        "--paginate",
+        `repos/{owner}/{repo}/issues/${number}/events`,
+        "--jq",
+        '.[] | select(.event == "closed") | .actor.login',
+      ]);
+      return out.split("\n").filter(Boolean).at(-1);
+    },
+  };
+}

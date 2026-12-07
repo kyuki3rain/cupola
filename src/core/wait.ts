@@ -3,7 +3,7 @@ import { type Condition, holds } from "./conditions.js";
 import { type Derived, type DeriveInput, derive } from "./derive.js";
 import type { LoggedEvent } from "./events.js";
 import type { Log } from "./log.js";
-import { sync } from "./sync.js";
+import { type AdapterRun, sync } from "./sync.js";
 
 export interface WaitOptions extends DeriveInput {
   /** Milliseconds before giving up; none waits for ever. */
@@ -12,6 +12,10 @@ export interface WaitOptions extends DeriveInput {
   intervalMs: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  /** Adapters to ingest from and reconcile at each reading, so that a wait sees the host too. */
+  adapters?: AdapterRun;
+  /** What an adapter reported that did not go well; the wait goes on without it. */
+  onWarning?: (warning: string) => void;
 }
 
 /** Readings that fail in a row before the wait gives up: the origin is gone, not slow. */
@@ -35,7 +39,8 @@ export async function waitUntil(
   for (;;) {
     try {
       forgetRemotes();
-      const synced = await sync(log, cursor);
+      const synced = await sync(log, cursor, opts.adapters);
+      for (const w of synced.warnings) opts.onWarning?.(w);
       events.push(...synced.events);
       cursor = synced.cursor;
       failures = 0;
