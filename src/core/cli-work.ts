@@ -3,7 +3,17 @@ import type { Io } from "../io.js";
 import { appendEvent, eventOf, openCtx } from "./ctx.js";
 import { epicNew, epicRevise, epicTemplate, parseDecisions } from "./epic.js";
 import { aboutKey } from "./events.js";
-import { parseTarget, runFinish, runNextSpec, runNextWork, runRecord, runRelease } from "./run.js";
+import {
+  parseTarget,
+  runFinish,
+  runGate,
+  runNextSpec,
+  runNextWork,
+  runRecord,
+  runRedo,
+  runRelease,
+  runSync,
+} from "./run.js";
 import { loadState, refusal } from "./state.js";
 
 /** The commands that make a work move: an epic's creation, the runs, a choice, and the sync. */
@@ -26,6 +36,8 @@ export interface WorkOptions {
   kind?: string | undefined;
   /** What a rethink does with each spec: `<spec>=keep|redo|drop,...` (`epic revise`). */
   spec?: string | undefined;
+  /** What blocks taking in a base (`run sync`). */
+  blocked?: string | undefined;
 }
 
 export async function readStdin(): Promise<string> {
@@ -134,8 +146,11 @@ export async function runCommand(
   target: string | undefined,
   opts: WorkOptions,
 ): Promise<number> {
-  if (!target || !["next", "record", "release", "finish"].includes(sub ?? ""))
-    throw new Error("run takes next|record|release|finish <work>[/<spec>]");
+  if (
+    !target ||
+    !["next", "record", "release", "finish", "gate", "sync", "redo"].includes(sub ?? "")
+  )
+    throw new Error("run takes next|record|release|finish|gate|sync|redo <work>[/<spec>]");
   const { work, spec } = parseTarget(target);
   const needSpec = () => {
     if (!spec) throw new Error(`${sub} takes <work>/<spec>`);
@@ -158,7 +173,7 @@ export async function runCommand(
   }
   // The right to run and the outcome of a phase belong to a session: it must say which.
   const session = opts.session ?? io.env?.CUPOLA_SESSION;
-  if ((sub === "next" || sub === "record") && !session)
+  if (["next", "record", "gate", "sync"].includes(sub ?? "") && !session)
     throw new Error(
       `run ${sub} takes --session <id> (or CUPOLA_SESSION): the right to run is held by a session`,
     );
@@ -192,7 +207,33 @@ export async function runCommand(
     );
     return 0;
   }
-  const r = await runRelease(ctx, work, needSpec(), { reason: opts.reason, session: opts.session });
+  if (sub === "gate") {
+    if (spec) throw new Error("gate takes <work>");
+    const r = await runGate(ctx, work, {
+      timeoutSeconds: seconds(opts.timeout, "--timeout", 0),
+      intervalSeconds: seconds(opts.interval, "--interval", 5) || 5,
+    });
+    show(io, opts, r, `${work}: ${r.kind}${"reason" in r ? ` (${r.reason})` : ""}`);
+    return 0;
+  }
+  if (sub === "sync") {
+    const r = await runSync(ctx, work, spec, { blocked: opts.blocked });
+    show(
+      io,
+      opts,
+      r,
+      r.kind === "conflict"
+        ? `conflict in ${(r as { files: string[] }).files.join(", ")}`
+        : `${target}: ${r.kind}`,
+    );
+    return 0;
+  }
+  if (sub === "redo") {
+    const r = await runRedo(ctx, work, needSpec(), { from: opts.from, reason: opts.reason });
+    show(io, opts, r, `${target} goes back to ${r.from}`);
+    return 0;
+  }
+  const r = await runRelease(ctx, work, spec, { reason: opts.reason, session: opts.session });
   show(
     io,
     opts,

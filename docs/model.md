@@ -306,6 +306,15 @@ in the wrong place.
   stay), redo (its phases restart with the reason) or drop. A rethought epic's branch takes in the
   default branch first, so its revision can be merged again after a squash merge.
 - **Stop** cleans up: worktrees and local branches go, and the work's locks are released.
+- **Epic branches are per repository.** `epic/<id>` exists in every repository where a spec works; with
+  two or more specs, a spec's G2 change targets it, and G3 opens one change per repository whose epic
+  branch is ahead. A spec's branch and the epic branch take in their base before each phase and before
+  a gate; textual conflicts are the AI's to resolve, behavioral ones become a blocking message.
+- **A refused G3** has no phase to restart from: the AI names the specs to redo and from where, and the
+  epic waits for them like for any spec.
+- **The epic document carries the dependencies and operations.** Each spec has `depends_on`; an
+  operation spec lists the operations to run after the release (`runbook`, `params`). The release
+  creates them in dependency order. An operation is *ready* while it has no step and no phase.
 - **Trust** is a list of logins in the configuration; with none, or with no adapter that can judge host
   accounts, everyone counts.
 

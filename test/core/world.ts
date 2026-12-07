@@ -88,19 +88,24 @@ export async function cupola(
 
 export type MergeStyle = "merge commit" | "squash" | "fast-forward";
 
-/** The human merges a branch into main, in the way they have, and pushes. */
-export function merge(w: World, branch: string, style: MergeStyle) {
-  git(w.human, "checkout", "-q", "main");
-  git(w.human, "pull", "-q", "--ff-only", "origin", "main");
-  git(w.human, "fetch", "-q", "origin", branch);
+/** A human's clone merges a branch into another (`main` by default), in the way they have, and pushes. */
+export function mergeIn(dir: string, branch: string, style: MergeStyle, into = "main") {
+  git(dir, "fetch", "-q", "origin", into);
+  git(dir, "checkout", "-q", "-B", into, `origin/${into}`);
+  git(dir, "fetch", "-q", "origin", branch);
   if (style === "merge commit")
-    git(w.human, "merge", "-q", "--no-ff", "-m", `merge ${branch}`, "FETCH_HEAD");
-  else if (style === "fast-forward") git(w.human, "merge", "-q", "--ff-only", "FETCH_HEAD");
+    git(dir, "merge", "-q", "--no-ff", "-m", `merge ${branch}`, "FETCH_HEAD");
+  else if (style === "fast-forward") git(dir, "merge", "-q", "--ff-only", "FETCH_HEAD");
   else {
-    git(w.human, "merge", "-q", "--squash", "FETCH_HEAD");
-    git(w.human, "commit", "-qm", `${branch} (#1)`);
+    git(dir, "merge", "-q", "--squash", "FETCH_HEAD");
+    git(dir, "commit", "-qm", `${branch} (#1)`);
   }
-  git(w.human, "push", "-q", "origin", "HEAD:main");
+  git(dir, "push", "-q", "origin", `HEAD:${into}`);
+}
+
+/** The human merges a branch into main, in the way they have, and pushes. */
+export function merge(w: World, branch: string, style: MergeStyle, into = "main") {
+  mergeIn(w.human, branch, style, into);
 }
 
 /** A phase agent's work: a file committed and pushed from the spec's worktree. */
@@ -118,16 +123,19 @@ export const S1 = ["--session", "s1"];
 export async function runPhases(
   w: World,
   phases: string[] = ["note", "build", "verify", "review"],
+  target = "csv-export/api",
+  files: Record<string, string> = { "src/export.txt": "csv\n" },
 ) {
   const seen: string[] = [];
   for (let i = 0; i < phases.length; i++) {
-    const next = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
+    const next = await cupola(w, ["run", "next", target, ...S1]);
     expect(next.json.kind, next.out).toBe("phase");
     seen.push(next.json.phase);
     const { worktree, branch, note } = next.json.given;
     if (next.json.phase === "note") commitWork(worktree, branch, note, "# note\n");
-    if (next.json.phase === "build") commitWork(worktree, branch, "src/export.txt", "csv\n");
-    const rec = await cupola(w, ["run", "record", "csv-export/api", ...S1], {
+    if (next.json.phase === "build")
+      for (const [file, text] of Object.entries(files)) commitWork(worktree, branch, file, text);
+    const rec = await cupola(w, ["run", "record", target, ...S1], {
       stdin: { outcome: "done", note: `${next.json.phase} done` },
     });
     expect(rec.code, rec.err).toBe(0);

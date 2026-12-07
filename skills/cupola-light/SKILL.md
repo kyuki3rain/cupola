@@ -1,6 +1,6 @@
 ---
 name: cupola-light
-description: Internal phase skill of the spec runner for a light spec - the design note, build, verify, and review phases, one per fresh agent, given the phase as an argument. Called by cupola-run's spec runner, never by a person.
+description: Internal phase skill of the spec runner for a light spec, delivered by deploy (code) or by operation (a runbook) - the design note, build, verify, and review phases, one per fresh agent, given the phase as an argument. Called by cupola-run's spec runner, never by a person.
 ---
 
 # cupola-light
@@ -36,6 +36,17 @@ JSON at `given.outcome`, one of:
 
 `redo` goes back to `note`, `build` or `verify`, never forward. `blocked` waits for a person.
 
+## Delivery
+
+`given.spec.delivery` says what the spec delivers. **`deploy`**: code and tests, merged and deployed with the
+release; the phases below as written. **`operation`**: a **runbook**, a document in the repository that
+people follow after the release (the epic's `operations:` for this spec name the path to write it at, and
+the parameters it takes). The phases keep their names and order; the differences are in "A runbook spec"
+below. A migration script is code (deploy); running it is the runbook's step. Whatever the delivery, the
+change targets `given.base` (the default branch, or the epic's branch with several specs): diff against
+that, and note that other specs of the epic may have merged into it, so what they delivered is already in
+your worktree.
+
 ## Phases
 
 ### note
@@ -67,3 +78,27 @@ did not write it. Check it against the epic's goals and the note: missing behavi
 goals, broken conventions, risks the tests would not catch, leftovers. Fix nothing here. No findings:
 `done`. Findings that need code changes: `redo` from `build` (or `note`, if the approach is wrong), with
 the findings as the note, most important first. Do not redo for matters of taste.
+
+## A runbook spec
+
+For a spec delivered by operation, the phases do this instead of writing and testing code:
+
+- **note**: the same short note, for the runbook: what it does to the running system, the parameters, the
+  steps in a line each, how each is checked, when to stop, how to undo, and what is needed to rehearse it
+  (an environment, data, the code of a spec it depends on, already in your worktree when that spec merged).
+- **build**: write the runbook with `cupola core runbook template` at the path the epic names (or
+  `<paths.runbooks>/<id>.md` of the repository's configuration, `.cupola/runbooks/` by default). Steps are
+  small and each has `do`, `check`, `stop when`, `undo`. Any script it runs is code: write it with its
+  tests, as in a deploy spec. Parameters are named in the front matter and used as `<param>`. Commit and
+  push. `done`.
+- **verify**: **rehearse** it: follow the runbook as written, step by step, in a test environment, with
+  parameters made for the rehearsal, and check each `check`. Record in the runbook's "Rehearsal" section what
+  you rehearsed (where, with what, the result) and amend any step the rehearsal showed wrong (that is a
+  `redo` from `build` if it changes more than a line). When there is no test environment, or it lacks what
+  the rehearsal needs, do not pretend: write in "Rehearsal" `not rehearsed: <why>` and what that leaves
+  unproven, say the same in the outcome note, and finish `done` (G2 judges it). A missing credential or
+  service that the project does have is `blocked`, as in a deploy spec. Never rehearse against production.
+- **review**: read the runbook as the person who will follow it at the time: can every step be done from the
+  text alone, is every irreversible step marked, does every step say when to stop and how to undo, are the
+  parameters complete, does the rehearsal say what was actually done. Findings go back as a `redo` from
+  `build` (or `note`), as in a deploy spec.

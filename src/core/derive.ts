@@ -85,6 +85,8 @@ export interface ChangeState {
   repo: string;
   ref: string;
   head?: string;
+  /** The branch it is made against; the default branch when absent. */
+  base?: string;
   status: "open" | "merged" | "closed";
 }
 
@@ -103,6 +105,9 @@ export interface WorkState {
    */
   rethinking?: boolean;
   cases: string[];
+  /** For an operation: the runbook it follows and the parameters it is given. */
+  runbook?: string;
+  params?: Record<string, string>;
   /** Why a stopped work was stopped. */
   stopReason?: string;
   specs: Record<string, SpecState>;
@@ -400,6 +405,8 @@ export function derive(events: Event[], input: DeriveInput): Derived {
           // A catalog or an operation starts in Running: it passes no G1.
           state: event.workKind === "epic" ? "before-g1" : "running",
           cases: [...event.cases],
+          ...(event.runbook === undefined ? {} : { runbook: event.runbook }),
+          ...(event.params === undefined ? {} : { params: event.params }),
           specs: {},
         };
         for (const id of event.cases) cases[id]?.works.push(event.work);
@@ -427,6 +434,12 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         break;
       case "phase.finished":
         delete running[aboutKey(event.about)];
+        // A spec sent back after its G2 was merged (a refused G3, a rethink) is not done any more.
+        if (event.outcome.kind === "redo" && event.about.kind === "spec") {
+          const w = works[event.about.work];
+          const s = w?.specs[event.about.spec];
+          if (w && s && s.state === "done" && w.state !== "done") s.state = "running";
+        }
         // A spec sent back (a redo, as a rethink does) leaves the gate it had open moot.
         if (event.outcome.kind === "redo")
           for (const [id, m] of messages)
@@ -528,6 +541,7 @@ export function derive(events: Event[], input: DeriveInput): Derived {
           repo: event.repo,
           ref: event.ref,
           ...(event.head === undefined ? {} : { head: event.head }),
+          ...(event.base === undefined ? {} : { base: event.base }),
           status: "open",
         };
         break;

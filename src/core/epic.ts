@@ -10,16 +10,21 @@ import { openGate } from "./gates.js";
 import { fetchDefaultBranch } from "./merges.js";
 import { epicBranch, epicDocPath, epicWorktreeName } from "./names.js";
 import { LIGHT_PHASES } from "./phases.js";
+import { hubPlace } from "./places.js";
 import { loadState } from "./state.js";
 import { ensureWorktree, worktreePath } from "./trees.js";
 
-/** The epic template this stage serves, from the package (reconciled with the method's templates later). */
-export function epicTemplate(): string {
+/** A template this stage serves, from the package (reconciled with the method's templates later). */
+function coreTemplate(name: string): string {
   return readFileSync(
-    fileURLToPath(new URL("../../templates/core/epic.md", import.meta.url)),
+    fileURLToPath(new URL(`../../templates/core/${name}.md`, import.meta.url)),
     "utf8",
   );
 }
+
+export const epicTemplate = () => coreTemplate("epic");
+/** What a spec delivered by operation writes: the runbook, which operations follow after the release. */
+export const runbookTemplate = () => coreTemplate("runbook");
 
 /** The components the project's configuration names; undefined when it has none to check against. */
 async function configuredComponents(root: string): Promise<string[] | undefined> {
@@ -38,7 +43,7 @@ async function commitDoc(
   message: string,
   opts: { catchUp?: boolean } = {},
 ): Promise<void> {
-  const path = await ensureWorktree(ctx, epicBranch(id), epicWorktreeName(id));
+  const path = await ensureWorktree(ctx.main, epicBranch(id), epicWorktreeName(id));
   if (opts.catchUp) {
     // A rethought epic was merged once: its branch takes in the default branch first (a squash
     // merge left it without the branch's history), so that the revision can be merged again.
@@ -101,7 +106,7 @@ export async function epicNew(
   const gate = await openGate(ctx, fresh.derived, {
     about: { kind: "work", id },
     gate: "G1",
-    branch: epicBranch(id),
+    targets: [{ repo: (await hubPlace(ctx)).repo, root: ctx.root, branch: epicBranch(id) }],
     what: `accept epic ${id}: ${doc.title}`,
   });
   return {
@@ -171,9 +176,7 @@ export async function epicRevise(
           `epic ${id} was rethought: say what happens to spec ${spec} (--spec ${spec}=${SPEC_DECISIONS.join("|")})`,
         );
       if (decision === "drop")
-        throw new Error(
-          `dropping spec ${spec} is not built: the first version's epic has one spec, and none would be left; keep or redo it, or stop the epic`,
-        );
+        throw new Error(`dropping spec ${spec} is not built yet: keep or redo it`);
       if (!doc.specs.some((s) => s.id === spec))
         throw new Error(
           `spec ${spec} is ${decision === "keep" ? "kept" : "redone"} but not in the revised epic`,
@@ -210,7 +213,7 @@ export async function epicRevise(
   const gate = await openGate(ctx, fresh.derived, {
     about: { kind: "work", id },
     gate: "G1",
-    branch: epicBranch(id),
+    targets: [{ repo: (await hubPlace(ctx)).repo, root: ctx.root, branch: epicBranch(id) }],
     what: `accept epic ${id}: ${doc.title}`,
   });
   return { work: id, branch: gate.branch, reopened: true, gate: gate.message };

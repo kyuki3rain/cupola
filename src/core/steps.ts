@@ -1,6 +1,8 @@
 import type { Ctx } from "./ctx.js";
-import { epicBranch, runResource, specBranch } from "./names.js";
-import { planSpec } from "./plan.js";
+import { type EpicDoc, hasEpicBranch } from "./epic-doc.js";
+import { epicBranch, epicRunResource, runResource, specBranch } from "./names.js";
+import { placeOf, placesOfEpic } from "./places.js";
+import { planEpic, planSpec } from "./plan.js";
 import type { State } from "./state.js";
 import { treeLeft } from "./trees.js";
 
@@ -20,10 +22,51 @@ export interface Step {
   skill?: string;
 }
 
+/** Whether a worktree or local branch of the epic is left in any repository it worked in. */
+async function treesLeft(
+  ctx: Ctx,
+  st: State,
+  id: string,
+  doc: EpicDoc | undefined,
+): Promise<boolean> {
+  const w = st.derived.works[id];
+  if (!w) return false;
+  const places = doc ? await placesOfEpic(ctx, doc.specs) : [await placeOf(ctx, w.component)];
+  for (const p of places) if (await treeLeft(p.main, epicBranch(id))) return true;
+  for (const s of Object.keys(w.specs)) {
+    const spec = doc?.specs.find((x) => x.id === s);
+    const main = spec ? (await placeOf(ctx, spec.component)).main : ctx.main;
+    if (await treeLeft(main, specBranch(id, s))) return true;
+  }
+  return false;
+}
+
+const params = (p: Record<string, string> | undefined) =>
+  Object.entries(p ?? {})
+    .map(([k, v]) => `${k}=${v}`)
+    .join(", ");
+
 export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
   const steps: Step[] = [];
   const run = (work: string) => `cupola-run ${work}`;
   for (const w of Object.values(st.derived.works)) {
+    if (w.kind === "operation") {
+      // Ready until its first step is recorded: a person starts it, with the released runbook as the agreement.
+      const started = st.plain.some(
+        (e) =>
+          (e.kind === "step.recorded" || e.kind === "phase.started") &&
+          e.about.kind === "work" &&
+          e.about.id === w.id,
+      );
+      if (w.state === "running" && !started)
+        steps.push({
+          work: w.id,
+          who: "person",
+          do: `operation ready: ${w.runbook ?? "a runbook"}${w.params && Object.keys(w.params).length > 0 ? ` (${params(w.params)})` : ""}; start it when you want it run`,
+          skill: `cupola-operate ${w.id}`,
+        });
+      continue;
+    }
     if (w.kind !== "epic") continue;
     const doc = st.docs.get(w.id);
     const noGo = st.derived.unexplained.find(
@@ -92,10 +135,8 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
       const stopped = w.state === "stopped";
       const left =
         (stopped && Object.keys(w.specs).some((s) => st.derived.locks[runResource(w.id, s)])) ||
-        (await treeLeft(ctx, epicBranch(w.id))) ||
-        (
-          await Promise.all(Object.keys(w.specs).map((s) => treeLeft(ctx, specBranch(w.id, s))))
-        ).some(Boolean);
+        (stopped && st.derived.locks[epicRunResource(w.id)] !== undefined) ||
+        (await treesLeft(ctx, st, w.id, doc));
       steps.push(
         left
           ? {
@@ -134,7 +175,9 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
             work: w.id,
             spec: s.id,
             who: "person",
-            do: `Review branch ${specBranch(w.id, s.id)} and merge it into the default branch to accept G2${doc.specs.length === 1 ? ", which releases the epic" : ""}; to answer No-Go, choose \`reject\` on ${plan.gate.id} with the reason. Then:`,
+            do: hasEpicBranch(doc)
+              ? `Review branch ${specBranch(w.id, s.id)} and merge it into ${epicBranch(w.id)} to accept G2; to answer No-Go, choose \`reject\` on ${plan.gate.id} with the reason. Then:`
+              : `Review branch ${specBranch(w.id, s.id)} and merge it into the default branch to accept G2, which releases the epic; to answer No-Go, choose \`reject\` on ${plan.gate.id} with the reason. Then:`,
             skill: run(w.id),
           });
           break;
@@ -162,9 +205,57 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
         case "unsupported":
           steps.push({ work: w.id, spec: s.id, who: "none", do: `Spec ${s.id}: ${plan.reason}` });
           break;
+        case "depends":
+          steps.push({
+            work: w.id,
+            spec: s.id,
+            who: "none",
+            do: `Spec ${s.id} waits for ${plan.on.join(", ")} to pass G2`,
+          });
+          break;
         default:
           break;
       }
+    }
+    // Every spec through G2: the epic's own turn, G3 (the release).
+    const epic = planEpic(st, w.id, doc);
+    switch (epic.kind) {
+      case "open-g3":
+        steps.push({
+          work: w.id,
+          who: "ai",
+          do: `Every spec of ${w.id} passed G2: open G3 (the release)`,
+          skill: run(w.id),
+        });
+        break;
+      case "g3":
+        steps.push({
+          work: w.id,
+          who: "person",
+          do: `Review ${epicBranch(w.id)} (in each repository it has changes) and merge it into the default branch to release the epic; every change of ${epic.gate.id} must be merged; to answer No-Go, choose \`reject\` on ${epic.gate.id} with the reason. Then:`,
+          skill: run(w.id),
+        });
+        break;
+      case "g3-refused":
+        steps.push({
+          work: w.id,
+          who: "ai",
+          do: `G3 of ${w.id} was answered No-Go${epic.reason ? ` (${epic.reason})` : ""}: redo the spec(s) it names with \`cupola core run redo\``,
+          skill: run(w.id),
+        });
+        break;
+      case "blocked": {
+        const first = epic.messages[0];
+        steps.push({
+          work: w.id,
+          who: "person",
+          do: `${first?.addressee ?? "Anyone trusted"} answers ${first?.id} (${first?.messageKind}): ${first?.text}. Then:`,
+          skill: run(w.id),
+        });
+        break;
+      }
+      default:
+        break;
     }
   }
   return steps;

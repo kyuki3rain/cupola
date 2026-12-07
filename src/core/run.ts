@@ -4,22 +4,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { pathsAt } from "../config.js";
+import { abortTakeIn, ensureEpicBranch, type TakeIn, takeIn } from "./branches.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import type { OpenMessage, Request } from "./derive.js";
-import type { EpicDoc, EpicSpec } from "./epic-doc.js";
+import { type EpicDoc, type EpicSpec, hasEpicBranch } from "./epic-doc.js";
+import { type About, aboutKey } from "./events.js";
 import { openGate } from "./gates.js";
-import { fetchDefaultBranch } from "./merges.js";
+import { fetchDefaultBranch, pushedBranch } from "./merges.js";
 import {
   epicBranch,
   epicDocPath,
+  epicRunResource,
   epicWorktreeName,
   runResource,
   specBranch,
   specDir,
   specWorktreeName,
 } from "./names.js";
-import { LIGHT_PHASES, LIGHT_SKILL } from "./phases.js";
-import { type Plan, planSpec, specAbout } from "./plan.js";
+import { LIGHT_PHASES, LIGHT_SKILL, REJECT_RESTART } from "./phases.js";
+import { type Place, placeOf, placesOfEpic, rootOfPlace } from "./places.js";
+import { type EpicPlan, type Plan, planEpic, planSpec, specAbout } from "./plan.js";
 import { loadState, type State } from "./state.js";
 import { ensureWorktree, removeTree, treeLeft } from "./trees.js";
 import { waitUntil } from "./wait.js";
@@ -68,18 +72,33 @@ export interface LockOptions {
   intervalSeconds: number;
 }
 
+/** The right to run a spec, or the epic's own steps: the resource it is, and what it is about. */
+interface Right {
+  about: About;
+  resource: string;
+}
+
+const specRight = (work: string, spec: string): Right => ({
+  about: specAbout(work, spec),
+  resource: runResource(work, spec),
+});
+const epicRight = (work: string): Right => ({
+  about: { kind: "work", id: work },
+  resource: epicRunResource(work),
+});
+
 /** Requests the right to run and waits for it; gives the request up when it did not come in time. */
 async function acquire(
   ctx: Ctx,
   st: State,
-  spec: ReturnType<typeof specAbout>,
+  right: Right,
   opts: LockOptions,
 ): Promise<{ held: true } | { held: false; holder?: Request }> {
-  const resource = runResource(spec.work, spec.spec);
+  const { resource, about } = right;
   let id = ownRequests(st, ctx, resource)[0]?.id;
   if (!id) {
     id = `run-${ctx.session}-${randomBytes(3).toString("hex")}`;
-    await appendEvent(ctx, "lock.requested", spec, { id, resource });
+    await appendEvent(ctx, "lock.requested", about, { id, resource });
   }
   const result = await waitUntil(
     ctx.log,
@@ -94,14 +113,14 @@ async function acquire(
   );
   if (result.held) return { held: true };
   // Nobody is left waiting on a runner that went away.
-  await appendEvent(ctx, "lock.released", spec, { request: id, reason: "gave up waiting" });
+  await appendEvent(ctx, "lock.released", about, { request: id, reason: "gave up waiting" });
   const holder = result.derived.locks[resource]?.holder;
   return holder ? { held: false, holder } : { held: false };
 }
 
-async function release(ctx: Ctx, st: State, spec: ReturnType<typeof specAbout>, reason?: string) {
-  for (const r of ownRequests(st, ctx, runResource(spec.work, spec.spec)))
-    await appendEvent(ctx, "lock.released", spec, {
+async function release(ctx: Ctx, st: State, right: Right, reason?: string) {
+  for (const r of ownRequests(st, ctx, right.resource))
+    await appendEvent(ctx, "lock.released", right.about, {
       request: r.id,
       ...(reason ? { reason } : {}),
     });
@@ -110,18 +129,18 @@ async function release(ctx: Ctx, st: State, spec: ReturnType<typeof specAbout>, 
 /**
  * `run release`: the lock is released by whoever holds it, when the run ends
  * some way `run next` does not see. A person releasing someone else's gives a
- * reason, which is kept in the log.
+ * reason, which is kept in the log. Without a spec it is the epic's own right.
  */
 export async function runRelease(
   ctx: Ctx,
   work: string,
-  specId: string,
+  specId: string | undefined,
   opts: { reason?: string | undefined; session?: string | undefined },
 ): Promise<{ released: string[] }> {
   const st = await loadState(ctx, { ingest: false });
-  specOf(st, work, specId);
-  const about = specAbout(work, specId);
-  const resource = runResource(work, specId);
+  if (specId) specOf(st, work, specId);
+  else if (!st.derived.works[work]) throw new Error(`there is no work ${work}`);
+  const { about, resource } = specId ? specRight(work, specId) : epicRight(work);
   const requests = opts.session
     ? Object.values(st.derived.requests).filter(
         (r) =>
@@ -188,6 +207,8 @@ function describePlan(plan: Plan): { kind: string } & Record<string, unknown> {
       return { kind: "done" };
     case "unsupported":
       return { kind: "unsupported", reason: plan.reason };
+    case "depends":
+      return { kind: "waiting", reason: "depends", on: plan.on };
     case "blocked":
       return { kind: "waiting", reason: "blocked", messages: plan.messages.map(message) };
     case "gate":
@@ -198,7 +219,29 @@ function describePlan(plan: Plan): { kind: string } & Record<string, unknown> {
   }
 }
 
-/** The session level: each spec of the epic and what it needs, nothing finer. */
+/** The epic's own plan as a skill reads it. */
+function describeEpicPlan(plan: EpicPlan): { kind: string } & Record<string, unknown> {
+  switch (plan.kind) {
+    case "specs":
+      return { kind: "specs" };
+    case "open-g3":
+      return { kind: "run", step: "open-g3" };
+    case "g3":
+      return { kind: "waiting", reason: "gate", gate: "G3", message: message(plan.gate) };
+    case "g3-refused":
+      return { kind: "run", step: "redo", ...(plan.reason ? { reason: plan.reason } : {}) };
+    case "no-go":
+      return { kind: "waiting", reason: "no-go-follow-up", message: plan.message };
+    case "blocked":
+      return { kind: "waiting", reason: "blocked", messages: plan.messages.map(message) };
+  }
+}
+
+/**
+ * The session level: each spec of the epic and what it needs, nothing finer; every spec that can
+ * run now is in `runnable` (the session starts a runner for each), and `epic` says what the epic
+ * itself needs once its specs are through G2 (`run gate` opens G3).
+ */
 export async function runNextWork(ctx: Ctx, work: string) {
   const st = await loadState(ctx);
   const w = st.derived.works[work];
@@ -211,13 +254,20 @@ export async function runNextWork(ctx: Ctx, work: string) {
   });
   const open = unanswered(st, work);
   const runnable = specs.filter((s) => s.kind === "run").map((s) => s.spec);
-  const kind = w.state === "done" ? "done" : runnable.length > 0 ? "run" : "waiting";
+  const epic = describeEpicPlan(planEpic(st, work, doc));
+  const kind =
+    w.state === "done"
+      ? "done"
+      : runnable.length > 0 || (epic.kind === "run" && epic.step === "open-g3")
+        ? "run"
+        : "waiting";
   return {
     work,
     state: w.state,
     kind,
     runnable,
     specs,
+    epic,
     ...(open.length > 0 ? { unanswered: open } : {}),
   };
 }
@@ -225,11 +275,13 @@ export async function runNextWork(ctx: Ctx, work: string) {
 export interface PhaseGiven {
   epic: { id: string; title: string; path: string };
   spec: EpicSpec;
-  /** The base the spec's change is made against. */
+  /** The repository the spec works in. */
+  repo: string;
+  /** The branch the spec's change is made against: the default branch, or the epic's with several specs. */
   base: string;
   branch: string;
   worktree: string;
-  /** Where the design note is, relative to the worktree. */
+  /** Where the design note (or the runbook spec's note) is, relative to the worktree. */
   note: string;
   /** Where the phase writes its outcome (JSON), for the runner to record. */
   outcome: string;
@@ -243,14 +295,47 @@ export function outcomePath(work: string, spec: string, phase: string): string {
   return join(dir, `${work}--${spec}--${phase}.json`);
 }
 
+/** What a branch that had to take in its base says when it could not: where, and what to do. */
+function conflictResult(
+  work: string,
+  spec: string | undefined,
+  at: { repo: string; branch: string; worktree: string; from: string },
+  files: string[],
+) {
+  return {
+    work,
+    ...(spec === undefined ? {} : { spec }),
+    kind: "conflict",
+    ...at,
+    files,
+    resolve: `resolve the files in the worktree (textual conflicts), stage them, then \`run sync ${work}${spec ? `/${spec}` : ""}\`; for a conflict that is about behavior, \`run sync ... --blocked "<note>"\``,
+  };
+}
+
+/** Where a spec's branch is cut from and merged into: the default branch, or the epic's branch. */
+async function baseOfSpec(
+  ctx: Ctx,
+  doc: EpicDoc,
+  work: string,
+  place: Place,
+): Promise<{ name: string; ref: string }> {
+  if (hasEpicBranch(doc)) {
+    const branch = epicBranch(work);
+    return { name: branch, ref: await ensureEpicBranch(rootOfPlace(ctx, place), work) };
+  }
+  const base = await fetchDefaultBranch(rootOfPlace(ctx, place));
+  return { name: base.name, ref: `origin/${base.name}` };
+}
+
 /** The spec level: takes the right to run, then starts the next phase or opens the gate. */
 export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: LockOptions) {
   let st = await loadState(ctx);
   let { doc, spec } = specOf(st, work, specId);
-  const about = specAbout(work, specId);
+  const right = specRight(work, specId);
+  const about = right.about as ReturnType<typeof specAbout>;
   let plan = planSpec(st, work, spec);
   if (plan.kind !== "phase" && plan.kind !== "open-gate") {
-    await release(ctx, st, about);
+    await release(ctx, st, right);
     return {
       work,
       spec: specId,
@@ -258,7 +343,7 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
       ...(plan.kind === "gate" ? { unanswered: unanswered(st, work) } : {}),
     };
   }
-  const taken = await acquire(ctx, st, about, lock);
+  const taken = await acquire(ctx, st, right, lock);
   if (!taken.held)
     return {
       work,
@@ -271,15 +356,45 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
   st = await loadState(ctx);
   ({ doc, spec } = specOf(st, work, specId));
   plan = planSpec(st, work, spec);
+  if (plan.kind !== "phase" && plan.kind !== "open-gate") {
+    await release(ctx, st, right);
+    return {
+      work,
+      spec: specId,
+      ...describePlan(plan),
+      ...(plan.kind === "gate" ? { unanswered: unanswered(st, work) } : {}),
+    };
+  }
+
+  // The spec works in its component's repository, on a branch cut from its base; a base that moved
+  // is taken in before the phase or the gate, so that what is reviewed is what will be merged.
+  const place = await placeOf(ctx, spec.component);
+  const root = rootOfPlace(ctx, place);
+  const branch = specBranch(work, specId);
+  const base = await baseOfSpec(ctx, doc, work, place);
+  const worktree = await ensureWorktree(place.main, branch, specWorktreeName(work, specId), {
+    from: base.ref,
+  });
+  if (hasEpicBranch(doc)) {
+    const merged = await takeIn(worktree, branch, base);
+    if (merged.kind === "conflict")
+      return conflictResult(
+        work,
+        specId,
+        { repo: place.repo, branch, worktree, from: base.name },
+        merged.files,
+      );
+  }
 
   if (plan.kind === "open-gate") {
+    const multi = hasEpicBranch(doc);
     const opened = await openGate(ctx, st.derived, {
       about,
       gate: "G2",
-      branch: specBranch(work, specId),
-      what: `accept spec ${specId} of epic ${work}: ${doc.title}${doc.specs.length === 1 ? " (merging it releases the epic)" : ""}`,
+      targets: [{ repo: place.repo, root, branch, ...(multi ? { base: base.name } : {}) }],
+      what: `accept spec ${specId} of epic ${work}: ${doc.title}${multi ? ` (merging it into ${base.name} takes it in; G3 releases the epic)` : " (merging it releases the epic)"}`,
     });
-    await release(ctx, await loadState(ctx, { ingest: false }), about);
+    await release(ctx, await loadState(ctx, { ingest: false }), right);
     return {
       work,
       spec: specId,
@@ -293,24 +408,14 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
       unanswered: unanswered(st, work),
     };
   }
-  if (plan.kind !== "phase") {
-    await release(ctx, st, about);
-    return {
-      work,
-      spec: specId,
-      ...describePlan(plan),
-      ...(plan.kind === "gate" ? { unanswered: unanswered(st, work) } : {}),
-    };
-  }
 
   const paths = await pathsAt(ctx.root);
-  const branch = specBranch(work, specId);
-  const worktree = await ensureWorktree(ctx, branch, specWorktreeName(work, specId));
   await appendEvent(ctx, "phase.started", about, { phase: plan.phase, session: ctx.session });
   const given: PhaseGiven = {
     epic: { id: work, title: doc.title, path: epicDocPath(paths, work) },
     spec,
-    base: (await fetchDefaultBranch(ctx.root)).name,
+    repo: place.repo,
+    base: base.name,
     branch,
     worktree,
     note: `${specDir(paths, work, specId)}/note.md`,
@@ -326,6 +431,199 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
     phases: LIGHT_PHASES,
     given,
   };
+}
+
+// --- the epic's own steps: G3, taking in the default branch, redoing a spec ----
+
+const epicTrees = (ctx: Ctx, doc: EpicDoc) => placesOfEpic(ctx, doc.specs);
+
+/**
+ * `run gate <work>`: once every spec is through G2, takes the default branch into the epic's
+ * branch in each repository (so that the release can be merged) and opens G3: one change for
+ * each repository whose epic branch has something the default branch lacks, all opened together.
+ * A conflict is reported with its files and left in the epic's worktree to resolve.
+ */
+export async function runGate(ctx: Ctx, work: string, lock: LockOptions) {
+  let st = await loadState(ctx);
+  const doc = st.docs.get(work);
+  if (!st.derived.works[work] || !doc) throw new Error(`there is no epic ${work}`);
+  const right = epicRight(work);
+  let plan = planEpic(st, work, doc);
+  if (plan.kind !== "open-g3") return { work, ...describeEpicPlan(plan) };
+  const taken = await acquire(ctx, st, right, lock);
+  if (!taken.held)
+    return {
+      work,
+      kind: "waiting",
+      reason: "lock",
+      ...(taken.holder ? { holder: who(taken.holder), since: taken.holder.at } : {}),
+    };
+  st = await loadState(ctx);
+  plan = planEpic(st, work, doc);
+  if (plan.kind !== "open-g3") {
+    await release(ctx, st, right);
+    return { work, ...describeEpicPlan(plan) };
+  }
+  const targets = [];
+  const base = await fetchDefaultBranch(ctx.root);
+  for (const place of await epicTrees(ctx, doc)) {
+    const branch = epicBranch(work);
+    const root = rootOfPlace(ctx, place);
+    await ensureEpicBranch(place.main, work);
+    const worktree = await ensureWorktree(place.main, branch, epicWorktreeName(work));
+    const merged = await takeIn(worktree, branch, { ref: `refs/remotes/origin/${base.name}` });
+    if (merged.kind === "conflict")
+      return conflictResult(
+        work,
+        undefined,
+        { repo: place.repo, branch, worktree, from: base.name },
+        merged.files,
+      );
+    // The hub's branch carries the document G1 merged: nothing to accept there once it is in.
+    if ((await pushedBranch(root, branch))?.ahead) targets.push({ repo: place.repo, root, branch });
+  }
+  const opened = await openGate(ctx, st.derived, {
+    about: right.about,
+    gate: "G3",
+    targets,
+    what: `release epic ${work}: ${doc.title}`,
+  });
+  await release(ctx, await loadState(ctx, { ingest: false }), right);
+  return {
+    work,
+    kind: "waiting",
+    reason: "gate",
+    gate: "G3",
+    opened: true,
+    message: opened.message,
+    changes: opened.changes,
+    unanswered: unanswered(st, work),
+  };
+}
+
+/**
+ * `run sync <work>[/<spec>]`: finishes taking in a base that stopped on conflicts (the files
+ * are resolved and staged: commits and pushes), or says which files still conflict. With
+ * `blocked` the merge is given up instead and a blocking message says why: the conflict is
+ * about behavior, which is a person's to settle.
+ */
+export async function runSync(
+  ctx: Ctx,
+  work: string,
+  specId: string | undefined,
+  opts: { blocked?: string | undefined },
+) {
+  const st = await loadState(ctx, { ingest: false });
+  const doc = st.docs.get(work);
+  if (!st.derived.works[work] || !doc) throw new Error(`there is no epic ${work}`);
+  const about: About = specId ? specAbout(work, specId) : { kind: "work", id: work };
+  const right = specId ? specRight(work, specId) : epicRight(work);
+  const trees: {
+    place: Place;
+    branch: string;
+    name: string;
+    from: { name: string; ref: string };
+  }[] = [];
+  if (specId) {
+    const { spec } = specOf(st, work, specId);
+    const place = await placeOf(ctx, spec.component);
+    trees.push({
+      place,
+      branch: specBranch(work, specId),
+      name: specWorktreeName(work, specId),
+      from: await baseOfSpec(ctx, doc, work, place),
+    });
+  } else {
+    const base = await fetchDefaultBranch(ctx.root);
+    for (const place of await epicTrees(ctx, doc))
+      trees.push({
+        place,
+        branch: epicBranch(work),
+        name: epicWorktreeName(work),
+        from: { name: base.name, ref: `refs/remotes/origin/${base.name}` },
+      });
+  }
+  const results: { repo: string; result: TakeIn; worktree: string; from: string }[] = [];
+  for (const t of trees) {
+    const worktree = await ensureWorktree(t.place.main, t.branch, t.name);
+    if (opts.blocked) {
+      await abortTakeIn(worktree);
+      continue;
+    }
+    results.push({
+      repo: t.place.repo,
+      result: await takeIn(worktree, t.branch, t.from),
+      worktree,
+      from: t.from.name,
+    });
+  }
+  if (opts.blocked !== undefined) {
+    if (!opts.blocked.trim()) throw new Error("a blocked sync says what blocks it (--blocked)");
+    const id = `blocked-${work}${specId ? `-${specId}` : ""}-sync-${randomBytes(3).toString("hex")}`;
+    await appendEvent(ctx, "message.opened", about, {
+      id,
+      messageKind: "blocked",
+      text: `Taking in the base of ${work}${specId ? `/${specId}` : ""} conflicts in behavior: ${opts.blocked}`,
+      blocking: true,
+      options: [{ key: "fixed", label: "It is fixed in the world; run again" }],
+    });
+    await release(ctx, await loadState(ctx, { ingest: false }), right, "blocked");
+    return { work, ...(specId ? { spec: specId } : {}), kind: "blocked", message: id };
+  }
+  const conflict = results.find((r) => r.result.kind === "conflict");
+  if (conflict && conflict.result.kind === "conflict")
+    return conflictResult(
+      work,
+      specId,
+      {
+        repo: conflict.repo,
+        branch: trees[0]?.branch ?? "",
+        worktree: conflict.worktree,
+        from: conflict.from,
+      },
+      conflict.result.files,
+    );
+  return {
+    work,
+    ...(specId ? { spec: specId } : {}),
+    kind: "synced",
+    taken: results.filter((r) => r.result.kind === "merged").map((r) => r.repo),
+  };
+}
+
+/**
+ * `run redo <work>/<spec>`: sends a spec that passed G2 back to a phase, when the epic's G3 was
+ * refused and its reason names the spec. The open G3 changes are closed (their round is over), and
+ * the spec's next G2 is a new round; G3 opens again once every spec is through.
+ */
+export async function runRedo(
+  ctx: Ctx,
+  work: string,
+  specId: string,
+  opts: { from?: string | undefined; reason?: string | undefined },
+) {
+  const st = await loadState(ctx);
+  const { doc } = specOf(st, work, specId);
+  const plan = planEpic(st, work, doc);
+  if (plan.kind !== "g3-refused" && plan.kind !== "g3")
+    throw new Error(`epic ${work} has no G3 to redo a spec for`);
+  if (st.derived.running[`spec:${work}/${specId}`])
+    throw new Error(`a phase of spec ${specId} is running: record its outcome first`);
+  const from = opts.from ?? REJECT_RESTART;
+  if (!(LIGHT_PHASES as readonly string[]).includes(from))
+    throw new Error(`a redo goes back to ${LIGHT_PHASES.join(", ")}, not ${from}`);
+  if (!opts.reason?.trim()) throw new Error("a redo says why (--reason)");
+  const about = specAbout(work, specId);
+  const own: About = { kind: "work", id: work };
+  for (const c of Object.values(st.derived.changes))
+    if (aboutKey(c.about) === aboutKey(own) && c.gate === "G3" && c.status === "open")
+      await appendEvent(ctx, "change.closed", own, { change: c.change });
+  await appendEvent(ctx, "phase.finished", about, {
+    phase: "release",
+    outcome: { kind: "redo", from },
+    note: opts.reason,
+  });
+  return { work, spec: specId, from };
 }
 
 // --- run record -----------------------------------------------------------
@@ -379,7 +677,7 @@ export async function runRecord(ctx: Ctx, work: string, specId: string, raw: unk
     });
   }
   const after = await loadState(ctx, { ingest: false });
-  if (o.outcome === "blocked") await release(ctx, after, about, "blocked");
+  if (o.outcome === "blocked") await release(ctx, after, specRight(work, specId), "blocked");
   const next = planSpec(after, work, specOf(after, work, specId).spec);
   return {
     work,
@@ -394,20 +692,29 @@ export async function runRecord(ctx: Ctx, work: string, specId: string, raw: unk
 // --- run finish -----------------------------------------------------------
 
 /**
- * Tidying up once the work has moved on: the epic's own worktree and branch
- * once G1 passed, and each done spec's. A stopped work leaves nothing behind:
- * every worktree and local branch it had goes, and the right to run its specs
- * is released. The remote branches are the host's to delete when it merges.
+ * Tidying up once the work has moved on: the epic's own worktree and branch in every repository
+ * once G1 passed (with several specs, only once the epic is released: its branch is where they
+ * merge), and each done spec's. A stopped work leaves nothing behind: every worktree and local
+ * branch it had goes, and the right to run its specs is released. The remote branches are the
+ * host's to delete when it merges.
  */
 export async function runFinish(ctx: Ctx, work: string, opts: { dryRun?: boolean } = {}) {
   const st = await loadState(ctx);
   const w = st.derived.works[work];
   if (!w) throw new Error(`there is no work ${work}`);
-  const targets: string[] = [];
+  const doc = st.docs.get(work);
   const stopped = w.state === "stopped";
-  if (w.state !== "before-g1" || stopped) targets.push(epicBranch(work));
-  for (const s of Object.values(w.specs))
-    if (s.state === "done" || stopped) targets.push(specBranch(work, s.id));
+  const places = doc ? await epicTrees(ctx, doc) : [await placeOf(ctx, w.component)];
+  const targets: { main: string; branch: string }[] = [];
+  const epicKept = doc !== undefined && hasEpicBranch(doc) && w.state !== "done" && !stopped;
+  if ((w.state !== "before-g1" || stopped) && !epicKept)
+    for (const p of places) targets.push({ main: p.main, branch: epicBranch(work) });
+  for (const s of Object.values(w.specs)) {
+    if (s.state !== "done" && !stopped) continue;
+    const spec = doc?.specs.find((x) => x.id === s.id);
+    const main = spec ? (await placeOf(ctx, spec.component)).main : ctx.main;
+    targets.push({ main, branch: specBranch(work, s.id) });
+  }
   const removed: string[] = [];
   if (stopped && !opts.dryRun) {
     for (const s of Object.keys(w.specs)) {
@@ -418,12 +725,23 @@ export async function runFinish(ctx: Ctx, work: string, opts: { dryRun?: boolean
           reason: "the work was stopped",
         });
     }
+    const own = st.derived.locks[epicRunResource(work)];
+    for (const r of own ? [own.holder, ...own.waiting] : [])
+      await appendEvent(
+        ctx,
+        "lock.released",
+        { kind: "work", id: work },
+        {
+          request: r.id,
+          reason: "the work was stopped",
+        },
+      );
   }
   const left: string[] = [];
-  for (const branch of targets) {
+  for (const t of targets) {
     if (opts.dryRun) {
-      if (await treeLeft(ctx, branch)) left.push(branch);
-    } else removed.push(...(await removeTree(ctx, branch)));
+      if (await treeLeft(t.main, t.branch)) left.push(t.branch);
+    } else removed.push(...(await removeTree(t.main, t.branch)));
   }
   return { work, state: w.state, removed, ...(opts.dryRun ? { left } : {}) };
 }

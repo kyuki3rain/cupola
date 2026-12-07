@@ -9,6 +9,7 @@ import { choose, epicCommand, readStdin, runCommand, syncCommand } from "./cli-w
 import { CONDITIONS, parseCondition } from "./conditions.js";
 import { openCtx } from "./ctx.js";
 import { type Derived, whoseTurn, within } from "./derive.js";
+import { runbookTemplate } from "./epic.js";
 import {
   type About,
   aboutKey,
@@ -50,6 +51,8 @@ export interface CoreOptions {
   source?: string | undefined;
   kind?: string | undefined;
   spec?: string | undefined;
+  /** What blocks taking in a base: a conflict about behavior (`run sync`). */
+  blocked?: string | undefined;
 }
 
 /** Exit code of a wait that timed out. */
@@ -75,11 +78,18 @@ const USAGE = `Usage: cupola ${CORE_GROUP} <command>
   epic revise <id> [--file <epic.md>] [--spec <spec>=keep|redo|drop,...]
                                            Rewrite a draft epic (before G1, or after a rethink: a decision per spec)
   epic template                            The epic template
+  runbook template                         The runbook template (what a spec delivered by operation writes)
   run next <work>                          The session level: each spec and what it needs
   run next <work>/<spec> --session <id> [--timeout <s>] [--interval <s>]
                                            The spec level: the next phase, or why none
   run record <work>/<spec> --session <id> [--file <outcome.json>]
-  run release <work>/<spec> [--session <id>] [--reason <text>]
+  run release <work>[/<spec>] [--session <id>] [--reason <text>]
+  run gate <work> --session <id> [--timeout <s>]
+                                           Once every spec passed G2 (an epic with several specs): take the default branch in and open G3
+  run sync <work>[/<spec>] --session <id> [--blocked <text>]
+                                           Finish taking in a base that stopped on conflicts (resolved and staged); --blocked: it is a conflict in behavior
+  run redo <work>/<spec> [--from <phase>] --reason <text>
+                                           After a refused G3: send a spec back to a phase
   run finish <work>                        Tidy up the worktrees and branches no longer needed (all of a stopped work's)
 
 Conditions:
@@ -113,6 +123,10 @@ export async function coreCommand(io: Io, args: string[], opts: CoreOptions): Pr
       return epicCommand(io, rest[0], rest[1], opts);
     case "run":
       return runCommand(io, rest[0], rest[1], opts);
+    case "runbook":
+      if (rest[0] !== "template") throw new Error("runbook takes template");
+      io.out(runbookTemplate().trimEnd());
+      return 0;
     default:
       io.err(USAGE);
       return 1;

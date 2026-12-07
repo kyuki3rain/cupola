@@ -1,5 +1,5 @@
 import type { OpenMessage } from "./derive.js";
-import type { EpicSpec } from "./epic-doc.js";
+import { type EpicDoc, type EpicSpec, hasEpicBranch } from "./epic-doc.js";
 import { type About, aboutKey } from "./events.js";
 import { LIGHT_PHASES, type LightPhase, progress } from "./phases.js";
 import type { State } from "./state.js";
@@ -18,8 +18,10 @@ export type Plan =
   /** A No-Go gave no reason: its author is asked what was wrong and where to restart. */
   | { kind: "no-go"; message: string }
   | { kind: "done" }
-  /** The spec's mode or delivery is not built yet. */
+  /** The spec's mode is not built yet. */
   | { kind: "unsupported"; reason: string }
+  /** The specs it depends on have not passed G2: it starts when they have. */
+  | { kind: "depends"; on: string[] }
   /** Something blocking is open that is not the gate: a person's fix or answer is awaited. */
   | { kind: "blocked"; messages: OpenMessage[] }
   /** The spec's G2 is open: a person merges its change, or answers No-Go. */
@@ -49,8 +51,8 @@ export function planSpec(st: State, work: string, spec: EpicSpec): Plan {
   if (w.state === "done" || w.specs[spec.id]?.state === "done") return { kind: "done" };
   if (spec.mode !== "light")
     return { kind: "unsupported", reason: `${spec.mode} specs are not built yet` };
-  if (spec.delivery !== "deploy")
-    return { kind: "unsupported", reason: `delivery by ${spec.delivery} is not built yet` };
+  const waitingOn = spec.depends_on.filter((d) => w.specs[d]?.state !== "done");
+  if (waitingOn.length > 0) return { kind: "depends", on: waitingOn };
 
   const noGo = st.derived.unexplained.find((u) => aboutKey(u.about) === aboutKey(about));
   if (noGo) return { kind: "no-go", message: noGo.message };
@@ -72,4 +74,61 @@ export function planSpec(st: State, work: string, spec: EpicSpec): Plan {
     phase,
     ...(p.redoReason === undefined ? {} : { redoReason: p.redoReason }),
   };
+}
+
+/**
+ * What an epic with several specs needs once its specs are through G2: G3, which merges the epic's
+ * branches into the default branch and is the release (docs/model.md, "Gates"). An epic with one
+ * spec has no G3 (its spec's G2 is the release), and while specs are still going there is nothing
+ * at the epic's level.
+ */
+export type EpicPlan =
+  | { kind: "specs" }
+  | { kind: "no-go"; message: string }
+  | { kind: "blocked"; messages: OpenMessage[] }
+  /** Every spec passed G2 and G3 is not open: the run opens it. */
+  | { kind: "open-g3" }
+  | { kind: "g3"; gate: OpenMessage }
+  /** The last G3 was answered No-Go: the specs its reason names are redone (`run redo`). */
+  | { kind: "g3-refused"; reason?: string };
+
+export function planEpic(st: State, work: string, doc: EpicDoc): EpicPlan {
+  const w = st.derived.works[work];
+  if (w?.state !== "running" || !hasEpicBranch(doc)) return { kind: "specs" };
+  if (!doc.specs.every((s) => w.specs[s.id]?.state === "done")) return { kind: "specs" };
+  const noGo = st.derived.unexplained.find((u) => aboutKey(u.about) === `work:${work}`);
+  if (noGo) return { kind: "no-go", message: noGo.message };
+  const own = { kind: "work" as const, id: work };
+  const blocking = st.derived.open.filter(
+    (m) => m.blocking && m.messageKind !== "gate" && aboutKey(m.about) === aboutKey(own),
+  );
+  if (blocking.length > 0) return { kind: "blocked", messages: blocking };
+  const gate = st.derived.open.find(
+    (m) => m.messageKind === "gate" && m.gate === "G3" && aboutKey(m.about) === aboutKey(own),
+  );
+  if (gate) return { kind: "g3", gate };
+  // The newest round of G3 decides whether it was refused.
+  const prefix = `gate-${work}-g3-`;
+  const last = st.derived.closedMessages
+    .filter((m) => m.startsWith(prefix) && /^\d+$/.test(m.slice(prefix.length)))
+    .sort((a, b) => Number(a.slice(prefix.length)) - Number(b.slice(prefix.length)))
+    .at(-1);
+  const answer = last === undefined ? undefined : st.derived.answers[last];
+  if (answer?.option === "reject") {
+    // Once a spec was sent back after the refusal, the epic waits for it like for any spec.
+    const at = st.plain.findLastIndex(
+      (e) => e.kind === "choice.made" && e.message === last && e.option === "reject",
+    );
+    const redone = st.plain
+      .slice(at + 1)
+      .some(
+        (e) =>
+          e.kind === "phase.finished" &&
+          e.outcome.kind === "redo" &&
+          e.about.kind === "spec" &&
+          e.about.work === work,
+      );
+    if (!redone) return { kind: "g3-refused", ...(answer.why ? { reason: answer.why } : {}) };
+  }
+  return { kind: "open-g3" };
 }

@@ -2,10 +2,11 @@ import { pathsAt } from "../config.js";
 import { git } from "../git.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import { type Derived, derive } from "./derive.js";
-import { type EpicDoc, parseEpicDoc } from "./epic-doc.js";
+import { type EpicDoc, parseEpicDoc, releaseOperations } from "./epic-doc.js";
 import type { Event, LoggedEvent } from "./events.js";
 import { fetchDefaultBranch, findMerged } from "./merges.js";
 import { epicDocPath } from "./names.js";
+import { placeOfRepo } from "./places.js";
 
 /**
  * The sync point of this stage (docs/model.md, "Adapters"), and the one way
@@ -78,11 +79,56 @@ export async function loadState(ctx: Ctx, opts: { ingest?: boolean } = {}): Prom
     );
     if (doc) docs.set(w.id, doc);
   }
-  const derived = derive(plain, {
-    trusted,
-    specs: (work) => docs.get(work)?.specs.map((s) => s.id),
-  });
+  const specs = (work: string) => docs.get(work)?.specs.map((s) => s.id);
+  let derived = derive(plain, { trusted, specs });
+  if (opts.ingest !== false) {
+    // The release creates the operations its epic declares, once: they wait for a person to start them.
+    const created = await createOperations(ctx, derived, docs);
+    if (created.length > 0) {
+      events = (await ctx.log.read()).events;
+      const again = events.map((e) => e.event);
+      derived = derive(again, { trusted, specs });
+      return { events, plain: again, derived, docs, ingested: [...ingested, ...created] };
+    }
+  }
   return { events, plain, derived, docs, ingested };
+}
+
+/**
+ * `work.created` for the operations a released epic declares: kind operation, ready for a person
+ * to start (docs/model.md, "operation"). In the order the runbooks depend on, once per epic: what
+ * exists is not created again, so a second session reading the same release adds nothing.
+ */
+async function createOperations(
+  ctx: Ctx,
+  derived: Derived,
+  docs: Map<string, EpicDoc>,
+): Promise<Event[]> {
+  const out: Event[] = [];
+  for (const w of Object.values(derived.works)) {
+    const doc = docs.get(w.id);
+    if (w.kind !== "epic" || w.state !== "done" || !doc) continue;
+    for (const { work, spec, operation } of releaseOperations(doc)) {
+      if (derived.works[work]) continue;
+      out.push(
+        await appendEvent(
+          ctx,
+          "work.created",
+          { kind: "work", id: work },
+          {
+            work,
+            workKind: "operation",
+            component: spec.component,
+            from: `the release of epic ${w.id} (spec ${spec.id})`,
+            cases: [...w.cases],
+            runbook: operation.runbook,
+            params: operation.params,
+          },
+        ),
+      );
+    }
+  }
+  return out;
 }
 
 /**
@@ -94,15 +140,29 @@ export async function ingestMerges(ctx: Ctx, events: Event[]): Promise<Event[]> 
   const open = Object.values(derive(events, { trusted: () => true }).changes).filter(
     (c) => c.status === "open",
   );
-  const merged = await findMerged(
-    ctx.root,
-    open.map((c) => ({ change: c.change, ref: c.ref, head: c.head })),
-  );
+  // Each change is asked about in the repository it is in.
+  const byRepo = new Map<string, typeof open>();
+  for (const c of open) byRepo.set(c.repo, [...(byRepo.get(c.repo) ?? []), c]);
   const out: Event[] = [];
-  for (const m of merged) {
-    const change = open.find((c) => c.change === m.change);
-    if (change)
-      out.push(await appendEvent(ctx, "change.merged", change.about, { change: m.change }));
+  for (const [repo, changes] of byRepo) {
+    let root: string;
+    try {
+      const place = repo === "origin" ? undefined : await placeOfRepo(ctx, repo);
+      // The hub is asked from the checkout the command runs in (possibly a worktree of it).
+      root = !place || place.main === ctx.main ? ctx.root : place.main;
+    } catch {
+      // A repository that is not cloned here cannot be asked: its changes read as not merged.
+      continue;
+    }
+    const merged = await findMerged(
+      root,
+      changes.map((c) => ({ change: c.change, ref: c.ref, head: c.head, base: c.base })),
+    );
+    for (const m of merged) {
+      const change = changes.find((c) => c.change === m.change);
+      if (change)
+        out.push(await appendEvent(ctx, "change.merged", change.about, { change: m.change }));
+    }
   }
   return out;
 }

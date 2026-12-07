@@ -181,6 +181,11 @@ export const EventSchema = z.discriminatedUnion("kind", [
      * that was deleted after its merge can no longer be asked where it was.
      */
     head: id.optional(),
+    /**
+     * The branch the change is made against, when it is not the repository's default branch: a
+     * spec of an epic with several specs merges into the epic's branch.
+     */
+    base: id.optional(),
   }),
   event("change.merged", { change: id }),
   event("change.closed", { change: id }),

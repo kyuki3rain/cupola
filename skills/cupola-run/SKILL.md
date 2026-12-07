@@ -1,6 +1,6 @@
 ---
 name: cupola-run
-description: Moves an epic to its next gate, and does what follows a merge. The session level of a run - reads merges from git, starts a spec runner for each runnable spec, each phase in a fresh agent in the order the CLI gives, stops at the gate and reports; after a merge it syncs and tidies up. Use as "cupola-run <epic>", also to resume after a gate or a block.
+description: Moves an epic to its next gate, and does what follows a merge. The session level of a run - reads merges from git, starts a spec runner for each runnable spec (independent specs run together, dependent ones after what they depend on), each phase in a fresh agent in the order the CLI gives, opens G3 once every spec passed G2, stops at the gate and reports; after a merge it syncs and tidies up. Use as "cupola-run <epic>", also to resume after a gate or a block.
 ---
 
 # cupola-run
@@ -29,14 +29,21 @@ and outcomes, which only agents read, in English. IDs and keys stay English.
 ## Steps
 
 1. Run from the repository's main checkout. Choose a session name once for this whole run:
-   `cupola-<epic>-<unix seconds>`. Pass it as `--session <name>` to every `run` command.
+   `cupola-<epic>-<unix seconds>`. The epic's own commands (`run gate`, `run sync <epic>`) take it as
+   `--session <name>`; a spec runner takes `<name>-<spec>`, so that each spec's right to run is its own.
 2. `cupola core sync --json` (reads merges from git), then `cupola core run next <epic> --json`:
-   - `kind: "done"`: go to step 5.
-   - `kind: "run"`: go on with `runnable`.
-   - `kind: "waiting"`: the epic or its specs wait for a person (G1, a gate, a block, an answer, a hold) or
-     are not supported: do not run anything; go to step 6. If the epic is `stopped`, go to step 5.
-3. **For each runnable spec** (one at a time in this version), the spec runner loop:
-   1. `cupola core run next <epic>/<spec> --session <name> --timeout 600 --json`.
+   - `kind: "done"`: go to step 6.
+   - `kind: "run"`: `runnable` lists the specs to run now (independent specs, and those whose dependencies
+     passed G2), and `epic.step` is `open-g3` when every spec passed G2 (step 5); `epic.step` is `redo`
+     when G3 was refused (step 5).
+   - `kind: "waiting"`: the epic or its specs wait for a person (G1, a gate, a block, an answer, a hold),
+     for the specs they depend on (`reason: "depends"`), or are not supported (a full spec: `unsupported`):
+     do not run anything; go to step 7. If the epic is `stopped`, go to step 6.
+3. **For each runnable spec**, the spec runner loop. Start one runner per runnable spec: when your tools let
+   you run agents side by side, run the runners of independent specs at the same time (each in its own
+   agent, with its own session name); otherwise one after the other. The CLI is correct for both: each
+   spec has its own right to run. Each runner:
+   1. `cupola core run next <epic>/<spec> --session <name>-<spec> --timeout 600 --json`.
       - `kind: "phase"`: start a fresh agent (Agent tool, foreground; never end while it runs; if your
         tools start it in the background, wait for its completion notice) with this prompt, filled in:
 
@@ -49,36 +56,63 @@ and outcomes, which only agents read, in English. IDs and keys stay English.
         > phase outcome as JSON to `<given.outcome>` as the skill says, and reply with one line saying what
         > you did.
 
-        Then `cupola core run record <epic>/<spec> --session <name> --file <given.outcome> --json`. If the
-        record is refused because the outcome is invalid, ask the same agent once to correct the file and
-        record again; if it is refused again, stop (step 6). Read `next` of the result: a `phase`
+        Then `cupola core run record <epic>/<spec> --session <name>-<spec> --file <given.outcome> --json`.
+        If the record is refused because the outcome is invalid, ask the same agent once to correct the
+        file and record again; if it is refused again, stop (step 7). Read `next` of the result: a `phase`
         loops to 3.1; anything else also goes to 3.1, which answers it (when every phase is done,
-        `run next` opens G2 and says so), and then to step 4 or 6.
+        `run next` opens G2 and says so), and then to step 4 or 7.
+      - `kind: "conflict"`: the spec's branch took in its base (the epic's branch, which other specs have
+        merged into) and the merge stopped on `files`, in `worktree`. Start a fresh agent to resolve
+        them (prompt: resolve the conflict markers in `<worktree>` of the files listed, keeping the
+        intent of both sides; stage them; do not commit; reply with one line), then
+        `cupola core run sync <epic>/<spec> --session <name>-<spec> --json` (it commits and pushes), and
+        loop to 3.1. A conflict that is **textual** (the same lines edited, a moved block, a lock file) is
+        the agent's to resolve. A conflict that is **behavioral** (both sides are right, but the result
+        would behave differently from what either goal says) is not: the agent says so in its reply, and
+        you run `cupola core run sync <epic>/<spec> --session <name>-<spec> --blocked "<what conflicts,
+        and the choice a person has to make>"`, which gives the merge up and opens a blocking message; step 7.
       - `kind: "waiting"` with `reason: "gate"`: the spec is at its gate; step 4.
       - `kind: "waiting"` with `reason: "lock"`: another session runs this spec (`holder`, `since`). Do not
-        take over. Report it; step 6.
+        take over. Report it; step 7.
       - `kind: "waiting"` with `reason: "blocked"`: a person must fix or answer something (`messages`: a
-        block, a question, a confirmation of a reading); step 6.
+        block, a question, a confirmation of a reading); step 7.
+      - `kind: "waiting"` with `reason: "depends"`: it starts once the specs in `on` pass G2; step 4.
       - `kind: "waiting"` with `reason: "held"` or `"stopped"` or `"no-go-follow-up"`: the work was held
-        (or stopped, or a No-Go gave no reason). Nothing runs; step 6 (for `stopped`, step 5 first). The
+        (or stopped, or a No-Go gave no reason). Nothing runs; step 7 (for `stopped`, step 6 first). The
         hold question and the follow-up are `cupola-talk`'s.
-      - `kind: "done"`: step 5. `kind: "unsupported"`: step 6.
-   2. If a command fails, stop and go to step 6, quoting the error. A session that ends mid-phase leaves
+      - `kind: "done"`: the spec passed G2; go on with the others, then step 4. `kind: "unsupported"`: step 7.
+   2. If a command fails, stop and go to step 7, quoting the error. A session that ends mid-phase leaves
       its right to run held: say so in the report, with `cupola core run release <epic>/<spec> --reason
       "<why>"` as what a person runs to take it back.
-4. **At the gate**: nothing runs. The person merges the change into the default branch, or answers No-Go.
-   If this session stays open, wait without a model running:
+4. **At the gate**: nothing runs. The person merges the change, or answers No-Go. A spec's G2 is merged into
+   the default branch when the epic has one spec (that is the release), and into the epic's branch
+   (`epic/<epic>`) when it has several; G3 and G1 are merged into the default branch. A gate whose changes
+   are in several repositories is accepted only when every one is merged. If this session stays open, wait
+   without a model running:
    `cupola core wait --until no-open-blocking:work:<epic> --timeout 3600 --json` (it also reads merges),
-   then go to step 2 and carry on from what the log now says. After a No-Go the CLI sends the spec back to
-   the phase that the reason names (build by default): loop step 3 again.
-5. **After the release** (`done`) **or a stop** (`stopped`): `cupola core sync --json`, then `cupola core
-   run finish <epic> --json` removes the worktrees and local branches of the work (all of a stopped
-   work's) and releases the right to run its specs. The remote branches are the host's.
-6. **Report**: `cupola core status <epic>` and say:
-   - *Done in this run*: the phases completed, one line each, and any gate opened.
-   - *Where things stand*: the epic's and the spec's states (running, at a gate, blocked, held, stopped,
-     released), and whose turn it is. When held: by whom, and that the hold question is theirs.
-     When non-blocking questions are unanswered (`unanswered` in the `run next` results), list them
-     with the recommendation taken, so that a person can still depart from it at the gate.
-   - *Next*: exactly the one step `status` gives (a person's action, or a skill), or nothing when the epic
-     is released.
+   then go to step 2 and carry on from what the log now says: a spec that passed G2 lets its dependents
+   start. After a No-Go the CLI sends the spec back to the phase that the reason names (build by
+   default): loop step 3 again.
+5. **The epic's own steps** (several specs; `epic` in the result of `run next <epic>`):
+   - `epic.step: "open-g3"`: every spec passed G2. `cupola core run gate <epic> --session <name> --json`
+     takes the default branch into the epic's branch in each repository and opens G3: one change per
+     repository that has something to release, opened together. A `kind: "conflict"` is handled as in 3.1:
+     resolve (textual) and `cupola core run sync <epic> --session <name>`, or give it up with `--blocked`;
+     then `run gate` again. Then step 4 (the release is the merge of every change of G3).
+   - `epic.step: "redo"`: G3 was answered No-Go (`reason`). Read the reason; for each spec it names, `cupola
+     core run redo <epic>/<spec> --from <phase> --reason "<why>"` (the phase the reason names; `build` when
+     it names none). A reason that names no spec is a question for its author: say so in the report (step 7)
+     and do nothing else; it is `cupola-talk`'s. Then step 2.
+6. **After the release** (`done`) **or a stop** (`stopped`): `cupola core sync --json`, then `cupola core
+   run finish <epic> --json` removes the worktrees and local branches of the work in every repository it
+   worked in (all of a stopped work's) and releases the right to run its specs. The remote branches are the
+   host's. The release also created the operations the epic declared, ready for a person to start: they are
+   in the status (`operation ready: ...`); running them is not yours, and not built yet.
+7. **Report**: `cupola core status <epic>` and say:
+   - *Done in this run*: the phases completed, one line each per spec, and any gate opened.
+   - *Where things stand*: the epic's and each spec's states (running, waiting for what, at a gate,
+     blocked, held, stopped, released), and whose turn it is. When held: by whom, and that the hold question
+     is theirs. When non-blocking questions are unanswered (`unanswered` in the `run next` results), list
+     them with the recommendation taken, so that a person can still depart from it at the gate.
+   - *Next*: exactly the one step `status` gives for each item that has one (a person's action, or a
+     skill), or nothing when the epic is released and no operation is ready.

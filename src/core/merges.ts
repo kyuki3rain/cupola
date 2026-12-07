@@ -45,6 +45,8 @@ export interface Candidate {
   ref: string;
   /** The commit the change was opened at. */
   head?: string | undefined;
+  /** The branch it is made against; the default branch when absent. */
+  base?: string | undefined;
 }
 
 export interface Merged {
@@ -88,12 +90,32 @@ export async function fetchDefaultBranch(root: string): Promise<{ name: string; 
   return { name, ref };
 }
 
-/** Which of the changes are merged into origin's default branch, by the rule above. */
+/** A branch of origin other than the default one (an epic's branch), fetched, as a ref to read. */
+async function fetchBranch(
+  root: string,
+  name: string,
+): Promise<{ name: string; ref: string } | undefined> {
+  const ref = `refs/remotes/origin/${name}`;
+  try {
+    await git(root, ["fetch", "--quiet", "origin", `+refs/heads/${name}:${ref}`]);
+    return { name, ref };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Which of the changes are merged into the branch they are made against (origin's default
+ * branch unless the change names another), by the rule above.
+ */
 export async function findMerged(root: string, candidates: Candidate[]): Promise<Merged[]> {
   if (candidates.length === 0) return [];
-  const base = await fetchDefaultBranch(root);
+  const defaultBase = await fetchDefaultBranch(root);
   const merged: Merged[] = [];
   for (const c of candidates) {
+    // A base that is gone (an epic's branch deleted by its merge) leaves nothing to compare with.
+    const base = c.base ? await fetchBranch(root, c.base) : defaultBase;
+    if (!base) continue;
     let tip: string | undefined;
     const tracking = `refs/remotes/origin/${c.ref}`;
     try {
@@ -145,8 +167,11 @@ export async function findMerged(root: string, candidates: Candidate[]): Promise
 export async function pushedBranch(
   root: string,
   branch: string,
+  against?: string,
 ): Promise<{ head: string; ahead: boolean; base: string } | undefined> {
-  const base = await fetchDefaultBranch(root);
+  const base = against ? await fetchBranch(root, against) : await fetchDefaultBranch(root);
+  if (!base)
+    throw new Error(`${against} is not on origin: the change has nothing to be made against`);
   const tracking = `refs/remotes/origin/${branch}`;
   try {
     await git(root, ["fetch", "--quiet", "origin", `+refs/heads/${branch}:${tracking}`]);

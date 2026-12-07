@@ -18,6 +18,9 @@ export const epicDocPath = (paths: Paths, work: string) => epicPath(paths, work)
 export const specDir = (paths: Paths, work: string, spec: string) =>
   `${paths.epics}/${work}/${spec}`;
 
+/** The exclusive right to run the epic's own steps (opening G3, taking in the default branch). */
+export const epicRunResource = (work: string) => `run:${work}`;
+
 /** The exclusive right to run a spec. */
 export const runResource = (work: string, spec: string) => `run:${work}/${spec}`;
 
