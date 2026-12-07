@@ -60,6 +60,10 @@ A case is a need a person brings, with how they will know it is met. It names no
 - A case's text (the need, how to tell it is met) lives in the tracker; its history and state live in
   the [log](#state). The tracker is reached through an [adapter](#adapters): GitHub issues, or files in
   the hub.
+- A case is judged once every work serving it has ended (done or stopped); that is its "awaiting
+  resolution" state, derived. Only a trusted person records the judgment. Judged **not met**, the case
+  stays open (with the reason) and is judged again after work linked later has ended; **met** and
+  **withdrawn** end it, and close it in the tracker.
 
 A case is not a work; it is the layer above the works.
 

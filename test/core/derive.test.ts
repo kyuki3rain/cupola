@@ -494,7 +494,7 @@ describe("cases", () => {
     const resolved = run([
       opened,
       question("q", caseOf("c1")),
-      ev("case.resolved", caseOf("c1"), { outcome: "met", reason: "seen" }),
+      ev("case.resolved", caseOf("c1"), { outcome: "met", reason: "seen" }, person("alice")),
     ]);
     expect(resolved.cases.c1).toMatchObject({ state: "resolved", outcome: "met" });
     expect(resolved.open).toEqual([]);
