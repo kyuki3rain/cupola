@@ -1,11 +1,10 @@
 import { readFileSync } from "node:fs";
 import type { Io } from "../io.js";
-import { appendEvent, openCtx } from "./ctx.js";
-import { epicNew, epicRevise, epicTemplate } from "./epic.js";
+import { appendEvent, eventOf, openCtx } from "./ctx.js";
+import { epicNew, epicRevise, epicTemplate, parseDecisions } from "./epic.js";
 import { aboutKey } from "./events.js";
 import { parseTarget, runFinish, runNextSpec, runNextWork, runRecord, runRelease } from "./run.js";
-import { loadState } from "./state.js";
-import { trustFrom } from "./trust.js";
+import { loadState, refusal } from "./state.js";
 
 /** The commands that make a work move: an epic's creation, the runs, a choice, and the sync. */
 
@@ -19,6 +18,14 @@ export interface WorkOptions {
   from?: string | undefined;
   reason?: string | undefined;
   why?: string | undefined;
+  /** The words (`say`). */
+  text?: string | undefined;
+  /** Where words came from on a host: `<adapter>:<host id>` (`say`). */
+  source?: string | undefined;
+  /** The kind of message (`ask`). */
+  kind?: string | undefined;
+  /** What a rethink does with each spec: `<spec>=keep|redo|drop,...` (`epic revise`). */
+  spec?: string | undefined;
 }
 
 export async function readStdin(): Promise<string> {
@@ -28,11 +35,11 @@ export async function readStdin(): Promise<string> {
 }
 
 /** What is given in a file, or on stdin. */
-async function input(io: Io, file: string | undefined): Promise<string> {
+export async function input(io: Io, file: string | undefined): Promise<string> {
   return file ? readFileSync(file, "utf8") : await (io.stdin ?? readStdin)();
 }
 
-function show(io: Io, opts: WorkOptions, value: unknown, text: string): void {
+export function show(io: Io, opts: WorkOptions, value: unknown, text: string): void {
   io.out(opts.json ? JSON.stringify(value) : text);
 }
 
@@ -59,7 +66,10 @@ export async function syncCommand(io: Io, opts: WorkOptions): Promise<number> {
   return 0;
 }
 
-/** A person's choice on an open message, checked before it is written: the log keeps what does not count, but nobody should write it by mistake. */
+/**
+ * A person's choice on an open message. It is checked before it is written, by the derivation
+ * that will judge it: the log keeps what does not count, but nobody should write it by mistake.
+ */
 export async function choose(
   io: Io,
   message: string | undefined,
@@ -69,22 +79,15 @@ export async function choose(
   if (!message || !option || !opts.by)
     throw new Error("choose takes <message> <option> --by <person> [--why <text>]");
   const ctx = await openCtx(io, opts.session);
+  // A person's own choice: the envelope names them, not the session.
+  const own = { ...ctx, by: { kind: "person" as const, id: opts.by } };
   const st = await loadState(ctx);
   const open = st.derived.open.find((m) => m.id === message);
   if (!open) throw new Error(`${message} is not open`);
-  if (!open.options.some((o) => o.key === option))
-    throw new Error(
-      `${option} is not an option of ${message} (${open.options.map((o) => o.key).join(", ")})`,
-    );
-  if (!trustFrom(io.env)(opts.by)) throw new Error(`${opts.by} is not trusted`);
-  const event = {
-    kind: "choice.made" as const,
-    about: open.about,
-    payload: { message, option, ...(opts.why ? { why: opts.why } : {}) },
-  };
-  // A person's own choice: the envelope names them, not the session.
-  const ctxBy = { ...ctx, by: { kind: "person" as const, id: opts.by } };
-  await appendEvent(ctxBy, event.kind, event.about, event.payload);
+  const payload = { message, option, ...(opts.why ? { why: opts.why } : {}) };
+  const bad = refusal(st, ctx, eventOf(own, "choice.made", open.about, payload));
+  if (bad) throw new Error(`${bad} (${open.options.map((o) => o.key).join(", ")})`);
+  await appendEvent(own, "choice.made", open.about, payload);
   show(io, opts, { message, option, by: opts.by }, `chose ${option} on ${message}`);
   return 0;
 }
@@ -112,7 +115,7 @@ export async function epicCommand(
       `epic ${r.work} created on ${r.branch} (${r.worktree}); G1 is open: ${r.gate}`,
     );
   } else {
-    const r = await epicRevise(ctx, id, text);
+    const r = await epicRevise(ctx, id, text, parseDecisions(opts.spec));
     show(
       io,
       opts,

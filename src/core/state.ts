@@ -6,7 +6,6 @@ import { type EpicDoc, parseEpicDoc } from "./epic-doc.js";
 import type { Event, LoggedEvent } from "./events.js";
 import { fetchDefaultBranch, findMerged } from "./merges.js";
 import { epicDocPath } from "./names.js";
-import { trustFrom } from "./trust.js";
 
 /**
  * The sync point of this stage (docs/model.md, "Adapters"), and the one way
@@ -25,18 +24,24 @@ export interface State {
   ingested: Event[];
 }
 
-/** An epic's document as origin has it: the default branch's (G1 merged), else the epic's branch. */
+/**
+ * An epic's document as origin has it: the default branch's (G1 merged), else the epic's
+ * branch. While the epic is before G1 the branch comes first: that is the draft, and after a
+ * rethink it is the revision, which the default branch (with the document G1 accepted before)
+ * does not have yet.
+ */
 async function readEpicDoc(
   ctx: Ctx,
   defaultRef: string | undefined,
   id: string,
   path: string,
+  draft: boolean,
 ): Promise<EpicDoc | undefined> {
   const branch = `refs/remotes/origin/epic/${id}`;
   await git(ctx.root, ["fetch", "--quiet", "origin", `+refs/heads/epic/${id}:${branch}`]).catch(
     () => undefined,
   );
-  for (const ref of [defaultRef, branch]) {
+  for (const ref of draft ? [branch, defaultRef] : [defaultRef, branch]) {
     if (!ref) continue;
     try {
       return parseEpicDoc(await git(ctx.root, ["show", `${ref}:${path}`]), path);
@@ -48,7 +53,7 @@ async function readEpicDoc(
 }
 
 export async function loadState(ctx: Ctx, opts: { ingest?: boolean } = {}): Promise<State> {
-  const trusted = trustFrom(ctx.io.env);
+  const trusted = ctx.trusted;
   let { events } = await ctx.log.read();
   let ingested: Event[] = [];
   if (opts.ingest !== false) {
@@ -64,7 +69,13 @@ export async function loadState(ctx: Ctx, opts: { ingest?: boolean } = {}): Prom
   const docs = new Map<string, EpicDoc>();
   const defaultRef = (await fetchDefaultBranch(ctx.root).catch(() => undefined))?.ref;
   for (const w of Object.values(first.works).filter((w) => w.kind === "epic")) {
-    const doc = await readEpicDoc(ctx, defaultRef, w.id, epicDocPath(paths, w.id));
+    const doc = await readEpicDoc(
+      ctx,
+      defaultRef,
+      w.id,
+      epicDocPath(paths, w.id),
+      w.state === "before-g1",
+    );
     if (doc) docs.set(w.id, doc);
   }
   const derived = derive(plain, {
@@ -94,4 +105,17 @@ export async function ingestMerges(ctx: Ctx, events: Event[]): Promise<Event[]> 
       out.push(await appendEvent(ctx, "change.merged", change.about, { change: m.change }));
   }
   return out;
+}
+
+/**
+ * Why `event` would not count if it were appended now, or undefined when it would. The log keeps
+ * what does not count, but nobody should write it by mistake: commands ask before they append,
+ * and get the answer from the same derivation that will judge it.
+ */
+export function refusal(st: State, ctx: Ctx, event: Event): string | undefined {
+  const d = derive([...st.plain, event], {
+    trusted: ctx.trusted,
+    specs: (work) => st.docs.get(work)?.specs.map((s) => s.id),
+  });
+  return d.rejected.find((r) => r.seq === st.plain.length)?.reason;
 }

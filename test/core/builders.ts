@@ -72,7 +72,7 @@ export const choice = (
 ) => ev("choice.made", about, { message, option, ...(why ? { why } : {}) }, person(who));
 
 /** The hold, as the model has it: words, a confirmation, the confirm, then the hold question. */
-export function hold(w: string, who = "alice", n = "1"): Event[] {
+export function hold(w: string, who = "alice", n = "1", recommendation?: string): Event[] {
   return [
     ev("words.received", work(w), { id: `w${n}`, text: "wait" }, person(who)),
     ev("words.interpreted", work(w), { words: `w${n}`, reading: { kind: "hold" } }),
@@ -92,7 +92,7 @@ export function hold(w: string, who = "alice", n = "1"): Event[] {
       blocking: true,
       addressee: who,
       options: [{ key: "go-on" }, { key: "rethink" }, { key: "stop" }],
-      recommendation: "rethink",
+      ...(recommendation ? { recommendation } : {}),
     }),
   ];
 }

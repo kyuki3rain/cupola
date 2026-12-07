@@ -15,6 +15,8 @@ export type Plan =
   | { kind: "g1"; gate?: OpenMessage }
   | { kind: "held" }
   | { kind: "stopped" }
+  /** A No-Go gave no reason: its author is asked what was wrong and where to restart. */
+  | { kind: "no-go"; message: string }
   | { kind: "done" }
   /** The spec's mode or delivery is not built yet. */
   | { kind: "unsupported"; reason: string }
@@ -50,6 +52,8 @@ export function planSpec(st: State, work: string, spec: EpicSpec): Plan {
   if (spec.delivery !== "deploy")
     return { kind: "unsupported", reason: `delivery by ${spec.delivery} is not built yet` };
 
+  const noGo = st.derived.unexplained.find((u) => aboutKey(u.about) === aboutKey(about));
+  if (noGo) return { kind: "no-go", message: noGo.message };
   const gate = gates("G2", about);
   const blocking = st.derived.open.filter(
     (m) =>

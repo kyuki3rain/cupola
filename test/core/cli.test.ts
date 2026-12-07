@@ -166,3 +166,120 @@ describe("cupola core", () => {
     expect((await cupola(dir, ["frobnicate"])).code).toBe(1);
   });
 });
+
+describe("cupola core talk", () => {
+  const json = async (dir: string, argv: string[], stdin?: unknown) => {
+    const r = await cupola(dir, [...argv, "--json"], stdin);
+    return {
+      code: r.code,
+      err: r.err,
+      out: r.out,
+      json: r.out.startsWith("{") ? JSON.parse(r.out) : undefined,
+    };
+  };
+
+  it("records words once per host ID, and they wait for the AI to read them", async () => {
+    const dir = hub();
+    const a = await json(dir, [
+      "say",
+      "project",
+      "--by",
+      "alice",
+      "--text",
+      "can we try CSV first?",
+      "--source",
+      "host:42",
+    ]);
+    expect(a.code, a.err).toBe(0);
+    const again = await json(dir, [
+      "say",
+      "project",
+      "--by",
+      "alice",
+      "--text",
+      "can we try CSV first?",
+      "--source",
+      "host:42",
+    ]);
+    expect(again.json).toEqual({ id: a.json.id, duplicate: true });
+    const bad = await json(dir, ["say", "work:nope", "--by", "alice", "--text", "hi"]);
+    expect(bad.code).toBe(1);
+    const text = await cupola(dir, ["status"]);
+    expect(text.out).toMatch(/next: cupola-talk \(1 words to read\)/);
+    expect(text.out).toMatch(
+      new RegExp(`${a.json.id} \\(project, alice\\): can we try CSV first\\?`),
+    );
+    // A reply is recorded at once and needs no confirmation.
+    const reply = await json(dir, ["interpret", a.json.id], {
+      reading: "reply",
+      text: "yes, it is the plan",
+    });
+    expect(reply.code, reply.err).toBe(0);
+    const st = await json(dir, ["status"]);
+    expect(st.json.uninterpreted).toEqual([]);
+    expect(st.json.open).toEqual([]);
+    expect(st.json.replies.map((r: { text: string }) => r.text)).toEqual(["yes, it is the plan"]);
+    // Words read once cannot be read again.
+    expect(
+      (await json(dir, ["interpret", a.json.id], { reading: "reply", text: "again" })).code,
+    ).toBe(1);
+  });
+
+  it("shows an answer back before it counts, and a departure from the recommendation takes a reason", async () => {
+    const dir = hub();
+    const asked = await json(dir, ["ask", "project"], {
+      text: "Which date format?",
+      options: [{ key: "iso" }, { key: "local" }],
+      recommendation: "iso",
+    });
+    expect(asked.json).toMatchObject({ blocking: false, to: null });
+    const st = await json(dir, ["status"]);
+    expect(st.json.turn.nonBlocking.map((m: { id: string }) => m.id)).toEqual([asked.json.message]);
+    expect(st.json.turn.persons).toEqual([]);
+
+    const said = await json(dir, [
+      "say",
+      "project",
+      "--by",
+      "alice",
+      "--text",
+      "local dates please",
+    ]);
+    const read = (why?: string) =>
+      json(dir, ["interpret", said.json.id], {
+        reading: "answer",
+        text: "Recorded as local on the date question.",
+        message: asked.json.message,
+        option: "local",
+        ...(why ? { why } : {}),
+      });
+    const bare = await read();
+    expect(bare.code).toBe(1);
+    expect(bare.err + bare.out).toMatch(/departing from the recommendation/);
+    const shown = await read("our users are not in one time zone");
+    expect(shown.code, shown.err).toBe(0);
+    // Shown back: still unanswered, and alice's turn is to confirm.
+    let after = await json(dir, ["status", "--by", "alice"]);
+    expect(after.json.answers).toEqual({});
+    expect(after.json.turn.persons.map((m: { id: string }) => m.id)).toEqual([shown.json.message]);
+    expect(after.json.turn.nonBlocking.map((m: { id: string }) => m.id)).toEqual([
+      asked.json.message,
+    ]);
+    const confirmed = await json(dir, ["choose", shown.json.message, "confirm", "--by", "alice"]);
+    expect(confirmed.code, confirmed.err).toBe(0);
+    after = await json(dir, ["status"]);
+    expect(after.json.open).toEqual([]);
+    expect(after.json.answers[asked.json.message]).toMatchObject({
+      option: "local",
+      why: "our users are not in one time zone",
+      by: { kind: "person", id: "alice" },
+    });
+  });
+
+  it("asks only what it can ask: a hold question needs a held work", async () => {
+    const dir = hub();
+    expect((await json(dir, ["ask", "project", "--kind", "hold-question"], {})).code).toBe(1);
+    expect((await json(dir, ["ask", "project", "--kind", "gate"], { text: "x" })).code).toBe(1);
+    expect((await json(dir, ["ask", "project"], { text: "no options" })).code).toBe(1);
+  });
+});

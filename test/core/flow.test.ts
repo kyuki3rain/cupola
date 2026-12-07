@@ -1,137 +1,16 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { CORE_GROUP } from "../../src/core/cli.js";
 import { forgetRemotes } from "../../src/git.js";
 import { main } from "../../src/main.js";
+import { commitWork, cupola, EPIC, git, merge, runPhases, S1, world } from "./world.js";
 
 /**
  * The whole flow of one epic with one light spec, on a bare origin: the test
- * plays the human (who merges, by whatever means) and the phase agents (who
- * commit and push, then say how the phase went), and calls the CLI as the
- * skills do.
+ * plays the human and the phase agents (see world.ts), and calls the CLI as
+ * the skills do.
  */
-
-const git = (cwd: string, ...args: string[]) =>
-  execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-
-const EPIC = `---
-kind: epic
-method: 1
-id: csv-export
-title: "A user can export a list as CSV"
-specs:
-  - id: api
-    component: api
-    mode: light
-    delivery: deploy
----
-
-# A user can export a list as CSV
-
-## Goals
-
-### E1 The export has a header row
-- verify: npm test
-`;
-
-function world() {
-  const base = mkdtempSync(join(tmpdir(), "cupola-flow-"));
-  const remote = join(base, "origin.git");
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
-  const clone = (name: string) => {
-    const dir = join(base, name);
-    execFileSync("git", ["clone", "-q", remote, dir], { stdio: "ignore" });
-    git(dir, "config", "user.email", "t@example.test");
-    git(dir, "config", "user.name", "t");
-    return dir;
-  };
-  const human = clone("human");
-  writeFileSync(join(human, "README.md"), "hello\n");
-  git(human, "add", "-A");
-  git(human, "commit", "-qm", "init");
-  git(human, "push", "-q", "origin", "HEAD:main");
-  const hub = clone("hub");
-  const epicFile = join(base, "epic.md");
-  writeFileSync(epicFile, EPIC);
-  return { base, remote, human, hub, epicFile };
-}
-type World = ReturnType<typeof world>;
-
-async function cupola(
-  w: World,
-  argv: string[],
-  opts: { stdin?: unknown; env?: NodeJS.ProcessEnv } = {},
-) {
-  forgetRemotes();
-  const out: string[] = [];
-  const err: string[] = [];
-  const code = await main([CORE_GROUP, ...argv, "--json"], {
-    out: (l) => out.push(l),
-    err: (l) => err.push(l),
-    cwd: w.hub,
-    env: opts.env ?? {},
-    sleep: async () => {},
-    ...(opts.stdin === undefined ? {} : { stdin: async () => JSON.stringify(opts.stdin) }),
-  });
-  const text = out.join("\n");
-  // biome-ignore lint/suspicious/noExplicitAny: the test reads whatever JSON the CLI printed
-  let json: any;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    json = undefined;
-  }
-  return { code, json, out: text, err: err.join("\n") };
-}
-
-type MergeStyle = "merge commit" | "squash" | "fast-forward";
-
-/** The human merges a branch into main, in the way they have, and pushes. */
-function merge(w: World, branch: string, style: MergeStyle) {
-  git(w.human, "checkout", "-q", "main");
-  git(w.human, "pull", "-q", "--ff-only", "origin", "main");
-  git(w.human, "fetch", "-q", "origin", branch);
-  if (style === "merge commit")
-    git(w.human, "merge", "-q", "--no-ff", "-m", `merge ${branch}`, "FETCH_HEAD");
-  else if (style === "fast-forward") git(w.human, "merge", "-q", "--ff-only", "FETCH_HEAD");
-  else {
-    git(w.human, "merge", "-q", "--squash", "FETCH_HEAD");
-    git(w.human, "commit", "-qm", `${branch} (#1)`);
-  }
-  git(w.human, "push", "-q", "origin", "HEAD:main");
-}
-
-/** A phase agent's work: a file committed and pushed from the spec's worktree. */
-function work(worktree: string, branch: string, file: string, text: string) {
-  mkdirSync(dirname(join(worktree, file)), { recursive: true });
-  writeFileSync(join(worktree, file), text);
-  git(worktree, "add", "-A");
-  git(worktree, "commit", "-qm", `work on ${file}`);
-  git(worktree, "push", "-q", "origin", `HEAD:refs/heads/${branch}`);
-}
-
-const S1 = ["--session", "s1"];
-
-/** Runs the four light phases as the spec runner and its fresh agents do; returns the phases in the order given. */
-async function runPhases(w: World, phases: string[] = ["note", "build", "verify", "review"]) {
-  const seen: string[] = [];
-  for (let i = 0; i < phases.length; i++) {
-    const next = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
-    expect(next.json.kind, next.out).toBe("phase");
-    seen.push(next.json.phase);
-    const { worktree, branch, note } = next.json.given;
-    if (next.json.phase === "note") work(worktree, branch, note, "# note\n");
-    if (next.json.phase === "build") work(worktree, branch, "src/export.txt", "csv\n");
-    const rec = await cupola(w, ["run", "record", "csv-export/api", ...S1], {
-      stdin: { outcome: "done", note: `${next.json.phase} done` },
-    });
-    expect(rec.code, rec.err).toBe(0);
-  }
-  return seen;
-}
 
 beforeEach(() => forgetRemotes());
 
@@ -303,7 +182,7 @@ describe("one epic with one light spec, from its creation to its release", () =>
     const next = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
     expect(next.json).toMatchObject({ kind: "phase", phase: "build" });
     expect(next.json.given.redoReason).toBe("the header is missing");
-    work(next.json.given.worktree, next.json.given.branch, "src/header.txt", "h\n");
+    commitWork(next.json.given.worktree, next.json.given.branch, "src/header.txt", "h\n");
     await cupola(w, ["run", "record", "csv-export/api", ...S1], { stdin: { outcome: "done" } });
     expect(await runPhases(w, ["verify", "review"])).toEqual(["verify", "review"]);
     const reopened = await cupola(w, ["run", "next", "csv-export/api", ...S1]);

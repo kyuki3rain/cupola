@@ -2,8 +2,10 @@ import type { Io } from "../io.js";
 import { repoRoot } from "../repo.js";
 import { version } from "../version.js";
 import { mainCheckout } from "../workspace.js";
-import { type About, type By, type Event, METHOD, parseEvent } from "./events.js";
+import type { DeriveInput } from "./derive.js";
+import { type About, type By, type Event, METHOD, parseEvent, type Via } from "./events.js";
 import { type Log, openLog } from "./log.js";
+import { trustAt } from "./trust.js";
 
 /** What a core command works with: where, who, and the log. */
 export interface Ctx {
@@ -15,6 +17,8 @@ export interface Ctx {
   log: Log;
   session: string;
   by: By;
+  /** Whose words and choices count here (src/core/trust.ts). */
+  trusted: DeriveInput["trusted"];
 }
 
 /** The session a command acts as: `--session`, `CUPOLA_SESSION`, or "cli". */
@@ -32,6 +36,7 @@ export async function openCtx(io: Io, session?: string): Promise<Ctx> {
     log: openLog(root),
     session: id,
     by: { kind: "ai", session: id, cli: version() },
+    trusted: await trustAt(root, io.env),
   };
 }
 
@@ -41,11 +46,12 @@ export function eventOf(
   kind: Event["kind"],
   about: About,
   payload: Record<string, unknown>,
+  via: Via = { kind: "session", session: ctx.session },
 ): Event {
   return parseEvent({
     at: (ctx.io.now?.() ?? new Date()).toISOString(),
     by: ctx.by,
-    via: { kind: "session", session: ctx.session },
+    via,
     about,
     method: METHOD,
     kind,
@@ -58,8 +64,9 @@ export async function appendEvent(
   kind: Event["kind"],
   about: About,
   payload: Record<string, unknown>,
+  via?: Via,
 ): Promise<Event> {
-  const event = eventOf(ctx, kind, about, payload);
+  const event = eventOf(ctx, kind, about, payload, via);
   await ctx.log.append(event);
   return event;
 }

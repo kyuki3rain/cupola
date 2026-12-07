@@ -105,6 +105,8 @@ export const Reading = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("reply") }),
   z.strictObject({ kind: z.literal("answer"), message: id, option: id }),
   z.strictObject({ kind: z.literal("hold") }),
+  /** Several readings are possible: the confirmation offers each as an option. */
+  z.strictObject({ kind: z.literal("alternatives") }),
 ]);
 export type Reading = z.infer<typeof Reading>;
 
@@ -160,6 +162,10 @@ export const EventSchema = z.discriminatedUnion("kind", [
     recommendation: id.optional(),
     /** For a confirmation: what confirming it does. */
     proposal: Proposal.optional(),
+    /** For a confirmation of several possible readings: what each option other than `confirm` does. */
+    proposals: z.record(id, Proposal).optional(),
+    /** For a follow-up to a No-Go that gave no reason: the gate message that was answered. */
+    follows: id.optional(),
     /** For a gate: which one, so that its merge or No-Go closes it. */
     gate: Gate.optional(),
   }),

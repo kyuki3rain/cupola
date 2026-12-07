@@ -287,6 +287,28 @@ in the wrong place.
 | Trusted people | Which authors' messages count. |
 | Approving a pull request | Not a message. Only the merge answers a gate. |
 
+### Rules fixed while building
+
+- **Who may answer.** The addressee decides whose turn it is, not who may answer: any trusted person's
+  choice counts.
+- **Departing from the recommendation needs a reason.** An option other than the recommended one
+  needs a `why`; nothing else does, except that **stop** always does and **rethink** is refused outside
+  an epic. A gate's No-Go needs none: gates have no recommendation.
+- **A confirmation is blocking**, so a person's "wait" pauses the work at once, before any hold is
+  confirmed. It is applied together with what it carries out: a confirmation that could not be carried
+  out is refused and stays open. It may offer alternative readings, each carrying its own proposal.
+- **A reply is recorded and never open.** A No-Go with no reason opens a follow-up to its author (what
+  was wrong, where to restart); the spec cannot start redoing until it is answered.
+- **A change closed by hand** by a trusted person is a hold, by that person, and the gate's message
+  becomes moot (resuming opens a new round). Cupola's own closing of a round is not a hold. Plain git
+  cannot tell a change was closed, so this needs an adapter or `cupola core change closed`.
+- **Rethink** keeps `rethinking` until G1 passes again; the AI then decides, per spec, keep (its phases
+  stay), redo (its phases restart with the reason) or drop. A rethought epic's branch takes in the
+  default branch first, so its revision can be merged again after a squash merge.
+- **Stop** cleans up: worktrees and local branches go, and the work's locks are released.
+- **Trust** is a list of logins in the configuration; with none, or with no adapter that can judge host
+  accounts, everyone counts.
+
 ## State
 
 All state lives in one place: an **append-only event log** on a dedicated branch of the hub

@@ -7,6 +7,7 @@ import {
   type Gate,
   HOLD_OPTIONS,
   type MessageKind,
+  REJECT_OPTION,
   type WorkKind,
 } from "./events.js";
 
@@ -47,6 +48,25 @@ export interface OpenMessage {
   recommendation?: string;
   gate?: Gate;
   proposal?: Extract<Event, { kind: "message.opened" }>["proposal"];
+  proposals?: Extract<Event, { kind: "message.opened" }>["proposals"];
+  follows?: string;
+}
+
+/** A No-Go that said nothing of what was wrong: its author is asked, before the work goes on. */
+export interface Unexplained {
+  /** The gate message that was answered. */
+  message: string;
+  about: About;
+  gate?: Gate;
+  by: string;
+}
+
+/** What the AI said that needs no answer: it is recorded, and never open. */
+export interface Reply {
+  id: string;
+  seq: number;
+  about: About;
+  text: string;
 }
 
 export interface Request {
@@ -75,6 +95,13 @@ export interface WorkState {
   state: State;
   /** Where a held work goes back to on "go on". */
   heldFrom?: "before-g1" | "running";
+  /** Who held it: the hold question is asked of them, whether they said "wait" or closed a change by hand. */
+  heldBy?: string;
+  /**
+   * Rethought and not yet through G1 again: the epic is rewritten with a decision for
+   * each spec (keep, redo, drop) before it is opened for G1.
+   */
+  rethinking?: boolean;
   cases: string[];
   /** Why a stopped work was stopped. */
   stopReason?: string;
@@ -120,8 +147,14 @@ export interface Derived {
   open: OpenMessage[];
   /** Words nobody interpreted yet (trusted authors only), oldest first. */
   uninterpreted: Words[];
+  /** Every words recorded, read or not: evidence of what was said, and why a work was held or rewritten. */
+  words: Words[];
   /** Messages that were open once and are not now: answered, closed by their gate, or moot. */
   closedMessages: string[];
+  /** No-Gos that gave no reason and have no follow-up yet. */
+  unexplained: Unexplained[];
+  /** What the AI said that needed no answer, oldest first. */
+  replies: Reply[];
   /** Per resource: who holds it (the earliest unreleased request) and who waits, in order. */
   locks: Record<string, { holder: Request; waiting: Request[] }>;
   requests: Record<string, Request>;
@@ -155,6 +188,9 @@ export function derive(events: Event[], input: DeriveInput): Derived {
   const works: Record<string, WorkState> = {};
   const cases: Record<string, CaseState> = {};
   const messages = new Map<string, OpenMessage>();
+  const replies: Reply[] = [];
+  const unexplained: Unexplained[] = [];
+  const followedUp = new Set<string>();
   /** Messages that were open once: answered, closed by their gate, or moot. They cannot be answered. */
   const gone = new Set<string>();
   const words = new Map<string, Words>();
@@ -210,6 +246,7 @@ export function derive(events: Event[], input: DeriveInput): Derived {
       return;
     }
     if (gate === "G1" && w.kind === "epic") {
+      delete w.rethinking;
       if (w.state === "before-g1") w.state = "running";
       else if (w.state === "held" && w.heldFrom === "before-g1") w.heldFrom = "running";
       return;
@@ -220,11 +257,21 @@ export function derive(events: Event[], input: DeriveInput): Derived {
     }
   }
 
+  /** What choosing `option` of a message carries out besides answering it, if anything. */
+  const proposalOf = (m: OpenMessage, option: string) =>
+    m.messageKind !== "confirmation"
+      ? undefined
+      : option === CONFIRM_OPTIONS.confirm
+        ? m.proposal
+        : m.proposals?.[option];
+
   /**
-   * The one path every choice goes through: the message must be open, the
-   * key one of its options, the author a trusted person. Returns why not.
+   * The one path every choice goes through, checked and not yet applied: the
+   * message must be open, the key one of its options, the author a trusted
+   * person (the addressee decides whose turn it is, not who may answer). Returns why not. A confirmation is checked
+   * together with what it carries out, so that it never closes for nothing.
    */
-  function choose(
+  function check(
     messageId: string,
     option: string,
     by: By,
@@ -236,6 +283,14 @@ export function derive(events: Event[], input: DeriveInput): Derived {
     if (by.kind !== "person") return "only a person can choose";
     if (!input.trusted(by.id)) return "the author is not trusted";
     if (!m.options.some((o) => o.key === option)) return `${option} is not one of its options`;
+    // Only a departure needs a reason; taking the recommendation, or having none, needs none.
+    if (
+      m.recommendation !== undefined &&
+      option !== m.recommendation &&
+      m.messageKind !== "confirmation" &&
+      !why?.trim()
+    )
+      return "departing from the recommendation takes a reason";
     const w = works[workIdOf(m.about) ?? ""];
     if (m.messageKind === "hold-question") {
       if (w?.state !== "held") return "the work is not held";
@@ -243,30 +298,59 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         return "only an epic can be rethought";
       if (option === HOLD_OPTIONS.stop && !why?.trim()) return "stopping takes a reason";
     }
+    const p = proposalOf(m, option);
+    if (p?.kind === "answer") return check(p.message, p.option, by, p.why ?? why);
+    if (p?.kind === "hold" && (!w || (w.state !== "running" && w.state !== "before-g1")))
+      return "the work cannot be held now";
+    return undefined;
+  }
+
+  /** Carries out a choice that `check` accepted. */
+  function apply(messageId: string, option: string, by: By, why: string | undefined): void {
+    const m = messages.get(messageId);
+    if (!m || by.kind !== "person") return;
+    const w = works[workIdOf(m.about) ?? ""];
     close(messageId);
     answers[messageId] = { option, by, ...(why === undefined ? {} : { why }) };
+    if (m.messageKind === "gate" && option === REJECT_OPTION && !why?.trim())
+      unexplained.push({
+        message: messageId,
+        about: m.about,
+        ...(m.gate === undefined ? {} : { gate: m.gate }),
+        by: by.id,
+      });
     // A confirmation carries out what it proposed, as the confirming person's own choice.
-    if (m.messageKind === "confirmation" && m.proposal && option === CONFIRM_OPTIONS.confirm) {
-      if (m.proposal.kind === "answer")
-        return choose(m.proposal.message, m.proposal.option, by, m.proposal.why ?? why);
-      if (!w || (w.state !== "running" && w.state !== "before-g1"))
-        return "the work cannot be held now";
-      w.heldFrom = w.state;
+    const p = proposalOf(m, option);
+    if (p?.kind === "answer") apply(p.message, p.option, by, p.why ?? why);
+    else if (p?.kind === "hold" && w) {
+      w.heldFrom = w.state === "before-g1" ? "before-g1" : "running";
+      w.heldBy = by.id;
       w.state = "held";
-      return undefined;
     }
     if (m.messageKind === "hold-question" && w) {
       if (option === HOLD_OPTIONS.goOn) w.state = w.heldFrom ?? "running";
       else if (option === HOLD_OPTIONS.rethink) {
         // Back through G1; its next change opens a new round of that gate.
         w.state = "before-g1";
+        w.rethinking = true;
       } else if (option === HOLD_OPTIONS.stop) {
         if (why !== undefined) w.stopReason = why;
         end(w, "stopped");
       }
       delete w.heldFrom;
+      delete w.heldBy;
     }
-    return undefined;
+  }
+
+  function choose(
+    messageId: string,
+    option: string,
+    by: By,
+    why: string | undefined,
+  ): string | undefined {
+    const bad = check(messageId, option, by, why);
+    if (!bad) apply(messageId, option, by, why);
+    return bad;
   }
 
   for (const [seq, event] of events.entries()) {
@@ -343,6 +427,10 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         break;
       case "phase.finished":
         delete running[aboutKey(event.about)];
+        // A spec sent back (a redo, as a rethink does) leaves the gate it had open moot.
+        if (event.outcome.kind === "redo")
+          for (const [id, m] of messages)
+            if (m.messageKind === "gate" && aboutKey(m.about) === aboutKey(event.about)) close(id);
         break;
       case "outside.created":
         outside[event.id] = {
@@ -384,8 +472,16 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         break;
       }
       case "message.opened":
-        if (messages.has(event.id) || gone.has(event.id)) {
+        if (
+          messages.has(event.id) ||
+          gone.has(event.id) ||
+          replies.some((r) => r.id === event.id)
+        ) {
           reject(seq, event, "the message exists");
+          break;
+        }
+        if (event.messageKind === "reply") {
+          replies.push({ id: event.id, seq, about: event.about, text: event.text });
           break;
         }
         messages.set(event.id, {
@@ -400,7 +496,10 @@ export function derive(events: Event[], input: DeriveInput): Derived {
           ...(event.recommendation === undefined ? {} : { recommendation: event.recommendation }),
           ...(event.gate === undefined ? {} : { gate: event.gate }),
           ...(event.proposal === undefined ? {} : { proposal: event.proposal }),
+          ...(event.proposals === undefined ? {} : { proposals: event.proposals }),
+          ...(event.follows === undefined ? {} : { follows: event.follows }),
         });
+        if (event.follows !== undefined) followedUp.add(event.follows);
         break;
       case "choice.made": {
         const why = choose(event.message, event.option, event.by, event.why);
@@ -441,9 +540,34 @@ export function derive(events: Event[], input: DeriveInput): Derived {
           reject(seq, event, "there is no such change");
           break;
         }
+        // A person closing a change by hand holds the work: only a trusted person's counts.
+        const byHand =
+          event.kind === "change.closed" && event.by.kind === "person" ? event.by.id : undefined;
+        if (byHand !== undefined && !input.trusted(byHand)) {
+          reject(seq, event, "the author is not trusted");
+          break;
+        }
+        const wasOpen = changes[event.change]?.status === "open";
         round.changes.set(event.change, event.kind === "change.merged" ? "merged" : "closed");
         const known = changes[event.change];
         if (known) known.status = event.kind === "change.merged" ? "merged" : "closed";
+        if (byHand !== undefined && wasOpen && !round.passed) {
+          // With nothing left to accept, the gate's message is moot; resuming opens a new round.
+          if ([...round.changes.values()].every((s) => s === "closed"))
+            for (const [id, m] of messages)
+              if (
+                m.messageKind === "gate" &&
+                m.gate === round.gate &&
+                aboutKey(m.about) === aboutKey(round.about)
+              )
+                close(id);
+          const w = works[workIdOf(round.about) ?? ""];
+          if (w && (w.state === "running" || w.state === "before-g1")) {
+            w.heldFrom = w.state;
+            w.heldBy = byHand;
+            w.state = "held";
+          }
+        }
         // Accepted by the merge, and only when every change the gate needs is merged. A change
         // closed by hand is not an acceptance: it is a hold, which is a message, not a state.
         if (event.kind === "change.merged" && !round.passed) {
@@ -507,8 +631,15 @@ export function derive(events: Event[], input: DeriveInput): Derived {
     works,
     cases,
     open: [...messages.values()].sort((a, b) => a.seq - b.seq),
+    // Once a work has ended nobody can follow up for it.
+    unexplained: unexplained.filter((u) => {
+      const state = works[workIdOf(u.about) ?? ""]?.state;
+      return !followedUp.has(u.message) && state !== "stopped" && state !== "done";
+    }),
+    replies,
     closedMessages: [...gone],
     uninterpreted: all.filter((w) => w.trusted && !w.interpreted),
+    words: all,
     locks,
     requests,
     answers,
@@ -530,7 +661,8 @@ export function within(about: About, scope?: About): boolean {
 export type Next =
   | { kind: "person"; message: OpenMessage }
   | { kind: "ai"; step: "talk"; words: Words[] }
-  | { kind: "ai"; step: "hold-question"; work: string }
+  | { kind: "ai"; step: "hold-question"; work: string; heldBy?: string }
+  | { kind: "ai"; step: "no-go-follow-up"; unexplained: Unexplained }
   | { kind: "ai"; step: "run" }
   | { kind: "none" };
 
@@ -546,11 +678,17 @@ export interface Turn {
 }
 
 /** Whose turn it is, within `scope` (everything when none), from what is derived. */
-export function whoseTurn(d: Derived, scope?: About): Turn {
+export function whoseTurn(d: Derived, scope?: About, person?: string): Turn {
   const inScope = d.open.filter((m) => within(m.about, scope));
-  const persons = inScope.filter((m) => m.blocking);
+  // A person's turn is every blocking message addressed to them, or to anyone trusted.
+  const persons = inScope.filter(
+    (m) =>
+      m.blocking &&
+      (person === undefined ||
+        m.addressee === undefined ||
+        m.addressee.toLowerCase() === person.toLowerCase()),
+  );
   const waiting = d.uninterpreted.filter((w) => within(w.about, scope));
-  const ai = persons.length === 0 || waiting.length > 0;
   const live = Object.values(d.works).filter(
     (w) =>
       (w.state === "running" || w.state === "before-g1") &&
@@ -562,11 +700,21 @@ export function whoseTurn(d: Derived, scope?: About): Turn {
       within({ kind: "work", id: w.id }, scope) &&
       !d.open.some((m) => m.messageKind === "hold-question" && workIdOf(m.about) === w.id),
   );
+  const unexplained = d.unexplained.find((u) => within(u.about, scope));
+  const ai =
+    persons.length === 0 || waiting.length > 0 || held !== undefined || unexplained !== undefined;
   let next: Next;
   // Words come first: a person who spoke is waiting for the reading, and it may change what is open.
   if (waiting.length > 0) next = { kind: "ai", step: "talk", words: waiting };
+  else if (unexplained) next = { kind: "ai", step: "no-go-follow-up", unexplained };
   else if (persons[0]) next = { kind: "person", message: persons[0] };
-  else if (held) next = { kind: "ai", step: "hold-question", work: held.id };
+  else if (held)
+    next = {
+      kind: "ai",
+      step: "hold-question",
+      work: held.id,
+      ...(held.heldBy === undefined ? {} : { heldBy: held.heldBy }),
+    };
   else if (live.length > 0) next = { kind: "ai", step: "run" };
   else next = { kind: "none" };
   return { persons, ai, nonBlocking: inScope.filter((m) => !m.blocking), next };

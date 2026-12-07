@@ -22,7 +22,6 @@ import { LIGHT_PHASES, LIGHT_SKILL } from "./phases.js";
 import { type Plan, planSpec, specAbout } from "./plan.js";
 import { loadState, type State } from "./state.js";
 import { ensureWorktree, removeTree, treeLeft } from "./trees.js";
-import { trustFrom } from "./trust.js";
 import { waitUntil } from "./wait.js";
 
 /**
@@ -86,7 +85,7 @@ async function acquire(
     ctx.log,
     { kind: "holds", request: id },
     {
-      trusted: trustFrom(ctx.io.env),
+      trusted: ctx.trusted,
       timeoutMs: opts.timeoutSeconds * 1000,
       intervalMs: opts.intervalSeconds * 1000,
       ...(ctx.io.sleep ? { sleep: ctx.io.sleep } : {}),
@@ -152,7 +151,24 @@ const message = (m: OpenMessage) => ({
   text: m.text,
   ...(m.addressee ? { to: m.addressee } : {}),
   options: m.options.map((o) => o.key),
+  ...(m.recommendation ? { recommendation: m.recommendation } : {}),
 });
+
+/**
+ * Questions the AI settled by its own recommendation and nobody answered: shown at the next gate
+ * (docs/model.md, "How people talk"), so that a person can still depart from them.
+ */
+function unanswered(st: State, work: string) {
+  return st.derived.open
+    .filter(
+      (m) =>
+        !m.blocking &&
+        m.messageKind === "question" &&
+        (m.about.kind === "work" ? m.about.id : m.about.kind === "spec" ? m.about.work : "") ===
+          work,
+    )
+    .map(message);
+}
 
 /** A plan as a skill reads it. */
 function describePlan(plan: Plan): { kind: string } & Record<string, unknown> {
@@ -166,6 +182,8 @@ function describePlan(plan: Plan): { kind: string } & Record<string, unknown> {
     case "held":
     case "stopped":
       return { kind: "waiting", reason: plan.kind };
+    case "no-go":
+      return { kind: "waiting", reason: "no-go-follow-up", message: plan.message };
     case "done":
       return { kind: "done" };
     case "unsupported":
@@ -191,9 +209,17 @@ export async function runNextWork(ctx: Ctx, work: string) {
     const plan = planSpec(st, work, s);
     return { spec: s.id, state: w.specs[s.id]?.state ?? w.state, ...describePlan(plan) };
   });
+  const open = unanswered(st, work);
   const runnable = specs.filter((s) => s.kind === "run").map((s) => s.spec);
   const kind = w.state === "done" ? "done" : runnable.length > 0 ? "run" : "waiting";
-  return { work, state: w.state, kind, runnable, specs };
+  return {
+    work,
+    state: w.state,
+    kind,
+    runnable,
+    specs,
+    ...(open.length > 0 ? { unanswered: open } : {}),
+  };
 }
 
 export interface PhaseGiven {
@@ -225,7 +251,12 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
   let plan = planSpec(st, work, spec);
   if (plan.kind !== "phase" && plan.kind !== "open-gate") {
     await release(ctx, st, about);
-    return { work, spec: specId, ...describePlan(plan) };
+    return {
+      work,
+      spec: specId,
+      ...describePlan(plan),
+      ...(plan.kind === "gate" ? { unanswered: unanswered(st, work) } : {}),
+    };
   }
   const taken = await acquire(ctx, st, about, lock);
   if (!taken.held)
@@ -259,11 +290,17 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
       message: opened.message,
       change: opened.change,
       branch: opened.branch,
+      unanswered: unanswered(st, work),
     };
   }
   if (plan.kind !== "phase") {
     await release(ctx, st, about);
-    return { work, spec: specId, ...describePlan(plan) };
+    return {
+      work,
+      spec: specId,
+      ...describePlan(plan),
+      ...(plan.kind === "gate" ? { unanswered: unanswered(st, work) } : {}),
+    };
   }
 
   const paths = await pathsAt(ctx.root);
@@ -358,18 +395,30 @@ export async function runRecord(ctx: Ctx, work: string, specId: string, raw: unk
 
 /**
  * Tidying up once the work has moved on: the epic's own worktree and branch
- * once G1 passed, and each done spec's. The remote branches are the host's
- * to delete when it merges.
+ * once G1 passed, and each done spec's. A stopped work leaves nothing behind:
+ * every worktree and local branch it had goes, and the right to run its specs
+ * is released. The remote branches are the host's to delete when it merges.
  */
 export async function runFinish(ctx: Ctx, work: string, opts: { dryRun?: boolean } = {}) {
   const st = await loadState(ctx);
   const w = st.derived.works[work];
   if (!w) throw new Error(`there is no work ${work}`);
   const targets: string[] = [];
-  if (w.state !== "before-g1") targets.push(epicBranch(work));
+  const stopped = w.state === "stopped";
+  if (w.state !== "before-g1" || stopped) targets.push(epicBranch(work));
   for (const s of Object.values(w.specs))
-    if (s.state === "done") targets.push(specBranch(work, s.id));
+    if (s.state === "done" || stopped) targets.push(specBranch(work, s.id));
   const removed: string[] = [];
+  if (stopped && !opts.dryRun) {
+    for (const s of Object.keys(w.specs)) {
+      const held = st.derived.locks[runResource(work, s)];
+      for (const r of held ? [held.holder, ...held.waiting] : [])
+        await appendEvent(ctx, "lock.released", specAbout(work, s), {
+          request: r.id,
+          reason: "the work was stopped",
+        });
+    }
+  }
   const left: string[] = [];
   for (const branch of targets) {
     if (opts.dryRun) {

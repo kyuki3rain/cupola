@@ -2,11 +2,14 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig, pathsAt, resolveComponents } from "../config.js";
-import { commitPaths } from "../git.js";
+import { commitPaths, git } from "../git.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import { assertSupported, parseEpicDoc } from "./epic-doc.js";
+import { aboutKey } from "./events.js";
 import { openGate } from "./gates.js";
+import { fetchDefaultBranch } from "./merges.js";
 import { epicBranch, epicDocPath, epicWorktreeName } from "./names.js";
+import { LIGHT_PHASES } from "./phases.js";
 import { loadState } from "./state.js";
 import { ensureWorktree, worktreePath } from "./trees.js";
 
@@ -28,8 +31,27 @@ async function configuredComponents(root: string): Promise<string[] | undefined>
 }
 
 /** Writes the epic's document into its worktree, commits it, and pushes the branch. */
-async function commitDoc(ctx: Ctx, id: string, text: string, message: string): Promise<void> {
+async function commitDoc(
+  ctx: Ctx,
+  id: string,
+  text: string,
+  message: string,
+  opts: { catchUp?: boolean } = {},
+): Promise<void> {
   const path = await ensureWorktree(ctx, epicBranch(id), epicWorktreeName(id));
+  if (opts.catchUp) {
+    // A rethought epic was merged once: its branch takes in the default branch first (a squash
+    // merge left it without the branch's history), so that the revision can be merged again.
+    const base = await fetchDefaultBranch(ctx.root);
+    try {
+      await git(path, ["merge", "--quiet", "--no-edit", base.ref]);
+    } catch (error) {
+      await git(path, ["merge", "--abort"]).catch(() => undefined);
+      throw new Error(
+        `the epic's branch could not take in ${base.name}: ${(error as Error).message.split("\n")[0]}`,
+      );
+    }
+  }
   const file = epicDocPath(await pathsAt(ctx.root), id);
   mkdirSync(dirname(join(path, file)), { recursive: true });
   writeFileSync(join(path, file), text.endsWith("\n") ? text : `${text}\n`);
@@ -91,16 +113,43 @@ export async function epicNew(
   };
 }
 
+/** What a rethink does with a spec of the epic as it was (docs/model.md, "The hold question"). */
+export const SPEC_DECISIONS = ["keep", "redo", "drop"] as const;
+export type SpecDecision = (typeof SPEC_DECISIONS)[number];
+
+/** `api=redo,ui=keep`: a decision for each spec. */
+export function parseDecisions(text: string | undefined): Record<string, SpecDecision> {
+  const out: Record<string, SpecDecision> = {};
+  for (const part of (text ?? "").split(",").filter((p) => p.trim() !== "")) {
+    const [spec, decision, extra] = part.split("=").map((s) => s.trim());
+    if (
+      !spec ||
+      extra !== undefined ||
+      !(SPEC_DECISIONS as readonly (string | undefined)[]).includes(decision)
+    )
+      throw new Error(`${part} is <spec>=${SPEC_DECISIONS.join("|")}`);
+    out[spec] = decision as SpecDecision;
+  }
+  return out;
+}
+
 /**
  * `epic revise`: the epic is still a draft (before G1), so the AI rewrites
  * it. The branch gets a new commit; when the last G1 was answered No-Go, a
  * new round of the gate opens. While it is still open, the change is the
  * branch and carries the new commit by itself.
+ *
+ * After a rethink the epic has been through G1 before, so each spec it had
+ * gets a decision. `keep`: what it did stays, and it resumes once G1 is passed
+ * again. `redo`: its phases start over, and the gate it had open is moot. `drop`
+ * is refused: with one spec it would leave the epic empty, and the first version
+ * has no way to end a spec on its own.
  */
 export async function epicRevise(
   ctx: Ctx,
   id: string,
   text: string,
+  decisions: Record<string, SpecDecision> = {},
 ): Promise<{ work: string; branch: string; reopened: boolean; gate?: string }> {
   const doc = parseEpicDoc(text);
   if (doc.id !== id) throw new Error(`the document is epic ${doc.id}, not ${id}`);
@@ -110,13 +159,55 @@ export async function epicRevise(
   if (w?.kind !== "epic") throw new Error(`there is no epic ${id}: create it with \`epic new\``);
   if (w.state !== "before-g1")
     throw new Error(`epic ${id} is ${w.state}: only a draft before G1 is rewritten here`);
-  await commitDoc(ctx, id, text, `epic ${id}: revised`);
-  const open = st.derived.open.find(
+  const redo: string[] = [];
+  if (w.rethinking) {
+    const had = Object.keys(w.specs);
+    for (const spec of Object.keys(decisions))
+      if (!had.includes(spec)) throw new Error(`epic ${id} had no spec ${spec}`);
+    for (const spec of had) {
+      const decision = decisions[spec];
+      if (!decision)
+        throw new Error(
+          `epic ${id} was rethought: say what happens to spec ${spec} (--spec ${spec}=${SPEC_DECISIONS.join("|")})`,
+        );
+      if (decision === "drop")
+        throw new Error(
+          `dropping spec ${spec} is not built: the first version's epic has one spec, and none would be left; keep or redo it, or stop the epic`,
+        );
+      if (!doc.specs.some((s) => s.id === spec))
+        throw new Error(
+          `spec ${spec} is ${decision === "keep" ? "kept" : "redone"} but not in the revised epic`,
+        );
+      if (decision === "redo") {
+        if (st.derived.running[`spec:${id}/${spec}`])
+          throw new Error(
+            `a phase of spec ${spec} is still running: record its outcome (\`run record\`) before redoing the spec`,
+          );
+        redo.push(spec);
+      }
+    }
+  } else if (Object.keys(decisions).length > 0)
+    throw new Error(`epic ${id} was not rethought: there is nothing to decide for its specs`);
+  await commitDoc(ctx, id, text, `epic ${id}: revised`, { catchUp: w.rethinking === true });
+  for (const spec of redo) {
+    const about = { kind: "spec" as const, work: id, spec };
+    // The round of G2 it had is moot: its change is closed, and the next G2 is a new round.
+    for (const c of Object.values(st.derived.changes))
+      if (aboutKey(c.about) === aboutKey(about) && c.status === "open")
+        await appendEvent(ctx, "change.closed", about, { change: c.change });
+    await appendEvent(ctx, "phase.finished", about, {
+      phase: "rethink",
+      outcome: { kind: "redo", from: LIGHT_PHASES[0] },
+      note: "the epic was rethought: this spec starts over",
+    });
+  }
+  const fresh = redo.length > 0 ? await loadState(ctx, { ingest: false }) : st;
+  const open = fresh.derived.open.find(
     (m) =>
       m.messageKind === "gate" && m.gate === "G1" && m.about.kind === "work" && m.about.id === id,
   );
   if (open) return { work: id, branch: epicBranch(id), reopened: false, gate: open.id };
-  const gate = await openGate(ctx, st.derived, {
+  const gate = await openGate(ctx, fresh.derived, {
     about: { kind: "work", id },
     gate: "G1",
     branch: epicBranch(id),

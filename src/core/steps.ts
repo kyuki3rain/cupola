@@ -1,5 +1,5 @@
 import type { Ctx } from "./ctx.js";
-import { epicBranch, specBranch } from "./names.js";
+import { epicBranch, runResource, specBranch } from "./names.js";
 import { planSpec } from "./plan.js";
 import type { State } from "./state.js";
 import { treeLeft } from "./trees.js";
@@ -26,6 +26,20 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
   for (const w of Object.values(st.derived.works)) {
     if (w.kind !== "epic") continue;
     const doc = st.docs.get(w.id);
+    const noGo = st.derived.unexplained.find(
+      (u) =>
+        (u.about.kind === "work" ? u.about.id : u.about.kind === "spec" ? u.about.work : "") ===
+        w.id,
+    );
+    if (noGo) {
+      steps.push({
+        work: w.id,
+        who: "ai",
+        do: `${noGo.by} answered No-Go without a reason: ask what was wrong and where to restart`,
+        skill: "cupola-talk",
+      });
+      continue;
+    }
     if (w.state === "before-g1") {
       const gate = st.derived.open.find(
         (m) =>
@@ -45,23 +59,39 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
           : {
               work: w.id,
               who: "ai",
-              do: `Rewrite epic ${w.id} for the No-Go and open G1 again`,
+              do: w.rethinking
+                ? `Rewrite epic ${w.id} for the rethink, deciding each spec (keep, redo, drop), and open G1 again`
+                : `Open G1 of epic ${w.id} again (rewrite the epic first if a No-Go asks for it)`,
               skill: `cupola-epic ${w.id}`,
             },
       );
       continue;
     }
-    if (w.state === "held" || w.state === "stopped") {
-      steps.push({
-        work: w.id,
-        who: w.state === "held" ? "person" : "none",
-        do:
-          w.state === "held" ? "The epic is held: answer the hold question" : "The epic is stopped",
-      });
+    if (w.state === "held") {
+      const question = st.derived.open.find(
+        (m) => m.messageKind === "hold-question" && m.about.kind === "work" && m.about.id === w.id,
+      );
+      steps.push(
+        question
+          ? {
+              work: w.id,
+              who: "person",
+              do: `Epic ${w.id} is held. ${question.addressee ?? "Anyone trusted"} answers the hold question ${question.id}: go on, rethink, or stop (stopping takes a reason). Say it to cupola-talk, or choose it with \`cupola core choose\``,
+              skill: "cupola-talk",
+            }
+          : {
+              work: w.id,
+              who: "ai",
+              do: `Epic ${w.id} is held${w.heldBy ? ` by ${w.heldBy}` : ""}: ask the hold question`,
+              skill: "cupola-talk",
+            },
+      );
       continue;
     }
-    if (w.state === "done") {
+    if (w.state === "stopped" || w.state === "done") {
+      const stopped = w.state === "stopped";
       const left =
+        (stopped && Object.keys(w.specs).some((s) => st.derived.locks[runResource(w.id, s)])) ||
         (await treeLeft(ctx, epicBranch(w.id))) ||
         (
           await Promise.all(Object.keys(w.specs).map((s) => treeLeft(ctx, specBranch(w.id, s))))
@@ -71,10 +101,10 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
           ? {
               work: w.id,
               who: "ai",
-              do: `Epic ${w.id} is released; tidy up its worktrees`,
+              do: `Epic ${w.id} is ${stopped ? "stopped" : "released"}; tidy up its worktrees`,
               skill: run(w.id),
             }
-          : { work: w.id, who: "none", do: `Epic ${w.id} is released` },
+          : { work: w.id, who: "none", do: `Epic ${w.id} is ${stopped ? "stopped" : "released"}` },
       );
       continue;
     }
@@ -108,15 +138,27 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
             skill: run(w.id),
           });
           break;
-        case "blocked":
-          steps.push({
-            work: w.id,
-            spec: s.id,
-            who: "person",
-            do: `Fix what blocks ${s.id} (${plan.messages[0]?.text ?? ""}), then choose \`fixed\` on ${plan.messages[0]?.id ?? "its message"}. Then:`,
-            skill: run(w.id),
-          });
+        case "blocked": {
+          const first = plan.messages[0];
+          steps.push(
+            first?.messageKind === "blocked" || first === undefined
+              ? {
+                  work: w.id,
+                  spec: s.id,
+                  who: "person",
+                  do: `Fix what blocks ${s.id} (${first?.text ?? ""}), then choose \`fixed\` on ${first?.id ?? "its message"}. Then:`,
+                  skill: run(w.id),
+                }
+              : {
+                  work: w.id,
+                  spec: s.id,
+                  who: "person",
+                  do: `${first.addressee ?? "Anyone trusted"} answers ${first.id} (${first.messageKind}): ${first.text} [${first.options.map((o) => o.key).join(", ")}]. Say it to cupola-talk, or choose it with \`cupola core choose\`. Then:`,
+                  skill: run(w.id),
+                },
+          );
           break;
+        }
         case "unsupported":
           steps.push({ work: w.id, spec: s.id, who: "none", do: `Spec ${s.id}: ${plan.reason}` });
           break;

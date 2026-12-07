@@ -265,7 +265,7 @@ describe("choices", () => {
   const open = [question("q", project, { addressee: "bob" })];
 
   it("answers an open message with one of its options", () => {
-    const d = run([...open, choice("q", "b", "bob")]);
+    const d = run([...open, choice("q", "b", "bob", "bob prefers b")]);
     expect(d.open).toEqual([]);
     expect(d.closedMessages).toEqual(["q"]);
     expect(d.rejected).toEqual([]);
@@ -300,7 +300,7 @@ describe("choices", () => {
         text: "recorded as b?",
         blocking: true,
         options: [{ key: "confirm" }, { key: "cancel" }],
-        proposal: { kind: "answer", message: "q", option: "b" },
+        proposal: { kind: "answer", message: "q", option: "b", why: "the person prefers b" },
       }),
     ];
     expect(run(events).open.map((m) => m.id)).toEqual(["q", "c"]);
@@ -399,7 +399,12 @@ describe("whose turn", () => {
   it("asks the AI to open the hold question when a work is held without one", () => {
     const d = run([...started(), ...hold("e1").slice(0, 4)]);
     expect(d.works.e1?.state).toBe("held");
-    expect(whoseTurn(d).next).toEqual({ kind: "ai", step: "hold-question", work: "e1" });
+    expect(whoseTurn(d).next).toEqual({
+      kind: "ai",
+      step: "hold-question",
+      work: "e1",
+      heldBy: "alice",
+    });
   });
 
   it("has nothing for the AI to do when every work is done", () => {

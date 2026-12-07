@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Io } from "../io.js";
 import { repoRoot } from "../repo.js";
 import { version } from "../version.js";
+import { ask, changeClosed, interpret, say } from "./cli-talk.js";
 import { choose, epicCommand, readStdin, runCommand, syncCommand } from "./cli-work.js";
 import { CONDITIONS, parseCondition } from "./conditions.js";
 import { openCtx } from "./ctx.js";
@@ -21,7 +22,7 @@ import {
 import { type Log, openLog } from "./log.js";
 import { loadState } from "./state.js";
 import { type Step, stepsOf } from "./steps.js";
-import { trustFrom } from "./trust.js";
+import { trustAt, trustFrom } from "./trust.js";
 import { waitUntil } from "./wait.js";
 
 export { trustFrom };
@@ -45,6 +46,10 @@ export interface CoreOptions {
   /** Why a person releases someone else's lock, or chooses an option. */
   reason?: string | undefined;
   why?: string | undefined;
+  text?: string | undefined;
+  source?: string | undefined;
+  kind?: string | undefined;
+  spec?: string | undefined;
 }
 
 /** Exit code of a wait that timed out. */
@@ -54,19 +59,28 @@ const INTERVAL_S = 5;
 const USAGE = `Usage: cupola ${CORE_GROUP} <command>
 
   append [--file <file>] [--by <person>]   An event as JSON on stdin or in the file
-  status [<about>]                         Whose turn it is, the next step of each work, open messages
+  status [<about>] [--by <person>]         Whose turn it is, the next step, words to read, open messages (--by: that person's turn)
+  say <about> --by <person> [--text <text>] [--source <adapter>:<host id>]
+                                           Record a person's words (text on stdin when no --text); they have no effect
+  interpret <words> [--file <reading.json>]
+                                           Record how the AI read the words: a reply, or a proposal shown back to confirm
+  ask <about> [--kind question|hold-question|no-go-follow-up] [--file <message.json>]
+                                           An AI to person message (details as JSON)
+  change closed <change> --by <person>     A change closed by hand: a hold by that person
   sync                                     Read merges from git into the log
   wait --until <condition> [--timeout <s>] [--interval <s>]
   choose <message> <option> --by <person> [--why <text>]
+                                           A person's choice; a departure from the recommendation, and a stop, take --why
   epic new <id> [--file <epic.md>] [--from <text>]   Create an epic on its branch and open G1
-  epic revise <id> [--file <epic.md>]      Rewrite a draft epic (before G1)
+  epic revise <id> [--file <epic.md>] [--spec <spec>=keep|redo|drop,...]
+                                           Rewrite a draft epic (before G1, or after a rethink: a decision per spec)
   epic template                            The epic template
   run next <work>                          The session level: each spec and what it needs
   run next <work>/<spec> --session <id> [--timeout <s>] [--interval <s>]
                                            The spec level: the next phase, or why none
   run record <work>/<spec> --session <id> [--file <outcome.json>]
   run release <work>/<spec> [--session <id>] [--reason <text>]
-  run finish <work>                        Tidy up the worktrees and branches no longer needed
+  run finish <work>                        Tidy up the worktrees and branches no longer needed (all of a stopped work's)
 
 Conditions:
 ${CONDITIONS.map(([c, what]) => `  ${c}  ${what}`).join("\n")}`;
@@ -86,6 +100,15 @@ export async function coreCommand(io: Io, args: string[], opts: CoreOptions): Pr
       return syncCommand(io, opts);
     case "choose":
       return choose(io, rest[0], rest[1], opts);
+    case "say":
+      return say(io, rest[0], opts);
+    case "interpret":
+      return interpret(io, rest[0], opts);
+    case "ask":
+      return ask(io, rest[0], opts);
+    case "change":
+      if (rest[0] !== "closed") throw new Error("change takes closed <change> --by <person>");
+      return changeClosed(io, rest[1], opts);
     case "epic":
       return epicCommand(io, rest[0], rest[1], opts);
     case "run":
@@ -158,7 +181,7 @@ async function status(io: Io, about: string | undefined, opts: CoreOptions): Pro
   const ctx = await openCtx(io, opts.session);
   const st = await loadState(ctx);
   const d = st.derived;
-  const turn = whoseTurn(d, scope);
+  const turn = whoseTurn(d, scope, opts.by);
   const steps = (await stepsOf(ctx, st)).filter(
     (s) => scope === undefined || within({ kind: "work", id: s.work }, scope),
   );
@@ -190,11 +213,18 @@ function describe(
           ? n.step === "talk"
             ? `cupola-talk (${n.words.length} words to read)`
             : n.step === "hold-question"
-              ? `the AI asks the hold question of ${n.work}`
-              : "the AI continues the work"
+              ? `cupola-talk asks the hold question of ${n.work}${n.heldBy ? ` (held by ${n.heldBy})` : ""}`
+              : n.step === "no-go-follow-up"
+                ? `cupola-talk asks ${n.unexplained.by} what was wrong with ${n.unexplained.message} and where to restart`
+                : "the AI continues the work"
           : "nothing"
     }`,
   );
+  if (d.uninterpreted.length > 0) out.push("words to read (cupola-talk):");
+  for (const w of d.uninterpreted.filter((w) => within(w.about, scope)))
+    out.push(
+      `  ${w.id} (${aboutKey(w.about)}, ${w.by.kind === "person" ? w.by.id : "ai"}): ${w.text}`,
+    );
   for (const s of steps)
     out.push(
       `step (${s.who}${s.spec ? `, ${s.work}/${s.spec}` : `, ${s.work}`}): ${s.do}${s.skill ? ` ${s.skill}` : ""}`,
@@ -214,7 +244,9 @@ function describe(
     aboutKey(scope) === `work:${id}` ||
     (scope.kind === "spec" && scope.work === id);
   for (const w of Object.values(d.works).filter((w) => inScope(w.id))) {
-    out.push(`${w.kind} ${w.id} [${w.component}]: ${w.state}`);
+    out.push(
+      `${w.kind} ${w.id} [${w.component}]: ${w.state}${w.state === "held" && w.heldBy ? ` by ${w.heldBy}` : ""}${w.state === "stopped" && w.stopReason ? ` (${w.stopReason})` : ""}`,
+    );
     for (const s of Object.values(w.specs)) out.push(`  spec ${s.id}: ${s.state}`);
   }
   if (scope === undefined || scope.kind === "case")
@@ -244,7 +276,7 @@ async function wait(io: Io, log: Log, opts: CoreOptions): Promise<number> {
   const timeout = seconds(opts.timeout, "--timeout");
   const interval = seconds(opts.interval, "--interval") ?? INTERVAL_S;
   const result = await waitUntil(log, condition, {
-    trusted: trustFrom(io.env),
+    trusted: await trustAt(await logRoot(io), io.env),
     ...(timeout === undefined ? {} : { timeoutMs: timeout * 1000 }),
     intervalMs: interval * 1000,
     ...(io.sleep ? { sleep: io.sleep } : {}),

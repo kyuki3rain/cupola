@@ -38,6 +38,8 @@ export function progress(
   const key = aboutKey(about);
   const refused = new Set(derived.rejected.map((r) => r.seq));
   const gateMessages = new Set<string>();
+  /** The follow-ups to a No-Go that gave no reason: their answer names the phase to restart from. */
+  const followUps = new Set<string>();
   let index = 0;
   let redoReason: string | undefined;
   /** The phase a redo went back to: the reason is for it, and is spent once it is done again. */
@@ -45,6 +47,12 @@ export function progress(
   for (const [seq, e] of events.entries()) {
     if (e.kind === "message.opened" && e.messageKind === "gate" && aboutKey(e.about) === key)
       gateMessages.add(e.id);
+    else if (
+      e.kind === "message.opened" &&
+      e.messageKind === "no-go-follow-up" &&
+      aboutKey(e.about) === key
+    )
+      followUps.add(e.id);
     else if (e.kind === "phase.finished" && aboutKey(e.about) === key) {
       if (e.outcome.kind === "done" && e.phase === phases[index]) {
         if (index === redoTarget) {
@@ -67,6 +75,16 @@ export function progress(
       e.option === "reject"
     ) {
       index = Math.max(0, phases.indexOf(REJECT_RESTART));
+      redoTarget = index;
+      redoReason = e.why;
+    } else if (
+      e.kind === "choice.made" &&
+      !refused.has(seq) &&
+      followUps.has(e.message) &&
+      phases.includes(e.option)
+    ) {
+      // The author of the No-Go said where to restart, and what was wrong; a No-Go only goes back.
+      index = Math.min(index, phases.indexOf(e.option));
       redoTarget = index;
       redoReason = e.why;
     }

@@ -8,7 +8,9 @@ description: Writes a Cupola epic from a person's request - goals the AI sets so
 Turns a request into an epic document, puts it on its own branch, and opens the start gate (G1). The
 person judges at G1; this skill never asks them anything while it works.
 
-Arguments: the request in the person's words, or the id of an epic whose G1 was answered No-Go.
+Arguments: the request in the person's words, or the id of an epic to rewrite: one whose G1 was answered
+No-Go, or one that was held and rethought (`cupola core status --json`: the epic is `before-g1`, and
+`rethinking` is true after a rethink).
 
 Write what humans read (the title, the use cases, the points to judge) in the language set in
 `.cupola/config.json` (`language`); goals, verification and notes, which agents read, in English. IDs and
@@ -47,7 +49,11 @@ keys stay English.
 5. New epic: `cupola core epic new <id> --file <file> --from "<the request in a line>" --json`. It writes the
    document on branch `epic/<id>`, pushes it, and opens G1. Rewrite after a No-Go:
    `cupola core epic revise <id> --file <file> --json` (the reason is `answers` in `cupola core status --json`, under the
-   gate's message).
+   gate's message; after a rethink it is in the `words` of that work, and in the hold question's answer).
+   **After a rethink every spec the epic had needs a decision**, given as `--spec <spec>=keep|redo` (comma
+   separated for several): `keep` when what the spec already did still serves the revised goals (it resumes
+   after G1, where it was), `redo` when it does not (its phases start over, and the gate it had open is
+   dropped). `drop` is not built in this version: the epic has one spec, and none would be left.
    If the CLI refuses the document, correct it and run again; if it refuses twice, stop and say why.
 6. For each point you could not settle: it is already in "To judge at G1" from step 3 as adopted with
    your recommendation; open a non-blocking message so that it stays visible after G1:
