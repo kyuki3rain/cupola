@@ -1,0 +1,434 @@
+# Cupola model
+
+> **Status: target design.** This is the model Cupola is moving to. The [guide](guide.md) and the code
+> still describe the current method; they will be rewritten to match. Nothing needs migrating: no work
+> is in flight, so the new model replaces the current one outright, and the rule that work in flight
+> keeps its method and documents are migrated (in AGENTS.md) does not apply to this change.
+
+Japanese: [model.ja.md](model.ja.md)
+
+This document describes what Cupola manages, where people judge, how people and the AI talk to each
+other, where state is kept, and which skills a person uses. It does not describe file formats or CLI
+options.
+
+- [Overview](#overview)
+- [Case](#case)
+- [Work](#work)
+- [Spec](#spec)
+- [Gates](#gates)
+- [Messages](#messages)
+- [State](#state)
+- [Skills](#skills)
+- [Outside the flow](#outside-the-flow)
+- [Open points](#open-points)
+
+## Overview
+
+```mermaid
+erDiagram
+  CASE }o--o{ EPIC : "met by"
+  CASE }o--o{ CATALOG : "met by"
+  CASE }o--o{ OPERATION : "met by"
+  EPIC ||--|{ SPEC : "has"
+  SPEC ||--o| RUNBOOK : "delivered by operation: writes or changes"
+  OPERATION }o--|| RUNBOOK : "follows"
+```
+
+- A **case** is a person's need, kept when someone wants to judge later whether it was met.
+- **Work** changes the system or acts on it. There are three kinds: **epic**, **catalog**, **operation**.
+- An epic is made of **specs**. A spec runs in a **full** or **light** mode and reaches production by
+  **deploy** or by **operation** (then it writes or changes a **runbook**).
+- People judge at three **gates** (G1, G2, G3), and elsewhere only when a **message** asks them to.
+- All state is one append-only **event log**. Statuses are derived from it, never stored.
+- Cupola depends on **git** and **cc-sdd** and on nothing else. Code hosts and trackers are reached
+  only through **adapters**, in abstract terms.
+
+The development flow is everything the `cupola` skill can lead to: cases, and the work that meets them.
+
+## Case
+
+A case is a need a person brings, with how they will know it is met. It names no solution.
+
+- A case is optional for every kind of work. It exists when someone wants to judge, after the work is
+  released or done, whether the need was met. A clear request ("add CSV export") needs none: the
+  release is the answer.
+- A case can exist on its own (the need is known, the solution is not), and it can be met by any number
+  of works of any kind; a work can serve several cases. For example, an epic writes a runbook, an
+  operation follows it, and only then is the case met.
+- Creating and resolving a case are not gates: nothing waits on them. A person or the AI creates a case;
+  a person judges whether it is resolved, using the works' logs as evidence.
+- A case's text (the need, how to tell it is met) lives in the tracker; its history and state live in
+  the [log](#state). The tracker is reached through an [adapter](#adapters): GitHub issues, or files in
+  the hub.
+
+A case is not a work; it is the layer above the works.
+
+## Work
+
+Every work is placed by what it changes: the behavior catalog (what the system promises), the
+implementation (what it does), or neither. Tests are not the implementation here: a catalog adds them
+without changing what the system does.
+
+| | implementation unchanged | implementation changed |
+|---|---|---|
+| **catalog unchanged** | **operation**: follows a released runbook | **epic** |
+| **catalog changed** | **catalog**: records the implementation as it is | **epic** |
+
+| Work | Holds | Gates |
+|---|---|---|
+| **epic** | one or more specs | G1 → G2 → G3 (G3 only with two or more specs) |
+| **catalog** | no spec; one catalog covers one component | G2 |
+| **operation** | nothing; it follows a released runbook | none |
+
+Every work moves through the same few states, and only through the events listed in
+[Messages](#messages); free text never moves it.
+
+### epic
+
+An epic changes what the system does, and usually what it promises. It holds requirements,
+per-component contracts, and their composition; the AI sets its goals so that they can be checked
+mechanically.
+
+- Every epic passes G1, however small. Restoring behavior the catalog already promises (a bug fix),
+  refactoring, upgrading a dependency, and adding a feature are all epics. (This is a trial: G1 is
+  never skipped until practice shows it should be.)
+- A spec cannot change its epic's contract; that goes back to the epic.
+- An epic ends at its release (see [Gates](#gates)).
+  Running operations afterwards is not part of the epic.
+- Goals that depend on operations having run (for example, every tenant migrated) are not epic goals;
+  they belong to a case.
+
+### catalog
+
+A catalog writes down what one component does today as catalog entries, ties each to a test (written
+if missing), and checks with mutations that the tests would catch a change. It changes no production
+behavior, so it passes only G2.
+
+- What is recorded is decided before the catalog starts. Which side is the truth for each difference
+  between the catalog and the implementation (record it as it is: a catalog; restore what was
+  intended: an epic) is decided where work is chosen (see [Skills](#skills)). A catalog run never asks.
+- Behavior the run meets that was not decided beforehand and looks wrong is left out of the catalog.
+  The AI creates an epic to check it; the epic stops at G1, where a person decides.
+- One catalog covers one component; several components are several catalogs.
+- While pinning, the AI may find its own draft wrong about the code. Nobody has agreed to the draft yet,
+  so it corrects the draft to the code.
+- A component's catalog is used exclusively (see [Waiting and exclusive use](#waiting-and-exclusive-use)):
+  a catalog and a spec that changes the same component's catalog never run at once, so neither
+  records stale behavior over the other.
+
+### operation
+
+An operation acts on the running system or the world around it without changing the design or code: it
+follows a released runbook with the parameters it is given.
+
+- An operation passes no gate. A person starts it; the released runbook is the agreement.
+- An epic's runbook spec declares the operations to run after the release, with their parameters. The
+  release creates them, ready for a person to start, in the order the runbooks depend on. An
+  operation started by hand is given its parameters when it is created, never at a gate.
+- The release authorizes every step. An explicit "go on" before an irreversible step is a step of the
+  runbook, not a gate.
+- If a step fails or a stop condition is met, the operation is blocked (a [message](#messages)) until a
+  person fixes it, or holds the operation and stops it.
+- Departing from the runbook is recorded with reasons, and may propose changes to it. The runbook itself
+  changes only through an epic.
+- An operation ends when its last step is recorded, or when it is stopped.
+- Its log is evidence when a case is judged. There is no gate after an operation.
+
+### Who may create work
+
+The AI may create anything whose effect stops at a later gate, without asking: cases, epics (they stop
+at G1), catalogs (they stop at G2). Examples: the case that removes a form kept for compatibility, a
+difference found while comparing the catalog with the code, a problem a spec ran into. Each records
+where it came from. Starting an operation is the one thing only a person does, since nothing stands
+between it and production.
+
+## Spec
+
+A spec is one unit of an epic that passes G2. Specs are per component; skills see only components, and
+the CLI maps components to repositories and paths. Every spec has two independent properties:
+
+| Property | Values |
+|---|---|
+| **mode** | **full**: through cc-sdd (requirements, design, tasks, implementation). **light**: a short design note, then build, verify, review. |
+| **delivery** | **deploy**: merged into the repository and reaches production with the release. **operation**: writes or changes a runbook, which operations follow after the release. |
+
+- The AI proposes each spec's mode when it writes the epic, and a person sees it at G1. If light turns
+  out not to be enough, the AI moves the spec to full; that touches nothing in production.
+- Light still verifies: code by its tests, a runbook by a rehearsal in a test environment. G2 gets the
+  same kind of evidence in either mode.
+- A **runbook** is a document kept in the repository: the steps, how to tell each worked, when to stop,
+  how to undo, and the parameters a run takes. A spec delivered by operation writes or changes one;
+  such a spec is usually light, but a complex script can be full. What is merged and deployed goes by
+  deploy; what people or scripts do to the running system goes by operation. A migration script is code
+  (deploy); running it is a runbook (operation).
+- Specs can depend on each other, runbooks included (a data migration can be rehearsed only once the new
+  code is in the test environment); the run takes them in dependency order.
+- How many changes (pull requests) an epic produces, and who merges them, follows from where the
+  components' code and documents live, not from the model.
+
+## Gates
+
+A gate is a point fixed in advance where a person must judge.
+
+| Gate | Name | Where | What the person judges |
+|---|---|---|---|
+| **G1** | start | every epic, before its specs begin | Whether the goals the AI set are right, whether anything regresses or is affected, whether this is what is wanted, and each spec's mode. |
+| **G2** | acceptance | each spec; each catalog | Assuming the mechanical checks pass, whether there is impact or behavior G1 could not show. Code has been verified in a test environment; a runbook has been rehearsed where it can be. |
+| **G3** | release | an epic with two or more specs, of any delivery, once every spec has passed G2 | Releasing it: everything is merged into `main`, code is deployed, and runbooks may be followed. |
+
+- **Where a spec merges.** With one spec, it merges into `main` at its G2, and that G2 is the release.
+  With two or more, specs merge into the epic's branches at G2, and G3 merges them into `main`. This
+  holds whatever the specs deliver: runbooks can depend on each other, so an epic with several of them
+  is released as one, even when it deploys nothing.
+- **A gate that needs several merges** (its changes are in several repositories) is answered only when
+  all of them are merged.
+- **The release has one fixed order.** Code is deployed first; runbooks are followed after it, in the
+  order they depend on. An epic is released once. A change that needs a runbook before code (migrate
+  data, then deploy what relies on it), or code again after a runbook (remove the old form once the
+  data is moved), is two epics: the later one starts once the earlier one's operations are done, and a
+  case ties them together when someone wants to judge the whole.
+- **Nothing reaches production before the release.** A runbook is followed only after its epic is
+  released.
+
+## Messages
+
+Everything people and the AI say to each other, in either direction, at any time, is one concept: a
+**message**. A message belongs to the project (nothing exists yet), a case, or a work (or one of its
+specs), and has:
+
+- **direction**: AI → person, or person → AI
+- **effect** on the work: **none** or **hold**
+- **blocking**: whether the work waits for an answer
+- **addressee**: who is asked (anyone trusted, if no one is named)
+- **options and a recommendation**: for AI → person
+- **answer**: the option chosen, and why when it departs from the recommendation
+
+**Work proceeds when no blocking message is open.**
+
+### States and the events that move them
+
+A work's state changes only through these events. Each is a fixed choice, never a reading of free text.
+A catalog or an operation starts in Running.
+
+```mermaid
+stateDiagram-v2
+  BeforeG1: before G1 (epic)
+  BeforeG1 --> Running: G1 accepted (merge)
+  Running --> Running: a gate accepted (merge) / No-Go (redo)
+  Running --> Done: the last gate is passed (an operation: its last step recorded)
+  BeforeG1 --> Held: hold confirmed
+  Running --> Held: hold confirmed
+  Held --> Running: go on
+  Held --> BeforeG1: rethink (epic only)
+  Held --> Stopped: stop, with a reason
+```
+
+- **Gates**: accept is the merge; No-Go sends the spec or catalog back to the phase its reason names
+  (the AI asks its author when the reason does not say).
+- **Hold** is the only way a person stops a work. A person says "wait" in any words; the AI shows it
+  back as a hold, and the hold is recorded only when the person confirms. Running specs stop at their
+  next phase boundary.
+- **The hold question.** A hold opens a blocking AI → person message to the person who held: **go on**,
+  **rethink** (epics only: a revision that goes back through G1, deciding for each spec whether it is
+  kept, redone, or dropped), or **stop**. Stopping a work is only ever this answer, given explicitly,
+  with a reason.
+- Blocked runs and decisions during a run open blocking messages too, but they never move the state;
+  the work simply waits.
+
+### Whose turn
+
+Whose turn it is follows from the log:
+
+- **A person's**, for every open blocking message addressed to them (or to anyone trusted, if no one is
+  named). Status lists them all; the next step it gives a person is the oldest of them.
+- **The AI's**, when no blocking message is open, or when someone's words have not been interpreted yet
+  (the next step is then `cupola-talk`).
+
+### How people talk
+
+People never give IDs or structure. They say what they mean, in a session or on the host, and the AI
+interprets it against the open messages and the state of the work: which message it answers (if any;
+otherwise it starts a new one), and whether it is a hold or an answer.
+
+- Input with no effect (a question, a remark, a request that changes nothing, such as trying two
+  variants and comparing them) is answered and recorded at once.
+- Input that would answer a message or hold a work is shown back as an interpretation ("recorded as
+  answer B to the question on authentication; the run resumes") and recorded only once the person
+  confirms it. When several readings are possible, the AI offers them as options. A misreading can
+  never move the work.
+- Wanting something changed after G1 is a hold, and the hold question recommends rethink. Before G1 the
+  epic is still a draft, and the AI simply rewrites it.
+
+AI → person messages are non-blocking by default: the AI takes its recommendation and shows it at the
+next gate, or, where no gate follows (an operation), in the status and the log. They block only when a
+wrong guess would be expensive to undo. A blocking message no one planned for is a sign that a gate is
+in the wrong place.
+
+### What the current mechanisms become
+
+| Mechanism | As a message |
+|---|---|
+| Gate (G1, G2, G3) | A blocking AI → person message fixed in advance. The answers are accept (the merge) and No-Go. |
+| No-Go, or a review that requests changes | The reject answer to a gate: the spec or catalog is redone from where the reason says. |
+| No-Go with no reason | Answered by a blocking AI → person message to its author: what was wrong, and where to restart. |
+| Decision card before G1 | A non-blocking AI → person message: unanswered, its recommendation is taken, and it stays visible. Unlike now, it no longer keeps the change a draft. |
+| Decision card during a run | A blocking AI → person message. |
+| Blocked run | A blocking AI → person message whose answer is a fix in the world, not a choice. |
+| Change closed by hand | Taken as a hold by whoever closed it: the hold question goes to them. |
+| Comment, question | A person → AI message with no effect; the AI replies. |
+| Try | A person → AI message with no effect; the reply is the comparison. Taking a variant in is a No-Go that says so. |
+| Revising an epic | Before G1, rewriting the draft. After G1, a hold answered with rethink. |
+| Abort | A hold answered with stop. |
+| Hold ("wait, let me rethink") | New: nothing does this now. |
+| `ask:` | The addressee. |
+| ADR | The reason recorded with an answer that departs from the recommendation. |
+| Trusted people | Which authors' messages count. |
+| Approving a pull request | Not a message. Only the merge answers a gate. |
+
+## State
+
+All state lives in one place: an **append-only event log** on a dedicated branch of the hub
+repository.
+
+```mermaid
+flowchart LR
+  subgraph core[Cupola, which knows no host]
+    LOG[(event log)] --> DER[derived: open messages, whose turn, next step, who holds what]
+  end
+  S[sessions and skills] -->|append through the CLI| LOG
+  AD[adapters] -->|words, choices| LOG
+  DER -->|presentations, derived state| AD
+  AD <-->|host-specific| H[GitHub, tracker, ...]
+  DER --> ST[cupola status]
+```
+
+- **Events are facts**: a phase started or finished, a message opened, an answer given, a change merged,
+  a lock requested or released. An event is never rewritten; an answer is a new event that refers to
+  the message it answers.
+- **Everything else is derived**: open messages, whose turn it is, the next step, who holds what, and
+  every status.
+- **Agreements stay in the repositories.** Epics, specs, runbooks, catalogs, and ADRs are documents that
+  pass through gates. The log holds only where the work stands, so a pull request's diff is agreements
+  and code, nothing else.
+- **One file per event.** Every write is a commit on the branch, pushed at once and retried on top of
+  whatever was pushed first, until it is pushed (today's branch store gives up after three tries).
+  Writers never touch the same file, and the branch's commit order is one total order of events. Anyone
+  can pick the work up. The AI needs to be online anyway.
+- **Nothing is deleted when a work ends.** Cases outlive works and need their history as evidence, and
+  "done" is itself derived from the log.
+
+### Events
+
+Every event has the same envelope: its place in the order (one file, ordered by commit), `at`, `by`
+(a person, or an AI session and its CLI version), `via` (a session, or an adapter and the host's ID),
+`about` (the project, a case, a work, or a spec), and `method`.
+
+| Group | Event | What it records |
+|---|---|---|
+| Things and links | `case.opened` | Where its text lives in the tracker, and where it came from. |
+| | `case.linked`, `case.unlinked` | A case tied to a work, or untied. |
+| | `case.resolved` | Met, not met, or withdrawn, with the reason. |
+| | `work.created` | Kind, component, where it came from, its cases; for an operation, its runbook and parameters. Operations the release creates are this event too. |
+| | `spec.mode-raised` | A spec moved from light to full, with the reason. |
+| Progress | `phase.started` | The work or spec, the phase, the session running it. |
+| | `phase.finished` | The outcome (done, redo from a named phase, blocked, needs a resource, later phases skipped) and a note. |
+| | `outside.created`, `outside.cleaned` | Something made outside the repositories (a cloud resource, say), and its cleanup. |
+| | `step.recorded` | One runbook step of an operation: its result, its checks, any stop or undo, and any departure with the reason. |
+| Talk | `words.received` | A person's words as written: author, text, target, host ID. |
+| | `words.interpreted` | How the AI read them: a reply only, a proposed answer to a message, or a proposed hold. |
+| | `message.opened` | An AI → person message: its kind (gate, question, blocked, hold question, confirmation of a reading, follow-up to a No-Go, reply), blocking, addressee, options, recommendation. |
+| | `choice.made` | The option chosen on a message, by whom, and why. |
+| Host facts | `change.opened` | A change (pull request): its repository, host reference, and the gate it is for. |
+| | `change.merged`, `change.closed` | A change merged, or closed unmerged. |
+| Exclusive use | `lock.requested`, `lock.released` | A request for a resource, and its release, with a reason when a person releases or withdraws someone else's. Taking over is a release followed by a request. |
+
+- **Derived, not recorded**: statuses, open messages, whose turn it is, held / running / stopped (from
+  the choices on the confirmation and the hold question), gates passed and the release (from merges),
+  and review rounds (from the review phase's redos). One path checks every choice, so "only fixed
+  choices move a work" is the code itself.
+- **Merges are read from git** by the CLI, not reported by an adapter, so the gates work on a plain git
+  server. Only closing a change unmerged comes from an adapter.
+- **Words keep their text**: they are evidence when a case is judged, and can be read again.
+- **No ingest cursor**: host input is deduplicated by its host ID, and where to read from is derived.
+- **The list of specs** is not an event: it is read from the epic's document as merged at G1.
+- What today's progress record keeps and the log does not: the active marker (a `phase.started` and
+  the lock on the right to run), the serial and lineage (commit order), the card a work started from
+  (`work.created` says where it came from), and case drafts (the AI opens cases directly).
+
+### Waiting and exclusive use
+
+`wait` waits until a condition derived from the log holds. Exclusive use is built on it:
+
+1. Append a request for the resource: a shared e2e environment, a component's catalog, or the right to
+   run a work.
+2. Wait until your request is the earliest unreleased request for it in commit order. You hold it.
+3. Append a release when done; the next waiter sees its turn.
+
+Two simultaneous requests are always ordered by the branch, so a resource is never held twice unless a
+person takes it over; waiting can be slow, never wrong. The same `wait` covers a gate waiting for a
+merge or an answer, and an operation waiting for the one before it. Nothing is released automatically:
+the status shows who holds or waits for what and since when, and a person releases a holder or
+withdraws a waiter whose session is gone, or takes the resource over, with a message.
+
+Locks move into the log: today they are refs in each component's repository.
+
+### Adapters
+
+Cupola depends on git and cc-sdd, and on nothing else. Cupola keeps the events; adapters connect them
+to the code host and the tracker. The coupling is loose: Cupola speaks only in abstract terms, and how a host shows and captures them is the adapter's
+own business.
+
+- **Out, from Cupola**: *presentations* (a message and its options as abstract keys, such as `confirm`
+  and `cancel`) and the *derived state* of each work (whether a blocking message is open, whose turn
+  it is, what is open). Cupola never says how to render them.
+- **In, to Cupola**: *words* (author, target, text, host ID), raw input for the AI to interpret, and
+  *choices* (author, message, option key). A person's words in a session reach the log through the CLI
+  the same way. Host input is ingested once, deduplicated by host ID, with where it came from; after
+  that its origin makes no difference.
+- **Inside the adapter**: everything host-specific. For example, the GitHub adapter shows a `confirm`
+  option as a comment asking for a 👍, turns a 👍 on it into the choice `confirm`, and keeps a change a
+  draft exactly while a blocking message is open. It reconciles the host to the current state instead
+  of reacting to single events, so a missed or repeated run corrects itself.
+- **Cupola still judges.** It checks every choice (the message is open, the key is one of its options,
+  the author may answer) and counts only trusted authors, decided at derivation so that changing the
+  trust settings needs no re-ingesting. Adapters declare what they can do; where none can capture a
+  choice, Cupola asks for it in a session.
+- **When**: at sync points (`cupola status`, `wait`, and before each phase): ingest, derive, reconcile.
+  Each sync reads only what is newer than the last event ingested. There is no server; unattended runs
+  are out of scope. A host with no adapter output (a plain git server) has `cupola status` as its only
+  window.
+
+## Skills
+
+`cupola` is a convenience: say anything to it, and it calls the skill below that fits. With no
+argument it shows whose turn it is and the next step. Every skill it calls can also be called directly.
+
+| Skill | What it does |
+|---|---|
+| `cupola` | Front door: routes anything to the skills below, and answers questions about how the system behaves. When it is unclear which side is the truth, it first compares the catalog with the code (an internal skill) and proposes, for each difference, a catalog, an epic, or nothing. |
+| `cupola-case` | Writes a case: the need, and how to tell it is met. |
+| `cupola-epic` | Writes an epic, or rewrites one (before G1, or after a rethink), and opens it for G1. |
+| `cupola-catalog` | Creates a catalog for a component and starts its run. Called directly, it first compares the catalog with the code, as `cupola` does. |
+| `cupola-operate` | Creates an operation from a released runbook and its parameters, and walks a person through it. |
+| `cupola-talk` | Everything said about the project, a case, or a work: answers to open messages, No-Go, hold and the hold question, remarks, requests. |
+| `cupola-run` | Moves an epic or a catalog to its next gate, and does what follows a merge (tidying up, following `main`, creating what comes next). |
+| `cupola-resolve` | Judges whether a case is met. |
+| `cupola-adr` | Records why a choice departed from the recommendation; also for a decision made outside Cupola. |
+| `cupola-init` | Sets the project up, and keeps its steering (operations profile, design principles) current. |
+| `cupola-e2e-setup` | Sets up a component's end-to-end environments. |
+
+Phases are internal and run by agents, never by a person: the spec phases (full: acceptance tests,
+design, implementation; light: note, build, verify), the catalog phases, runbook writing and rehearsal,
+and the shared mutation, doc, review, e2e, and epic acceptance phases.
+
+## Outside the flow
+
+- **Setting a project up**: `cupola-init` and `cupola-e2e-setup`. Their results are ordinary changes a
+  person reviews and merges, with no gate and no state in the log.
+- **One-off production work** known never to repeat is done outside Cupola. An operation follows a
+  runbook; work worth a runbook goes through an epic.
+- **Hotfixes** are out of scope on purpose. Cupola has no fast path; an urgent fix is done outside it.
+
+## Open points
+
+None at the moment.

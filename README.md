@@ -26,6 +26,7 @@ Then, in Claude Code: `cupola-init`.
   thing to do next.
 
 Read the **[guide](docs/guide.md)** to set up a project and take a first problem to its release.
+The [model](docs/model.md) describes the design Cupola is moving to.
 
 ## 日本語
 
@@ -36,6 +37,7 @@ Cupola は、AI エージェントと一緒にソフトウェアを作るため�
 [Claude Code](https://claude.com/claude-code) の上で、`cupola-*` スキルと小さな CLI として動きます。土台は [cc-sdd](https://github.com/gotalab/cc-sdd) です。
 
 使い方は **[ガイド](docs/guide.ja.md)** を見てください。
+Cupola がこれから移る設計は [モデル](docs/model.ja.md) にあります。
 
 ## License
 
