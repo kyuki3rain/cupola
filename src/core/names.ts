@@ -1,0 +1,26 @@
+import { epicPath, type Paths } from "../config.js";
+
+/**
+ * Names that are conventions inside the skills (AGENTS.md): branches,
+ * worktrees, resources, ids. In one place so that none is spelled twice.
+ */
+
+/** The branch of an epic's document, which G1 merges. */
+export const epicBranch = (work: string) => `epic/${work}`;
+
+/** The branch of a spec's work, which its G2 merges. */
+export const specBranch = (work: string, spec: string) => `spec/${work}/${spec}`;
+
+/** Where an epic's document is, relative to the repository's root. */
+export const epicDocPath = (paths: Paths, work: string) => epicPath(paths, work);
+
+/** The folder of a spec's own documents (its design note), next to the epic's. */
+export const specDir = (paths: Paths, work: string, spec: string) =>
+  `${paths.epics}/${work}/${spec}`;
+
+/** The exclusive right to run a spec. */
+export const runResource = (work: string, spec: string) => `run:${work}/${spec}`;
+
+/** The worktree directories, under `<repository>.worktrees/`. */
+export const epicWorktreeName = (work: string) => `epic-${work}`;
+export const specWorktreeName = (work: string, spec: string) => `${work}--${spec}`;

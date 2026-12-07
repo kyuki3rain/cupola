@@ -4,8 +4,10 @@ import { z } from "zod";
 import type { Io } from "../io.js";
 import { repoRoot } from "../repo.js";
 import { version } from "../version.js";
+import { choose, epicCommand, readStdin, runCommand, syncCommand } from "./cli-work.js";
 import { CONDITIONS, parseCondition } from "./conditions.js";
-import { type Derived, type DeriveInput, derive, whoseTurn } from "./derive.js";
+import { openCtx } from "./ctx.js";
+import { type Derived, whoseTurn, within } from "./derive.js";
 import {
   type About,
   aboutKey,
@@ -17,8 +19,12 @@ import {
   parseEvent,
 } from "./events.js";
 import { type Log, openLog } from "./log.js";
-import { sync } from "./sync.js";
+import { loadState } from "./state.js";
+import { type Step, stepsOf } from "./steps.js";
+import { trustFrom } from "./trust.js";
 import { waitUntil } from "./wait.js";
+
+export { trustFrom };
 
 /**
  * The group the commands are under while the old method still owns the top
@@ -34,13 +40,33 @@ export interface CoreOptions {
   session?: string | undefined;
   timeout?: string | undefined;
   interval?: string | undefined;
+  /** Where an epic came from (`epic new`). */
+  from?: string | undefined;
+  /** Why a person releases someone else's lock, or chooses an option. */
+  reason?: string | undefined;
+  why?: string | undefined;
 }
 
 /** Exit code of a wait that timed out. */
 export const EXIT_TIMEOUT = 2;
 const INTERVAL_S = 5;
 
-const USAGE = `Usage: cupola ${CORE_GROUP} append [--file <file>] [--by <person>] | status [<about>] [--json] | wait --until <condition> [--timeout <s>] [--interval <s>]
+const USAGE = `Usage: cupola ${CORE_GROUP} <command>
+
+  append [--file <file>] [--by <person>]   An event as JSON on stdin or in the file
+  status [<about>]                         Whose turn it is, the next step of each work, open messages
+  sync                                     Read merges from git into the log
+  wait --until <condition> [--timeout <s>] [--interval <s>]
+  choose <message> <option> --by <person> [--why <text>]
+  epic new <id> [--file <epic.md>] [--from <text>]   Create an epic on its branch and open G1
+  epic revise <id> [--file <epic.md>]      Rewrite a draft epic (before G1)
+  epic template                            The epic template
+  run next <work>                          The session level: each spec and what it needs
+  run next <work>/<spec> --session <id> [--timeout <s>] [--interval <s>]
+                                           The spec level: the next phase, or why none
+  run record <work>/<spec> --session <id> [--file <outcome.json>]
+  run release <work>/<spec> [--session <id>] [--reason <text>]
+  run finish <work>                        Tidy up the worktrees and branches no longer needed
 
 Conditions:
 ${CONDITIONS.map(([c, what]) => `  ${c}  ${what}`).join("\n")}`;
@@ -53,9 +79,17 @@ export async function coreCommand(io: Io, args: string[], opts: CoreOptions): Pr
     case "append":
       return append(io, await log(), opts);
     case "status":
-      return status(io, await log(), rest[0], opts);
+      return status(io, rest[0], opts);
     case "wait":
       return wait(io, await log(), opts);
+    case "sync":
+      return syncCommand(io, opts);
+    case "choose":
+      return choose(io, rest[0], rest[1], opts);
+    case "epic":
+      return epicCommand(io, rest[0], rest[1], opts);
+    case "run":
+      return runCommand(io, rest[0], rest[1], opts);
     default:
       io.err(USAGE);
       return 1;
@@ -64,17 +98,6 @@ export async function coreCommand(io: Io, args: string[], opts: CoreOptions): Pr
 
 async function logRoot(io: Io): Promise<string> {
   return repoRoot(io.cwd);
-}
-
-/**
- * Whose words and choices count. Stage 1 has no configuration of it: the
- * people in `CUPOLA_TRUSTED` (comma separated), or everyone when it is unset.
- */
-export function trustFrom(env: NodeJS.ProcessEnv | undefined): DeriveInput["trusted"] {
-  const list = env?.CUPOLA_TRUSTED?.split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return list === undefined || list.length === 0 ? () => true : (person) => list.includes(person);
 }
 
 function session(io: Io, opts: CoreOptions): string {
@@ -123,18 +146,7 @@ async function append(io: Io, log: Log, opts: CoreOptions): Promise<number> {
   return 0;
 }
 
-async function readStdin(): Promise<string> {
-  let text = "";
-  for await (const chunk of process.stdin) text += chunk;
-  return text;
-}
-
-async function status(
-  io: Io,
-  log: Log,
-  about: string | undefined,
-  opts: CoreOptions,
-): Promise<number> {
+async function status(io: Io, about: string | undefined, opts: CoreOptions): Promise<number> {
   let scope: About | undefined;
   if (about !== undefined) {
     scope = parseAboutKey(about);
@@ -143,17 +155,18 @@ async function status(
         `${about} is not an about (project, case:<id>, work:<id>, spec:<work>/<spec>)`,
       );
   }
-  const { events } = await sync(log);
-  const d = derive(
-    events.map((e) => e.event),
-    { trusted: trustFrom(io.env) },
-  );
+  const ctx = await openCtx(io, opts.session);
+  const st = await loadState(ctx);
+  const d = st.derived;
   const turn = whoseTurn(d, scope);
+  const steps = (await stepsOf(ctx, st)).filter(
+    (s) => scope === undefined || within({ kind: "work", id: s.work }, scope),
+  );
   if (opts.json) {
-    io.out(JSON.stringify({ scope: about ?? null, ...d, turn }));
+    io.out(JSON.stringify({ scope: about ?? null, ...d, turn, steps }));
     return 0;
   }
-  for (const line of describe(d, scope, turn)) io.out(line);
+  for (const line of describe(d, scope, turn, steps)) io.out(line);
   return 0;
 }
 
@@ -161,6 +174,7 @@ function describe(
   d: Derived,
   scope: About | undefined,
   turn: ReturnType<typeof whoseTurn>,
+  steps: Step[],
 ): string[] {
   const out: string[] = [];
   const who = [turn.persons.length > 0 ? "a person's" : undefined, turn.ai ? "the AI's" : undefined]
@@ -181,6 +195,10 @@ function describe(
           : "nothing"
     }`,
   );
+  for (const s of steps)
+    out.push(
+      `step (${s.who}${s.spec ? `, ${s.work}/${s.spec}` : `, ${s.work}`}): ${s.do}${s.skill ? ` ${s.skill}` : ""}`,
+    );
   const open = [...turn.persons, ...turn.nonBlocking].sort((a, b) => a.seq - b.seq);
   if (open.length > 0) out.push("open messages:");
   for (const m of open) {

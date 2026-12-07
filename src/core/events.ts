@@ -165,7 +165,17 @@ export const EventSchema = z.discriminatedUnion("kind", [
   }),
   event("choice.made", { message: id, option: id, why: text.optional() }),
   // Host facts
-  event("change.opened", { change: id, repo: id, ref: id, gate: Gate }),
+  event("change.opened", {
+    change: id,
+    repo: id,
+    ref: id,
+    gate: Gate,
+    /**
+     * The commit the change was at when it was opened. Merges are read from git, and a branch
+     * that was deleted after its merge can no longer be asked where it was.
+     */
+    head: id.optional(),
+  }),
   event("change.merged", { change: id }),
   event("change.closed", { change: id }),
   // Exclusive use

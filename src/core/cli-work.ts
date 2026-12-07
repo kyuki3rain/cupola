@@ -1,0 +1,200 @@
+import { readFileSync } from "node:fs";
+import type { Io } from "../io.js";
+import { appendEvent, openCtx } from "./ctx.js";
+import { epicNew, epicRevise, epicTemplate } from "./epic.js";
+import { aboutKey } from "./events.js";
+import { parseTarget, runFinish, runNextSpec, runNextWork, runRecord, runRelease } from "./run.js";
+import { loadState } from "./state.js";
+import { trustFrom } from "./trust.js";
+
+/** The commands that make a work move: an epic's creation, the runs, a choice, and the sync. */
+
+export interface WorkOptions {
+  json: boolean;
+  file?: string | undefined;
+  by?: string | undefined;
+  session?: string | undefined;
+  timeout?: string | undefined;
+  interval?: string | undefined;
+  from?: string | undefined;
+  reason?: string | undefined;
+  why?: string | undefined;
+}
+
+export async function readStdin(): Promise<string> {
+  let text = "";
+  for await (const chunk of process.stdin) text += chunk;
+  return text;
+}
+
+/** What is given in a file, or on stdin. */
+async function input(io: Io, file: string | undefined): Promise<string> {
+  return file ? readFileSync(file, "utf8") : await (io.stdin ?? readStdin)();
+}
+
+function show(io: Io, opts: WorkOptions, value: unknown, text: string): void {
+  io.out(opts.json ? JSON.stringify(value) : text);
+}
+
+function seconds(v: string | undefined, flag: string, fallback: number): number {
+  if (v === undefined) return fallback;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${flag} takes seconds, not ${v}`);
+  return n;
+}
+
+export async function syncCommand(io: Io, opts: WorkOptions): Promise<number> {
+  const ctx = await openCtx(io, opts.session);
+  const st = await loadState(ctx);
+  show(
+    io,
+    opts,
+    { ingested: st.ingested },
+    st.ingested.length === 0
+      ? "nothing new in git"
+      : st.ingested
+          .map((e) => `${e.kind} ${"change" in e ? e.change : ""} (${aboutKey(e.about)})`)
+          .join("\n"),
+  );
+  return 0;
+}
+
+/** A person's choice on an open message, checked before it is written: the log keeps what does not count, but nobody should write it by mistake. */
+export async function choose(
+  io: Io,
+  message: string | undefined,
+  option: string | undefined,
+  opts: WorkOptions,
+): Promise<number> {
+  if (!message || !option || !opts.by)
+    throw new Error("choose takes <message> <option> --by <person> [--why <text>]");
+  const ctx = await openCtx(io, opts.session);
+  const st = await loadState(ctx);
+  const open = st.derived.open.find((m) => m.id === message);
+  if (!open) throw new Error(`${message} is not open`);
+  if (!open.options.some((o) => o.key === option))
+    throw new Error(
+      `${option} is not an option of ${message} (${open.options.map((o) => o.key).join(", ")})`,
+    );
+  if (!trustFrom(io.env)(opts.by)) throw new Error(`${opts.by} is not trusted`);
+  const event = {
+    kind: "choice.made" as const,
+    about: open.about,
+    payload: { message, option, ...(opts.why ? { why: opts.why } : {}) },
+  };
+  // A person's own choice: the envelope names them, not the session.
+  const ctxBy = { ...ctx, by: { kind: "person" as const, id: opts.by } };
+  await appendEvent(ctxBy, event.kind, event.about, event.payload);
+  show(io, opts, { message, option, by: opts.by }, `chose ${option} on ${message}`);
+  return 0;
+}
+
+export async function epicCommand(
+  io: Io,
+  sub: string | undefined,
+  id: string | undefined,
+  opts: WorkOptions,
+): Promise<number> {
+  if (sub === "template") {
+    io.out(epicTemplate().trimEnd());
+    return 0;
+  }
+  if ((sub !== "new" && sub !== "revise") || !id)
+    throw new Error("epic takes new <id> | revise <id> | template");
+  const ctx = await openCtx(io, opts.session);
+  const text = await input(io, opts.file);
+  if (sub === "new") {
+    const r = await epicNew(ctx, id, text, opts.from ?? "a request");
+    show(
+      io,
+      opts,
+      r,
+      `epic ${r.work} created on ${r.branch} (${r.worktree}); G1 is open: ${r.gate}`,
+    );
+  } else {
+    const r = await epicRevise(ctx, id, text);
+    show(
+      io,
+      opts,
+      r,
+      r.reopened
+        ? `epic ${id} revised; G1 opened again: ${r.gate}`
+        : `epic ${id} revised; G1 is still open`,
+    );
+  }
+  return 0;
+}
+
+export async function runCommand(
+  io: Io,
+  sub: string | undefined,
+  target: string | undefined,
+  opts: WorkOptions,
+): Promise<number> {
+  if (!target || !["next", "record", "release", "finish"].includes(sub ?? ""))
+    throw new Error("run takes next|record|release|finish <work>[/<spec>]");
+  const { work, spec } = parseTarget(target);
+  const needSpec = () => {
+    if (!spec) throw new Error(`${sub} takes <work>/<spec>`);
+    return spec;
+  };
+  if (sub === "next" && !spec) {
+    const r = await runNextWork(await openCtx(io, opts.session), work);
+    show(
+      io,
+      opts,
+      r,
+      `${r.work}: ${r.kind}${r.runnable.length > 0 ? ` (${r.runnable.join(", ")})` : ""}`,
+    );
+    return 0;
+  }
+  if (sub === "finish") {
+    const r = await runFinish(await openCtx(io, opts.session), work);
+    show(io, opts, r, r.removed.length === 0 ? "nothing to tidy up" : r.removed.join("\n"));
+    return 0;
+  }
+  // The right to run and the outcome of a phase belong to a session: it must say which.
+  const session = opts.session ?? io.env?.CUPOLA_SESSION;
+  if ((sub === "next" || sub === "record") && !session)
+    throw new Error(
+      `run ${sub} takes --session <id> (or CUPOLA_SESSION): the right to run is held by a session`,
+    );
+  const ctx = await openCtx(io, session);
+  if (sub === "next") {
+    const r = await runNextSpec(ctx, work, needSpec(), {
+      timeoutSeconds: seconds(opts.timeout, "--timeout", 0),
+      intervalSeconds: seconds(opts.interval, "--interval", 5) || 5,
+    });
+    show(
+      io,
+      opts,
+      r,
+      `${work}/${spec}: ${r.kind}${"phase" in r ? ` ${r.phase}` : "reason" in r ? ` (${r.reason})` : ""}`,
+    );
+    return 0;
+  }
+  if (sub === "record") {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(await input(io, opts.file));
+    } catch (error) {
+      throw new Error(`the outcome is not JSON: ${(error as Error).message}`);
+    }
+    const r = await runRecord(ctx, work, needSpec(), raw);
+    show(
+      io,
+      opts,
+      r,
+      `recorded ${r.phase}: ${r.outcome}; next: ${(r.next as { kind: string }).kind}`,
+    );
+    return 0;
+  }
+  const r = await runRelease(ctx, work, needSpec(), { reason: opts.reason, session: opts.session });
+  show(
+    io,
+    opts,
+    r,
+    r.released.length === 0 ? "nothing was held" : `released ${r.released.join(", ")}`,
+  );
+  return 0;
+}

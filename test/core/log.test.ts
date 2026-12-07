@@ -99,7 +99,7 @@ describe("the log on a bare origin", () => {
     await Promise.all(writers.map((w, i) => w.append(message(`m${i}`))));
     const read = await writers[0]?.read();
     expect(ids(read?.events ?? []).sort()).toEqual(["m0", "m1"]);
- }, 30_000);
+  }, 30_000);
 
   it("lands many writers' appends at once, each exactly once", async () => {
     const { clone } = origin();

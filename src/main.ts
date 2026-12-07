@@ -107,7 +107,9 @@ Commands:
   status <work>              Where a work item stands, whose turn it is, and what comes next (--case: a case only)
   locks [<component>]        The locks on shared e2e environments: who holds each, since when, and the id to take it over
   wait <work>                At start, acceptance, or release: waits, with no model running, until the human merges, reacts, or closes the change, then prints the new status (--timeout <s>, --interval <s>)
-  core append|status|wait    The event log of the model Cupola is moving to (append: an event as JSON on stdin or --file <file>; status [<about>]; wait --until <condition> [--timeout <s>] [--interval <s>])
+  core append|status|sync|wait|choose   The event log and the flow of the model Cupola is moving to (status [<about>]: whose turn and the next step; sync: merges read from git; choose <message> <option> --by <person>)
+  core epic new|revise|template         An epic on its own branch with G1 opened (new <id> --file <epic.md> [--from <text>]); a draft rewritten (revise <id>); the template
+  core run next|record|release|finish  A spec's run (next <work>: the session's view; next <work>/<spec> --session <id>: the next phase; record <work>/<spec> --file <outcome.json>; release; finish <work>: tidy up)
   adr list                   The decision records, newest first, derived from their front matter (--applies-to x,y)
   epic branch <epic>         Create the epic branch of an agreed epic with two or more specs
   epic sync <epic>           Merge origin's default branch into the epic branch
@@ -180,6 +182,8 @@ export async function main(argv: string[], given: Io): Promise<number> {
       file: { type: "string" },
       until: { type: "string" },
       by: { type: "string" },
+      reason: { type: "string" },
+      why: { type: "string" },
     },
   });
   const [command] = positionals;
@@ -218,6 +222,9 @@ export async function main(argv: string[], given: Io): Promise<number> {
           session: str(values.session),
           timeout: str(values.timeout),
           interval: str(values.interval),
+          from: str(values.from),
+          reason: str(values.reason),
+          why: str(values.why),
         }),
       );
     case "init":

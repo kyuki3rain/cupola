@@ -58,6 +58,16 @@ export interface Request {
   released?: { by: By; at: string; reason?: string };
 }
 
+export interface ChangeState {
+  change: string;
+  about: About;
+  gate: Gate;
+  repo: string;
+  ref: string;
+  head?: string;
+  status: "open" | "merged" | "closed";
+}
+
 export interface WorkState {
   id: string;
   kind: WorkKind;
@@ -115,6 +125,10 @@ export interface Derived {
   /** Per resource: who holds it (the earliest unreleased request) and who waits, in order. */
   locks: Record<string, { holder: Request; waiting: Request[] }>;
   requests: Record<string, Request>;
+  /** The counted answer to each message that was answered: the option, who chose it, and why. */
+  answers: Record<string, { option: string; by: By; why?: string }>;
+  /** Every change, by its id: what git is asked about (merges) and what a gate waits for. */
+  changes: Record<string, ChangeState>;
   /** Phases running now, by the work or spec they run for. */
   running: Record<string, { phase: string; session: string; at: string }>;
   /** Things made outside the repositories and not cleaned up yet. */
@@ -151,6 +165,8 @@ export function derive(events: Event[], input: DeriveInput): Derived {
   const rejected: Rejected[] = [];
   const gates = new Map<string, GateRound>();
   const changeGate = new Map<string, string>();
+  const changes: Derived["changes"] = {};
+  const answers: Derived["answers"] = {};
 
   const close = (id: string) => {
     messages.delete(id);
@@ -228,6 +244,7 @@ export function derive(events: Event[], input: DeriveInput): Derived {
       if (option === HOLD_OPTIONS.stop && !why?.trim()) return "stopping takes a reason";
     }
     close(messageId);
+    answers[messageId] = { option, by, ...(why === undefined ? {} : { why }) };
     // A confirmation carries out what it proposed, as the confirming person's own choice.
     if (m.messageKind === "confirmation" && m.proposal && option === CONFIRM_OPTIONS.confirm) {
       if (m.proposal.kind === "answer")
@@ -405,6 +422,15 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         }
         round.changes.set(event.change, "open");
         changeGate.set(event.change, key);
+        changes[event.change] = {
+          change: event.change,
+          about: event.about,
+          gate: event.gate,
+          repo: event.repo,
+          ref: event.ref,
+          ...(event.head === undefined ? {} : { head: event.head }),
+          status: "open",
+        };
         break;
       }
       case "change.merged":
@@ -416,6 +442,8 @@ export function derive(events: Event[], input: DeriveInput): Derived {
           break;
         }
         round.changes.set(event.change, event.kind === "change.merged" ? "merged" : "closed");
+        const known = changes[event.change];
+        if (known) known.status = event.kind === "change.merged" ? "merged" : "closed";
         // Accepted by the merge, and only when every change the gate needs is merged. A change
         // closed by hand is not an acceptance: it is a hold, which is a message, not a state.
         if (event.kind === "change.merged" && !round.passed) {
@@ -483,6 +511,8 @@ export function derive(events: Event[], input: DeriveInput): Derived {
     uninterpreted: all.filter((w) => w.trusted && !w.interpreted),
     locks,
     requests,
+    answers,
+    changes,
     running,
     outside,
     rejected,

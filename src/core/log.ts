@@ -25,6 +25,26 @@ export function eventPath(at: Date = new Date()): string {
   return `${EVENTS_DIR}/${stamp.slice(0, 8)}/${stamp}-${randomBytes(6).toString("hex")}.json`;
 }
 
+/**
+ * What a file held at a commit never changes (commits are content-addressed,
+ * whichever repository they are read in), so each event file is read from git
+ * once per process, not once per read of the log.
+ */
+const fileCache = new Map<string, string>();
+
+async function readFile(
+  store: BranchStore,
+  commit: string,
+  path: string,
+): Promise<string | undefined> {
+  const key = `${commit}\0${path}`;
+  const cached = fileCache.get(key);
+  if (cached !== undefined) return cached;
+  const text = await store.read(commit, path);
+  if (text !== undefined) fileCache.set(key, text);
+  return text;
+}
+
 export interface Log {
   /**
    * Commits the event as a new file and pushes it, retried on top of whatever
@@ -88,7 +108,7 @@ export function openLog(
             Promise.all(
               files
                 .filter((f) => f.startsWith(`${EVENTS_DIR}/`))
-                .map(async (path) => ({ commit, path, text: await store.read(commit, path) })),
+                .map(async (path) => ({ commit, path, text: await readFile(store, commit, path) })),
             ),
           ),
         );

@@ -34,6 +34,29 @@ describe("skills", () => {
     }
   });
 
+  it.each(skills)("$name uses only `cupola core` commands that exist", async ({ text }) => {
+    const help = await usage();
+    // `core a|b|c ...` lists commands; `core group x|y|z ...` lists a group's subcommands.
+    const lines = help.split("\n").filter((l) => l.startsWith("  core "));
+    const commands = lines.flatMap(
+      (l) => /^ {2}core ([a-z|]+\|[a-z|]+) /.exec(l)?.[1]?.split("|") ?? [],
+    );
+    const groups = new Map(
+      lines.flatMap((l) => {
+        const m = /^ {2}core ([a-z]+) ([a-z]+(?:\|[a-z]+)*) /.exec(l);
+        return m?.[1] && m[2] ? [[m[1], m[2].split("|")] as const] : [];
+      }),
+    );
+    for (const [, sub, second] of text.matchAll(/`cupola core ([a-z]+)(?: ([a-z]+))?/g)) {
+      if (groups.has(sub ?? "")) {
+        if (second)
+          expect(groups.get(sub ?? "")?.includes(second), `cupola core ${sub} ${second}`).toBe(
+            true,
+          );
+      } else expect(commands.includes(sub ?? ""), `cupola core ${sub}`).toBe(true);
+    }
+  });
+
   it.each(skills)("$name names only templates the method serves", ({ text }) => {
     const kinds = templateKinds();
     for (const [, kind] of text.matchAll(/cupola template ([a-z0-9/<>-]+)/g)) {
