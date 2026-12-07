@@ -128,7 +128,7 @@ describe("cupola init", () => {
       "cupola-epic",
       "cupola-run",
       "cupola-talk",
-      "cupola-light",
+      "cupola-phase-light",
       "cupola-resolve",
       "cupola-adr",
       "cupola-init",
