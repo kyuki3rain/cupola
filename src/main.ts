@@ -114,6 +114,7 @@ Commands:
   core epic new|revise|template         An epic on its own branch with G1 opened (new <id> --file <epic.md> [--from <text>] [--serves <case>]...); a draft rewritten (revise <id>, with --spec <spec>=keep|redo|drop after a rethink); the template
   core runbook template                 The runbook template (what a spec delivered by operation writes)
   core run next|record|release|finish|gate|accept|sync|redo  A spec's run (next <work>: the session's view; next <work>/<spec> --session <id>: the next phase; record <work>/<spec> --file <outcome.json>; release (--resource e2e:<environment>: free a shared environment); finish <work>: tidy up; accept <work>: the epic's accept phase; gate <work>: open G3; sync <work>[/<spec>]: finish taking in a base; redo <work>/<spec>: back to a phase after a refused G3)
+  core adr pending                      The choices that departed from the recommendation and have no ADR yet (--json)
   adr list                   The decision records, newest first, derived from their front matter (--applies-to x,y)
   epic branch <epic>         Create the epic branch of an agreed epic with two or more specs
   epic sync <epic>           Merge origin's default branch into the epic branch
