@@ -5,6 +5,7 @@ import { adapterRun, warn, withAdapters } from "../adapters/wiring.js";
 import type { Io } from "../io.js";
 import { repoRoot } from "../repo.js";
 import { version } from "../version.js";
+import { adrCommand } from "./cli-adr.js";
 import { ask, changeClosed, interpret, say } from "./cli-talk.js";
 import { choose, epicCommand, readStdin, runCommand, syncCommand } from "./cli-work.js";
 import { CONDITIONS, parseCondition } from "./conditions.js";
@@ -79,6 +80,7 @@ const USAGE = `Usage: cupola ${CORE_GROUP} <command>
   epic revise <id> [--file <epic.md>] [--spec <spec>=keep|redo|drop,...]
                                            Rewrite a draft epic (before G1, or after a rethink: a decision per spec)
   epic template                            The epic template
+  adr pending                              The choices that departed from the recommendation and have no ADR yet
   runbook template                         The runbook template (what a spec delivered by operation writes)
   run next <work>                          The session level: each spec and what it needs
   run next <work>/<spec> --session <id> [--timeout <s>] [--interval <s>]
@@ -126,6 +128,8 @@ export async function coreCommand(io: Io, args: string[], opts: CoreOptions): Pr
       return rest[0] === "next"
         ? withAdapters(io, () => runCommand(io, rest[0], rest[1], opts))
         : runCommand(io, rest[0], rest[1], opts);
+    case "adr":
+      return adrCommand(io, rest[0], opts);
     case "runbook":
       if (rest[0] !== "template") throw new Error("runbook takes template");
       io.out(runbookTemplate().trimEnd());

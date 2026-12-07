@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -109,6 +117,36 @@ describe("cupola init", () => {
     const hub = repo();
     await cupola(hub, "init");
     expect(existsSync(join(hub, ".cupola/adr", "TEMPLATE.md"))).toBe(true);
+  });
+
+  it("installs every skill of the package, the new flow's set among them, and serves templates/core", async () => {
+    const dir = repo();
+    await cupola(dir, "init");
+    const packaged = readdirSync(join(import.meta.dirname, "..", "skills"));
+    for (const skill of [
+      "cupola",
+      "cupola-epic",
+      "cupola-run",
+      "cupola-talk",
+      "cupola-light",
+      "cupola-resolve",
+      "cupola-adr",
+      "cupola-init",
+      "cupola-e2e-setup",
+    ])
+      expect(packaged, skill).toContain(skill);
+    for (const skill of packaged)
+      expect(existsSync(join(dir, ".claude", "skills", skill, "SKILL.md")), skill).toBe(true);
+    // Templates of the new flow are served by the CLI from the package, not copied into the project.
+    const out: string[] = [];
+    const code = await main(["core", "epic", "template"], {
+      out: (l) => out.push(l),
+      err: () => {},
+      cwd: dir,
+      env: {},
+    });
+    expect(code).toBe(0);
+    expect(out.join("\n")).toMatch(/^---/);
   });
 
   it("refuses to overwrite a configuration", async () => {
