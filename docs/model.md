@@ -340,7 +340,7 @@ Every event has the same envelope: its place in the order (one file, ordered by 
 | | `words.interpreted` | How the AI read them: a reply only, a proposed answer to a message, or a proposed hold. |
 | | `message.opened` | An AI → person message: its kind (gate, question, blocked, hold question, confirmation of a reading, follow-up to a No-Go, reply), blocking, addressee, options, recommendation. |
 | | `choice.made` | The option chosen on a message, by whom, and why. |
-| Host facts | `change.opened` | A change (pull request): its repository, host reference, and the gate it is for. |
+| Host facts | `change.opened` | A change (pull request): its repository, host reference, the commit it was at when opened, and the gate it is for. |
 | | `change.merged`, `change.closed` | A change merged, or closed unmerged. |
 | Exclusive use | `lock.requested`, `lock.released` | A request for a resource, and its release, with a reason when a person releases or withdraws someone else's. Taking over is a release followed by a request. |
 
@@ -355,6 +355,14 @@ Every event has the same envelope: its place in the order (one file, ordered by 
 - **A confirmation applies what it confirms**: choosing `confirm` on a message that proposes a reading
   (an answer to another message, or a hold) records that proposal as the confirming person's own
   choice, through the same validation.
+- **A rejected gate is opened again as a new round.** Cupola closes the previous round's changes
+  (`change.closed`) and opens a new message and change; the reject answer's reason travels with the
+  redo. A No-Go at G1 means the AI rewrites the epic and opens G1 again.
+- **A blocked message has one option**, `fixed`: the answer is a fix in the world, recorded through the
+  same validating path as any choice.
+- **Merge detection** needs only git: a change counts as merged when its tip is in the default branch,
+  or when the files it changed match its tip there (squash, rebase). The recorded head stands in for a
+  deleted branch.
 - **A gate's changes are opened together**, so that its answer is not complete early.
 - **Words keep their text**: they are evidence when a case is judged, and can be read again.
 - **No ingest cursor**: host input is deduplicated by its host ID, and where to read from is derived.
