@@ -24,6 +24,17 @@ export const epicRunResource = (work: string) => `run:${work}`;
 /** The exclusive right to run a spec. */
 export const runResource = (work: string, spec: string) => `run:${work}/${spec}`;
 
+/** The branch of a catalog's work, which its G2 merges. */
+export const catalogBranch = (work: string) => `catalog/${work}`;
+
+/**
+ * The exclusive use of a component's catalog (docs/model.md, "Waiting and exclusive use"): a catalog
+ * run and a spec that changes the same component's catalog never run at once.
+ */
+export const catalogResource = (component: string) => `catalog:${component}`;
+export const isCatalogResource = (resource: string) => resource.startsWith("catalog:");
+
 /** The worktree directories, under `<repository>.worktrees/`. */
 export const epicWorktreeName = (work: string) => `epic-${work}`;
 export const specWorktreeName = (work: string, spec: string) => `${work}--${spec}`;
+export const catalogWorktreeName = (work: string) => `catalog-${work}`;

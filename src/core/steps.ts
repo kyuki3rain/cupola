@@ -1,10 +1,12 @@
+import { catalogsLeft, waitingForCatalog } from "./catalog-locks.js";
 import type { Ctx } from "./ctx.js";
 import { envResource, requestsOf } from "./e2e-locks.js";
 import { type EpicDoc, hasEpicBranch } from "./epic-doc.js";
 import { type About, aboutKey } from "./events.js";
-import { epicBranch, epicRunResource, runResource, specBranch } from "./names.js";
+import { catalogBranch, epicBranch, epicRunResource, runResource, specBranch } from "./names.js";
+import { type OperationView, viewOf } from "./operation.js";
 import { placeOf, placesOfEpic } from "./places.js";
-import { planEpic, planSpec, specAbout } from "./plan.js";
+import { planCatalog, planEpic, planSpec, specAbout } from "./plan.js";
 import type { State } from "./state.js";
 import { treeLeft } from "./trees.js";
 
@@ -65,30 +67,183 @@ function waitingFor(st: State, about: About, needs: string[] | undefined): strin
     : `; it waits for the environment: ${busy.join("; ")} (a person frees a holder whose session is gone: cupola core run release <work> --resource <resource> --reason <why>)`;
 }
 
+/** Whether a catalog's worktree or local branch is left in its component's repository. */
+async function catalogTreeLeft(ctx: Ctx, component: string, id: string): Promise<boolean> {
+  return treeLeft((await placeOf(ctx, component)).main, catalogBranch(id));
+}
+
+/**
+ * The one next step of an operation (docs/model.md, "operation"): a person starts it and carries
+ * out each step, so its turn is the person's, except while it waits for the one before it.
+ */
+function operationStep(view: OperationView, st: State): Step {
+  const w = st.derived.works[view.id];
+  const base = { work: view.id };
+  const detail = `${view.runbook || "a runbook"}${Object.keys(view.params).length > 0 ? ` (${params(view.params)})` : ""}`;
+  switch (view.status) {
+    case "waiting":
+      return {
+        ...base,
+        who: "none",
+        do: `Operation ${view.id} waits for ${view.waitingFor} to be done (${detail})`,
+      };
+    case "ready":
+      return {
+        ...base,
+        who: "person",
+        do: `operation ready: ${detail}; start it when you want it run`,
+        skill: `cupola-operate ${view.id}`,
+      };
+    case "in-progress":
+      return {
+        ...base,
+        who: "person",
+        do: `Operation ${view.id} is under way (${view.recorded.length} step${view.recorded.length === 1 ? "" : "s"} recorded): carry on with the next step`,
+        skill: `cupola-operate ${view.id}`,
+      };
+    case "blocked": {
+      const first = view.blocking[0];
+      return {
+        ...base,
+        who: "person",
+        do: `Operation ${view.id} is blocked (${first?.text ?? ""}): fix what blocks it, then choose \`fixed\` on ${first?.id ?? "its message"}; or hold it and stop it (cupola-talk). Then:`,
+        skill: `cupola-operate ${view.id}`,
+      };
+    }
+    case "held": {
+      const question = st.derived.open.find(
+        (m) =>
+          m.messageKind === "hold-question" && m.about.kind === "work" && m.about.id === view.id,
+      );
+      return question
+        ? {
+            ...base,
+            who: "person",
+            do: `Operation ${view.id} is held. ${question.addressee ?? "Anyone trusted"} answers the hold question ${question.id}: go on or stop (stopping takes a reason). Say it to cupola-talk`,
+            skill: "cupola-talk",
+          }
+        : {
+            ...base,
+            who: "ai",
+            do: `Operation ${view.id} is held${w?.heldBy ? ` by ${w.heldBy}` : ""}: ask the hold question`,
+            skill: "cupola-talk",
+          };
+    }
+    case "done":
+    case "stopped":
+      return { ...base, who: "none", do: `Operation ${view.id} is ${view.status}` };
+  }
+}
+
 const params = (p: Record<string, string> | undefined) =>
   Object.entries(p ?? {})
     .map(([k, v]) => `${k}=${v}`)
     .join(", ");
+
+/** The one next step of a catalog (docs/model.md, "catalog"): its run, then its G2, a person's merge. */
+async function catalogSteps(ctx: Ctx, st: State, id: string): Promise<Step[]> {
+  const w = st.derived.works[id];
+  if (!w) return [];
+  const run = `cupola-run ${id}`;
+  const base = { work: id };
+  const noGo = st.derived.unexplained.find((u) => aboutKey(u.about) === `work:${id}`);
+  if (noGo)
+    return [
+      {
+        ...base,
+        who: "ai",
+        do: `${noGo.by} answered No-Go without a reason: ask what was wrong and where to restart`,
+        skill: "cupola-talk",
+      },
+    ];
+  if (w.state === "held") {
+    const question = st.derived.open.find(
+      (m) => m.messageKind === "hold-question" && m.about.kind === "work" && m.about.id === id,
+    );
+    return [
+      question
+        ? {
+            ...base,
+            who: "person",
+            do: `Catalog ${id} is held. ${question.addressee ?? "Anyone trusted"} answers the hold question ${question.id}: go on or stop (stopping takes a reason). Say it to cupola-talk`,
+            skill: "cupola-talk",
+          }
+        : {
+            ...base,
+            who: "ai",
+            do: `Catalog ${id} is held${w.heldBy ? ` by ${w.heldBy}` : ""}: ask the hold question`,
+            skill: "cupola-talk",
+          },
+    ];
+  }
+  if (w.state === "stopped" || w.state === "done") {
+    const left =
+      catalogsLeft(st.derived, id) ||
+      st.derived.locks[epicRunResource(id)] !== undefined ||
+      (await catalogTreeLeft(ctx, w.component, id));
+    const what = w.state === "done" ? "recorded" : "stopped";
+    return [
+      left
+        ? {
+            ...base,
+            who: "ai",
+            do: `Catalog ${id} is ${what}; tidy up and free the catalog of ${w.component}`,
+            skill: run,
+          }
+        : { ...base, who: "none", do: `Catalog ${id} is ${what}` },
+    ];
+  }
+  const plan = planCatalog(st, id);
+  switch (plan.kind) {
+    case "phase":
+      return [
+        {
+          ...base,
+          who: "ai",
+          do: `Run phase ${plan.phase} of catalog ${id} (${w.component})${waitingForCatalog(st, { kind: "work", id }, w.component)}`,
+          skill: run,
+        },
+      ];
+    case "open-gate":
+      return [{ ...base, who: "ai", do: `Open G2 of catalog ${id}`, skill: run }];
+    case "gate":
+      return [
+        {
+          ...base,
+          who: "person",
+          do: `Review branch ${catalogBranch(id)} and merge it into the default branch to accept G2, which records the catalog of ${w.component}; to answer No-Go, choose \`reject\` on ${plan.gate.id} with the reason. Then:`,
+          skill: run,
+        },
+      ];
+    case "blocked": {
+      const first = plan.messages[0];
+      return [
+        {
+          ...base,
+          who: "person",
+          do:
+            first?.messageKind === "blocked" || first === undefined
+              ? `Fix what blocks catalog ${id} (${first?.text ?? ""}), then choose \`fixed\` on ${first?.id ?? "its message"}. Then:`
+              : `${first.addressee ?? "Anyone trusted"} answers ${first.id} (${first.messageKind}): ${first.text} [${first.options.map((o) => o.key).join(", ")}]. Say it to cupola-talk, or choose it with \`cupola core choose\`. Then:`,
+          skill: run,
+        },
+      ];
+    }
+    default:
+      return [];
+  }
+}
 
 export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
   const steps: Step[] = [];
   const run = (work: string) => `cupola-run ${work}`;
   for (const w of Object.values(st.derived.works)) {
     if (w.kind === "operation") {
-      // Ready until its first step is recorded: a person starts it, with the released runbook as the agreement.
-      const started = st.plain.some(
-        (e) =>
-          (e.kind === "step.recorded" || e.kind === "phase.started") &&
-          e.about.kind === "work" &&
-          e.about.id === w.id,
-      );
-      if (w.state === "running" && !started)
-        steps.push({
-          work: w.id,
-          who: "person",
-          do: `operation ready: ${w.runbook ?? "a runbook"}${w.params && Object.keys(w.params).length > 0 ? ` (${params(w.params)})` : ""}; start it when you want it run`,
-          skill: `cupola-operate ${w.id}`,
-        });
+      steps.push(operationStep(viewOf(st, w.id), st));
+      continue;
+    }
+    if (w.kind === "catalog") {
+      steps.push(...(await catalogSteps(ctx, st, w.id)));
       continue;
     }
     if (w.kind !== "epic") continue;
@@ -160,6 +315,7 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
       const left =
         (stopped && Object.keys(w.specs).some((s) => st.derived.locks[runResource(w.id, s)])) ||
         (stopped && st.derived.locks[epicRunResource(w.id)] !== undefined) ||
+        catalogsLeft(st.derived, w.id) ||
         (await treesLeft(ctx, st, w.id, doc));
       steps.push(
         left
@@ -192,7 +348,7 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
             who: "ai",
             do:
               plan.kind === "phase"
-                ? `Run phase ${plan.phase} of ${s.id}${waitingFor(st, specAbout(w.id, s.id), plan.needs)}`
+                ? `Run phase ${plan.phase} of ${s.id}${waitingFor(st, specAbout(w.id, s.id), plan.needs)}${s.changes_catalog ? waitingForCatalog(st, { kind: "work", id: w.id }, s.component) : ""}`
                 : `Open G2 of ${s.id}`,
             skill: run(w.id),
           });

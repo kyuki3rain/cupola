@@ -8,6 +8,7 @@ specs:                        # one per component the epic changes
     component: {{component}}
     mode: light               # light | full: the AI's recommendation, judged at G1
     delivery: deploy          # deploy | operation
+    changes_catalog: false    # true when the spec changes its component's catalog: it takes the catalog for itself until the epic ends
 ---
 
 <!--

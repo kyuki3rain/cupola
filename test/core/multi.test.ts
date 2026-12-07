@@ -264,7 +264,9 @@ describe("operations created by the release", () => {
       [...events, ev("step.recorded", work("e1-job-1"), { step: "s1", result: "ok" })],
       d,
     );
-    expect((await stepsOf({} as never, started2)).some((x) => x.work === "e1-job-1")).toBe(false);
+    const under = (await stepsOf({} as never, started2)).find((x) => x.work === "e1-job-1");
+    expect(under?.do).toMatch(/under way/);
+    expect(under?.do).not.toMatch(/operation ready/);
   });
 });
 

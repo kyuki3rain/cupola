@@ -29,6 +29,12 @@ export const EpicSpec = z.strictObject({
   delivery: z.enum(SPEC_DELIVERIES),
   /** Specs whose G2 must pass before this one starts. */
   depends_on: z.array(name).default([]),
+  /**
+   * Whether the spec changes its component's catalog: it then takes the exclusive use of that
+   * catalog (`catalog:<component>`) until its epic ends, so that a catalog run and this spec never
+   * record behavior over each other.
+   */
+  changes_catalog: z.boolean().default(false),
   /** For a spec delivered by operation: what the release creates, ready for a person to start. */
   operations: z.array(EpicOperation).optional(),
 });

@@ -6,6 +6,7 @@ import { z } from "zod";
 import { pathsAt } from "../config.js";
 import { E2E_PROFILE } from "../e2e.js";
 import { abortTakeIn, ensureEpicBranch, type TakeIn, takeIn } from "./branches.js";
+import { acquireCatalog, catalogsLeft, releaseCatalogs } from "./catalog-locks.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import type { OpenMessage, Request } from "./derive.js";
 import {
@@ -23,10 +24,12 @@ import { type About, aboutKey } from "./events.js";
 import { openGate } from "./gates.js";
 import { fetchDefaultBranch, pushedBranch } from "./merges.js";
 import {
+  catalogBranch,
   epicBranch,
   epicDocPath,
   epicRunResource,
   epicWorktreeName,
+  isCatalogResource,
   runResource,
   specBranch,
   specDir,
@@ -78,7 +81,7 @@ function specOf(st: State, work: string, id: string): { doc: EpicDoc; spec: Epic
 
 // --- the exclusive right to run a spec -----------------------------------
 
-const who = (r: Request) => (r.by.kind === "person" ? r.by.id : r.by.session);
+export const who = (r: Request) => (r.by.kind === "person" ? r.by.id : r.by.session);
 
 function ownRequests(st: State, ctx: Ctx, resource: string): Request[] {
   return Object.values(st.derived.requests).filter(
@@ -93,7 +96,7 @@ export interface LockOptions {
 }
 
 /** The right to run a spec, or the epic's own steps: the resource it is, and what it is about. */
-interface Right {
+export interface Right {
   about: About;
   resource: string;
 }
@@ -108,7 +111,7 @@ const epicRight = (work: string): Right => ({
 });
 
 /** Requests the right to run and waits for it; gives the request up when it did not come in time. */
-async function acquire(
+export async function acquire(
   ctx: Ctx,
   st: State,
   right: Right,
@@ -138,7 +141,7 @@ async function acquire(
   return holder ? { held: false, holder } : { held: false };
 }
 
-async function release(ctx: Ctx, st: State, right: Right, reason?: string) {
+export async function release(ctx: Ctx, st: State, right: Right, reason?: string) {
   for (const r of ownRequests(st, ctx, right.resource))
     await appendEvent(ctx, "lock.released", right.about, {
       request: r.id,
@@ -166,8 +169,15 @@ export async function runRelease(
   else if (!st.derived.works[work]) throw new Error(`there is no work ${work}`);
   // A shared e2e environment (`--resource e2e:<environment>`) may be held by any work.
   const resource = opts.resource ?? (specId ? specRight(work, specId) : epicRight(work)).resource;
-  if (opts.resource !== undefined && !isEnvResource(resource) && !resource.startsWith("run:"))
-    throw new Error(`${resource} is not a resource (e2e:<environment>, run:<work>[/<spec>])`);
+  if (
+    opts.resource !== undefined &&
+    !isEnvResource(resource) &&
+    !isCatalogResource(resource) &&
+    !resource.startsWith("run:")
+  )
+    throw new Error(
+      `${resource} is not a resource (e2e:<environment>, catalog:<component>, run:<work>[/<spec>])`,
+    );
   const requests = opts.session
     ? Object.values(st.derived.requests).filter(
         (r) =>
@@ -204,7 +214,7 @@ const message = (m: OpenMessage) => ({
  * Questions the AI settled by its own recommendation and nobody answered: shown at the next gate
  * (docs/model.md, "How people talk"), so that a person can still depart from them.
  */
-function unanswered(st: State, work: string) {
+export function unanswered(st: State, work: string) {
   return st.derived.open
     .filter(
       (m) =>
@@ -217,7 +227,7 @@ function unanswered(st: State, work: string) {
 }
 
 /** A plan as a skill reads it. */
-function describePlan(plan: Plan): { kind: string } & Record<string, unknown> {
+export function describePlan(plan: Plan): { kind: string } & Record<string, unknown> {
   switch (plan.kind) {
     case "g1":
       return {
@@ -457,6 +467,33 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
       ...describePlan(plan),
       ...(plan.kind === "gate" ? { unanswered: unanswered(st, work) } : {}),
     };
+  }
+
+  // A spec that changes its component's catalog takes the catalog's exclusive use, held until its
+  // epic ends: a catalog run (or another epic) never records behavior over what it changes.
+  if (spec.changes_catalog && plan.kind === "phase") {
+    const own: About = { kind: "work", id: work };
+    const got = await acquireCatalog(ctx, st, own, spec.component, lock);
+    if (!got.held) {
+      await release(ctx, await loadState(ctx, { ingest: false }), right);
+      return {
+        work,
+        spec: specId,
+        kind: "waiting",
+        reason: "catalog",
+        resource: got.resource,
+        ...(got.holder ? { holder: who(got.holder), since: got.holder.at } : {}),
+      };
+    }
+    // What was waited for may have moved the spec (a hold, a No-Go): decide again.
+    const phase = plan.phase;
+    st = await loadState(ctx);
+    ({ doc, spec } = specOf(st, work, specId));
+    plan = planSpec(st, work, spec);
+    if (plan.kind !== "phase" || plan.phase !== phase) {
+      await release(ctx, st, right);
+      return { work, spec: specId, ...describePlan(plan) };
+    }
   }
 
   // The spec works in its component's repository, on a branch cut from its base; a base that moved
@@ -725,6 +762,7 @@ export async function runRecordAccept(ctx: Ctx, work: string, raw: unknown) {
   if (o.outcome === "blocked" && !o.note?.trim())
     throw new Error("a blocked phase says what blocks it (note)");
   if (o.skip) throw new Error("the accept phase skips nothing");
+  if (o.findings) throw new Error("only a catalog's phase gives findings");
   const redone = (o.specs ?? []).map((r) => {
     const found = doc.specs.find((s) => s.id === r.spec);
     if (!found) throw new Error(`epic ${work} has no spec ${r.spec}`);
@@ -945,6 +983,21 @@ export const PhaseOutcome = z.strictObject({
   resources: z.array(z.string().min(1)).optional(),
   /** For done: later phases that do not apply here, and are passed over. */
   skip: z.array(z.string().min(1)).optional(),
+  /**
+   * For a catalog's phase, done: behavior met that was not decided beforehand and looks wrong. It
+   * is left out of the catalog, and an epic is opened to check it (it stops at G1).
+   */
+  findings: z
+    .array(
+      z.strictObject({
+        id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "kebab-case"),
+        title: z.string().min(1),
+        observed: z.string().min(1),
+        expected: z.string().min(1),
+        verify: z.string().min(1),
+      }),
+    )
+    .optional(),
   /** For the epic's accept phase, a redo: the specs to send back, and from where. */
   specs: z
     .array(
@@ -954,7 +1007,7 @@ export const PhaseOutcome = z.strictObject({
 });
 export type PhaseOutcome = z.infer<typeof PhaseOutcome>;
 
-function parseOutcome(raw: unknown): PhaseOutcome {
+export function parseOutcome(raw: unknown): PhaseOutcome {
   const parsed = PhaseOutcome.safeParse(raw);
   if (!parsed.success) throw new Error(`not a phase outcome:\n${z.prettifyError(parsed.error)}`);
   return parsed.data;
@@ -984,7 +1037,12 @@ async function checkNeeds(
 }
 
 /** The blocking message a blocked phase leaves: its answer is a fix in the world. */
-async function openBlocked(ctx: Ctx, about: About, label: string, text: string): Promise<string> {
+export async function openBlocked(
+  ctx: Ctx,
+  about: About,
+  label: string,
+  text: string,
+): Promise<string> {
   const id = `blocked-${label}-${randomBytes(3).toString("hex")}`;
   await appendEvent(ctx, "message.opened", about, {
     id,
@@ -1017,6 +1075,7 @@ export async function runRecord(ctx: Ctx, work: string, specId: string, raw: unk
   }
   if (o.outcome === "blocked" && !o.note?.trim())
     throw new Error("a blocked phase says what blocks it (note)");
+  if (o.findings) throw new Error("only a catalog's phase gives findings");
   for (const s of o.skip ?? []) {
     if (o.outcome !== "done") throw new Error("only a finished phase says what does not apply");
     if (!SKIPPABLE.includes(s) || phases.indexOf(s) <= at)
@@ -1086,18 +1145,31 @@ export async function runFinish(ctx: Ctx, work: string, opts: { dryRun?: boolean
   if (!w) throw new Error(`there is no work ${work}`);
   const doc = st.docs.get(work);
   const stopped = w.state === "stopped";
+  const ended = stopped || w.state === "done";
   const places = doc ? await epicTrees(ctx, doc) : [await placeOf(ctx, w.component)];
   const targets: { main: string; branch: string }[] = [];
-  const epicKept = doc !== undefined && hasEpicBranch(doc) && w.state !== "done" && !stopped;
-  if ((w.state !== "before-g1" || stopped) && !epicKept)
-    for (const p of places) targets.push({ main: p.main, branch: epicBranch(work) });
-  for (const s of Object.values(w.specs)) {
-    if (s.state !== "done" && !stopped) continue;
-    const spec = doc?.specs.find((x) => x.id === s.id);
-    const main = spec ? (await placeOf(ctx, spec.component)).main : ctx.main;
-    targets.push({ main, branch: specBranch(work, s.id) });
-  }
   const removed: string[] = [];
+  // A catalog, or a spec that changed a catalog, held it until its work ended: free it now.
+  if (ended && !opts.dryRun && catalogsLeft(st.derived, work))
+    await releaseCatalogs(
+      ctx,
+      st.derived,
+      work,
+      `the work ${w.state === "done" ? "is done" : "was stopped"}`,
+    );
+  if (w.kind === "catalog") {
+    if (ended) targets.push({ main: places[0]?.main ?? ctx.main, branch: catalogBranch(work) });
+  } else {
+    const epicKept = doc !== undefined && hasEpicBranch(doc) && w.state !== "done" && !stopped;
+    if ((w.state !== "before-g1" || stopped) && !epicKept)
+      for (const p of places) targets.push({ main: p.main, branch: epicBranch(work) });
+    for (const s of Object.values(w.specs)) {
+      if (s.state !== "done" && !stopped) continue;
+      const spec = doc?.specs.find((x) => x.id === s.id);
+      const main = spec ? (await placeOf(ctx, spec.component)).main : ctx.main;
+      targets.push({ main, branch: specBranch(work, s.id) });
+    }
+  }
   if (stopped && !opts.dryRun) {
     for (const s of Object.keys(w.specs)) {
       const held = st.derived.locks[runResource(work, s)];

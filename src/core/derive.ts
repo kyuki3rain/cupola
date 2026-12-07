@@ -230,6 +230,7 @@ export function derive(events: Event[], input: DeriveInput): Derived {
   /** What is open about a work stops mattering when it ends: nobody can answer for it any more. */
   function end(w: WorkState, state: "done" | "stopped"): void {
     w.state = state;
+    delete running[`work:${w.id}`];
     for (const [id, m] of messages) if (workIdOf(m.about) === w.id) close(id);
   }
 
@@ -725,8 +726,10 @@ export function whoseTurn(d: Derived, scope?: About, person?: string): Turn {
         m.addressee.toLowerCase() === person.toLowerCase()),
   );
   const waiting = d.uninterpreted.filter((w) => within(w.about, scope));
+  // An operation is a person's to walk through: the AI has nothing to run for it.
   const live = Object.values(d.works).filter(
     (w) =>
+      w.kind !== "operation" &&
       (w.state === "running" || w.state === "before-g1") &&
       within({ kind: "work", id: w.id }, scope),
   );

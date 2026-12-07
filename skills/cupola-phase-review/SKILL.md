@@ -1,6 +1,6 @@
 ---
 name: cupola-phase-review
-description: Internal phase skill of the spec runner for a full spec - one review round by an independent reviewer agent against the epic's goals, with its findings triaged and sent back to implementation, or the round passed. A shared phase, in a fresh agent. Called by cupola-run's spec runner, never by a person.
+description: Internal phase skill of a run for a full spec or a catalog - one review round by an independent reviewer agent against the epic's goals (or the catalog's decisions and entries), with its findings triaged and sent back, or the round passed. A shared phase, in a fresh agent. Called by cupola-run's runner, never by a person.
 ---
 
 # cupola-phase-review
@@ -40,6 +40,16 @@ whether the change goes on, or back. Write notes in English.
    - Findings to fix, and this is not the last round (`given.review.round` below `given.review.of`): `redo`
      from `impl`, the findings as the note, most important first. Do not redo for matters of taste.
    - Findings to fix in the last round: `blocked`, listing them: a person decides.
+
+## For a catalog
+
+When `given` has `catalog` (no `epic` or `spec`), the reviewer reads the catalog's entries against the code and the
+decisions (`given.decisions`) instead of goals: every entry must be true of the code today (not what someone wishes
+it did), precise and testable, tied to a tagged test that a mutation breaking the entry would fail, and not a
+duplicate; behavior the decisions leave out (`epic`, `nothing`) must not be in the catalog; behavior that looks
+wrong and is not in the decisions must not be recorded as right. The diff is the catalog's folder and the tests;
+production code must not differ from the base at all. Findings go back as `redo` from `pin` (an entry or its test)
+or `draft` (an area is missing or wrong); the last round's findings are `blocked`. Notes: `<given.notes>/review.md`.
 
 ## The outcome file
 

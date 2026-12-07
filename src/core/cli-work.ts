@@ -40,8 +40,12 @@ export interface WorkOptions {
   spec?: string | undefined;
   /** What blocks taking in a base (`run sync`). */
   blocked?: string | undefined;
-  /** A resource to release (`run release`): `e2e:<environment>`. */
+  /** A resource to release (`run release`): `e2e:<environment>` or `catalog:<component>`. */
   resource?: string | undefined;
+  /** The decisions file of a catalog (`catalog new`). */
+  decisions?: string | undefined;
+  /** `name=value` parameters of an operation (`operation new`). */
+  params?: string[] | undefined;
 }
 
 export async function readStdin(): Promise<string> {
@@ -59,7 +63,7 @@ export function show(io: Io, opts: WorkOptions, value: unknown, text: string): v
   io.out(opts.json ? JSON.stringify(value) : text);
 }
 
-function seconds(v: string | undefined, flag: string, fallback: number): number {
+export function seconds(v: string | undefined, flag: string, fallback: number): number {
   if (v === undefined) return fallback;
   const n = Number(v);
   if (!Number.isFinite(n) || n < 0) throw new Error(`${flag} takes seconds, not ${v}`);

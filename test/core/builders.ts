@@ -68,7 +68,7 @@ export const choice = (
   option: string,
   who = "alice",
   why?: string,
-  about = project,
+  about: About = project,
 ) => ev("choice.made", about, { message, option, ...(why ? { why } : {}) }, person(who));
 
 /** The hold, as the model has it: words, a confirmation, the confirm, then the hold question. */

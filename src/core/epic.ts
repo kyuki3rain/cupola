@@ -27,7 +27,7 @@ export const epicTemplate = () => coreTemplate("epic");
 export const runbookTemplate = () => coreTemplate("runbook");
 
 /** The components the project's configuration names; undefined when it has none to check against. */
-async function configuredComponents(root: string): Promise<string[] | undefined> {
+export async function configuredComponents(root: string): Promise<string[] | undefined> {
   try {
     return resolveComponents(await loadConfig(root)).map((c) => c.name);
   } catch {

@@ -327,6 +327,34 @@ in the wrong place.
 - **The epic document carries the dependencies and operations.** Each spec has `depends_on`; an
   operation spec lists the operations to run after the release (`runbook`, `params`). The release
   creates them in dependency order. An operation is *ready* while it has no step and no phase.
+- **An operation is started by a person, and waits for the one before it.** The start is a person's
+  `phase.started` (the first recorded step counts as one too). An operation the release created waits, with
+  no step, until the one before it in the release's order is done. One created by hand needs a runbook that
+  some epic declares among its operations and that epic has been released; it is given its parameters then,
+  and they must match the runbook's declared ones. A step is recorded against the runbook's steps: out of order,
+  added (`X1`, …), or ending early is a departure and needs its reason; a failure or a stop condition opens a
+  blocking `blocked` message, and an operation can propose a runbook change (a non-blocking message).
+- **A catalog's decisions travel with the work.** The decisions made beforehand are written into
+  `work.created` as the decisions file. The run reads them and never asks. Behavior it meets that was not
+  decided and looks wrong is left out, and a minimal epic (one spec, one goal) is created for it, from the
+  finding, and stops at G1; it is linked to the same cases.
+- **The catalog is held until the work ends.** A catalog run, and the specs of an epic that declares
+  `changes_catalog: true` on them, request `catalog:<component>` (one request per work, shared by its
+  specs) and keep it through the gates: a catalog merged while another change to the same entries is still
+  going would record stale behavior over it. It is freed when the work is done or stopped (`run finish`),
+  or by a person, with a reason.
+- **A waiter gives up its place when its wait times out**: all its lock requests are withdrawn (reason
+  "gave up waiting"), and it asks again later at the back. Needs are requested one at a time in name
+  order, so two phases that each need several cannot deadlock. A pool gives its free member, else the
+  one with the shortest queue.
+- **A case judged not met stays open**; with no new work linked it returns to "no work". Works that
+  were stopped count as ended. Only a trusted person judges; the AI may open cases but never judges.
+- **A failed epic accept** redoes the specs it names or opens a blocking message about the epic.
+- **An ADR names its message** (`from: message <id>`); whether one exists is read from the ADR files,
+  not from the log.
+- **A catalog's lock is released by the tidy-up**, not by the merge, so `cupola-run` must finish a done
+  catalog. A catalog finding becomes a thin epic (one check spec, one goal whose verification the agent
+  supplies) that stops at G1.
 - **Trust** is a list of logins in the configuration; with none, or with no adapter that can judge host
   accounts, everyone counts.
 

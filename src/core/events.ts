@@ -132,6 +132,8 @@ export const EventSchema = z.discriminatedUnion("kind", [
     /** For an operation: its released runbook and the parameters it is given. */
     runbook: id.optional(),
     params: z.record(z.string(), z.string()).optional(),
+    /** For a catalog: what was decided beforehand (the decisions file as written), which its run never asks about. */
+    decisions: z.string().optional(),
   }),
   event("spec.mode-raised", { reason: text }),
   // Progress

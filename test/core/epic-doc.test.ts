@@ -29,7 +29,14 @@ describe("the epic document", () => {
   it("is read from its front matter only", () => {
     const d = parseEpicDoc(doc(light));
     expect(d.specs).toEqual([
-      { id: "api", component: "api", mode: "light", delivery: "deploy", depends_on: [] },
+      {
+        id: "api",
+        component: "api",
+        mode: "light",
+        delivery: "deploy",
+        depends_on: [],
+        changes_catalog: false,
+      },
     ]);
     expect(() => assertSupported(d)).not.toThrow();
   });

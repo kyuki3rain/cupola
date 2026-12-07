@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { ACCEPT_SKILL, PHASES, skillOf } from "../src/core/phases.js";
 import { parseFrontMatter } from "../src/frontmatter.js";
 import { main } from "../src/main.js";
 import { templateKinds } from "../src/templates.js";
@@ -61,6 +62,49 @@ describe("skills", () => {
     const kinds = templateKinds();
     for (const [, kind] of text.matchAll(/cupola template ([a-z0-9/<>-]+)/g)) {
       if (kind && !kind.includes("<")) expect(kinds.has(kind), kind).toBe(true);
+    }
+  });
+});
+
+describe("the new model's skills", () => {
+  const names = new Set(skills.map((s) => s.name));
+  const text = (name: string) => skills.find((s) => s.name === name)?.text ?? "";
+
+  it("exist for every phase the CLI gives, for every kind of spec and for a catalog", () => {
+    for (const mode of ["light", "full", "catalog"] as const)
+      for (const phase of PHASES[mode])
+        expect(names.has(skillOf(mode, phase)), `${mode}/${phase}`).toBe(true);
+    expect(names.has(ACCEPT_SKILL)).toBe(true);
+    expect(names.has("cupola-phase-reconcile")).toBe(true);
+  });
+
+  it("are all reached from the front door, which leaves nothing as not built", () => {
+    const door = text("cupola");
+    for (const route of [
+      "cupola-case",
+      "cupola-epic",
+      "cupola-catalog",
+      "cupola-operate",
+      "cupola-talk",
+      "cupola-run",
+      "cupola-resolve",
+      "cupola-adr",
+      "cupola-init",
+      "cupola-e2e-setup",
+      "cupola-phase-reconcile",
+    ])
+      expect(door.includes(route), route).toBe(true);
+    expect(door).not.toMatch(/not built/i);
+    for (const name of ["cupola-run", "cupola-operate", "cupola-catalog"])
+      expect(text(name), name).not.toMatch(/not built/i);
+  });
+
+  it("never ask in an execution skill, and end a report with where things stand and what comes next", () => {
+    for (const name of ["cupola-catalog", "cupola-phase-catalog", "cupola-phase-reconcile"])
+      expect(text(name), name).toMatch(/Never ask/i);
+    for (const name of ["cupola-catalog", "cupola-operate", "cupola-phase-reconcile"]) {
+      expect(text(name), name).toMatch(/Where things stand/);
+      expect(text(name), name).toMatch(/\*Next\*/);
     }
   });
 });

@@ -90,6 +90,38 @@ export function planSpec(st: State, work: string, spec: EpicSpec): Plan {
 }
 
 /**
+ * What a catalog needs next: like a spec, with no epic above it. Its one gate is G2, its work is its
+ * own about, and it begins at once (it passes no G1).
+ */
+export function planCatalog(st: State, work: string): Plan {
+  const w = st.derived.works[work];
+  if (w?.kind !== "catalog") throw new Error(`there is no catalog ${work}`);
+  const about: About = { kind: "work", id: work };
+  if (w.state === "held") return { kind: "held" };
+  if (w.state === "stopped") return { kind: "stopped" };
+  if (w.state === "done") return { kind: "done" };
+  const noGo = st.derived.unexplained.find((u) => aboutKey(u.about) === aboutKey(about));
+  if (noGo) return { kind: "no-go", message: noGo.message };
+  const own = st.derived.open.filter((m) => aboutKey(m.about) === aboutKey(about));
+  const blocking = own.filter((m) => m.blocking && m.messageKind !== "gate");
+  if (blocking.length > 0) return { kind: "blocked", messages: blocking };
+  const gate = own.find((m) => m.messageKind === "gate" && m.gate === "G2");
+  if (gate) return { kind: "gate", gate };
+  const p = progress(st.plain, st.derived, about, "catalog");
+  const phase = PHASES.catalog[p.index];
+  if (!phase) return { kind: "open-gate" };
+  return {
+    kind: "phase",
+    phase,
+    mode: "catalog",
+    skill: skillOf("catalog", phase),
+    phases: PHASES.catalog,
+    ...(p.redoReason === undefined ? {} : { redoReason: p.redoReason }),
+    ...(phase === "review" ? { reviewRound: (p.reviewRounds ?? 0) + 1 } : {}),
+  };
+}
+
+/**
  * What an epic with several specs needs once its specs are through G2: the accept phase (its goals
  * checked mechanically on the epic branch, every spec merged into it), then G3, which merges the epic's
  * branches into the default branch and is the release (docs/model.md, "Gates"). An epic with one

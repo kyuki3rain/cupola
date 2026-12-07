@@ -1,6 +1,6 @@
 ---
 name: cupola-phase-mutation
-description: Internal phase skill of the spec runner for a full spec - the mutation check - mutates the behavior the spec added or changed and sees that its tests fail, adding tests for what survives. A shared phase, in a fresh agent. Called by cupola-run's spec runner, never by a person.
+description: Internal phase skill of a run for a full spec or a catalog - the mutation check - mutates the behavior the spec added or changed (or the catalog entries) and sees that its tests fail, adding tests for what survives. A shared phase, in a fresh agent. Called by cupola-run's runner, never by a person.
 ---
 
 # cupola-phase-mutation
@@ -35,6 +35,16 @@ change the log, and do not run `cupola core run`. Write notes in English.
    is right: the goal is unclear: `blocked`. A behavior the check could not be run on is listed with why.
 5. Write `<given.notes>/mutation.md`, one line per behavior: the mutations made, caught at once, caught after a
    test was added (which), or why unverified. Run the project's checks; commit and push.
+
+## For a catalog
+
+When `given` has `catalog` (no `epic` or `spec`), the catalog's entries are the contract instead of the goals: the
+behavior to check is every entry the run added or changed in `<given.catalog.folder>`, and the tagged tests that
+check it. There is no goal to call unclear: an entry too loose to say what its test should hold is made precise
+to what the code does (a catalog records the present; nobody has agreed to the draft yet), and noted. A survivor
+that breaks what an entry promises means the entry is **not pinned yet**: add a tagged test of the current
+behavior, never of the mutation or the code's structure. Behavior that looks wrong is not pinned: take its entry and test out, and report it as a `finding` in the outcome, as the catalog's draft and pin phases do (`cupola-phase-catalog` has the shape). The entries a check could not be run on keep `verified: none`, and the
+notes say why. `cupola trace --index`, then `cupola check` must pass. Notes: `<given.notes>/mutation.md`.
 
 ## The outcome file
 

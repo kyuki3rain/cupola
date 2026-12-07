@@ -113,7 +113,9 @@ Commands:
   core case new|show|list|link|unlink|resolve|template  A person's need and its works: template; new --file <case.md> [--from <text>]; show <case>: text, state, the works' evidence; link|unlink <case> <work>; resolve <case> --by <person> --resolved|--not-solved|--withdrawn [--why <text>]
   core epic new|revise|template         An epic on its own branch with G1 opened (new <id> --file <epic.md> [--from <text>] [--serves <case>]...); a draft rewritten (revise <id>, with --spec <spec>=keep|redo|drop after a rethink); the template
   core runbook template                 The runbook template (what a spec delivered by operation writes)
-  core run next|record|release|finish|gate|accept|sync|redo  A spec's run (next <work>: the session's view; next <work>/<spec> --session <id>: the next phase; record <work>/<spec> --file <outcome.json>; release (--resource e2e:<environment>: free a shared environment); finish <work>: tidy up; accept <work>: the epic's accept phase; gate <work>: open G3; sync <work>[/<spec>]: finish taking in a base; redo <work>/<spec>: back to a phase after a refused G3)
+  core catalog new|template|decisions   A catalog of one component's behavior as it is, passing only G2 (new <component> [--decisions <file>] [--serves <case>]...; run it with \`run next <catalog> --session <id>\`); the area template; the decisions template
+  core operation new|show|start|step    An operation follows a released runbook, walked through by a person (new <runbook> --by <person> --param k=v...; show <operation>; start <operation> --by <person>; step <operation> --file <step.json>)
+  core run next|record|release|finish|gate|accept|sync|redo  A spec's or a catalog's run (next <work>: the session's view, a catalog's next phase; next <work>/<spec> --session <id>: the next phase; record <work>/<spec> --file <outcome.json>; release (--resource e2e:<environment>|catalog:<component>: free a shared resource); finish <work>: tidy up; accept <work>: the epic's accept phase; gate <work>: open G3; sync <work>[/<spec>]: finish taking in a base; redo <work>/<spec>: back to a phase after a refused G3)
   core adr pending                      The choices that departed from the recommendation and have no ADR yet (--json)
   adr list                   The decision records, newest first, derived from their front matter (--applies-to x,y)
   epic branch <epic>         Create the epic branch of an agreed epic with two or more specs
@@ -198,6 +200,7 @@ export async function main(argv: string[], given: Io): Promise<number> {
       "not-solved": { type: "boolean" },
       withdrawn: { type: "boolean" },
       serves: { type: "string", multiple: true },
+      decisions: { type: "string" },
     },
   });
   const [command] = positionals;
@@ -250,6 +253,10 @@ export async function main(argv: string[], given: Io): Promise<number> {
           withdrawn: values.withdrawn === true,
           serves: Array.isArray(values.serves)
             ? values.serves.filter((x): x is string => typeof x === "string")
+            : [],
+          decisions: str(values.decisions),
+          params: Array.isArray(values.param)
+            ? values.param.filter((x): x is string => typeof x === "string")
             : [],
         }),
       );

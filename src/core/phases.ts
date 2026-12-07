@@ -9,7 +9,7 @@ import { type About, aboutKey, type Event } from "./events.js";
  * never by a runner's judgment.
  */
 
-export type Mode = "light" | "full";
+export type Mode = "light" | "full" | "catalog";
 
 /** The skill every phase agent of a light spec runs, given the phase. */
 export const LIGHT_SKILL = "cupola-phase-light";
@@ -27,7 +27,22 @@ export const FULL_PHASES = [
 ] as const;
 export type FullPhase = (typeof FULL_PHASES)[number];
 
-export const PHASES: Record<Mode, readonly string[]> = { light: LIGHT_PHASES, full: FULL_PHASES };
+/**
+ * The phases of a catalog (docs/model.md, "catalog"): survey and draft the entries, tag the tests that
+ * check them and pin the rest, check with mutations that the tests would catch a change, review. A
+ * catalog has no spec and passes only G2.
+ */
+export const CATALOG_PHASES = ["draft", "pin", "mutation", "review"] as const;
+export type CatalogPhase = (typeof CATALOG_PHASES)[number];
+
+export const PHASES: Record<Mode, readonly string[]> = {
+  light: LIGHT_PHASES,
+  full: FULL_PHASES,
+  catalog: CATALOG_PHASES,
+};
+
+/** The skill of the catalog's survey and pin phases; mutation and review are the shared ones. */
+export const CATALOG_SKILL = "cupola-phase-catalog";
 
 /** The skill of each phase of a full spec; the cc-sdd route is one skill taking the phase. */
 const FULL_SKILLS: Record<FullPhase, string> = {
@@ -41,6 +56,12 @@ const FULL_SKILLS: Record<FullPhase, string> = {
 };
 
 export function skillOf(mode: Mode, phase: string): string {
+  if (mode === "catalog")
+    return phase === "mutation"
+      ? "cupola-phase-mutation"
+      : phase === "review"
+        ? "cupola-phase-review"
+        : CATALOG_SKILL;
   return mode === "light" ? LIGHT_SKILL : (FULL_SKILLS[phase as FullPhase] ?? "cupola-phase-spec");
 }
 
@@ -57,7 +78,11 @@ export const ACCEPT_PHASE = "accept";
 export const ACCEPT_SKILL = "cupola-phase-accept";
 
 /** Where a spec goes back to when its G2 is answered No-Go and the reason names no phase. */
-export const REJECT_RESTART: Record<Mode, string> = { light: "build", full: "impl" };
+export const REJECT_RESTART: Record<Mode, string> = {
+  light: "build",
+  full: "impl",
+  catalog: "pin",
+};
 
 /** Review rounds a full spec gets before what is still found goes to a person instead of back. */
 export const REVIEW_ROUNDS = 3;
@@ -89,7 +114,8 @@ export interface Progress {
 export function progress(
   events: Event[],
   derived: Derived,
-  about: Extract<About, { kind: "spec" }>,
+  /** A spec, or (for a catalog) the work itself. */
+  about: About,
   mode: Mode = "light",
 ): Progress {
   const phases = PHASES[mode];

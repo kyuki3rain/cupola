@@ -8,8 +8,10 @@ import { version } from "../version.js";
 import { type CaseStep, caseStep } from "./case.js";
 import { adrCommand } from "./cli-adr.js";
 import { caseCommand, epicNewServing } from "./cli-case.js";
+import { catalogCommand, runRouted } from "./cli-catalog.js";
+import { operationCommand } from "./cli-operation.js";
 import { ask, changeClosed, interpret, say } from "./cli-talk.js";
-import { choose, epicCommand, readStdin, runCommand, syncCommand } from "./cli-work.js";
+import { choose, epicCommand, readStdin, syncCommand } from "./cli-work.js";
 import { CONDITIONS, parseCondition } from "./conditions.js";
 import { openCtx } from "./ctx.js";
 import { type Derived, whoseTurn, within } from "./derive.js";
@@ -63,8 +65,12 @@ export interface CoreOptions {
   resolved?: boolean | undefined;
   notSolved?: boolean | undefined;
   withdrawn?: boolean | undefined;
-  /** The cases an epic serves (`epic new`), one flag each. */
+  /** The cases an epic or a catalog serves (`epic new`, `catalog new`), one flag each. */
   serves?: string[] | undefined;
+  /** The decisions file of a catalog (`catalog new`). */
+  decisions?: string | undefined;
+  /** `name=value`, one flag each (`operation new`). */
+  params?: string[] | undefined;
 }
 
 /** Exit code of a wait that timed out. */
@@ -101,12 +107,22 @@ const USAGE = `Usage: cupola ${CORE_GROUP} <command>
   epic template                            The epic template
   adr pending                              The choices that departed from the recommendation and have no ADR yet
   runbook template                         The runbook template (what a spec delivered by operation writes)
-  run next <work>                          The session level: each spec and what it needs
+  catalog new <component> [--decisions <file>] [--from <text>] [--serves <case>]...
+                                           A catalog of one component's behavior as it is (passes only G2; its run takes the catalog of the component)
+  operation new <runbook> --by <person> [--param <name>=<value>]...
+                                           A person creates an operation from a released runbook, with its parameters (refused for an unreleased one)
+  operation show <operation>               Its runbook's steps with the parameters put in, each result, the departures, whose turn
+  operation start <operation> --by <person>
+                                           A person starts it, or takes it up again (refused while it waits for the one before it)
+  operation step <operation> [--file <step.json>] [--by <person>]
+                                           Record a step: result (ok|failed|stopped|undone), checks, a departure with its reason, propose; a failure opens a blocking message
+  catalog template | decisions             The template of a catalog's area file; the template of the decisions a run is given
+  run next <work>                          The session level: each spec and what it needs (a catalog: --session <id>, its one runner: the next phase)
   run next <work>/<spec> --session <id> [--timeout <s>] [--interval <s>]
                                            The spec level: the next phase, or why none
   run record <work>/<spec> --session <id> [--file <outcome.json>]
                                            A phase's outcome; without a spec (record <work>), the epic's accept phase
-  run release <work>[/<spec>] [--session <id>] [--resource e2e:<environment>] [--reason <text>]
+  run release <work>[/<spec>] [--session <id>] [--resource e2e:<environment>|catalog:<component>] [--reason <text>]
                                            Release the right to run, or a shared e2e environment (its holder: a reason is kept)
   run accept <work> --session <id> [--timeout <s>]
                                            Once every spec passed G2 (an epic with several specs): the accept phase, before G3
@@ -151,10 +167,14 @@ export async function coreCommand(io: Io, args: string[], opts: CoreOptions): Pr
       if (rest[0] === "new" && opts.serves && opts.serves.length > 0)
         return epicNewServing(io, rest[1], opts.serves, opts);
       return epicCommand(io, rest[0], rest[1], opts);
+    case "operation":
+      return operationCommand(io, rest[0], rest.slice(1), opts);
+    case "catalog":
+      return catalogCommand(io, rest[0], rest.slice(1), opts);
     case "run":
       return rest[0] === "next"
-        ? withAdapters(io, () => runCommand(io, rest[0], rest[1], opts))
-        : runCommand(io, rest[0], rest[1], opts);
+        ? withAdapters(io, () => runRouted(io, rest[0], rest[1], opts))
+        : runRouted(io, rest[0], rest[1], opts);
     case "adr":
       return adrCommand(io, rest[0], opts);
     case "runbook":
