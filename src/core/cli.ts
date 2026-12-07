@@ -5,6 +5,8 @@ import { adapterRun, warn, withAdapters } from "../adapters/wiring.js";
 import type { Io } from "../io.js";
 import { repoRoot } from "../repo.js";
 import { version } from "../version.js";
+import { type CaseStep, caseStep } from "./case.js";
+import { caseCommand, epicNewServing } from "./cli-case.js";
 import { ask, changeClosed, interpret, say } from "./cli-talk.js";
 import { choose, epicCommand, readStdin, runCommand, syncCommand } from "./cli-work.js";
 import { CONDITIONS, parseCondition } from "./conditions.js";
@@ -56,6 +58,12 @@ export interface CoreOptions {
   blocked?: string | undefined;
   /** A resource to release: `e2e:<environment>` (`run release`). */
   resource?: string | undefined;
+  /** The judgment of `case resolve`. */
+  resolved?: boolean | undefined;
+  notSolved?: boolean | undefined;
+  withdrawn?: boolean | undefined;
+  /** The cases an epic serves (`epic new`), one flag each. */
+  serves?: string[] | undefined;
 }
 
 /** Exit code of a wait that timed out. */
@@ -77,7 +85,16 @@ const USAGE = `Usage: cupola ${CORE_GROUP} <command>
   wait --until <condition> [--timeout <s>] [--interval <s>]
   choose <message> <option> --by <person> [--why <text>]
                                            A person's choice; a departure from the recommendation, and a stop, take --why
-  epic new <id> [--file <epic.md>] [--from <text>]   Create an epic on its branch and open G1
+  case template                            The case template
+  case new [--file <case.md>] [--from <text>] [--by <person>]
+                                           File a case in the tracker and open it (the AI may; --by: a person did)
+  case show <case>                         The case's text, state, works, and what they delivered (the evidence)
+  case list                                Every case and where it stands
+  case link|unlink <case> <work> [--by <person>]
+                                           Tie a work to a case, or untie it
+  case resolve <case> --by <person> --resolved|--not-solved|--withdrawn [--why <text>]
+                                           A person's judgment (not solved and withdrawn take --why)
+  epic new <id> [--file <epic.md>] [--from <text>] [--serves <case>]...   Create an epic on its branch and open G1
   epic revise <id> [--file <epic.md>] [--spec <spec>=keep|redo|drop,...]
                                            Rewrite a draft epic (before G1, or after a rethink: a decision per spec)
   epic template                            The epic template
@@ -126,7 +143,11 @@ export async function coreCommand(io: Io, args: string[], opts: CoreOptions): Pr
     case "change":
       if (rest[0] !== "closed") throw new Error("change takes closed <change> --by <person>");
       return changeClosed(io, rest[1], opts);
+    case "case":
+      return withAdapters(io, () => caseCommand(io, rest[0], rest.slice(1), opts));
     case "epic":
+      if (rest[0] === "new" && opts.serves && opts.serves.length > 0)
+        return epicNewServing(io, rest[1], opts.serves, opts);
       return epicCommand(io, rest[0], rest[1], opts);
     case "run":
       return rest[0] === "next"
@@ -208,11 +229,21 @@ async function status(io: Io, about: string | undefined, opts: CoreOptions): Pro
   const steps = (await stepsOf(ctx, st)).filter(
     (s) => scope === undefined || within({ kind: "work", id: s.work }, scope),
   );
+  // Cases of the scope: all of them, one, or those a work serves.
+  const caseSteps = Object.values(d.cases)
+    .filter(
+      (c) =>
+        scope === undefined ||
+        scope.kind === "project" ||
+        (scope.kind === "case" && scope.id === c.id) ||
+        (scope.kind !== "case" && c.works.includes(scope.kind === "spec" ? scope.work : scope.id)),
+    )
+    .map((c) => caseStep(d, c));
   if (opts.json) {
-    io.out(JSON.stringify({ scope: about ?? null, ...d, turn, steps }));
+    io.out(JSON.stringify({ scope: about ?? null, ...d, turn, steps, caseSteps }));
     return 0;
   }
-  for (const line of describe(d, scope, turn, steps)) io.out(line);
+  for (const line of describe(d, scope, turn, steps, caseSteps)) io.out(line);
   return 0;
 }
 
@@ -221,6 +252,7 @@ function describe(
   scope: About | undefined,
   turn: ReturnType<typeof whoseTurn>,
   steps: Step[],
+  caseSteps: CaseStep[],
 ): string[] {
   const out: string[] = [];
   const who = [turn.persons.length > 0 ? "a person's" : undefined, turn.ai ? "the AI's" : undefined]
@@ -272,11 +304,14 @@ function describe(
     );
     for (const s of Object.values(w.specs)) out.push(`  spec ${s.id}: ${s.state}`);
   }
-  if (scope === undefined || scope.kind === "case")
-    for (const c of Object.values(d.cases).filter(
-      (c) => scope === undefined || (scope.kind === "case" && scope.id === c.id),
-    ))
-      out.push(`case ${c.id}: ${c.state}${c.outcome ? ` (${c.outcome})` : ""}`);
+  for (const s of caseSteps) {
+    const c = d.cases[s.case];
+    out.push(
+      `case ${s.case}: ${c?.state ?? "open"}${c?.outcome ? ` (${c.outcome})` : ""}; ${s.phase.replace("-", " ")}${s.works.length > 0 ? `; works: ${s.works.map((w) => `${w.id} ${w.state}`).join(", ")}` : ""}`,
+    );
+    if (s.phase !== "resolved")
+      out.push(`step (${s.who}, case ${s.case}): ${s.do}${s.skill ? ` ${s.skill}` : ""}`);
+  }
   for (const [resource, l] of Object.entries(d.locks)) {
     const who = (by: By) => (by.kind === "person" ? by.id : by.session);
     out.push(

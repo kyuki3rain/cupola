@@ -55,10 +55,10 @@ export function parseCase(text: string): ParsedCase {
   if (title === "") problems.push("title is missing");
   if (data.draft !== undefined) problems.push("`draft` is left in the front matter");
   if (text.includes("{{")) problems.push("template placeholders are left ({{…}})");
-  for (const section of ["## Problem", "## Solved when"]) {
-    if (!body.split(/\r?\n/).some((l) => l.trim() === section))
-      problems.push(`no "${section}" section`);
-  }
+  const has = (section: string) => body.split(/\r?\n/).some((l) => l.trim() === section);
+  // The new method's case (templates/core/case.md) says "Need" where the old one says "Problem".
+  if (!has("## Problem") && !has("## Need")) problems.push(`no "## Problem" section`);
+  if (!has("## Solved when")) problems.push(`no "## Solved when" section`);
   if (problems.length > 0) throw new CaseError(`not a case to file: ${problems.join("; ")}`);
   return { id, title, data, body };
 }

@@ -126,8 +126,13 @@ export interface SpecState {
 export interface CaseState {
   id: string;
   state: "open" | "resolved";
+  /**
+   * The last judgment. "not-met" leaves the case open: it is judged again once more work is linked.
+   */
   outcome?: "met" | "not-met" | "withdrawn";
   works: string[];
+  /** The works that were linked when the case was last judged not met (they are not judged again). */
+  judged: string[];
 }
 
 export interface Words {
@@ -364,7 +369,7 @@ export function derive(events: Event[], input: DeriveInput): Derived {
     switch (event.kind) {
       case "case.opened":
         if (event.about.kind === "case" && !cases[event.about.id])
-          cases[event.about.id] = { id: event.about.id, state: "open", works: [] };
+          cases[event.about.id] = { id: event.about.id, state: "open", works: [], judged: [] };
         else reject(seq, event, "a case is opened about itself, once");
         break;
       case "case.linked":
@@ -389,8 +394,22 @@ export function derive(events: Event[], input: DeriveInput): Derived {
           reject(seq, event, "there is no such case");
           break;
         }
-        c.state = "resolved";
+        // A person judges whether the need is met (docs/model.md, "Case"): never the AI.
+        if (event.by.kind !== "person" || !input.trusted(event.by.id)) {
+          reject(seq, event, "only a trusted person resolves a case");
+          break;
+        }
+        if (c.state === "resolved") {
+          reject(seq, event, "the case is resolved already");
+          break;
+        }
         c.outcome = event.outcome;
+        if (event.outcome === "not-met") {
+          // Not solved yet: the case stays open, and waits for work that was not judged.
+          c.judged = [...c.works];
+          break;
+        }
+        c.state = "resolved";
         for (const [id, m] of messages)
           if (m.about.kind === "case" && m.about.id === c.id) close(id);
         break;
