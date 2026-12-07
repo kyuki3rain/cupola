@@ -16,53 +16,67 @@ workflow on top of cc-sdd. See [README.md](README.md) and the user guide in
   CLI in one package). The unscoped `cupola` name on npm belongs to an
   unrelated project.
 - cc-sdd is an upstream dependency, not vendored. Cupola applies only its own
-  additions on top.
+  additions on top. Cupola depends on git and cc-sdd and on nothing else.
 - English is the source of truth for skills and docs; Japanese is provided
   alongside. Output language is configurable.
+- [docs/model.md](docs/model.md) is the source of truth for the design; the guide
+  teaches it, and this list keeps only the decisions that govern changes to it.
 - The method works in components, not repositories. Epics, specs, contracts,
-  and catalogs are per component; configuration maps each component to a
+  runbooks, and catalogs are per component; configuration maps each component to a
   repository and a path. Skills see only components; the CLI handles a
   single repository, a monorepo, and several repositories.
-- The first version runs the whole flow — every gate, all three spec modes,
-  one repository or several.
-  It is built in steps that each work end to end; conveniences such as
-  `cupola-next` and the board display come later.
 - The method is behavior-centric: requirements define intent, tests define and
   verify behavior, AI implements. The behavior catalog and requirement-tagged
   tests are the human's interface to the system.
-- No hard dependency on GitHub. Skills reach the code host and tracker only
-  through the CLI's adapters, and the status of every work item is derived
-  rather than stored on a board.
-- Branch names, diff scopes, and change templates are internal conventions of
-  the skills. Cupola installs no CI guard and no `.github/` templates.
-- Humans judge only at gates (start, acceptance, release, resolution in the
-  guide) and when the AI raises a decision; otherwise they only start
-  work. Execution skills never ask
-  questions mid-run; if a run cannot proceed without asking, the gate is in
-  the wrong place. Every skill ends its report with where things stand and
-  what comes next.
-- Epics hold requirements, per-component contracts, and their composition. A
-  spec cannot change its contract; that goes back to the epic.
-- `main` is deployed and the epic is the release unit. An epic with one spec
-  is treated as that spec and released by merging it; an epic with two or
-  more specs always integrates on epic branches and is released by merging
-  them into `main` (the release gate).
-- Keep the human-facing status small: one "your turn" status per gate; phase
-  details live in the progress record, not in the status.
-- Every status has exactly one thing to do next, and every skill is either an
-  instruction a human gives or a phase a run executes. Agreed
-  work needs no further decision to start. `cupola-next` is only a
-  convenience that looks the instruction up.
-- Runs happen in a human's local session (unattended runs are out of scope
-  for the first version). They have two levels: the session manages specs
-  and sees only their states; a spec runner per spec runs its phases, each
-  as a fresh agent, in the order the CLI gives. No level keeps state of its
-  own, so work survives context compaction and can be picked up by anyone.
+- There are three kinds of work: an epic (changes what the system does), a
+  catalog (records what one component does today), and an operation (follows a
+  released runbook). A case, a need with how to tell it is met, is the optional
+  layer above them: any work can serve several cases, and a case can be met by
+  several works.
+- An epic is made of specs. A spec has a mode (full through cc-sdd, or light) and a
+  delivery (deploy, or operation, which writes a runbook). The AI proposes the
+  mode and a person sees it at G1; light moves to full when it is not enough.
+- Humans judge only at three gates and when the AI raises a decision. G1 (start)
+  is passed by every epic, however small (a trial, settled: never skipped). G2
+  (acceptance) is passed by each spec and each catalog. G3 (release) is passed by
+  an epic with two or more specs. A catalog passes only G2; an operation passes
+  no gate. Only the merge answers a gate; approving a pull request does not.
+- `main` is deployed and the epic is the release unit. With one spec, its G2 is
+  the release. With two or more, specs merge into the epic's branches and G3
+  merges them into `main`. The release has one fixed order, deploy then
+  runbooks, and an epic is released once; a change that needs another order is
+  two epics.
+- Everything people and the AI say to each other is one concept, the message.
+  Hold is the only way a person stops a work, and it takes effect only when the
+  person confirms how it was read: words never move a work, only fixed choices
+  do. AI to person messages are non-blocking by default and block only when a
+  wrong guess would be expensive; a blocking message no one planned for means a
+  gate is in the wrong place. Execution skills never ask questions mid-run.
 - An ADR is recorded only when a human chooses against the AI's
-  recommendation; the dialogue asks why once, and later recommendations are
+  recommendation; the choice carries its reason, and later recommendations are
   written after reading the ADRs. Choosing the recommendation leaves no ADR.
-- A spec runs in one of three modes: full (in an epic), fix (restores
-  cataloged behavior), or catalog (records the existing behavior of an area).
+- The only state is an append-only event log on a branch of the hub repository.
+  Everything else is derived, never stored: statuses, open messages, whose turn
+  it is, gates passed, who holds what. Agreements (epics, specs, runbooks,
+  catalogs, ADRs) stay in the repositories as documents.
+- Code hosts and trackers are reached only through adapters, in abstract terms
+  (presentations out; words and choices in). The log and the merges read from
+  git are enough for the gates, so a plain git server works with `cupola status`
+  as its window. There is no server; unattended runs are out of scope.
+- Exclusive use (shared e2e environments, a component's catalog, the right to
+  run a work) is requests in the log, granted in commit order, waited for with
+  `wait`. Nothing is released automatically; a person frees a holder.
+- Runs happen in a human's local session. They have two levels: the session
+  manages specs and sees only their states; a spec runner per spec runs its
+  phases, each as a fresh agent, in the order the CLI gives. No level keeps
+  state of its own, so work survives context compaction and can be picked up by
+  anyone.
+- Every skill is either an instruction a human gives or a phase a run executes
+  (`cupola-phase-*`). `cupola` is the front door that routes anything to the
+  skills: `cupola-case`, `cupola-epic`, `cupola-catalog`, `cupola-operate`,
+  `cupola-talk`, `cupola-run`, `cupola-resolve`, `cupola-adr`, `cupola-init`,
+  `cupola-e2e-setup`. Every skill ends its report with where things stand and
+  what comes next.
 - Document formats are given by the templates under `templates/`. Documents the
   AI reads are small, precise, and self-contained: stable IDs, one fact per
   entry, no narrative. Documents humans judge are told through use cases (who,
@@ -70,11 +84,14 @@ workflow on top of cc-sdd. See [README.md](README.md) and the user guide in
   catalog. A document read by both keeps a short human layer first and the
   precise layer after it. The CLI parses only front matter, ID-led entries,
   and marker comments, never headings or prose.
-- Every Cupola document records one integer, `method`. Work in flight keeps
-  its method until done; documents that describe the present are moved
-  forward by migrations written as code; the CLI reads the current and the
-  previous method and serves each skill the template for the method it
-  writes.
+- Hotfixes are out of scope: Cupola has no fast path, and an urgent fix is done
+  outside it. Branch names, diff scopes, and change templates are internal
+  conventions of the skills; Cupola installs no CI guard and no `.github/`
+  templates.
+- Every Cupola document and event records one integer, `method`, so that a
+  second method can be told from the first. No migration exists, because none is
+  needed until a real second method does; when it does, work in flight keeps its
+  method until done and documents that describe the present are moved forward.
 
 ## Notes
 

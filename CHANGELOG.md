@@ -4,6 +4,37 @@ Cupola follows [Semantic Versioning](https://semver.org/). Before 1.0, a minor v
 behavior; a patch version only fixes. Documents Cupola writes record their format as `method`: work in
 flight keeps its method until done, and `cupola update` moves the rest forward.
 
+## Unreleased
+
+This is a rebuild, and a breaking change: the model in [docs/model.md](docs/model.md) replaces the earlier
+method outright. Nothing needs migrating, because no work was in flight, but nothing from the earlier
+method keeps working either.
+
+### New
+
+- Three kinds of work: epics, catalogs, and operations, and cases (a need and how to tell it is met) as
+  the optional layer above them.
+- Specs with a mode (full or light) and a delivery (deploy, or operation, which writes a runbook);
+  dependencies between specs, run in parallel when independent.
+- Three gates by name: G1 (start, every epic), G2 (acceptance, each spec and catalog), G3 (release, an
+  epic with two or more specs). The release has one fixed order, deploy then runbooks.
+- Messages as the one way people and the AI talk: free words, confirmations, hold and the hold question
+  (go on, rethink, stop), non-blocking questions by default.
+- One append-only event log on the hub branch `cupola/log` is the only state; statuses are derived.
+  Exclusive use of shared e2e environments and of a component's catalog is requests in that log.
+- Adapters: GitHub (draft exactly while a blocking question is open, a thumbs-up to confirm, `/cupola
+  <option>` comments) and plain git, where `cupola status` is the window.
+- Skills: `cupola` as the front door, `cupola-case`, `cupola-epic`, `cupola-catalog`, `cupola-operate`,
+  `cupola-talk`, `cupola-run`, `cupola-resolve`, and the `cupola-phase-*` phases.
+- The guide and README are rewritten for the new model.
+
+### Removed
+
+- The earlier method's skills (intake, decide, respond, fix, try, abort, complete, and the epic, spec,
+  and doc skills it had), spec modes spec, fix and catalog, decision cards, executions, per-work
+  progress records, and board display.
+- Hotfixes are out of scope; urgent fixes are done outside Cupola.
+
 ## 0.2.0
 
 ### Epics and decision cards
