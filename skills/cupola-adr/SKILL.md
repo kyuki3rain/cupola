@@ -1,6 +1,6 @@
 ---
 name: cupola-adr
-description: Records why a person chose against the AI's recommendation in a Cupola project - the choice, the options not chosen, and the person's own reason - as an ADR kept in the repository, so that later recommendations are written after reading it. Takes its facts from the log (`cupola core adr pending` lists the answers that departed from a recommendation and have no ADR yet), and also records a decision made outside Cupola. Use as "cupola-adr" (the pending ones) or "cupola-adr <what was decided>".
+description: Records why a person chose against the AI's recommendation in a Cupola project - the choice, the options not chosen, and the person's own reason - as an ADR kept in the repository, so that later recommendations are written after reading it. Takes its facts from the log (`cupola adr pending` lists the answers that departed from a recommendation and have no ADR yet), and also records a decision made outside Cupola. Use as "cupola-adr" (the pending ones) or "cupola-adr <what was decided>".
 ---
 
 # cupola-adr
@@ -17,7 +17,7 @@ Arguments: none (record what is pending), or a decision made outside Cupola in t
   paraphrase it into something they did not say. Run directly on a decision made elsewhere, ask for the
   reason once; with none, record nothing.
 - **Never ask a question that the log answers.** The choice, the recommendation, the options and the
-  reason of a message come from `cupola core adr pending --json`.
+  reason of a message come from `cupola adr pending --json`.
 - **An ADR is not a gate.** It records a decision already made; merging it is housekeeping, and nothing
   waits for it.
 - Later recommendations are written after reading the ADRs: `cupola adr list --applies-to <what the
@@ -29,7 +29,7 @@ Arguments: none (record what is pending), or a decision made outside Cupola in t
 
 ## Steps
 
-1. **Find what to record.** Run `cupola core adr pending --json` from the repository's main checkout. Each
+1. **Find what to record.** Run `cupola adr pending --json` from the repository's main checkout. Each
    entry is one answer that departed from the recommendation and has no ADR yet: the `message`, what it
    was `about`, its `text`, the `recommended` and `chosen` options, the `options` offered, who chose
    (`by`), and the `why`. With a decision made outside Cupola, there is one more item, written from the
@@ -50,8 +50,8 @@ Arguments: none (record what is pending), or a decision made outside Cupola in t
 5. `cupola check --json` must pass. There is no index to update: `cupola adr list` derives it from the
    records.
 6. Commit (`adr: <id>`) and push, then open the change, ready to merge: `cupola change open adr-<first
-   id> --title "ADR: <title>" --body-file <file> --ready`, the file written from `cupola template
+   id> --title "ADR: <title>" --body-file <file>`, the file written from `cupola template
    changes/adr`.
 7. Report from `cupola template report`. *Done in this run*: the ADRs written. *Where things stand*: the
-   change is open and nothing waits for it. *Next*: merge it when convenient; `cupola core adr pending`
+   change is open and nothing waits for it. *Next*: merge it when convenient; `cupola adr pending`
    lists nothing once the ADRs exist.

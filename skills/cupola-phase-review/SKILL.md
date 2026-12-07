@@ -8,7 +8,7 @@ description: Internal phase skill of a run for a full spec or a catalog - one re
 You run **one round** of the review phase of a full spec, in a fresh agent, inside the worktree you are
 given. The spec runner gave you `given` (the epic's document, the spec, the branch and base, the worktree,
 `notes`, `review` (this round and how many a spec gets), where to write the outcome). You never ask anyone
-anything, do not read or change the log, and do not run `cupola core run`. You fix nothing: you decide
+anything, do not read or change the log, and do not run `cupola run`. You fix nothing: you decide
 whether the change goes on, or back. Write notes in English.
 
 ## Rules

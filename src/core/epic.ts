@@ -1,8 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { loadConfig, pathsAt, resolveComponents } from "../config.js";
 import { commitPaths, git } from "../git.js";
+import { templateFile } from "../templates.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import { assertSupported, parseEpicDoc } from "./epic-doc.js";
 import { aboutKey } from "./events.js";
@@ -14,12 +14,9 @@ import { hubPlace } from "./places.js";
 import { loadState } from "./state.js";
 import { ensureWorktree, worktreePath } from "./trees.js";
 
-/** A template this stage serves, from the package (reconciled with the method's templates later). */
+/** A template of the package. */
 function coreTemplate(name: string): string {
-  return readFileSync(
-    fileURLToPath(new URL(`../../templates/core/${name}.md`, import.meta.url)),
-    "utf8",
-  );
+  return readFileSync(templateFile(name), "utf8");
 }
 
 export const epicTemplate = () => coreTemplate("epic");

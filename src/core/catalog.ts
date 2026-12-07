@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { parseFrontMatter } from "../frontmatter.js";
+import { templateFile } from "../templates.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import { parseEntries } from "./entries.js";
 import { epicNew } from "./epic.js";
@@ -15,10 +15,7 @@ import { loadState } from "./state.js";
  */
 
 function template(name: string): string {
-  return readFileSync(
-    fileURLToPath(new URL(`../../templates/core/${name}.md`, import.meta.url)),
-    "utf8",
-  );
+  return readFileSync(templateFile(name), "utf8");
 }
 export const catalogTemplate = () => template("catalog");
 export const decisionsTemplate = () => template("decisions");

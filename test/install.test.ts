@@ -52,7 +52,7 @@ async function fakeEngine(language: string) {
   ];
 }
 
-const SKILL = join(".claude", "skills", "cupola-spec-run", "SKILL.md");
+const SKILL = join(".claude", "skills", "cupola-run", "SKILL.md");
 const read = (dir: string, path: string) => readFileSync(join(dir, path), "utf8");
 
 describe("cupola init", () => {
@@ -72,7 +72,6 @@ describe("cupola init", () => {
       language: "ja",
       hub: "acme/shop-api",
       components: [{ name: "api", path: "services/api", role: "HTTP API" }],
-      review: { reviewer: "copilot" },
     });
     expect(json.written).toEqual(
       expect.arrayContaining([SKILL, "CLAUDE.md", ".kiro/steering/principles.md"]),
@@ -107,8 +106,6 @@ describe("cupola init", () => {
         components: [{ name: "api", repo: "acme/shop-api", role: "API" }],
         host: { kind: "github" },
         tracker: { kind: "github-issues" },
-        engine: { kind: "cc-sdd" },
-        review: { reviewer: "copilot" },
       }),
     );
     expect((await cupola(dir, "update")).code).toBe(0);
@@ -119,7 +116,7 @@ describe("cupola init", () => {
     expect(existsSync(join(hub, ".cupola/adr", "TEMPLATE.md"))).toBe(true);
   });
 
-  it("installs every skill of the package, the new flow's set among them, and serves templates/core", async () => {
+  it("installs every skill of the package, the new flow's set among them, and serves the templates", async () => {
     const dir = repo();
     await cupola(dir, "init");
     const packaged = readdirSync(join(import.meta.dirname, "..", "skills"));
@@ -139,7 +136,7 @@ describe("cupola init", () => {
       expect(existsSync(join(dir, ".claude", "skills", skill, "SKILL.md")), skill).toBe(true);
     // Templates of the new flow are served by the CLI from the package, not copied into the project.
     const out: string[] = [];
-    const code = await main(["core", "epic", "template"], {
+    const code = await main(["epic", "template"], {
       out: (l) => out.push(l),
       err: () => {},
       cwd: dir,
@@ -166,11 +163,11 @@ describe("cupola update", () => {
       ),
     ).toEqual([]);
     writeFileSync(join(dir, SKILL), "Our own run.\n");
-    rmSync(join(dir, ".claude", "skills", "cupola-review", "SKILL.md"));
+    rmSync(join(dir, ".claude", "skills", "cupola-phase-review", "SKILL.md"));
     expect((await cupola(dir, "doctor")).json.warnings).toEqual(
       expect.arrayContaining([
-        expect.stringMatching(/^\.claude\/skills\/cupola-spec-run\/SKILL\.md was edited here/),
-        expect.stringMatching(/^\.claude\/skills\/cupola-review\/SKILL\.md is missing/),
+        expect.stringMatching(/^\.claude\/skills\/cupola-run\/SKILL\.md was edited here/),
+        expect.stringMatching(/^\.claude\/skills\/cupola-phase-review\/SKILL\.md is missing/),
       ]),
     );
   });
@@ -215,7 +212,7 @@ describe("cupola update", () => {
       JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), files: { ...manifest.files } }),
     );
     expect((await cupola(dir, "update", "--take-new", SKILL)).code).toBe(0);
-    expect(read(dir, SKILL)).toMatch(/^---\nname: cupola-spec-run/);
+    expect(read(dir, SKILL)).toMatch(/^---\nname: cupola-run/);
   });
 
   it("takes a directory for the choice: every conflicting file under it", async () => {
@@ -228,7 +225,7 @@ describe("cupola update", () => {
     writeFileSync(join(dir, SKILL), "edited here\n");
     expect((await cupola(dir, "update", "--take-new", ".claude/skill")).code).toBe(1); // not a prefix of a name
     expect((await cupola(dir, "update", "--take-new", ".claude/skills/")).code).toBe(0);
-    expect(read(dir, SKILL)).toMatch(/^---\nname: cupola-spec-run/);
+    expect(read(dir, SKILL)).toMatch(/^---\nname: cupola-run/);
   });
 
   it("replaces only the marked section of CLAUDE.md", async () => {
@@ -271,11 +268,6 @@ describe("the cc-sdd engine", () => {
     expect((await cupola(dir, "doctor")).json.warnings).not.toEqual(
       expect.arrayContaining([expect.stringMatching(/spec engine/)]),
     );
-    expect((await cupola(dir, "spec", "path", "shared-lists-api")).json).toEqual({
-      spec: "shared-lists-api",
-      path: ".kiro/specs/shared-lists-api",
-      exists: false,
-    });
   });
 
   it("adopts a cc-sdd installed by hand, and keeps a real local edit as a conflict", async () => {
@@ -337,12 +329,11 @@ describe("the cc-sdd engine's edges", () => {
     );
   });
 
-  it("takes `$` in a replacement literally, and refuses a spec name that is not one", async () => {
-    const { applyPatch, specPath } = await import("../src/engine/cc-sdd.js");
+  it("takes `$` in a replacement literally", async () => {
+    const { applyPatch } = await import("../src/engine/cc-sdd.js");
     expect(
       applyPatch("cost x", { id: "p", file: "f", kind: "replace", from: "x", to: "$& and $$5" }),
     ).toBe("cost $& and $$5");
-    expect(() => specPath("../../src")).toThrow(/not a spec name/);
   });
 });
 

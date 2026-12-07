@@ -19,7 +19,7 @@ import { fill, paramProblems, type RunbookDoc } from "./runbook-doc.js";
 import { loadState, type State } from "./state.js";
 
 /**
- * `cupola core operation ...` (docs/model.md, "operation"): an operation follows a released runbook
+ * `cupola operation ...` (docs/model.md, "operation"): an operation follows a released runbook
  * with the parameters it is given, and a person carries out each step (`cupola-operate` walks them
  * through it). A person creates and starts one; the release creates the ones its epic declares.
  */

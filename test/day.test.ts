@@ -1,12 +1,7 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config.js";
 import { dayIn } from "../src/day.js";
 import { parseFrontMatter } from "../src/frontmatter.js";
-import { main } from "../src/main.js";
 
 const config = {
   version: 1,
@@ -16,8 +11,6 @@ const config = {
   components: [{ name: "app", role: "The application" }],
   host: { kind: "github" },
   tracker: { kind: "files" },
-  engine: { kind: "cc-sdd" },
-  review: { reviewer: "subagent" },
 };
 
 describe("dates", () => {
@@ -32,22 +25,6 @@ describe("dates", () => {
       /is invalid/,
     );
     expect(parseConfig(JSON.stringify(config)).timezone).toBe("Asia/Tokyo");
-  });
-
-  it("come filled in a template, in the configured zone", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "cupola-test-"));
-    execFileSync("git", ["init", "-q"], { cwd: dir });
-    mkdirSync(join(dir, ".cupola"));
-    writeFileSync(join(dir, ".cupola", "config.json"), JSON.stringify(config));
-    const out: string[] = [];
-    await main(["template", "case"], {
-      out: (l) => out.push(l),
-      err: () => {},
-      cwd: dir,
-      env: {},
-      now: () => new Date("2026-11-28T16:30:00Z"),
-    });
-    expect(out.join("\n")).toMatch(/^filed: 2026-11-29$/m);
   });
 });
 

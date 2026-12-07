@@ -156,7 +156,7 @@ function refused(
 
 /**
  * Appends what the adapters saw, once each. A choice goes through the same check as
- * `cupola core choose` (the message is open, the key is one of its options, its author may
+ * `cupola choose` (the message is open, the key is one of its options, its author may
  * answer) before it is written: what would not count is not written.
  */
 export async function ingestAdapters(log: Log, run: AdapterRun): Promise<string[]> {

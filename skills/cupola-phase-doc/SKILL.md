@@ -8,7 +8,7 @@ description: Internal phase skill of the spec runner for a full spec - the doc p
 You run the **doc phase** of a full spec, in a fresh agent, inside the worktree you are given. The spec
 runner gave you `given` (the epic's document, the spec, the branch and base, the worktree, `notes`, where to
 write the outcome). You never ask anyone anything, do not read or change the log, and do not run
-`cupola core run`. Write notes in English; the docs follow the project's usual language.
+`cupola run`. Write notes in English; the docs follow the project's usual language.
 
 ## Rules
 

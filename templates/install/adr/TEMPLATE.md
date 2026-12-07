@@ -5,7 +5,7 @@ id: {{imperative-slug}}          # e.g. `keep-invitations-forever`; also the fil
 date: {{YYYY-MM-DD}}
 summary: "In the context of {{use case}}, we chose {{chosen option}} over the recommended {{recommended option}}, because {{reason, short}}."   # inside the quotes, write \" for a quote
 applies-to: [{{component | area | operations.<item> | topic}}]   # what later recommendations check before reading this ADR
-from: {{message <message id> | elsewhere}}   # `message <id>` is what `cupola core adr pending` matches; the old method wrote `card <work>#<n>`, `epic-create <epic>`, `resolve <case>`, `steering`
+from: {{message <message id> | elsewhere}}   # `message <id>` is what `cupola adr pending` matches; the old method wrote `card <work>#<n>`, `epic-create <epic>`, `resolve <case>`, `steering`
 supersedes: [{{adr-id}}]         # optional; the superseded ADR is not edited — its status is derived from this field
 ---
 

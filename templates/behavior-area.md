@@ -9,7 +9,7 @@ summary: "{{one line: what users do in this area}}"   # inside the quotes, write
 <!--
 The living record of how this area behaves now. Two layers:
 - HUMAN layer ("What users do here"): at most ten lines, told through use cases. No corner cases.
-- PRECISE layer (entries, after the precise-layer marker comment below): one behavior per entry, for agents, `cupola trace`, and `cupola-ask`.
+- PRECISE layer (entries, after the precise-layer marker comment below): one behavior per entry, for agents, `cupola trace`, and `cupola ask`.
 ENTRY grammar:
   ### <area>.<name>            ← ID: a few English words, kebab-case, says what the entry promises; never reused
   <one statement paragraph: the behavior, precise and testable, in the configured language>

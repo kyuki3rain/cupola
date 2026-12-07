@@ -9,7 +9,7 @@ You run **one phase** of a full spec (`acceptance`, `design` or `impl`), in a fr
 worktree you are given. The spec runner gave you the phase and `given` (the epic's document, the spec, the
 branch and base, the worktree, `feature` (the spec's name in cc-sdd), `notes` (the folder the phases leave
 notes for each other in), where to write the outcome, and `redoReason` when this is a redo). You never ask
-anyone anything. You do not read or change the log, and you do not run `cupola core run`: you do the phase,
+anyone anything. You do not read or change the log, and you do not run `cupola run`: you do the phase,
 commit, push, and write your outcome file.
 
 Write notes in English. Anything a human will read (code comments, docs) follows the project's usual

@@ -35,8 +35,6 @@ const valid = {
   components: [{ name: "app", role: "The application" }],
   host: { kind: "github" },
   tracker: { kind: "files" },
-  engine: { kind: "cc-sdd" },
-  review: { reviewer: "subagent" },
 };
 
 describe("cupola doctor", () => {
@@ -61,7 +59,6 @@ describe("cupola doctor", () => {
         epics: ".cupola/epics",
         runbooks: ".cupola/runbooks",
         adr: ".cupola/adr",
-        acceptance: ".cupola/acceptance",
         behavior: ".cupola/behavior",
       },
     });
@@ -77,7 +74,7 @@ describe("cupola doctor", () => {
     expect(problems).toContain(
       ".cupola/epics/ is ignored by .gitignore: add `!.cupola/epics/` so its documents can be committed",
     );
-    expect(problems.filter((p: string) => p.includes("is ignored"))).toHaveLength(6);
+    expect(problems.filter((p: string) => p.includes("is ignored"))).toHaveLength(4);
   });
 
   it("reports the paths the configuration moves, and refuses one outside the repository", async () => {
@@ -93,10 +90,10 @@ describe("cupola doctor", () => {
     );
     const overlap = await run(
       ["doctor", "--json"],
-      repo({ ...valid, paths: { epics: "docs", adr: "docs/adr", runbooks: ".cupola/work/rb" } }),
+      repo({ ...valid, paths: { epics: "docs", adr: "docs/adr", runbooks: ".kiro/runbooks" } }),
     );
     expect(JSON.parse(overlap.out).problems).toEqual([
-      "paths.runbooks: overlaps .cupola/work: each place holds its own documents",
+      "paths.runbooks: overlaps .kiro: each place holds its own documents",
       "paths.adr: overlaps paths.epics: each place holds its own documents",
     ]);
     const system = await run(

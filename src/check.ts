@@ -95,13 +95,9 @@ export async function checkIndexes(
   return problems;
 }
 
-/** Template placeholders left in finished Cupola documents. */
+/** Template placeholders left in the catalog's areas. */
 export async function checkPlaceholders(root: string, areas: Area[]): Promise<Problem[]> {
   const files = areas.map((a) => a.path);
-  const dir = join(".cupola", "specs");
-  if (existsSync(join(root, dir))) {
-    for (const f of await readdir(join(root, dir))) if (f.endsWith(".md")) files.push(join(dir, f));
-  }
   const problems: Problem[] = [];
   for (const file of files) {
     let fence = false;
@@ -112,55 +108,6 @@ export async function checkPlaceholders(root: string, areas: Area[]): Promise<Pr
       if (!fence && l.includes("{{")) {
         problems.push({ file, line: i + 1, message: "template placeholder left ({{…}})" });
       }
-    });
-  }
-  return problems;
-}
-
-/**
- * What a fix must leave alone: no requirement tag removed from
- * a file or moved to another one. `before` and `after` are the markers at the
- * change's base and now. Tags are compared by file, not by the test they
- * scope to: a test added or renamed near a tag would otherwise look like a
- * removal.
- */
-export function checkFixMarkers(before: Marker[], after: Marker[]): Problem[] {
-  const problems: Problem[] = [];
-  const seen = new Set<string>();
-  for (const m of before) {
-    const key = `${m.ref}\0${m.file}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    if (after.some((n) => n.ref === m.ref && n.file === m.file)) continue;
-    const moved = after.find((n) => n.ref === m.ref);
-    problems.push({
-      file: m.file,
-      line: m.line,
-      message: moved
-        ? `@req ${m.ref} moved to ${moved.file}; a fix moves no requirement tag`
-        : `@req ${m.ref} was removed; a fix removes no requirement tag`,
-    });
-  }
-  return problems;
-}
-
-/**
- * Changed catalog lines in a `git diff -U0` of the behavior directories. A fix
- * changes only `verified:`, and removes the `mark: known-issue` of the entry it
- * restores.
- */
-export function checkFixCatalog(diff: string): Problem[] {
-  const problems: Problem[] = [];
-  let file = "";
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("+++ ")) file = line.replace(/^\+\+\+ (b\/)?/, "");
-    if (line.startsWith("+++ ") || line.startsWith("--- ")) continue;
-    if (!/^[+-]/.test(line)) continue;
-    if (/^[+-]\s*- verified:/.test(line) || line.slice(1).trim() === "") continue;
-    if (/^-\s*- mark: known-issue /.test(line)) continue;
-    problems.push({
-      file: file === "/dev/null" ? "(removed file)" : file,
-      message: `a fix changes the catalog's text ("${line.slice(1).trim().slice(0, 60)}"); only \`verified:\` may change, otherwise it is not a fix`,
     });
   }
   return problems;

@@ -48,7 +48,7 @@ async function treesLeft(
 /**
  * What a phase that named shared environments waits for, when it is queued or someone else
  * has one: who holds it and since when. Only the one next step is the AI's (the run waits);
- * a person frees a holder whose session is gone with `cupola core run release --resource`.
+ * a person frees a holder whose session is gone with `cupola run release --resource`.
  */
 function waitingFor(st: State, about: About, needs: string[] | undefined): string {
   const requests = requestsOf(st.derived, about);
@@ -64,7 +64,7 @@ function waitingFor(st: State, about: About, needs: string[] | undefined): strin
   });
   return busy.length === 0
     ? ""
-    : `; it waits for the environment: ${busy.join("; ")} (a person frees a holder whose session is gone: cupola core run release <work> --resource <resource> --reason <why>)`;
+    : `; it waits for the environment: ${busy.join("; ")} (a person frees a holder whose session is gone: cupola run release <work> --resource <resource> --reason <why>)`;
 }
 
 /** Whether a catalog's worktree or local branch is left in its component's repository. */
@@ -224,7 +224,7 @@ async function catalogSteps(ctx: Ctx, st: State, id: string): Promise<Step[]> {
           do:
             first?.messageKind === "blocked" || first === undefined
               ? `Fix what blocks catalog ${id} (${first?.text ?? ""}), then choose \`fixed\` on ${first?.id ?? "its message"}. Then:`
-              : `${first.addressee ?? "Anyone trusted"} answers ${first.id} (${first.messageKind}): ${first.text} [${first.options.map((o) => o.key).join(", ")}]. Say it to cupola-talk, or choose it with \`cupola core choose\`. Then:`,
+              : `${first.addressee ?? "Anyone trusted"} answers ${first.id} (${first.messageKind}): ${first.text} [${first.options.map((o) => o.key).join(", ")}]. Say it to cupola-talk, or choose it with \`cupola choose\`. Then:`,
           skill: run,
         },
       ];
@@ -298,7 +298,7 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
           ? {
               work: w.id,
               who: "person",
-              do: `Epic ${w.id} is held. ${question.addressee ?? "Anyone trusted"} answers the hold question ${question.id}: go on, rethink, or stop (stopping takes a reason). Say it to cupola-talk, or choose it with \`cupola core choose\``,
+              do: `Epic ${w.id} is held. ${question.addressee ?? "Anyone trusted"} answers the hold question ${question.id}: go on, rethink, or stop (stopping takes a reason). Say it to cupola-talk, or choose it with \`cupola choose\``,
               skill: "cupola-talk",
             }
           : {
@@ -379,7 +379,7 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
                   work: w.id,
                   spec: s.id,
                   who: "person",
-                  do: `${first.addressee ?? "Anyone trusted"} answers ${first.id} (${first.messageKind}): ${first.text} [${first.options.map((o) => o.key).join(", ")}]. Say it to cupola-talk, or choose it with \`cupola core choose\`. Then:`,
+                  do: `${first.addressee ?? "Anyone trusted"} answers ${first.id} (${first.messageKind}): ${first.text} [${first.options.map((o) => o.key).join(", ")}]. Say it to cupola-talk, or choose it with \`cupola choose\`. Then:`,
                   skill: run(w.id),
                 },
           );
@@ -428,7 +428,7 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
         steps.push({
           work: w.id,
           who: "ai",
-          do: `G3 of ${w.id} was answered No-Go${epic.reason ? ` (${epic.reason})` : ""}: redo the spec(s) it names with \`cupola core run redo\``,
+          do: `G3 of ${w.id} was answered No-Go${epic.reason ? ` (${epic.reason})` : ""}: redo the spec(s) it names with \`cupola run redo\``,
           skill: run(w.id),
         });
         break;

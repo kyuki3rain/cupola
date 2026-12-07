@@ -1,7 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { CORE_GROUP } from "../../src/core/cli.js";
 import { openLog } from "../../src/core/log.js";
 import { forgetRemotes } from "../../src/git.js";
 import type { Io } from "../../src/io.js";
@@ -99,7 +98,7 @@ describe("a case in the files tracker", () => {
     ]);
     expect(shown.json.works[0]).toMatchObject({ id: "op1", state: "done", from: "test" });
     expect(shown.json.works[0].evidence).toEqual(["step P1 ok [Sam sees the list]"]);
-    const text = await main([CORE_GROUP, "case", "show", "lists-cannot-be-shared"], {
+    const text = await main(["case", "show", "lists-cannot-be-shared"], {
       out: () => {},
       err: () => {},
       cwd: w.hub,
@@ -281,7 +280,7 @@ describe("a case in another tracker", () => {
         tracker: () => tracker,
         ...(stdin === undefined ? {} : { stdin: async () => JSON.stringify(stdin) }),
       };
-      const code = await main([CORE_GROUP, ...argv, "--json"], io);
+      const code = await main([...argv, "--json"], io);
       return {
         code,
         json: out.length > 0 ? JSON.parse(out.join("\n")) : undefined,

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -7,9 +7,6 @@ import { ConfigError, parseConfig } from "../src/config.js";
 import { printable, terminalIo } from "../src/io.js";
 import { main } from "../src/main.js";
 import { assertInsideRepository, writeInside } from "../src/safe-write.js";
-import { readBlock } from "../src/spec.js";
-import { fsTree } from "../src/tree.js";
-import { findSpecDocument } from "../src/work.js";
 
 const base = {
   version: 1,
@@ -18,8 +15,6 @@ const base = {
   components: [{ name: "api", role: "API" }],
   host: { kind: "github" },
   tracker: { kind: "files" },
-  engine: { kind: "cc-sdd" },
-  review: { reviewer: "subagent" },
 };
 
 function problems(value: unknown): string[] {
@@ -91,8 +86,8 @@ describe("a write into the repository", () => {
     // The repository reached through a link to it.
     const via = join(mkdtempSync(join(tmpdir(), "cupola-via-")), "app");
     symlinkSync(dir, via);
-    await writeInside(via, ".cupola/runs/a/record.json", "{}");
-    expect(existsSync(join(dir, ".cupola", "runs", "a", "record.json"))).toBe(true);
+    await writeInside(via, ".cupola/epics/a/epic.md", "{}");
+    expect(existsSync(join(dir, ".cupola", "epics", "a", "epic.md"))).toBe(true);
     // A directory linked to another inside the repository.
     mkdirSync(join(dir, "real-docs"));
     symlinkSync(join(dir, "real-docs"), join(dir, "docs"));
@@ -116,8 +111,8 @@ describe("a write into the repository", () => {
     );
     const wt = join(mkdtempSync(join(tmpdir(), "cupola-wt-")), "app.worktrees", "a");
     execFileSync("git", ["worktree", "add", "-q", "-b", "cupola/a", wt], { cwd: dir });
-    await writeInside(wt, ".cupola/runs/a/record.json", "{}");
-    expect(existsSync(join(wt, ".cupola", "runs", "a", "record.json"))).toBe(true);
+    await writeInside(wt, ".cupola/epics/a/epic.md", "{}");
+    expect(existsSync(join(wt, ".cupola", "epics", "a", "epic.md"))).toBe(true);
   });
 
   it("says so when the repository itself is gone", () => {
@@ -154,7 +149,7 @@ describe("a write into the repository", () => {
     const dir = repo();
     expect(await cupola(dir, "init")).toMatchObject({ code: 0 });
     const outside = mkdtempSync(join(tmpdir(), "cupola-outside-"));
-    const skill = join(dir, ".claude", "skills", "cupola-review", "SKILL.md");
+    const skill = join(dir, ".claude", "skills", "cupola-run", "SKILL.md");
     rmSync(skill);
     symlinkSync(join(outside, "SKILL.md"), skill);
     const { code, out } = await cupola(dir, "update");
@@ -185,40 +180,6 @@ describe("test reports", () => {
       expect(problems({ ...base, verification: { test_reports: [glob] } }), glob).not.toEqual([]);
     }
     expect(problems({ ...base, verification: { test_reports: ["reports/**/*.xml"] } })).toEqual([]);
-  });
-});
-
-describe("an epic named by a work item", () => {
-  it("is a work id in a spec's cupola block", () => {
-    const raw = (epic: string) =>
-      JSON.stringify({ cupola: { method: 1, epic, component: "api", contracts: {} } });
-    expect(() => readBlock("spec.json", raw("../../x"))).toThrow(/epic: must be a work id/);
-    expect(readBlock("spec.json", raw("shared-lists"))?.epic).toBe("shared-lists");
-  });
-
-  it("is a work id in a fix spec's document", async () => {
-    const root = mkdtempSync(join(tmpdir(), "cupola-hardening-"));
-    mkdirSync(join(root, ".cupola", "specs"), { recursive: true });
-    writeFileSync(
-      join(root, ".cupola", "specs", "api-typo.md"),
-      "---\nkind: fix-spec\nmethod: 1\nid: api-typo\ncomponent: api\nepic: ../../x\n---\n",
-    );
-    await expect(
-      findSpecDocument(fsTree(root), parseConfig(JSON.stringify(base)), "api-typo"),
-    ).rejects.toThrow(/epic "..\/..\/x" is not a work id/);
-  });
-
-  it("is checked by epic sync and an epic branch's worktree before anything is built from it", async () => {
-    const dir = repo();
-    expect(await cupola(dir, "init")).toMatchObject({ code: 0 });
-    for (const argv of [
-      ["epic", "sync", "../x"],
-      ["worktree", "../x", "--epic-branch"],
-    ]) {
-      const { code, out } = await cupola(dir, ...argv);
-      expect(code, argv.join(" ")).not.toBe(0);
-      expect(out).toMatch(/is not a work id/);
-    }
   });
 });
 

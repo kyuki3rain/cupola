@@ -313,7 +313,7 @@ in the wrong place.
   was wrong, where to restart); the spec cannot start redoing until it is answered.
 - **A change closed by hand** by a trusted person is a hold, by that person, and the gate's message
   becomes moot (resuming opens a new round). Cupola's own closing of a round is not a hold. Plain git
-  cannot tell a change was closed, so this needs an adapter or `cupola core change closed`.
+  cannot tell a change was closed, so this needs an adapter or `cupola change closed`.
 - **Rethink** keeps `rethinking` until G1 passes again; the AI then decides, per spec, keep (its phases
   stay), redo (its phases restart with the reason) or drop. A rethought epic's branch takes in the
   default branch first, so its revision can be merged again after a squash merge.

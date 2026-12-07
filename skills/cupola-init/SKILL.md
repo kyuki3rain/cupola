@@ -54,7 +54,7 @@ this is.
 3. **Hosts, tracker, trusted people, language.**
    - Host: `github` for every repository on GitHub. A repository elsewhere (another git server) gets
      `repositories.<owner/name>` with `host: { "kind": "git" }` and its clone `url` (its origin), when the
-     hub is on another host. On a plain git host `cupola core status` is the only window onto the flow, and
+     hub is on another host. On a plain git host `cupola status` is the only window onto the flow, and
      changes are merged by a person.
    - Tracker: `github-issues` when the host is GitHub and the project files cases there; otherwise `files`
      (cases as files in the hub).
@@ -73,8 +73,6 @@ this is.
      repository root, and write them. When nothing writes JUnit XML, leave it empty. Either way, say in the
      report what was written and where it came from, or that it is empty and what to add to the test run so
      that `cupola trace` shows latest results.
-   - Not asked: the reviewer, the review rounds, and the parallelism `cupola init` wrote with the rest of
-     its configuration. The flow does not read them; leave what `cupola init` wrote.
    Write what was agreed into `.cupola/config.json` and run `cupola update --json`. `cupola doctor --json`
    must report `ok`; with several repositories, no `problems`, and `pending` naming only the hub's setup and
    the other repositories - they are set up after the hub's setup is merged.
@@ -108,7 +106,7 @@ this is.
    running system today; say in one line each where its knowledge goes (`CLAUDE.md`, `operations.md`, the
    e2e profile through `cupola-e2e-setup`). Report what has no place.
 7. **Check the flow works here.** Without creating anything: `cupola doctor --json` reports `ok` (with
-   several repositories, as in step 3); `cupola core epic template` prints the epic template; `cupola core
+   several repositories, as in step 3); `cupola epic template` prints the epic template; `cupola
    status --json` reads the log and answers (an empty project is a valid answer); `cupola check --json`
    passes. A failure is fixed here, or reported with what to do.
 8. **Report** from `cupola template report`. *Done in this run*: the configuration, the settings applied,
@@ -135,7 +133,7 @@ this is.
      3. Its steering, as in step 5, from this repository's code and for its components; and step 6 for its
         own agent instructions.
      4. `cupola check --json` passes. Commit (`Set up Cupola`) and push, and open the change, ready to
-        merge: `cupola change open setup-<name> --title "Set up Cupola" --body-file <file> --ready`, the
+        merge: `cupola change open setup-<name> --title "Set up Cupola" --body-file <file>`, the
         file written from `cupola template changes/doc`: the configuration copied from the hub, and one
         line per steering file.
    A repository whose change is already open is not set up again: its change is listed.
@@ -169,7 +167,7 @@ this is.
       added below the defaults, with why.
     - `cupola check --json` must pass. Commit and push (`steering: <what changed>`), and open the change,
       ready to merge: `cupola change open steering-<slug> --title "Steering: <what changed>" --body-file
-      <file> --ready`, the file from `cupola template changes/doc`, one line per item changed. Merging is
+      <file>`, the file from `cupola template changes/doc`, one line per item changed. Merging is
       not a gate: it records what the person said. Report from `cupola template report`; *Next*: merge the
       change, then `cupola worktree steering-<slug> --remove` from the hub's main checkout.
 11. Record the choices made against a recommendation in this dialogue (`cupola-adr`), if any.

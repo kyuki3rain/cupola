@@ -14,7 +14,7 @@ Operations profile. Project-owned: Cupola creates it at `init` and never overwri
 - `init` replaces every placeholder below: with what the interview established, or with the fixed phrase
   `Not known yet.` (in the configured language) and `status: unset`. No placeholder remains after `init`.
 - Decision-card answers about operational properties are added here as new entries or as changed values,
-  with `- source: card <work>#<n>`; answers in the `cupola-steering` dialogue with `- source: steering <YYYY-MM-DD>`.
+  with `- source: case <case>`; answers in the `cupola-init steering` dialogue with `- source: steering <YYYY-MM-DD>`.
 - A spec overrides an item only in its requirements.md ("Operations overrides"), naming the item key.
 -->
 
@@ -31,7 +31,7 @@ Operations profile. Project-owned: Cupola creates it at `init` and never overwri
 ### lifetime
 {{How long the system and its data are expected to live.}}
 - status: {{confirmed | estimated | unset}}
-- source: {{init | card <work>#<n>}}
+- source: {{init | case <case>}}
 
 ### frequency
 {{How often each kind of use happens; peaks.}}

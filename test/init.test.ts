@@ -79,8 +79,6 @@ describe("init --config-file", () => {
       ],
       host: { kind: "github" },
       tracker: { kind: "files" },
-      engine: { kind: "cc-sdd" },
-      review: { reviewer: "subagent" },
     };
     write(dir, "proposal.json", JSON.stringify(config));
     const { code } = await cupola(dir, "init", "--config-file", "proposal.json");
@@ -261,11 +259,9 @@ describe("setup claude", () => {
     ])
       expect(denied(c), c).toBe(true);
     const asked = (c: string) => CLAUDE_ASK.some((r) => matches(r, c));
-    expect(asked("cupola work close 12 --body-file f")).toBe(true);
-    expect(asked("npx @kyuki3rain/cupola work close 12 --body-file f")).toBe(true);
-    expect(asked("cupola work list --json")).toBe(false);
-    expect(asked("cupola change merge share-api --json")).toBe(true);
-    expect(asked("npx @kyuki3rain/cupola change merge share --release")).toBe(true);
+    expect(asked("cupola case resolve 12 --json")).toBe(true);
+    expect(asked("npx @kyuki3rain/cupola case resolve 12 --json")).toBe(true);
+    expect(asked("cupola status --json")).toBe(false);
     expect(asked("cupola change open share-api --json")).toBe(false);
   });
 

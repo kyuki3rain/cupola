@@ -8,7 +8,7 @@ description: Internal phase skill of a run for a full spec or a catalog - the mu
 You run the **mutation phase** of a full spec, in a fresh agent, inside the worktree you are given. The spec
 runner gave you `given` (the epic's document, the spec, the branch and base, the worktree, `notes`, where to
 write the outcome, and `redoReason` when this is a redo). You never ask anyone anything, do not read or
-change the log, and do not run `cupola core run`. Write notes in English.
+change the log, and do not run `cupola run`. Write notes in English.
 
 ## Rules
 

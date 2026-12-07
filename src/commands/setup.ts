@@ -146,7 +146,7 @@ export const CLAUDE_DENY = claudeDeny();
  * what no execution skill runs: `cupola change close` (a dropped spec, in `cupola-epic-run`) and
  * `cupola epic abort` (`cupola-abort`, on a human's instruction) run without a prompt.
  */
-export const CLAUDE_ASK = ["work close", "change merge"].flatMap((c) => [
+export const CLAUDE_ASK = ["case resolve"].flatMap((c) => [
   `Bash(cupola ${c}*)`,
   `Bash(npx @kyuki3rain/cupola ${c}*)`,
 ]);
@@ -360,7 +360,7 @@ async function host(root: string, apply: boolean): Promise<SetupItem[]> {
     items.push({
       id: `squash merge ${slug}`,
       state: "ok",
-      detail: "a git host: people merge with `cupola change merge`, one commit per change",
+      detail: "a git host: people merge changes, one commit per change",
     });
     items.push({
       id: `pull requests required ${slug}`,

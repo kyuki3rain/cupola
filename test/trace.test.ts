@@ -129,23 +129,21 @@ describe("parseArea, with the forms real files take", () => {
   });
 });
 
-describe("tests tagged with an epic's IDs", () => {
-  it("count for the entry that came from the epic's requirement, through its examples", () => {
+describe("tests tagged with an epic's goals", () => {
+  it("count for the entry that came from the epic's goal", () => {
     const system = parseArea(
       "behavior/sharing.md",
       "behavior",
       "---\narea: sharing\ncomponent: system\n---\n<!-- precise layer -->\n### sharing.by-email\nS.\n- origin: epic shared-lists E1\n- verified: acceptance\n",
     );
     const tag = (ref: string): Marker => ({ ref, file: "a.test.ts", line: 1, test: ref });
-    const epics = new Map([["shared-lists", new Map([["E1", ["X1", "X2"]]])]]);
     const t = buildTrace(
       [system],
-      [tag("shared-lists#X1"), tag("shared-lists#E1"), tag("shared-lists#X3"), tag("lists#X1")],
+      [tag("shared-lists#E1"), tag("shared-lists#E2"), tag("lists#E1")],
       [],
       [],
-      epics,
     );
-    expect(t.entries[0]?.tests.map((x) => x.test)).toEqual(["shared-lists#X1", "shared-lists#E1"]);
+    expect(t.entries[0]?.tests.map((x) => x.test)).toEqual(["shared-lists#E1"]);
     expect(t.orphans).toEqual([]);
   });
 });
@@ -278,8 +276,6 @@ function repo(): string {
       components: [{ name: "api", path: "services/api", role: "API" }],
       host: { kind: "github" },
       tracker: { kind: "files" },
-      engine: { kind: "cc-sdd" },
-      review: { reviewer: "subagent" },
       verification: { test_reports: ["reports/*.xml"] },
     }),
   );
@@ -297,7 +293,7 @@ function repo(): string {
       '  it("two refs on one line", () => {});',
       "  // @req sharing.gone-entry",
       '  it("does something else", () => {});',
-      "  // @req shared-lists#X3",
+      "  // @req shared-lists#E3",
       '  it("acceptance example", () => {});',
       "});",
     ].join("\n"),
@@ -332,7 +328,7 @@ async function cupola(cwd: string, ...argv: string[]) {
 }
 
 describe("Cupola's places", () => {
-  it("follow the configuration, and markers are found in .cupola/ but in Cupola's records", async () => {
+  it("follow the configuration, and markers are found in scripts kept under .cupola/", async () => {
     const dir = repo();
     const config = JSON.parse(readFileSync(join(dir, ".cupola", "config.json"), "utf8"));
     config.paths = { behavior: "docs/behavior" };
@@ -343,11 +339,6 @@ describe("Cupola's places", () => {
     writeFileSync(
       join(dir, ".cupola", "acceptance", "shared-lists", "check.sh"),
       "# @req sharing.audited-by-hand\necho ok\n",
-    );
-    mkdirSync(join(dir, ".cupola", "runs", "x"), { recursive: true });
-    writeFileSync(
-      join(dir, ".cupola", "runs", "x", "record.json"),
-      '{"note": "@req sharing.not-an-entry"}\n',
     );
     git(dir, "add", ".");
     expect((await cupola(dir, "trace", "--index")).json).toEqual({
@@ -427,7 +418,7 @@ describe("cupola trace", () => {
     expect(byId["sharing.audited-by-hand"].tests).toHaveLength(1);
     expect(byId["sharing.invites-expire"].status).toBe("no-result");
     expect(json.orphans.map((o: { ref: string }) => o.ref)).toEqual(["sharing.gone-entry"]);
-    expect(json.epicRefs.map((o: { ref: string }) => o.ref)).toEqual(["shared-lists#X3"]);
+    expect(json.epicRefs.map((o: { ref: string }) => o.ref)).toEqual(["shared-lists#E3"]);
   });
 
   it("writes the index, which check then finds up to date", async () => {

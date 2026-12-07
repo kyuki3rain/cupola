@@ -1,8 +1,6 @@
 import { z } from "zod";
 import type { Problem } from "./check.js";
-import { PRECISE, stripComments } from "./epic.js";
 import { parseFrontMatter } from "./frontmatter.js";
-import { git, gitWith } from "./git.js";
 
 /**
  * The e2e profile: `.kiro/steering/e2e.md`. The CLI
@@ -11,6 +9,30 @@ import { git, gitWith } from "./git.js";
  */
 
 export const E2E_PROFILE = ".kiro/steering/e2e.md";
+
+const PRECISE = "<!-- precise layer -->";
+
+/** A line without its HTML comments, and whether a comment is still open at its end. */
+export function stripComments(line: string, open: boolean): [string, boolean] {
+  let out = "";
+  let rest = line;
+  let comment = open;
+  while (rest !== "") {
+    if (comment) {
+      const end = rest.indexOf("-->");
+      if (end < 0) return [out, true];
+      rest = rest.slice(end + 3);
+      comment = false;
+    } else {
+      const start = rest.indexOf("<!--");
+      if (start < 0) return [out + rest, false];
+      out += rest.slice(0, start);
+      rest = rest.slice(start + 4);
+      comment = true;
+    }
+  }
+  return [out, comment];
+}
 
 const KINDS = ["emulator", "isolated", "shared"] as const;
 export type EnvironmentKind = (typeof KINDS)[number];
@@ -146,103 +168,4 @@ export function candidatesOf(profile: Profile, need: string): Environment[] | un
   const env = profile.environments.find((e) => e.id === need);
   if (!env) return undefined;
   return env.kind === "shared" ? [env] : [];
-}
-
-// ---------------------------------------------------------------------------
-// Locks: a ref per shared environment, pushed to origin.
-
-export const LOCK_REFS = "refs/cupola/locks/";
-/** Where origin's locks are fetched to, so that reading them never touches FETCH_HEAD. */
-const SEEN_REFS = "refs/cupola/origin-locks/";
-
-export interface Lock {
-  kind: "lock";
-  method: number;
-  id: string;
-  environment: string;
-  work: string;
-  phase: string;
-  who: string;
-  session: string;
-  since: string;
-  cli: string;
-}
-
-export interface HeldLock {
-  /** The commit the ref points to: a release only removes this exact lock. */
-  sha: string;
-  lock: Lock;
-}
-
-/** The locks origin holds now, by environment. */
-export async function readLocks(root: string): Promise<Map<string, HeldLock>> {
-  await git(root, ["fetch", "--quiet", "--prune", "origin", `+${LOCK_REFS}*:${SEEN_REFS}*`]);
-  const out = await git(root, [
-    "for-each-ref",
-    "--format=%(objectname)%00%(refname)%00%(contents)%00%00",
-    SEEN_REFS,
-  ]);
-  const locks = new Map<string, HeldLock>();
-  for (const record of out.split("\0\0")) {
-    const [sha, ref, contents] = record.replace(/^\n/, "").split("\0");
-    if (!sha || !ref) continue;
-    const environment = ref.slice(SEEN_REFS.length);
-    try {
-      const lock = JSON.parse(contents ?? "") as Lock;
-      locks.set(environment, { sha, lock });
-    } catch {
-      // A lock nobody can read is still held: it names nobody to take it over from.
-      locks.set(environment, {
-        sha,
-        lock: {
-          kind: "lock",
-          method: 1,
-          id: sha.slice(0, 8),
-          environment,
-          work: "unknown",
-          phase: "unknown",
-          who: "unknown",
-          session: "unknown",
-          since: "unknown",
-          cli: "unknown",
-        },
-      });
-    }
-  }
-  return locks;
-}
-
-/** Pushes a new lock: its commit, or undefined when origin already has one (the first push wins). */
-export async function pushLock(root: string, lock: Lock): Promise<string | undefined> {
-  const tree = await gitWith(root, ["mktree"], { input: "" });
-  const sha = await gitWith(root, ["commit-tree", tree, "-m", JSON.stringify(lock)], {
-    env: {
-      GIT_AUTHOR_NAME: "Cupola",
-      GIT_AUTHOR_EMAIL: "cupola@localhost",
-      GIT_COMMITTER_NAME: "Cupola",
-      GIT_COMMITTER_EMAIL: "cupola@localhost",
-    },
-  });
-  try {
-    await git(root, ["push", "--quiet", "origin", `${sha}:${LOCK_REFS}${lock.environment}`]);
-    return sha;
-  } catch (error) {
-    const stderr = (error as { stderr?: string }).stderr ?? "";
-    if (/rejected|already exists|non-fast-forward|fetch first|stale info/.test(stderr))
-      return undefined;
-    throw error;
-  }
-}
-
-/** Removes the lock, only while origin still holds that exact one. */
-export async function removeLock(root: string, environment: string, sha: string): Promise<void> {
-  const ref = `${LOCK_REFS}${environment}`;
-  try {
-    await git(root, ["push", "--quiet", `--force-with-lease=${ref}:${sha}`, "origin", `:${ref}`]);
-  } catch (error) {
-    const stderr = (error as { stderr?: string }).stderr ?? "";
-    // Gone already, or taken over by someone else: either way it is not ours to remove.
-    if (/stale info|does not exist|unable to delete|rejected/.test(stderr)) return;
-    throw error;
-  }
 }

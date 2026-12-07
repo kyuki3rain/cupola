@@ -27,38 +27,24 @@ describe("skills", () => {
 
   it.each(skills)("$name uses only CLI commands that exist", async ({ text }) => {
     const help = await usage();
-    const withSubcommands = new Set(["run", "change", "epic", "spec", "work"]);
+    // A command line of the help is `  <command> [<sub>|<sub>...] ...`; a second word that is not
+    // a plain list of names (`<work>`, `[<about>]`, `--until`) takes anything.
+    const subs = new Map<string, Set<string> | "any">();
+    for (const line of help.split("\n")) {
+      const m = /^ {2}([a-z]+)(?: ([a-z]+(?:\|[a-z]+)*)(?= ))?/.exec(line);
+      if (!m?.[1]) continue;
+      const known = subs.get(m[1]);
+      if (!m[2]) subs.set(m[1], "any");
+      else if (known !== "any") subs.set(m[1], new Set([...(known ?? []), ...m[2].split("|")]));
+    }
     for (const [, cmd, sub] of text.matchAll(/`cupola ([a-z]+)(?: ([a-z]+))?/g)) {
-      if (cmd && withSubcommands.has(cmd) && !sub) continue; // "the `cupola run` commands"
-      const name = cmd && withSubcommands.has(cmd) ? `${cmd} ${sub}` : (cmd ?? "");
-      expect(help.includes(`  ${name} `), `cupola ${name}`).toBe(true);
+      const known = subs.get(cmd ?? "");
+      expect(known, `cupola ${cmd}`).toBeDefined();
+      if (sub && known !== "any") expect(known?.has(sub), `cupola ${cmd} ${sub}`).toBe(true);
     }
   });
 
-  it.each(skills)("$name uses only `cupola core` commands that exist", async ({ text }) => {
-    const help = await usage();
-    // `core a|b|c ...` lists commands; `core group x|y|z ...` lists a group's subcommands.
-    const lines = help.split("\n").filter((l) => l.startsWith("  core "));
-    const commands = lines.flatMap(
-      (l) => /^ {2}core ([a-z|]+\|[a-z|]+) /.exec(l)?.[1]?.split("|") ?? [],
-    );
-    const groups = new Map(
-      lines.flatMap((l) => {
-        const m = /^ {2}core ([a-z]+) ([a-z]+(?:\|[a-z]+)*) /.exec(l);
-        return m?.[1] && m[2] ? [[m[1], m[2].split("|")] as const] : [];
-      }),
-    );
-    for (const [, sub, second] of text.matchAll(/`cupola core ([a-z]+)(?: ([a-z]+))?/g)) {
-      if (groups.has(sub ?? "")) {
-        if (second)
-          expect(groups.get(sub ?? "")?.includes(second), `cupola core ${sub} ${second}`).toBe(
-            true,
-          );
-      } else expect(commands.includes(sub ?? ""), `cupola core ${sub}`).toBe(true);
-    }
-  });
-
-  it.each(skills)("$name names only templates the method serves", ({ text }) => {
+  it.each(skills)("$name names only templates the package serves", ({ text }) => {
     const kinds = templateKinds();
     for (const [, kind] of text.matchAll(/cupola template ([a-z0-9/<>-]+)/g)) {
       if (kind && !kind.includes("<")) expect(kinds.has(kind), kind).toBe(true);

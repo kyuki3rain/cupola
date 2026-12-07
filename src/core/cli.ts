@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { adapterRun, warn, withAdapters } from "../adapters/wiring.js";
+import { changeOpen } from "../commands/change.js";
 import type { Io } from "../io.js";
 import { repoRoot } from "../repo.js";
 import { version } from "../version.js";
@@ -34,13 +35,7 @@ import { waitUntil } from "./wait.js";
 
 export { trustFrom };
 
-/**
- * The group the commands are under while the old method still owns the top
- * level (`cupola core status`). Renamed to the top level in one place later.
- */
-export const CORE_GROUP = "core";
-
-export interface CoreOptions {
+export interface FlowOptions {
   json: boolean;
   file?: string | undefined;
   until?: string | undefined;
@@ -71,15 +66,18 @@ export interface CoreOptions {
   decisions?: string | undefined;
   /** `name=value`, one flag each (`operation new`). */
   params?: string[] | undefined;
+  /** What a decision record applies to (`adr list`). */
+  appliesTo?: string[] | undefined;
+  /** The title and description file of a change (`change open`). */
+  title?: string | undefined;
+  bodyFile?: string | undefined;
 }
 
 /** Exit code of a wait that timed out. */
 export const EXIT_TIMEOUT = 2;
 const INTERVAL_S = 5;
 
-const USAGE = `Usage: cupola ${CORE_GROUP} <command>
-
-  append [--file <file>] [--by <person>]   An event as JSON on stdin or in the file
+export const FLOW_USAGE = `  append [--file <file>] [--by <person>]   An event as JSON on stdin or in the file
   status [<about>] [--by <person>]         Whose turn it is, the next step, words to read, open messages (--by: that person's turn)
   say <about> --by <person> [--text <text>] [--source <adapter>:<host id>]
                                            Record a person's words (text on stdin when no --text); they have no effect
@@ -88,6 +86,8 @@ const USAGE = `Usage: cupola ${CORE_GROUP} <command>
   ask <about> [--kind question|hold-question|no-go-follow-up] [--file <message.json>]
                                            An AI to person message (details as JSON)
   change closed <change> --by <person>     A change closed by hand: a hold by that person
+  change open <branch> --title <title> --body-file <file>
+                                           Push the branch and open a change for it, against the default branch (setup work, ADRs: no gate)
   sync                                     Read merges from git into the log
   wait --until <condition> [--timeout <s>] [--interval <s>]
   choose <message> <option> --by <person> [--why <text>]
@@ -106,6 +106,7 @@ const USAGE = `Usage: cupola ${CORE_GROUP} <command>
                                            Rewrite a draft epic (before G1, or after a rethink: a decision per spec)
   epic template                            The epic template
   adr pending                              The choices that departed from the recommendation and have no ADR yet
+  adr list [--applies-to <x>[,<y>...]]     The decision records, newest first, derived from their front matter
   runbook template                         The runbook template (what a spec delivered by operation writes)
   catalog new <component> [--decisions <file>] [--from <text>] [--serves <case>]...
                                            A catalog of one component's behavior as it is (passes only G2; its run takes the catalog of the component)
@@ -116,7 +117,7 @@ const USAGE = `Usage: cupola ${CORE_GROUP} <command>
                                            A person starts it, or takes it up again (refused while it waits for the one before it)
   operation step <operation> [--file <step.json>] [--by <person>]
                                            Record a step: result (ok|failed|stopped|undone), checks, a departure with its reason, propose; a failure opens a blocking message
-  catalog template | decisions             The template of a catalog's area file; the template of the decisions a run is given
+  catalog template|decisions               The template of a catalog's area file; the template of the decisions a run is given
   run next <work>                          The session level: each spec and what it needs (a catalog: --session <id>, its one runner: the next phase)
   run next <work>/<spec> --session <id> [--timeout <s>] [--interval <s>]
                                            The spec level: the next phase, or why none
@@ -132,14 +133,13 @@ const USAGE = `Usage: cupola ${CORE_GROUP} <command>
                                            Finish taking in a base that stopped on conflicts (resolved and staged); --blocked: it is a conflict in behavior
   run redo <work>/<spec> [--from <phase>] --reason <text>
                                            After a refused G3: send a spec back to a phase
-  run finish <work>                        Tidy up the worktrees and branches no longer needed (all of a stopped work's)
+  run finish <work>                        Tidy up the worktrees and branches no longer needed (all of a stopped work's)`;
 
-Conditions:
-${CONDITIONS.map(([c, what]) => `  ${c}  ${what}`).join("\n")}`;
+/** What \`wait --until\` takes. */
+export const CONDITIONS_USAGE = CONDITIONS.map(([c, what]) => `  ${c}  ${what}`).join("\n");
 
-export async function coreCommand(io: Io, args: string[], opts: CoreOptions): Promise<number> {
+export async function flowCommand(io: Io, args: string[], opts: FlowOptions): Promise<number> {
   const [sub, ...rest] = args;
-  // The hub is the repository here for now; finding it from a component's checkout comes with the move to the top level.
   const log = async () => openLog(await logRoot(io));
   switch (sub) {
     case "append":
@@ -159,7 +159,8 @@ export async function coreCommand(io: Io, args: string[], opts: CoreOptions): Pr
     case "ask":
       return ask(io, rest[0], opts);
     case "change":
-      if (rest[0] !== "closed") throw new Error("change takes closed <change> --by <person>");
+      if (rest[0] === "open") return changeOpen(io, rest[1], opts);
+      if (rest[0] !== "closed") throw new Error("change takes open <branch> | closed <change>");
       return changeClosed(io, rest[1], opts);
     case "case":
       return withAdapters(io, () => caseCommand(io, rest[0], rest.slice(1), opts));
@@ -182,8 +183,7 @@ export async function coreCommand(io: Io, args: string[], opts: CoreOptions): Pr
       io.out(runbookTemplate().trimEnd());
       return 0;
     default:
-      io.err(USAGE);
-      return 1;
+      throw new Error(`unknown command ${sub ?? ""}`);
   }
 }
 
@@ -191,11 +191,11 @@ async function logRoot(io: Io): Promise<string> {
   return repoRoot(io.cwd);
 }
 
-function session(io: Io, opts: CoreOptions): string {
+function session(io: Io, opts: FlowOptions): string {
   return opts.session ?? io.env?.CUPOLA_SESSION ?? "cli";
 }
 
-async function append(io: Io, log: Log, opts: CoreOptions): Promise<number> {
+async function append(io: Io, log: Log, opts: FlowOptions): Promise<number> {
   const raw = opts.file ? readFileSync(opts.file, "utf8") : await (io.stdin ?? readStdin)();
   let input: unknown;
   try {
@@ -237,7 +237,7 @@ async function append(io: Io, log: Log, opts: CoreOptions): Promise<number> {
   return 0;
 }
 
-async function status(io: Io, about: string | undefined, opts: CoreOptions): Promise<number> {
+async function status(io: Io, about: string | undefined, opts: FlowOptions): Promise<number> {
   let scope: About | undefined;
   if (about !== undefined) {
     scope = parseAboutKey(about);
@@ -346,8 +346,8 @@ function describe(
   return out;
 }
 
-async function wait(io: Io, log: Log, opts: CoreOptions): Promise<number> {
-  if (!opts.until) throw new Error(`wait takes --until <condition>\n\n${USAGE}`);
+async function wait(io: Io, log: Log, opts: FlowOptions): Promise<number> {
+  if (!opts.until) throw new Error(`wait takes --until <condition>`);
   const condition = parseCondition(opts.until);
   const seconds = (v: string | undefined, flag: string) => {
     if (v === undefined) return undefined;

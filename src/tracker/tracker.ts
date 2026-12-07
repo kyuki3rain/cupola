@@ -1,4 +1,3 @@
-import { stringify } from "yaml";
 import { parseFrontMatter } from "../frontmatter.js";
 
 /** A case as the tracker lists it. */
@@ -10,7 +9,7 @@ export interface CaseSummary {
   open: boolean;
 }
 
-/** A case with its document: front matter and body, as `templates/method-1/case.md` writes it. */
+/** A case with its document: front matter and body, as `templates/case.md` writes it. */
 export interface CaseDoc extends CaseSummary {
   text: string;
 }
@@ -56,25 +55,10 @@ export function parseCase(text: string): ParsedCase {
   if (data.draft !== undefined) problems.push("`draft` is left in the front matter");
   if (text.includes("{{")) problems.push("template placeholders are left ({{…}})");
   const has = (section: string) => body.split(/\r?\n/).some((l) => l.trim() === section);
-  // The new method's case (templates/core/case.md) says "Need" where the old one says "Problem".
-  if (!has("## Problem") && !has("## Need")) problems.push(`no "## Problem" section`);
+  if (!has("## Need")) problems.push(`no "## Need" section`);
   if (!has("## Solved when")) problems.push(`no "## Solved when" section`);
   if (problems.length > 0) throw new CaseError(`not a case to file: ${problems.join("; ")}`);
   return { id, title, data, body };
-}
-
-/**
- * A case draft from a run, made into the case to file: `draft` and
- * `duplicates-checked` are dropped, `filed` is set (case-draft).
- */
-export function fromDraft(text: string, today: string): string {
-  const { data, body } = parseFrontMatter(text);
-  const { draft: _draft, "duplicates-checked": _checked, ...rest } = data;
-  const ordered: Record<string, unknown> = {};
-  for (const key of ["kind", "method", "id", "title"]) if (key in rest) ordered[key] = rest[key];
-  ordered.filed = today;
-  for (const [key, value] of Object.entries(rest)) if (!(key in ordered)) ordered[key] = value;
-  return `---\n${stringify(ordered).trimEnd()}\n---\n${body.startsWith("\n") ? "" : "\n"}${body}`;
 }
 
 /** The case document with `closed` set to the day, the rest left as it is. */

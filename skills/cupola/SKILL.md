@@ -29,13 +29,13 @@ Write what humans read — your report, the epic's human layer — in the langua
 
 ### With no argument
 
-1. `cupola core status --json`. It reads the log, reads merges from git, and gives `turn`, `steps` (the
+1. `cupola status --json`. It reads the log, reads merges from git, and gives `turn`, `steps` (the
    one thing to do next for each work), and the open messages.
 2. Say whose turn it is, then the next step, exactly as `steps` gives it:
    - A person's turn at a gate: which branch to review, where merging it accepts the gate (G1 and G3 into
      the default branch; G2 of an epic with several specs into the epic's branch, `epic/<id>`), and that to
      refuse they choose `reject` with a reason
-     (`cupola core choose <message> reject --by <you> --why "<reason>"`). A gate with changes in several
+     (`cupola choose <message> reject --by <you> --why "<reason>"`). A gate with changes in several
      repositories is accepted only when every one is merged: list them all. Then the skill to give
      afterwards (`cupola-run <work>`).
    - An operation ready: the release created it (`operation ready: <runbook> (<params>)`), or a person did.
@@ -46,25 +46,25 @@ Write what humans read — your report, the epic's human layer — in the langua
    - A catalog: its run is the AI's (`cupola-run <catalog>`), then G2 is a person's merge of its branch into the
      default branch. A phase that waits for the component's catalog (`it waits for the catalog of <component>:
      held by ...`): nothing to do but the run's; a person frees a holder whose session is gone with
-     `cupola core run release <work> --resource catalog:<component> --reason "<why>"`.
+     `cupola run release <work> --resource catalog:<component> --reason "<why>"`.
    - A case awaiting resolution: `cupola-resolve <case>`.
    - A spec whose phase waits for a shared e2e environment (`it waits for the environment: ...`): nothing
      to do but the run's; say who holds it and since when. A person frees a holder whose session is gone with
-     `cupola core run release <work> --resource e2e:<environment> --reason "<why>"`.
+     `cupola run release <work> --resource e2e:<environment> --reason "<why>"`.
    - A spec that waits for others (`Spec <id> waits for ...`): nothing to do; the step shown is the one of
      the spec it waits for.
    - A blocked run: what blocks it and what a person must fix, then
-     `cupola core choose <message> fixed --by <you>`, then `cupola-run <work>`.
+     `cupola choose <message> fixed --by <you>`, then `cupola-run <work>`.
    - An open question or a confirmation: who it is for (`addressee`, else anyone trusted), what it asks, its
      options and recommendation. The person answers in words to `cupola-talk` (or explicitly with
-     `cupola core choose <message> <option> --by <you>`; a departure from the recommendation and a stop
+     `cupola choose <message> <option> --by <you>`; a departure from the recommendation and a stop
      take `--why "<reason>"`).
    - A held work: the hold question, to whoever held it: go on, rethink (an epic), or stop with a reason.
    - The AI's turn: do it now (`cupola-run <work>`, `cupola-epic <work>`, `cupola-talk`): call that skill. A run
      is an instruction a person gives, and this is that instruction.
    - Nothing: say so.
    Words waiting to be read come first: when `turn.next` is `cupola-talk`, call it before anything else.
-   Say who it is you are talking to when it matters: `cupola core status --by <you>` shows what is theirs.
+   Say who it is you are talking to when it matters: `cupola status --by <you>` shows what is theirs.
 
 ### With a request in words
 

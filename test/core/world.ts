@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect } from "vitest";
-import { CORE_GROUP } from "../../src/core/cli.js";
 import { forgetRemotes } from "../../src/git.js";
 import { main } from "../../src/main.js";
 
@@ -67,7 +66,7 @@ export async function cupola(
   forgetRemotes();
   const out: string[] = [];
   const err: string[] = [];
-  const code = await main([CORE_GROUP, ...argv, "--json"], {
+  const code = await main([...argv, "--json"], {
     out: (l) => out.push(l),
     err: (l) => err.push(l),
     cwd: w.hub,

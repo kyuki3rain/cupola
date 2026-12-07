@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { METHOD } from "../method/v1.js";
+/**
+ * The method: the one integer every Cupola document records. Work in flight keeps its method
+ * until done; nothing needs migrating until a second method exists.
+ */
+export const METHOD = 1;
 
 /**
  * The events of the log (docs/model.md, "Events"). An event is a fact, never
@@ -253,5 +257,3 @@ export interface Defaults {
   by: By;
   via: Via;
 }
-
-export { METHOD };

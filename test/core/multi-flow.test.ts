@@ -320,8 +320,6 @@ function withService(w: ReturnType<typeof world>) {
       ],
       host: { kind: "git" },
       tracker: { kind: "files" },
-      engine: { kind: "cc-sdd" },
-      review: { reviewer: "subagent" },
     }),
   );
   return { remote, human, mine };

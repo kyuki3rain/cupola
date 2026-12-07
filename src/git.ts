@@ -258,41 +258,12 @@ export async function gitRaw(cwd: string, args: string[]): Promise<string> {
   return stdout;
 }
 
-export async function gitUserEmail(cwd: string): Promise<string> {
-  try {
-    return await git(cwd, ["config", "user.email"]);
-  } catch {
-    return "unknown";
-  }
-}
-
 export async function head(cwd: string): Promise<string> {
   return git(cwd, ["rev-parse", "--short", "HEAD"]);
 }
 
 async function hasRemote(cwd: string, name: string): Promise<boolean> {
   return (await git(cwd, ["remote"])).split("\n").includes(name);
-}
-
-/**
- * The branch the work runs on. A run never writes on a detached HEAD or on the
- * default branch: the record must not reach `main`.
- */
-export async function workBranch(cwd: string): Promise<string> {
-  let branch: string;
-  try {
-    branch = await git(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
-  } catch {
-    throw new Error("HEAD is detached; run in the work's worktree, on its branch");
-  }
-  const defaultBranch = await originDefaultBranch(cwd);
-  if (
-    branch === defaultBranch ||
-    (defaultBranch === undefined && (branch === "main" || branch === "master"))
-  ) {
-    throw new Error(`${branch} is the default branch; run in the work's worktree, on its branch`);
-  }
-  return branch;
 }
 
 /** origin's default branch, or undefined when it cannot be told. */
@@ -313,28 +284,6 @@ export async function originDefaultBranch(
     } catch {
       return undefined;
     }
-  }
-}
-
-/**
- * Whether origin's copy of the branch holds commits this checkout does not
- * have. False when there is no origin or the branch is not on it yet.
- */
-export async function behindOrigin(cwd: string, branch: string): Promise<boolean> {
-  if (!(await hasRemote(cwd, "origin"))) return false;
-  try {
-    await git(cwd, ["ls-remote", "--exit-code", "--heads", "origin", `refs/heads/${branch}`]);
-  } catch (error) {
-    // Exit code 2: origin is reachable and the branch is not on it yet.
-    if ((error as { code?: number }).code === 2) return false;
-    throw new Error(`cannot reach origin to check ${branch}; try again when it is reachable`);
-  }
-  await git(cwd, ["fetch", "--quiet", "origin", `refs/heads/${branch}`]);
-  try {
-    await git(cwd, ["merge-base", "--is-ancestor", "FETCH_HEAD", "HEAD"]);
-    return false;
-  } catch {
-    return true;
   }
 }
 

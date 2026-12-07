@@ -25,13 +25,13 @@ agents read, in English. IDs and keys stay English.
 
 ## Steps
 
-1. `cupola core status --json`. When a catalog of this component is under way (`works` has `kind: "catalog"`,
+1. `cupola status --json`. When a catalog of this component is under way (`works` has `kind: "catalog"`,
    its `component`, and a state other than `done` or `stopped`), do not create another: report its state and
    exactly its `step`, and stop.
 2. **The decisions.** Given a decisions file, use it. Called directly, run `cupola-phase-reconcile` first, in a
    fresh agent (Agent tool, foreground), for this component: it compares the catalog with the code and writes
    the file. A component with no catalog yet gives a file with no entries.
-3. `cupola core catalog new <component> --decisions <file> --from "<the request in a line>" --json`
+3. `cupola catalog new <component> --decisions <file> --from "<the request in a line>" --json`
    (`--serves <case>` for each case it meets). It creates the work, which runs at once: a catalog passes no G1.
 4. **For every entry decided `epic`**, call `cupola-epic` with the difference as the request (what the catalog or
    the docs promise, what the code does, why it should be restored). Each epic stops at G1, where a person
@@ -45,5 +45,5 @@ agents read, in English. IDs and keys stay English.
 - *For you to look at*: each decision in a line, and where it came from (the reconcile, or the person's words).
   A decision is fixed when the catalog is created; to change one, hold the catalog (`cupola-talk`), stop it, and
   create it again.
-- *Where things stand*: the catalog's state from `cupola core status` (the run's phases, or G2 open).
-- *Next*: exactly the one step `cupola core status` gives for the catalog (the run, or the person's merge at G2).
+- *Where things stand*: the catalog's state from `cupola status` (the run's phases, or G2 open).
+- *Next*: exactly the one step `cupola status` gives for the catalog (the run, or the person's merge at G2).

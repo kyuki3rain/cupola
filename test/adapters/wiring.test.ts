@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { adaptersFor } from "../../src/adapters/index.js";
-import { CORE_GROUP } from "../../src/core/cli.js";
 import type { Adapter } from "../../src/core/sync.js";
 import { forgetRemotes } from "../../src/git.js";
 import { main } from "../../src/main.js";
@@ -17,8 +16,6 @@ const config = (host: string) => ({
   components: [{ name: "api", path: ".", role: "API" }],
   host: { kind: host },
   tracker: { kind: "files" },
-  engine: { kind: "cc-sdd" },
-  review: { reviewer: host === "git" ? "subagent" : "copilot" },
 });
 
 function repoWith(cfg?: unknown): string {
@@ -36,7 +33,7 @@ describe("which adapter runs", () => {
     expect((await adaptersFor(repoWith(config("github")))).map((a) => a.name)).toEqual(["github"]);
   });
 
-  it("is none for a plain git host: `cupola core status` is its only window", async () => {
+  it("is none for a plain git host: `cupola status` is its only window", async () => {
     expect(await adaptersFor(repoWith(config("git")))).toEqual([]);
   });
 
@@ -66,7 +63,7 @@ describe("the sync point in the CLI", () => {
     forgetRemotes();
     const out: string[] = [];
     const err: string[] = [];
-    const code = await main([CORE_GROUP, ...argv], {
+    const code = await main([...argv], {
       out: (l) => out.push(l),
       err: (l) => err.push(l),
       cwd: w.hub,

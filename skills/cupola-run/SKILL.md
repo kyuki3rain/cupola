@@ -10,7 +10,7 @@ runner's result, never diffs, code, or phase details. You keep no state: everyth
 run survives context compaction and anyone can pick it up. Never ask a question: if the run cannot go on,
 stop and say why in the report.
 
-Argument: the epic id, or a catalog's id (the work `cupola core catalog new` created: see "A catalog" below). An
+Argument: the epic id, or a catalog's id (the work `cupola catalog new` created: see "A catalog" below). An
 operation id is refused: operations are not run, a person walks through them (`cupola-operate`).
 
 Write what humans read — your report — in the language set in `.cupola/config.json` (`language`); notes
@@ -20,7 +20,7 @@ and outcomes, which only agents read, in English. IDs and keys stay English.
 
 - **The CLI decides the order.** Do not skip, reorder, or redo phases on your own judgment.
 - **Every phase runs in a fresh agent** (the Agent tool), so it knows only what it is given.
-- **Words come first, and are not yours to read.** When `cupola core status --json` shows `uninterpreted`
+- **Words come first, and are not yours to read.** When `cupola status --json` shows `uninterpreted`
   words, call `cupola-talk` before the next phase, then decide again from what the log says. A person's
   "wait" is a hold only once they have confirmed it; **a hold stops the run at the next phase boundary**:
   a phase in flight finishes and is recorded normally, and the next `run next` answers `waiting` with
@@ -29,12 +29,12 @@ and outcomes, which only agents read, in English. IDs and keys stay English.
 
 ## A catalog
 
-A catalog (`cupola core status`: `catalog <id> [<component>]`) has no spec and no epic above it: **it is its own
+A catalog (`cupola status`: `catalog <id> [<component>]`) has no spec and no epic above it: **it is its own
 spec runner**, with one gate, G2. Skip the session level and step 5; for steps 1, 2, 4, 6, and 7 read the catalog
 for the epic.
 
-- Session name `cupola-<catalog>-<unix seconds>`; `cupola core sync --json`, then the runner loop of step 3 with
-  `cupola core run next <catalog> --session <name> --timeout 600 --json` and `cupola core run record <catalog>
+- Session name `cupola-<catalog>-<unix seconds>`; `cupola sync --json`, then the runner loop of step 3 with
+  `cupola run next <catalog> --session <name> --timeout 600 --json` and `cupola run record <catalog>
   --session <name> --file <given.outcome> --json` (no `/<spec>`). Phases, in the order the CLI gives: `draft`
   and `pin` (skill `cupola-phase-catalog`), `mutation` (`cupola-phase-mutation`), `review`
   (`cupola-phase-review`); the prompt is the one of 3.1, and `given` carries `catalog` (id, component, folder),
@@ -49,7 +49,7 @@ for the epic.
 - A catalog never asks and never decides what to record: it was decided beforehand (`cupola-catalog`). At the
   gate the person merges its branch (`catalog/<id>`) into the default branch to accept G2, which records the
   catalog; to refuse, `reject` with the reason (the CLI sends it back to `pin`).
-- After the merge (`done`) or a stop: `cupola core sync --json`, then `cupola core run finish <catalog> --json`
+- After the merge (`done`) or a stop: `cupola sync --json`, then `cupola run finish <catalog> --json`
   removes its worktree and branch **and frees the catalog of the component**, so that what waited for it can
   go on. Forgetting it holds everyone else up: do it in the same session as the merge is seen.
 
@@ -58,7 +58,7 @@ for the epic.
 1. Run from the repository's main checkout. Choose a session name once for this whole run:
    `cupola-<epic>-<unix seconds>`. The epic's own commands (`run gate`, `run sync <epic>`) take it as
    `--session <name>`; a spec runner takes `<name>-<spec>`, so that each spec's right to run is its own.
-2. `cupola core sync --json` (reads merges from git), then `cupola core run next <epic> --json`:
+2. `cupola sync --json` (reads merges from git), then `cupola run next <epic> --json`:
    - `kind: "done"`: go to step 6.
    - `kind: "run"`: `runnable` lists the specs to run now (independent specs, and those whose dependencies
      passed G2), and `epic.step` is `accept` or `open-g3` when every spec passed G2 (step 5); `epic.step` is
@@ -70,7 +70,7 @@ for the epic.
    you run agents side by side, run the runners of independent specs at the same time (each in its own
    agent, with its own session name); otherwise one after the other. The CLI is correct for both: each
    spec has its own right to run. Each runner:
-   1. `cupola core run next <epic>/<spec> --session <name>-<spec> --timeout 600 --json`.
+   1. `cupola run next <epic>/<spec> --session <name>-<spec> --timeout 600 --json`.
       - `kind: "phase"`: start a fresh agent (Agent tool, foreground; never end while it runs; if your
         tools start it in the background, wait for its completion notice) with this prompt, filled in:
 
@@ -84,7 +84,7 @@ for the epic.
         > phase outcome as JSON to `<given.outcome>` as the skill says, and reply with one line saying what
         > you did.
 
-        Then `cupola core run record <epic>/<spec> --session <name>-<spec> --file <given.outcome> --json`.
+        Then `cupola run record <epic>/<spec> --session <name>-<spec> --file <given.outcome> --json`.
         If the record is refused because the outcome is invalid, ask the same agent once to correct the
         file and record again; if it is refused again, stop (step 7). Read `next` of the result: a `phase`
         loops to 3.1; anything else also goes to 3.1, which answers it (when every phase is done,
@@ -93,11 +93,11 @@ for the epic.
         merged into) and the merge stopped on `files`, in `worktree`. Start a fresh agent to resolve
         them (prompt: resolve the conflict markers in `<worktree>` of the files listed, keeping the
         intent of both sides; stage them; do not commit; reply with one line), then
-        `cupola core run sync <epic>/<spec> --session <name>-<spec> --json` (it commits and pushes), and
+        `cupola run sync <epic>/<spec> --session <name>-<spec> --json` (it commits and pushes), and
         loop to 3.1. A conflict that is **textual** (the same lines edited, a moved block, a lock file) is
         the agent's to resolve. A conflict that is **behavioral** (both sides are right, but the result
         would behave differently from what either goal says) is not: the agent says so in its reply, and
-        you run `cupola core run sync <epic>/<spec> --session <name>-<spec> --blocked "<what conflicts,
+        you run `cupola run sync <epic>/<spec> --session <name>-<spec> --blocked "<what conflicts,
         and the choice a person has to make>"`, which gives the merge up and opens a blocking message; step 7.
       - `kind: "waiting"` with `reason: "gate"`: the spec is at its gate; step 4.
       - `kind: "waiting"` with `reason: "lock"`: another session runs this spec (`holder`, `since`). Do not
@@ -120,43 +120,43 @@ for the epic.
         hold question and the follow-up are `cupola-talk`'s.
       - `kind: "done"`: the spec passed G2; go on with the others, then step 4.
    2. If a command fails, stop and go to step 7, quoting the error. A session that ends mid-phase leaves
-      its right to run held: say so in the report, with `cupola core run release <epic>/<spec> --reason
+      its right to run held: say so in the report, with `cupola run release <epic>/<spec> --reason
       "<why>"` as what a person runs to take it back.
 4. **At the gate**: nothing runs. The person merges the change, or answers No-Go. A spec's G2 is merged into
    the default branch when the epic has one spec (that is the release), and into the epic's branch
    (`epic/<epic>`) when it has several; G3 and G1 are merged into the default branch. A gate whose changes
    are in several repositories is accepted only when every one is merged. If this session stays open, wait
    without a model running:
-   `cupola core wait --until no-open-blocking:work:<epic> --timeout 3600 --json` (it also reads merges),
+   `cupola wait --until no-open-blocking:work:<epic> --timeout 3600 --json` (it also reads merges),
    then go to step 2 and carry on from what the log now says: a spec that passed G2 lets its dependents
    start. After a No-Go the CLI sends the spec back to the phase that the reason names (build by
    default): loop step 3 again.
 5. **The epic's own steps** (several specs; `epic` in the result of `run next <epic>`):
    - `epic.step: "accept"`: every spec passed G2, and the epic's goals are not checked yet (or a spec was sent
-     back since). `cupola core run accept <epic> --session <name> --timeout 600 --json` takes the default
+     back since). `cupola run accept <epic> --session <name> --timeout 600 --json` takes the default
      branch into the epic's branch in each repository and gives the phase (`kind: "phase"`, `skill`, `given`
      with `trees`); a `kind: "conflict"` is handled as in 3.1 (`run sync <epic>`). Start a fresh agent with the
-     prompt of 3.1 (phase `accept`, working in the `given.trees` worktrees), then `cupola core run record
+     prompt of 3.1 (phase `accept`, working in the `given.trees` worktrees), then `cupola run record
      <epic> --session <name> --file <given.outcome> --json`; the same rules hold, including the waiting for
      an environment and the `needs-resource` outcome (run `run accept` again). Its result: `done` leads to
      `open-g3` (the next step); a `redo` has already sent the specs it names back (`run next <epic>` lists them
      as runnable again: step 2); a `blocked` outcome opens a blocking message to a person (step 7).
-   - `epic.step: "open-g3"`: every spec passed G2 and the goals are accepted. `cupola core run gate <epic> --session <name> --json`
+   - `epic.step: "open-g3"`: every spec passed G2 and the goals are accepted. `cupola run gate <epic> --session <name> --json`
      takes the default branch into the epic's branch in each repository and opens G3: one change per
      repository that has something to release, opened together. A `kind: "conflict"` is handled as in 3.1:
-     resolve (textual) and `cupola core run sync <epic> --session <name>`, or give it up with `--blocked`;
+     resolve (textual) and `cupola run sync <epic> --session <name>`, or give it up with `--blocked`;
      then `run gate` again. Then step 4 (the release is the merge of every change of G3).
    - `epic.step: "redo"`: G3 was answered No-Go (`reason`). Read the reason; for each spec it names, `cupola
-     core run redo <epic>/<spec> --from <phase> --reason "<why>"` (the phase the reason names; `build` when
+     run redo <epic>/<spec> --from <phase> --reason "<why>"` (the phase the reason names; `build` when
      it names none). A reason that names no spec is a question for its author: say so in the report (step 7)
      and do nothing else; it is `cupola-talk`'s. Then step 2.
-6. **After the release** (`done`) **or a stop** (`stopped`): `cupola core sync --json`, then `cupola core
+6. **After the release** (`done`) **or a stop** (`stopped`): `cupola sync --json`, then `cupola
    run finish <epic> --json` removes the worktrees and local branches of the work in every repository it
    worked in (all of a stopped work's), releases the right to run its specs, and frees the catalog of a
    component that a spec of the epic changed (`changes_catalog`). The remote branches are the
    host's. The release also created the operations the epic declared, ready for a person to start: they are
    in the status (`operation ready: ...`); running them is not yours: a person walks through each with `cupola-operate <operation>`.
-7. **Report**: `cupola core status <epic>` and say:
+7. **Report**: `cupola status <epic>` and say:
    - *Done in this run*: the phases completed, one line each per spec, and any gate opened.
    - *Where things stand*: the epic's and each spec's states (running, waiting for what, at a gate,
      blocked, held, stopped, released), and whose turn it is. When held: by whom, and that the hold question

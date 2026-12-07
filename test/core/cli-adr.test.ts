@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CORE_GROUP } from "../../src/core/cli.js";
 import { forgetRemotes } from "../../src/git.js";
 import { main } from "../../src/main.js";
 
@@ -13,7 +12,7 @@ const git = (cwd: string, ...args: string[]) =>
 async function core(cwd: string, argv: string[], stdin?: unknown) {
   forgetRemotes();
   const out: string[] = [];
-  const code = await main([CORE_GROUP, ...argv], {
+  const code = await main([...argv], {
     out: (l) => out.push(l),
     err: () => {},
     cwd,
@@ -23,7 +22,7 @@ async function core(cwd: string, argv: string[], stdin?: unknown) {
   return { code, out: out.join("\n") };
 }
 
-describe("cupola core adr pending", () => {
+describe("cupola adr pending", () => {
   it("lists a departure until an ADR on any branch names its message", async () => {
     const base = mkdtempSync(join(tmpdir(), "cupola-adr-"));
     const remote = join(base, "origin.git");

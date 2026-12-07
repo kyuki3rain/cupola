@@ -30,19 +30,19 @@ Write what humans read — your replies, the confirmation texts, your report —
 
 ## Steps
 
-1. **Record what was just said**, if you were given words: `cupola core say <about> --by <person> --text
+1. **Record what was just said**, if you were given words: `cupola say <about> --by <person> --text
    "<their words as written>" --json`. `<about>` is the work or spec they mean (`work:<id>`,
    `spec:<work>/<spec>`), a case (`case:<id>`), or `project`. Do not rewrite or shorten their words. The
    exception: a plain yes or no to a confirmation you showed back, or a pick of an option of an open message
-   made explicitly, is the choice itself: `cupola core choose <message> <option> --by <person> [--why
+   made explicitly, is the choice itself: `cupola choose <message> <option> --by <person> [--why
    "<their reason>"] --json` (a confirmation: `confirm` or `cancel`). Do not record those as words.
-2. **Read what waits**: `cupola core status --json`. `uninterpreted` lists the words to read (oldest
+2. **Read what waits**: `cupola status --json`. `uninterpreted` lists the words to read (oldest
    first), `open` the open messages with their options and recommendation, `works` the states, `unexplained`
    the No-Gos that gave no reason, `turn.next` what comes first. Take the words one at a time, oldest first,
    and for each decide which of these it is:
    - **No effect**: a question, a remark, a request that changes nothing (trying two variants and comparing
      them is one). Answer it from the code and the documents. Record it:
-     `cupola core interpret <words> --json` with `{"reading":"reply","text":"<your answer>"}` on stdin.
+     `cupola interpret <words> --json` with `{"reading":"reply","text":"<your answer>"}` on stdin.
    - **An answer to an open message**: the words choose one of its options (also a No-Go, `reject`, on a
      gate; the person's reason goes in `why`). Show it back:
      `{"reading":"answer","text":"<what will be recorded, and what happens then>","message":"<id>",
@@ -63,24 +63,24 @@ Write what humans read — your replies, the confirmation texts, your report —
    reply instead. A confirmation moves nothing until the person chooses `confirm` themselves.
 3. **A change closed by hand.** If a person says they closed a change themselves (a pull request, say) and
    it is one of `changes` that is open in the status, record it as the fact it is:
-   `cupola core change closed <change> --by <person>`. It is taken as a hold by that person. Do not detect
+   `cupola change closed <change> --by <person>`. It is taken as a hold by that person. Do not detect
    closings yourself.
 4. **The hold question.** When `turn.next` is `{"kind":"ai","step":"hold-question"}`, the work is held and
-   nobody has been asked what comes next: `cupola core ask work:<id> --kind hold-question --json` with
+   nobody has been asked what comes next: `cupola ask work:<id> --kind hold-question --json` with
    `{"recommendation":"<key>","text":"<where it stands>"}` (or `{}`). It goes to whoever held the work.
    Recommend `rethink` when the work is an epic past G1 and the person wanted something changed;
    `go-on` when they only wanted time; otherwise recommend nothing. Its options are `go-on`, `rethink` (an
    epic only), `stop` (a reason is required). Stopping a work is only ever this answer.
 5. **A No-Go that gave no reason.** When `turn.next` is `{"step":"no-go-follow-up"}`:
-   `cupola core ask <about> --kind no-go-follow-up --json` with `{"follows":"<gate message>"}`. It goes to
+   `cupola ask <about> --kind no-go-follow-up --json` with `{"follows":"<gate message>"}`. It goes to
    the author of the No-Go: what was wrong, and which phase to restart from (an epic is simply rewritten).
    The spec waits for the answer; the answer's reason travels with the redo.
-6. **What follows an answer to the hold question** (look at `cupola core status --json` again; do only what
+6. **What follows an answer to the hold question** (look at `cupola status --json` again; do only what
    the log now says, and only once):
    - **go on**: nothing to do but say so. The person runs `cupola-run <work>`.
    - **rethink**: the epic is back before G1 and rethinking. Call `cupola-epic <work>`: it rewrites the epic
      and decides each spec (keep, redo; drop is not built).
-   - **stop**: the work has ended. Tidy up: `cupola core run finish <work> --json` removes its worktrees and
+   - **stop**: the work has ended. Tidy up: `cupola run finish <work> --json` removes its worktrees and
      local branches and releases the right to run its specs. The remote branches are the host's.
 7. When every waiting word has been read, stop. If new words arrived meanwhile, take them (back to 2).
 

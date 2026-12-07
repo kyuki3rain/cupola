@@ -1,6 +1,6 @@
 ---
 name: cupola-resolve
-description: Resolution of a Cupola case - shows the case's "solved when" criteria with the evidence (what the linked works delivered and how it was verified, told as use cases) and records the person's judgment - met, not solved yet (the case stays open, with the reason), or withdrawn. Use as "cupola-resolve <case>" once every work serving the case has ended (cupola core status says so), or on an open case that needs no work at all.
+description: Resolution of a Cupola case - shows the case's "solved when" criteria with the evidence (what the linked works delivered and how it was verified, told as use cases) and records the person's judgment - met, not solved yet (the case stays open, with the reason), or withdrawn. Use as "cupola-resolve <case>" once every work serving the case has ended (cupola status says so), or on an open case that needs no work at all.
 ---
 
 # cupola-resolve
@@ -23,7 +23,7 @@ met is not something the AI can know. Argument: the case id. The AI never record
 
 ## Steps
 
-1. `cupola core case show <case> --json`. Its `phase` is `awaiting-resolution` (every linked work has ended),
+1. `cupola case show <case> --json`. Its `phase` is `awaiting-resolution` (every linked work has ended),
    or `no-work` (nothing serves it: the person says it needs none, or has just told you the need is gone).
    For `in-progress` or `resolved`, report the state and `next`, and stop.
 2. **Read** `text` (the need and the criteria `C#`), and each work in `works`: its `kind`, `state`, `from`,
@@ -38,14 +38,14 @@ met is not something the AI can know. Argument: the case id. The AI never record
    - *not verified*: no check, or one that failed or was departed from;
    - *not covered*: no work covers it.
    Then ask the one question, with your recommendation.
-4. **Record** the answer, as the person who gave it (`--by <their login>`, as `cupola core choose` is
+4. **Record** the answer, as the person who gave it (`--by <their login>`, as `cupola choose` is
    given):
-   - **Met:** `cupola core case resolve <case> --resolved --by <person> [--why "<their words>"] --json`. The
+   - **Met:** `cupola case resolve <case> --resolved --by <person> [--why "<their words>"] --json`. The
      tracker's case is closed.
    - **Not solved yet:** ask once what is still wrong, in their words, if they have not said. Then
-     `cupola core case resolve <case> --not-solved --by <person> --why "<their words>" --json`. The case
+     `cupola case resolve <case> --not-solved --by <person> --why "<their words>" --json`. The case
      stays open; the works judged do not count again; the reason is in the tracker's log.
-   - **Withdrawn** (the need is gone, it is a duplicate, or it needs no work): `cupola core case resolve
+   - **Withdrawn** (the need is gone, it is a duplicate, or it needs no work): `cupola case resolve
      <case> --withdrawn --by <person> --why "<their words>" --json`.
    If the CLI refuses (the person is not trusted by the configuration, or the case is resolved already),
    say why and stop: it is not for you to work around.

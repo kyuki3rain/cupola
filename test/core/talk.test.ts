@@ -367,8 +367,6 @@ describe("trust from the configuration", () => {
     components: [{ name: "api", path: "api", role: "API" }],
     host: { kind: "github" },
     tracker: { kind: "github-issues" },
-    engine: { kind: "cc-sdd" },
-    review: { reviewer: "copilot" },
   };
   const project = (trust?: unknown) => {
     const root = mkdtempSync(join(tmpdir(), "cupola-trust-"));

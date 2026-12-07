@@ -1,7 +1,6 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { CORE_GROUP } from "../../src/core/cli.js";
 import { forgetRemotes } from "../../src/git.js";
 import { main } from "../../src/main.js";
 import { commitWork, cupola, EPIC, git, merge, runPhases, S1, world } from "./world.js";
@@ -360,7 +359,7 @@ describe("one epic with one light spec, from its creation to its release", () =>
     const w = world();
     const lines: string[] = [];
     const say = (argv: string[]) =>
-      main([CORE_GROUP, ...argv], {
+      main([...argv], {
         out: (l) => lines.push(l),
         err: () => {},
         cwd: w.hub,

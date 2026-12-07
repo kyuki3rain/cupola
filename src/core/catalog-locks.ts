@@ -100,5 +100,5 @@ export function waitingForCatalog(st: State, about: About, component: string): s
   const l = st.derived.locks[catalogResource(component)];
   if (!l || aboutKey(l.holder.about) === aboutKey(about)) return "";
   const holder = l.holder.by.kind === "person" ? l.holder.by.id : l.holder.by.session;
-  return `; it waits for the catalog of ${component}: held by ${holder} (${aboutKey(l.holder.about)}) since ${l.holder.at} (a person frees a holder whose session is gone: cupola core run release <work> --resource ${catalogResource(component)} --reason <why>)`;
+  return `; it waits for the catalog of ${component}: held by ${holder} (${aboutKey(l.holder.about)}) since ${l.holder.at} (a person frees a holder whose session is gone: cupola run release <work> --resource ${catalogResource(component)} --reason <why>)`;
 }

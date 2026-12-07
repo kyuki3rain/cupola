@@ -10,7 +10,7 @@ runner gave you the phase and `given`: `catalog` (its id, the component, the `fo
 are in), the repository, the branch and base, the worktree, `notes` (where phases leave notes), `decisions`
 (what was decided beforehand, as the decisions file was written; absent when nothing was), where to write the
 outcome, and `redoReason` when this is a redo. You never ask anyone anything. You do not read or change the log,
-and you do not run `cupola core run`: you do the phase, commit, push, and write your outcome file.
+and you do not run `cupola run`: you do the phase, commit, push, and write your outcome file.
 
 A catalog **records what the component does today**; it changes no behavior and no production code. Write notes
 in English; what humans read (the human layer of an area, the entries' statements) in the configured `language`
@@ -37,7 +37,7 @@ in English; what humans read (the human layer of an area, the entries' statement
 
 ## The catalog's format
 
-Read `cupola core catalog template`: one file per area at `<given.catalog.folder>/<area>.md`, in two layers, and
+Read `cupola catalog template`: one file per area at `<given.catalog.folder>/<area>.md`, in two layers, and
 its comment is the grammar. An **entry** is one behavior, precise and testable: "When <situation>, <component>
 <does what>, so that <observable result>." Its ID is `<area>.<a-few-words>` in kebab case; `origin: catalog
 <given.catalog.id>`. `verified:` is `test` once a tagged test checks it and a mutation that breaks it is

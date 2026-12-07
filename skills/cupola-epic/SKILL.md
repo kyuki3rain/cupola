@@ -8,9 +8,9 @@ description: Writes a Cupola epic from a person's request - goals the AI sets so
 Turns a request into an epic document, puts it on its own branch, and opens the start gate (G1). The
 person judges at G1; this skill never asks them anything while it works.
 
-Arguments: the request in the person's words, or a case id (`cupola core case show <case>`: the epic is made
+Arguments: the request in the person's words, or a case id (`cupola case show <case>`: the epic is made
 for that case and created with `--serves <case>`), or the id of an epic to rewrite: one whose G1 was answered
-No-Go, or one that was held and rethought (`cupola core status --json`: the epic is `before-g1`, and
+No-Go, or one that was held and rethought (`cupola status --json`: the epic is `before-g1`, and
 `rethinking` is true after a rethink).
 
 Write what humans read (the title, the use cases, the points to judge) in the language set in
@@ -35,7 +35,7 @@ keys stay English.
   deserves tests written before the code), and say so in "To judge at G1". An epic with two or more specs
   also gets an accept phase before G3, which checks the goals together: write goals that can be.
 - **Delivery.** A spec is delivered by `deploy` (code merged and deployed with the release) or by `operation`
-  (it writes or changes a runbook, which people follow after the release; `cupola core runbook template`).
+  (it writes or changes a runbook, which people follow after the release; `cupola runbook template`).
   What is merged and deployed is `deploy`; what people or scripts do to the running system is `operation`.
   A migration script is code (`deploy`); running it is an operation.
 - **Dependencies.** A spec lists in `depends_on` the specs that must pass G2 first (a data migration is
@@ -67,11 +67,11 @@ keys stay English.
 
 ## Steps
 
-1. Run from the repository's main checkout. `cupola core status --json` shows what exists: a request for
+1. Run from the repository's main checkout. `cupola status --json` shows what exists: a request for
    an epic that already exists under another id is a rewrite of it, not a new one.
 2. Understand the request: who needs what, in which component. Read the code for what already exists and
    the project's components (`.cupola/config.json`, when it has them).
-3. Get the template: `cupola core epic template`. Fill it:
+3. Get the template: `cupola epic template`. Fill it:
    - the front matter: `id` (kebab-case, short, never reused: check that no branch `epic/<id>` exists on
      origin), `title` (who can do what once this is done), the specs (each: `id`, `component`, `mode`,
      `delivery`, `depends_on`, and `operations` for a delivery by operation);
@@ -80,10 +80,10 @@ keys stay English.
    - the precise layer: the goals, `E1`, `E2`, … with `covers` and `verify`.
    Keep it small. Delete every template comment you leave unused.
 4. Save it to a file outside the repository (for example `$TMPDIR/<id>.md`).
-5. New epic: `cupola core epic new <id> --file <file> --from "<the request in a line>" [--serves <case>]... --json`
+5. New epic: `cupola epic new <id> --file <file> --from "<the request in a line>" [--serves <case>]... --json`
    (`--serves` ties the epic to each case it meets; a case is optional). It writes the
    document on branch `epic/<id>`, pushes it, and opens G1. Rewrite after a No-Go:
-   `cupola core epic revise <id> --file <file> --json` (the reason is `answers` in `cupola core status --json`, under the
+   `cupola epic revise <id> --file <file> --json` (the reason is `answers` in `cupola status --json`, under the
    gate's message; after a rethink it is in the `words` of that work, and in the hold question's answer).
    **After a rethink every spec the epic had needs a decision**, given as `--spec <spec>=keep|redo` (comma
    separated for several): `keep` when what the spec already did still serves the revised goals (it resumes
@@ -92,7 +92,7 @@ keys stay English.
    If the CLI refuses the document, correct it and run again; if it refuses twice, stop and say why.
 6. For each point you could not settle: it is already in "To judge at G1" from step 3 as adopted with
    your recommendation; open a non-blocking message so that it stays visible after G1:
-   `cupola core append` with `{"kind":"message.opened","about":{"kind":"work","id":"<id>"},
+   `cupola append` with `{"kind":"message.opened","about":{"kind":"work","id":"<id>"},
    "messageKind":"question","text":"<the point and why>","blocking":false,"options":[{"key":"<a>"},
    {"key":"<b>"}],"recommendation":"<a>"}` on stdin. Do this once the epic exists (step 5).
 7. Do not merge. Do not run anything else.
@@ -104,5 +104,5 @@ keys stay English.
 - *For you to look at*: the goals in a line each, the points under "To judge at G1", any non-blocking
   messages opened, and a second epic that should follow this one, if there is one.
 - *Where things stand*: G1 is open; it is the person's turn.
-- *Next*: "Review `<branch>` and merge it into the default branch to accept G1 (to refuse, `cupola core
+- *Next*: "Review `<branch>` and merge it into the default branch to accept G1 (to refuse, `cupola
   choose <gate message> reject --by <you> --why "<reason>"`). Then `cupola-run <epic>`."

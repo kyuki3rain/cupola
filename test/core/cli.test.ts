@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { CORE_GROUP, EXIT_TIMEOUT } from "../../src/core/cli.js";
+import { EXIT_TIMEOUT } from "../../src/core/cli.js";
 import { forgetRemotes } from "../../src/git.js";
 import { main } from "../../src/main.js";
 
@@ -25,7 +25,7 @@ async function cupola(cwd: string, argv: string[], stdin?: unknown, env: NodeJS.
   forgetRemotes();
   const out: string[] = [];
   const err: string[] = [];
-  const code = await main([CORE_GROUP, ...argv], {
+  const code = await main([...argv], {
     out: (l) => out.push(l),
     err: (l) => err.push(l),
     cwd,
@@ -48,7 +48,7 @@ const question = (id: string, extra = {}) => ({
 
 beforeEach(() => forgetRemotes());
 
-describe("cupola core", () => {
+describe("the flow commands", () => {
   it("appends an event with the envelope filled in, and an ID where it is left out", async () => {
     const dir = hub();
     const r = await cupola(dir, ["append", "--json", "--session", "sess-1"], question("q1"));
@@ -167,7 +167,7 @@ describe("cupola core", () => {
   });
 });
 
-describe("cupola core talk", () => {
+describe("cupola talk", () => {
   const json = async (dir: string, argv: string[], stdin?: unknown) => {
     const r = await cupola(dir, [...argv, "--json"], stdin);
     return {

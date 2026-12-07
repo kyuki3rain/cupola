@@ -2,14 +2,14 @@ import { ConfigError, hostKindOf, loadConfig } from "../config.js";
 import { fetchDefaultBranch } from "../core/merges.js";
 import { epicBranch } from "../core/names.js";
 import type { Adapter } from "../core/sync.js";
-import { hostOf } from "../host/index.js";
+import { github } from "../host/github.js";
 import { identifyRepo } from "../workspace.js";
 import { githubAdapter } from "./github.js";
 import { ghForum } from "./github-forum.js";
 
 /**
  * The adapters of a project, by its configuration: one per kind of host in use. A `git` host has
- * none (plain git: `cupola core status` is its only window), and without a configuration there is
+ * none (plain git: `cupola status` is its only window), and without a configuration there is
  * no host to know. This is the one place the core's seam meets the adapters.
  *
  * A change names its repository as `origin` while one repository is all there is (the hub's own
@@ -24,8 +24,8 @@ export async function adaptersFor(root: string): Promise<Adapter[]> {
     throw error;
   }
   const hubSlug = (await identifyRepo(root, config)) ?? config.hub;
-  const github = (slug: string) => hostKindOf(config, slug) === "github";
-  if (!github(hubSlug)) return [];
+  const onGithub = (slug: string) => hostKindOf(config, slug) === "github";
+  if (!onGithub(hubSlug)) return [];
   let defaultBranch: Promise<string> | undefined;
   return [
     githubAdapter({
@@ -35,7 +35,7 @@ export async function adaptersFor(root: string): Promise<Adapter[]> {
         // multi-repository workspace code owns; until it is wired here only the hub is shown.
         if (slug !== hubSlug) return undefined;
         return {
-          host: hostOf("github", root, slug),
+          host: github(root),
           forum: ghForum(root),
           // A spec of an epic with several specs integrates on the epic's branch (the release gate
           // merges that into the default branch); anything else goes to the default branch.

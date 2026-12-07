@@ -8,7 +8,7 @@ description: Internal phase skill of the spec runner for a light spec, delivered
 You run **one phase** of a light spec, in a fresh agent, inside the worktree you are given. The spec
 runner gave you the phase and `given` (the epic's document, the spec, the branch, the worktree, the path of
 the design note, where to write the outcome, and `redoReason` when this is a redo). You never ask anyone
-anything. You do not read or change the log, and you do not run `cupola core run`: you do the phase,
+anything. You do not read or change the log, and you do not run `cupola run`: you do the phase,
 commit, push, and write your outcome file.
 
 Write notes in English. Anything a human will read (code comments, the note's summary) follows the
@@ -86,7 +86,7 @@ For a spec delivered by operation, the phases do this instead of writing and tes
 - **note**: the same short note, for the runbook: what it does to the running system, the parameters, the
   steps in a line each, how each is checked, when to stop, how to undo, and what is needed to rehearse it
   (an environment, data, the code of a spec it depends on, already in your worktree when that spec merged).
-- **build**: write the runbook with `cupola core runbook template` at the path the epic names (or
+- **build**: write the runbook with `cupola runbook template` at the path the epic names (or
   `<paths.runbooks>/<id>.md` of the repository's configuration, `.cupola/runbooks/` by default). Steps are
   small and each has `do`, `check`, `stop when`, `undo`. Any script it runs is code: write it with its
   tests, as in a deploy spec. Parameters are named in the front matter and used as `<param>`. Commit and

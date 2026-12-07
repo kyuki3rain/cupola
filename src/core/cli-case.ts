@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { loadConfig } from "../config.js";
 import { today } from "../day.js";
 import type { Io } from "../io.js";
+import { templateFile } from "../templates.js";
 import { filesTracker } from "../tracker/files.js";
 import { trackerFor } from "../tracker/index.js";
 import type { Tracker } from "../tracker/tracker.js";
@@ -13,7 +13,7 @@ import { appendEvent, type Ctx, eventOf, openCtx } from "./ctx.js";
 import { aboutKey, type By, type Event } from "./events.js";
 import { loadState, refusal, type State } from "./state.js";
 
-/** `cupola core case ...`: a need, its works, and the person's judgment of it. */
+/** `cupola case ...`: a need, its works, and the person's judgment of it. */
 
 export interface CaseOptions extends WorkOptions {
   /** `case resolve`: the three judgments. */
@@ -53,7 +53,7 @@ function actor(ctx: Ctx, opts: WorkOptions): Ctx {
 
 function caseOf(st: State, id: string) {
   const c = st.derived.cases[id];
-  if (!c) throw new Error(`no case ${id} in the log (cupola core case list)`);
+  if (!c) throw new Error(`no case ${id} in the log (cupola case list)`);
   return c;
 }
 
@@ -76,12 +76,7 @@ export async function caseCommand(
     case "resolve":
       return caseResolve(io, rest[0], opts);
     case "template":
-      io.out(
-        readFileSync(
-          fileURLToPath(new URL("../../templates/core/case.md", import.meta.url)),
-          "utf8",
-        ).trimEnd(),
-      );
+      io.out(readFileSync(templateFile("case"), "utf8").trimEnd());
       return 0;
     default:
       throw new Error(

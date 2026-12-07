@@ -36,11 +36,11 @@ Write what humans read (the report, the `why` lines) in the configured `language
    `.cupola/config.json` plus the component), and the component's code, tests, docs, and interface
    definitions. When the component has no catalog yet, there is nothing to compare: say so, and write a decisions
    file with no entries (the catalog run records what it finds).
-2. For each difference, one entry of `cupola core catalog decisions` (the template and its notes): `where`
+2. For each difference, one entry of `cupola catalog decisions` (the template and its notes): `where`
    (the entry ID or code path), what the catalog says, what the code does, your `decision`
    (`catalog | epic | nothing`), and `why` in a line.
 3. Write the file outside the repository (for example `$TMPDIR/<component>-decisions.md`). Do not commit it.
-4. `cupola core catalog new <component> --decisions <file>` is what uses it; you do not run it.
+4. `cupola catalog new <component> --decisions <file>` is what uses it; you do not run it.
 
 ## Report
 

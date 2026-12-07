@@ -5,47 +5,23 @@ import { checkAdrs } from "../adr.js";
 import { behaviorDirs, loadCatalog, renderIndex } from "../catalog.js";
 import {
   checkCatalog,
-  checkFixCatalog,
-  checkFixMarkers,
   checkIndexes,
   checkOrphans,
   checkPlaceholders,
   checkStrayCatalog,
   type Problem,
 } from "../check.js";
-import {
-  type Config,
-  EPIC_FILE,
-  epicCardsDir,
-  epicPath,
-  loadConfig,
-  resolveComponents,
-} from "../config.js";
+import { type Config, epicPath, loadConfig, resolveComponents } from "../config.js";
+import { parseEntries } from "../core/entries.js";
+import { assertSupported, parseEpicDoc } from "../core/epic-doc.js";
+import { parseRunbook } from "../core/runbook-doc.js";
 import { checkProfile, E2E_PROFILE } from "../e2e.js";
-import { checkEpic, parseEpic } from "../epic.js";
-import { checkExecution } from "../execution.js";
 import { git, originDefaultBranch } from "../git.js";
 import type { Io } from "../io.js";
 import { repoRoot } from "../repo.js";
-import {
-  checkRunbook,
-  executionsDir,
-  parseRunbook,
-  RUNBOOK_FILE,
-  RunbookFront,
-  runbookPath,
-} from "../runbook.js";
 import { writeInside } from "../safe-write.js";
-import {
-  buildTrace,
-  type CodeSource,
-  type EpicExamples,
-  findAllMarkers,
-  type Marker,
-  readReports,
-} from "../trace.js";
+import { buildTrace, type CodeSource, findAllMarkers, type Marker, readReports } from "../trace.js";
 import { fsTree, gitTree } from "../tree.js";
-import { findSpecDocument, readCardsIn } from "../work.js";
 import { checkoutDirs, identifyRepo, type Workspace, workspace } from "../workspace.js";
 
 /**
@@ -105,7 +81,6 @@ export async function trace(
     ),
     reports.results,
     reports.warnings,
-    await epicExamples(root, config),
   );
   if (area) t.orphans = [];
   if (opts.json) {
@@ -151,7 +126,6 @@ export async function check(io: Io, opts: { json: boolean }): Promise<number> {
     ...(await checkIndexes(root, areas, config, repo)),
     ...(await checkStrayCatalog(root, config, repo)),
     ...(await checkPlaceholders(root, areas)),
-    ...(await checkWork(root, config)),
     ...(await checkEpics(root, config)),
     ...(await checkRunbooks(root, config)),
     ...(await checkEpicRefs(root, config, t.epicRefs)),
@@ -162,41 +136,6 @@ export async function check(io: Io, opts: { json: boolean }): Promise<number> {
   else if (problems.length === 0) io.out("No problems found.");
   else for (const p of problems) io.out(`${p.file}${p.line ? `:${p.line}` : ""}: ${p.message}`);
   return problems.length === 0 ? 0 : 1;
-}
-
-/** The examples each requirement of every epic rests on (its `examples` field). */
-async function epicExamples(root: string, config: Config): Promise<EpicExamples> {
-  const epics = config.paths.epics;
-  const out: EpicExamples = new Map();
-  // Outside the hub, the hub's agreed epics.
-  const ws = await workspace({ out: () => {}, err: () => {}, cwd: root }).catch(() => undefined);
-  let files: { name: string; read: () => Promise<string | undefined> }[];
-  if (ws && !ws.here.isHub) {
-    const base = await originDefaultBranch(ws.hub.main);
-    const tree = gitTree(ws.hub.main, base ? `refs/remotes/origin/${base}` : "HEAD");
-    files = (await tree.dirs(epics)).map((id) => ({
-      name: id,
-      read: () => tree.read(epicPath(config.paths, id)),
-    }));
-  } else {
-    const here = fsTree(root);
-    files = (await here.dirs(epics)).map((id) => ({
-      name: id,
-      read: () => here.read(epicPath(config.paths, id)),
-    }));
-  }
-  for (const f of files) {
-    const byId = new Map<string, string[]>();
-    for (const e of parseEpic((await f.read()) ?? "").entries) {
-      const examples = e.fields.find((x) => x.key === "examples")?.value ?? "";
-      byId.set(
-        e.id,
-        examples.split(/[,\s]+/).filter((x) => /^X\d+$/.test(x)),
-      );
-    }
-    out.set(f.name, byId);
-  }
-  return out;
 }
 
 /** The e2e profile, when the repository has one. */
@@ -213,135 +152,78 @@ async function checkE2eProfile(root: string, config: Config): Promise<Problem[]>
   );
 }
 
-/** Every epic in the hub. */
+/** Every epic of the hub: its document reads, and its specs are of configured components. */
 async function checkEpics(root: string, config: Config): Promise<Problem[]> {
   const { epics } = config.paths;
-  const dir = join(root, epics);
   // Outside the hub, the epics are copies of the hub's agreed ones: checked in the hub.
-  if (!existsSync(dir) || (await hubEpics(root, config))) return [];
+  if (!existsSync(join(root, epics)) || (await hubEpics(root, config))) return [];
   const components = resolveComponents(config).map((c) => c.name);
   const here = fsTree(root);
-  const runbooks = new Map<string, string[]>();
-  for (const id of await here.dirs(config.paths.runbooks)) {
-    const raw = await here.read(runbookPath(config.paths, id));
-    if (raw === undefined) continue;
-    const front = RunbookFront.safeParse(parseRunbook(raw).front);
-    runbooks.set(id, front.success ? Object.keys(front.data.params) : []);
-  }
   const problems: Problem[] = [];
-  // An epic is a folder: its document and its cards.
-  for (const f of (await here.list(epics)).filter((f) => f.endsWith(".md")).sort()) {
-    problems.push({
-      file: `${epics}/${f}`,
-      message: `an epic is a folder: move it to ${epics}/${f.slice(0, -3)}/${EPIC_FILE}`,
-    });
-  }
   for (const id of (await here.dirs(epics)).sort()) {
     const path = epicPath(config.paths, id);
     const text = await here.read(path);
     if (text === undefined) {
-      problems.push({
-        file: `${epics}/${id}`,
-        message: `no ${EPIC_FILE}: an epic's folder holds it`,
-      });
+      problems.push({ file: `${epics}/${id}`, message: "no epic.md: an epic's folder holds it" });
       continue;
     }
-    problems.push(...checkEpic(path, text, components, runbooks));
-    problems.push(...(await checkEpicCards(root, epicCardsDir(config.paths, id))));
+    try {
+      const doc = parseEpicDoc(text, path);
+      assertSupported(doc);
+      if (doc.id !== id)
+        problems.push({ file: path, message: `id is ${doc.id}, but the folder is ${id}` });
+      for (const s of doc.specs)
+        if (!components.includes(s.component))
+          problems.push({
+            file: path,
+            message: `spec ${s.id}: ${s.component} is not a configured component`,
+          });
+      if (text.includes("{{"))
+        problems.push({ file: path, message: "template placeholder left ({{…}})" });
+    } catch (error) {
+      problems.push({ file: path, message: (error as Error).message.replace(`${path}: `, "") });
+    }
   }
   return problems;
 }
 
-/**
- * An epic's decision cards: numbered files `<n>-<slug>.md`, each a `decision`
- * whose options all continue — at the start gate an answer is reflected in the epic, it
- * starts or ends nothing. Open cards are no problem: the start gate is where they are answered.
- */
-async function checkEpicCards(root: string, dir: string): Promise<Problem[]> {
-  const problems: Problem[] = [];
-  let cards: Awaited<ReturnType<typeof readCardsIn>>;
-  try {
-    cards = await readCardsIn(fsTree(root), dir);
-  } catch (error) {
-    return [{ file: dir, message: (error as Error).message }];
-  }
-  const seen = new Set<number>();
-  for (const c of cards) {
-    const file = `${dir}/${c.file}`;
-    if (seen.has(c.card)) problems.push({ file, message: `card ${c.card} is numbered twice` });
-    seen.add(c.card);
-    if (!c.file.startsWith(`${c.card}-`))
-      problems.push({ file, message: `card ${c.card}: its file name starts with ${c.card}-` });
-    if (c.type !== "decision")
-      problems.push({ file, message: `an epic's card is a decision, not ${c.type}` });
-    const other = (c.offers ?? []).filter((e) => e !== "continue");
-    if (other.length > 0)
-      problems.push({
-        file,
-        message: `an epic's card only continues (its answer is reflected in the epic), not ${other.join(", ")}`,
-      });
-  }
-  return problems;
-}
-
-/** Every runbook in the hub. */
+/** Every runbook of the hub: `<paths.runbooks>/<name>.md`. */
 async function checkRunbooks(root: string, config: Config): Promise<Problem[]> {
   const { runbooks } = config.paths;
-  const dir = join(root, runbooks);
-  if (!existsSync(dir) || (await hubEpics(root, config))) return [];
-  const components = resolveComponents(config).map((c) => c.name);
-  const problems: Problem[] = [];
+  if (!existsSync(join(root, runbooks)) || (await hubEpics(root, config))) return [];
   const here = fsTree(root);
-  // A runbook is a folder: its document and its executions.
+  const problems: Problem[] = [];
   for (const f of (await here.list(runbooks)).filter((f) => f.endsWith(".md")).sort()) {
-    problems.push({
-      file: `${runbooks}/${f}`,
-      message: `a runbook is a folder: move it to ${runbooks}/${f.slice(0, -3)}/${RUNBOOK_FILE}`,
-    });
-  }
-  for (const id of (await here.dirs(runbooks)).sort()) {
-    const path = runbookPath(config.paths, id);
-    const raw = await here.read(path);
-    if (raw === undefined) {
-      problems.push({
-        file: `${runbooks}/${id}`,
-        message: `no ${RUNBOOK_FILE}: a runbook's folder holds it`,
-      });
-      continue;
-    }
-    problems.push(...checkRunbook(path, raw, components));
-    const steps = parseRunbook(raw).steps.map((s) => s.id);
-    const dir = executionsDir(config.paths, id);
-    for (const f of (await here.list(dir)).sort()) {
-      if (!/^\d+\.md$/.test(f)) {
-        problems.push({ file: `${dir}/${f}`, message: "an execution is numbered: <n>.md" });
-        continue;
-      }
-      problems.push(
-        ...checkExecution(`${dir}/${f}`, (await here.read(`${dir}/${f}`)) ?? "", steps),
-      );
+    const path = `${runbooks}/${f}`;
+    const text = (await here.read(path)) ?? "";
+    try {
+      const doc = parseRunbook(text, path);
+      if (`${doc.id}.md` !== f)
+        problems.push({ file: path, message: `id is ${doc.id}, but the file is ${f}` });
+      if (text.includes("{{"))
+        problems.push({ file: path, message: "template placeholder left ({{…}})" });
+    } catch (error) {
+      problems.push({ file: path, message: (error as Error).message.replace(`${path}: `, "") });
     }
   }
   return problems;
 }
 
 /**
- * Tests tagged with an epic's IDs (`@req <epic>#X1`, `#E2`, `#C1.g1`) before
- * catalog entries exist: the epic and the entry must exist. A
- * repository without the epics directory is not the hub, and cannot tell.
+ * Tests tagged with an epic's goals (`@req <epic>#E1`) before catalog entries exist: the epic and
+ * the goal must exist. A repository without the epics directory is not the hub, and cannot tell.
  */
 async function checkEpicRefs(root: string, config: Config, refs: Marker[]): Promise<Problem[]> {
   if (refs.length === 0) return [];
   const hub = await hubEpics(root, config);
   if (hub) return checkRefsIn(refs, config, hub);
-  const dir = join(root, config.paths.epics);
-  if (!existsSync(dir)) return [];
+  if (!existsSync(join(root, config.paths.epics))) return [];
   return checkRefsIn(refs, config, (epicId) => fsTree(root).read(epicPath(config.paths, epicId)));
 }
 
 /**
- * Outside the hub, the epics are the hub's agreed ones: its origin's
- * default branch, read through its checkout. Undefined in the hub itself.
+ * Outside the hub, the epics are the hub's agreed ones: its origin's default branch, read through
+ * its checkout. Undefined in the hub itself.
  */
 async function hubEpics(
   root: string,
@@ -365,15 +247,12 @@ async function checkRefsIn(
     const [epicId = "", id = ""] = m.ref.split("#");
     if (!epics.has(epicId)) {
       const text = await read(epicId);
-      if (text === undefined) epics.set(epicId, undefined);
-      else {
-        const ids = new Set<string>();
-        for (const e of parseEpic(text).entries) {
-          ids.add(e.id);
-          if (e.type === "C") for (const f of e.fields) ids.add(`${e.id}.${f.key}`);
-        }
-        epics.set(epicId, ids);
-      }
+      epics.set(
+        epicId,
+        text === undefined
+          ? undefined
+          : new Set(parseEntries(text, /^[A-Z]+\d+$/).map((e) => e.id)),
+      );
     }
     const ids = epics.get(epicId);
     if (!ids)
@@ -391,87 +270,6 @@ async function checkRefsIn(
     }
   }
   return problems;
-}
-
-/**
- * Checks of the work item this checkout is on, by its branch `cupola/<id>`.
- * Only a fix has its own: it is measured against where it left origin's
- * default branch.
- */
-async function checkWork(root: string, config: Config): Promise<Problem[]> {
-  let branch: string;
-  try {
-    branch = await git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
-  } catch {
-    return [];
-  }
-  const id = /^cupola\/(.+)$/.exec(branch)?.[1];
-  if (!id) return [];
-  let doc: Awaited<ReturnType<typeof findSpecDocument>>;
-  try {
-    doc = await findSpecDocument(fsTree(root), config, id);
-  } catch {
-    return [];
-  }
-  if (doc.kind !== "fix") return [];
-  const own = resolveComponents(config).find((c) => c.name === doc.component)?.code?.dir;
-  const target = await originDefaultBranch(root);
-  if (!target) {
-    return [
-      { file: ".", message: "cannot tell origin's default branch, so the fix cannot be checked" },
-    ];
-  }
-  // Measured from where the fix left origin's default branch as it is now, so that main
-  // merged into the fix's branch is not taken for the fix's own change.
-  let base: string;
-  try {
-    await git(root, ["fetch", "--quiet", "origin", target]);
-    base = await git(root, ["merge-base", "HEAD", "FETCH_HEAD"]);
-  } catch {
-    return [
-      { file: ".", message: `cannot fetch origin's ${target}, so the fix cannot be checked` },
-    ];
-  }
-  const dirs = behaviorDirs(
-    config,
-    await repoHere({ out: () => {}, err: () => {}, cwd: root }, root, config),
-  ).map((d) => d.dir);
-  // Code mounted here is measured the same way, from where its branch left its own default branch.
-  const codeAt = async (dir: string): Promise<string | undefined> => {
-    const there = join(root, dir);
-    const own = await originDefaultBranch(there);
-    if (!own) return undefined;
-    try {
-      await git(there, ["fetch", "--quiet", "origin", own]);
-      return await git(there, ["merge-base", "HEAD", "FETCH_HEAD"]);
-    } catch {
-      return undefined;
-    }
-  };
-  // A repository whose base cannot be told is left out of both sides, and said so.
-  const measured: string[] = [];
-  const bases = new Map<string, string>();
-  const unmeasured: Problem[] = [];
-  for (const dir of codeDirs(config)) {
-    if (!existsSync(join(root, dir, ".git"))) continue;
-    const at = await codeAt(dir);
-    if (at) {
-      measured.push(dir);
-      bases.set(dir, at);
-    } else if (dir === own)
-      // Only the fix's own code matters: another repository that cannot be measured is left out.
-      unmeasured.push({
-        file: dir,
-        message: `cannot tell where ${dir} left its default branch, so the fix's code there cannot be checked`,
-      });
-  }
-  const before = await findAllMarkers(root, measured, dirs, {
-    hub: base,
-    codeAt: async (dir) => bases.get(dir),
-  });
-  const after = await findAllMarkers(root, measured, dirs);
-  const diff = await git(root, ["diff", "-U0", base, "--", ...dirs.map((d) => `${d}/*.md`)]);
-  return [...unmeasured, ...checkFixMarkers(before, after), ...checkFixCatalog(diff)];
 }
 
 /**
@@ -527,7 +325,7 @@ async function codeSources(
 }
 
 /** Where code in repositories of its own is mounted in the hub's tree. */
-function codeDirs(config: Config): string[] {
+function _codeDirs(config: Config): string[] {
   return [...new Set(resolveComponents(config).flatMap((c) => (c.code ? [c.code.dir] : [])))];
 }
 

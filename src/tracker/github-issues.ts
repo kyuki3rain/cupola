@@ -176,7 +176,7 @@ export function githubIssues(root: string, hub: string, trust: Trust = DEFAULT_T
       // The body is the case: one written by someone not trusted could be rewritten under it.
       if (!trustedBy(trust, who(view))) {
         throw new CaseError(
-          `${caseIdOf(issue)} was opened by ${view.author?.login ?? "someone"}, whom the configuration does not trust: file it as a case of your own with cupola-intake, linking ${issue.url}`,
+          `${caseIdOf(issue)} was opened by ${view.author?.login ?? "someone"}, whom the configuration does not trust: file it as a case of your own with cupola-case, linking ${issue.url}`,
         );
       }
       const meta = metaOf(view.body) ?? {};

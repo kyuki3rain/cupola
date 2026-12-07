@@ -7,7 +7,7 @@ import { configuredComponents } from "./epic.js";
 import { runNextCatalog, runRecordCatalog } from "./run-catalog.js";
 import { loadState } from "./state.js";
 
-/** `cupola core catalog ...`, and the runs of a catalog (`run next|record <catalog>`). */
+/** `cupola catalog ...`, and the runs of a catalog (`run next|record <catalog>`). */
 
 /** The cases a work serves are linked once it exists, as `epic new --serves` does. */
 async function serve(io: Io, opts: WorkOptions, work: string, cases: string[]) {

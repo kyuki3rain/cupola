@@ -19,7 +19,6 @@ export interface InstallOptions {
   components?: string[];
   language?: string | undefined;
   tracker?: string | undefined;
-  reviewer?: string | undefined;
   /** `init --config-file <file>`: the whole configuration, written beforehand (a scripted setup). */
   configFile?: string | undefined;
 }
@@ -80,7 +79,7 @@ export async function updateCommand(io: Io, opts: InstallOptions): Promise<numbe
 
 /**
  * `cupola init [--hub owner/repo] [--component name[:path[:role]]]… [--language en]
- * [--tracker files|github-issues] [--reviewer copilot|subagent]`: writes
+ * [--tracker files|github-issues]`: writes
  * `.cupola/config.json` and installs Cupola. The hub defaults to origin's
  * repository, and a single component to the whole repository.
  */
@@ -92,9 +91,9 @@ export async function initCommand(io: Io, opts: InstallOptions): Promise<number>
     );
   }
   if (opts.configFile) {
-    if (opts.hub || opts.components?.length || opts.language || opts.tracker || opts.reviewer)
+    if (opts.hub || opts.components?.length || opts.language || opts.tracker)
       throw new Error(
-        "--config-file holds the whole configuration; give --hub, --component, --language, --tracker, and --reviewer in it instead",
+        "--config-file holds the whole configuration; give --hub, --component, --language, and --tracker in it instead",
       );
     const text = await readFile(resolve(io.cwd, opts.configFile), "utf8");
     const config = parseConfig(text); // refuse to write what Cupola would not read
@@ -142,8 +141,6 @@ export async function initCommand(io: Io, opts: InstallOptions): Promise<number>
     components,
     host: { kind: "github" },
     tracker: { kind: opts.tracker ?? "github-issues" },
-    engine: { kind: "cc-sdd" },
-    review: { reviewer: opts.reviewer ?? "copilot", max_rounds: 5, confirm_mode: false },
   };
   const text = `${JSON.stringify(config, null, 2)}\n`;
   parseConfig(text); // refuse to write what Cupola would not read

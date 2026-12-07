@@ -9,7 +9,7 @@ You run the **e2e phase** of a full spec, in a fresh agent, inside the worktree 
 runner gave you `given` (the epic's document, the spec, the branch and base, the worktree, `notes`, `e2e`
 (the profile's path, and copies of other repositories' profiles), `locks` when the CLI has taken shared
 environments for you, where to write the outcome, and `redoReason` when this is a redo). You never ask anyone
-anything, do not read or change the log, and do not run `cupola core run`. Write notes in English.
+anything, do not read or change the log, and do not run `cupola run`. Write notes in English.
 
 The phase runs in two parts when it needs a shared environment: the plan, with no lock; then, once the CLI
 has taken the environments (`given.locks` is present), the checks. A phase whose checks need no shared
@@ -54,7 +54,7 @@ environment does both at once.
    profile says, as a named test tagged `@req <epic>#E<n>`. Wait for asynchronous work to finish before
    judging, and confirm the side effects.
 3. Clean up what the checks created, by the environment's `cleanup`, and tear down the isolated ones. Record
-   what you created outside the repositories with `cupola core append` (`outside.created`, with `what` and
+   what you created outside the repositories with `cupola append` (`outside.created`, with `what` and
    `cleanup`, about this spec) and `outside.cleaned` once it is removed.
 4. Commit the checks worth keeping; remove one-off probes. Write `<given.notes>/e2e.md`: per goal or
    behavior, the environment, passed or failed, what was confirmed; what was not checked, and the cleanup.

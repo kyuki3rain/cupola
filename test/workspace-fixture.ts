@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CodeHost } from "../src/host/host.js";
@@ -27,8 +27,6 @@ export const MULTI_CONFIG = {
   ],
   host: { kind: "github" },
   tracker: { kind: "files" },
-  engine: { kind: "cc-sdd" },
-  review: { reviewer: "subagent" },
 };
 
 export interface MultiRepo {
@@ -52,7 +50,7 @@ export function multiRepo(
   /** A real host for some repositories (by `owner/name`), the others staying fake. */
   real?: (slug: string, root: string) => CodeHost | undefined,
 ): MultiRepo {
-  const base = mkdtempSync(join(tmpdir(), "cupola-multi-"));
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "cupola-multi-")));
   const remotes = new Map<string, string>();
   const slugs = [
     (config as { hub: string }).hub,

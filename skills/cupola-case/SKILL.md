@@ -34,15 +34,15 @@ Write what humans read (the title, the need, the criteria) in the language set i
 
 ## Steps
 
-1. `cupola core case list --json`: read the open cases. When one is the same need, do not file another:
+1. `cupola case list --json`: read the open cases. When one is the same need, do not file another:
    report it, and what was said, as the report's *Done*, and stop.
-2. Get the template: `cupola core case template`. Fill it: the
+2. Get the template: `cupola case template`. Fill it: the
    front matter `id` (kebab-case, the need and never a solution; it is the document's name, and must not be a
    number) and `title` (the need as the person would say it); "Need": who needs what, and what happens now
    instead, with an instance if there is one; "Solved when": the criteria. Fill every `{{...}}` and delete
    the guidance comments.
 3. Save it to a file outside the repository (for example `$TMPDIR/<id>.md`).
-4. `cupola core case new --file <file> --from "<where it came from, in a line>" --json`. When a person gave
+4. `cupola case new --file <file> --from "<where it came from, in a line>" --json`. When a person gave
    the words, add `--by <person>` (they are the origin; otherwise the session is). It checks the document
    and files it in the tracker the configuration names (files in the hub, or an issue), and opens the case
    in the log. When the CLI refuses the document, correct it and run again; if it refuses twice, stop and say

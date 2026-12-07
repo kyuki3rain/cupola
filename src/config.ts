@@ -43,13 +43,6 @@ const repository = z.strictObject({
   url: z.string().min(1).optional(),
 });
 
-const board = z.strictObject({
-  kind: z.literal("github-projects"),
-  owner: z.string().min(1),
-  project_number: z.int().positive(),
-  field: z.string().min(1),
-});
-
 /**
  * Where Cupola keeps its documents, relative to the repository root; each
  * repository has one `.cupola/`, and the catalog holds a directory per
@@ -59,7 +52,6 @@ export const DEFAULT_PATHS = {
   epics: ".cupola/epics",
   runbooks: ".cupola/runbooks",
   adr: ".cupola/adr",
-  acceptance: ".cupola/acceptance",
   behavior: ".cupola/behavior",
 } as const;
 export type Paths = { [K in keyof typeof DEFAULT_PATHS]: string };
@@ -90,7 +82,6 @@ const paths = z.strictObject({
   epics: insidePath.default(DEFAULT_PATHS.epics),
   runbooks: insidePath.default(DEFAULT_PATHS.runbooks),
   adr: insidePath.default(DEFAULT_PATHS.adr),
-  acceptance: insidePath.default(DEFAULT_PATHS.acceptance),
   behavior: insidePath.default(DEFAULT_PATHS.behavior),
 });
 
@@ -122,20 +113,9 @@ export const configSchema = z
     /** Per repository (`owner/name`): its own host and clone URL. */
     repositories: z.record(repoSlug, repository).default({}),
     tracker: z.strictObject({ kind: z.enum(["github-issues", "files"]) }),
-    engine: z.strictObject({ kind: z.literal("cc-sdd") }),
-    board: board.optional(),
-    review: z.strictObject({
-      reviewer: z.string().min(1),
-      max_rounds: z.int().positive().default(5),
-      confirm_mode: z.boolean().default(false),
-    }),
-    run: z
-      .strictObject({ max_parallel: z.int().positive().default(5) })
-      .default({ max_parallel: 5 }),
     verification: z
       .strictObject({ test_reports: z.array(reportGlob).default([]) })
       .default({ test_reports: [] }),
-    models: z.strictObject({ subagent: z.string().min(1).optional() }).default({}),
     /** Whose words on the code host and tracker may steer the work (src/trust.ts). */
     trust: z
       .strictObject({
@@ -152,7 +132,7 @@ export const configSchema = z
   })
   .superRefine((config, ctx) => {
     // Each place holds one kind of document, apart from the others and from Cupola's records.
-    const reserved = [".cupola/runs", ".cupola/work", ".cupola/specs", ".kiro", ".claude"];
+    const reserved = [".kiro", ".claude"];
     const within = (a: string, b: string) => a === b || a.startsWith(`${b}/`);
     const entries = Object.entries(config.paths);
     entries.forEach(([key, p], i) => {
@@ -204,19 +184,6 @@ export const configSchema = z
         code: "custom",
         path: ["tracker", "kind"],
         message: `github-issues needs the hub on GitHub; its host is ${hubKind}: use files`,
-      });
-    if (config.board && hubKind !== "github")
-      ctx.addIssue({
-        code: "custom",
-        path: ["board"],
-        message: `a GitHub project needs the hub on GitHub; its host is ${hubKind}`,
-      });
-    const plain = [...new Set(repos)].filter((r) => hostKindOf(config, r) === "git");
-    if (plain.length > 0 && config.review.reviewer !== "subagent")
-      ctx.addIssue({
-        code: "custom",
-        path: ["review", "reviewer"],
-        message: `${plain.join(", ")} ${plain.length > 1 ? "are" : "is"} on a git host, which has no reviewer to ask: use subagent`,
       });
     if (config.documents !== "hub") return;
     // Code repositories are mounted in the hub's tree by their names: each name is its own place
@@ -406,7 +373,7 @@ export async function pathsAt(root: string): Promise<Paths> {
 /** The name of an epic's document inside its folder. */
 export const EPIC_FILE = "epic.md";
 
-/** An epic's folder, relative to the hub's root: its document and its cards. */
+/** An epic's folder, relative to the hub's root: its document and the notes of its specs. */
 export function epicDir(paths: Paths, epic: string): string {
   return `${paths.epics}/${epic}`;
 }
@@ -414,9 +381,4 @@ export function epicDir(paths: Paths, epic: string): string {
 /** The path of an epic's document, relative to the hub's root. */
 export function epicPath(paths: Paths, epic: string): string {
   return `${epicDir(paths, epic)}/${EPIC_FILE}`;
-}
-
-/** Where an epic's decision cards are, relative to the hub's root. */
-export function epicCardsDir(paths: Paths, epic: string): string {
-  return `${epicDir(paths, epic)}/cards`;
 }
