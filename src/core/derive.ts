@@ -152,6 +152,17 @@ export interface Rejected {
   reason: string;
 }
 
+/** A counted answer, with what it answered: the question's words and what it was about. */
+export interface Answer {
+  option: string;
+  by: By;
+  why?: string;
+  about: About;
+  messageKind: OpenMessage["messageKind"];
+  text: string;
+  recommendation?: string;
+}
+
 export interface Derived {
   works: Record<string, WorkState>;
   cases: Record<string, CaseState>;
@@ -171,7 +182,7 @@ export interface Derived {
   locks: Record<string, { holder: Request; waiting: Request[] }>;
   requests: Record<string, Request>;
   /** The counted answer to each message that was answered: the option, who chose it, and why. */
-  answers: Record<string, { option: string; by: By; why?: string }>;
+  answers: Record<string, Answer>;
   /** Every change, by its id: what git is asked about (merges) and what a gate waits for. */
   changes: Record<string, ChangeState>;
   /** Phases running now, by the work or spec they run for. */
@@ -324,7 +335,15 @@ export function derive(events: Event[], input: DeriveInput): Derived {
     if (!m || by.kind !== "person") return;
     const w = works[workIdOf(m.about) ?? ""];
     close(messageId);
-    answers[messageId] = { option, by, ...(why === undefined ? {} : { why }) };
+    answers[messageId] = {
+      option,
+      by,
+      ...(why === undefined ? {} : { why }),
+      about: m.about,
+      messageKind: m.messageKind,
+      text: m.text,
+      ...(m.recommendation === undefined ? {} : { recommendation: m.recommendation }),
+    };
     if (m.messageKind === "gate" && option === REJECT_OPTION && !why?.trim())
       unexplained.push({
         message: messageId,

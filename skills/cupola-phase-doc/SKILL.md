@@ -27,6 +27,16 @@ write the outcome). You never ask anyone anything, do not read or change the log
    fact in one place and point to it from the others.
 4. Write `<given.notes>/doc.md`: the files updated, one line each, or "none needed" and why. Commit and push.
 
+## What people decided
+
+`given.decided` lists what a person answered about this epic's questions (`chose`, and `why` when it departed
+from the recommendation), and `given.refused` the reasons a person refused a gate of this work with. They
+bind you, and they stand through redos (`redoReason` is only the latest reason). Where the epic's text (its
+"adopted" lines), the design note, or an earlier phase's work disagrees with one, the decision wins: follow
+it, and say so in your outcome note. A goal (`E#`) is still the contract: if a decision cannot be met without
+changing one, the outcome is `blocked` saying so. Never judge against a decision, and never send work back
+(`redo`) to undo one.
+
 ## The outcome file
 
 JSON at `given.outcome`:

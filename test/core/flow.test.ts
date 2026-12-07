@@ -214,6 +214,64 @@ describe("one epic with one light spec, from its creation to its release", () =>
     expect((await cupola(w, ["status"])).json.works["csv-export"].state).toBe("done");
   }, 90_000);
 
+  it("what a person decided stands through redos: the phases are given the answers and the refusals", async () => {
+    const w = world();
+    await cupola(w, ["epic", "new", "csv-export", "--file", w.epicFile]);
+    // A question the AI settled by its recommendation, which alice answers differently.
+    const asked = await cupola(w, ["ask", "work:csv-export", "--kind", "question"], {
+      stdin: {
+        text: "Where is the file kept?",
+        options: [{ key: "cwd" }, { key: "home" }],
+        recommendation: "cwd",
+      },
+    });
+    expect(asked.code, asked.err).toBe(0);
+    expect(
+      (
+        await cupola(w, [
+          "choose",
+          asked.json.message,
+          "home",
+          "--by",
+          "alice",
+          "--why",
+          "many dirs",
+        ])
+      ).code,
+    ).toBe(0);
+    merge(w, "epic/csv-export", "merge commit");
+    await cupola(w, ["sync"]);
+    const first = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
+    expect(first.json.given.decided).toEqual([
+      { question: "Where is the file kept?", chose: "home", departed: true, why: "many dirs" },
+    ]);
+    expect(first.json.given.refused).toBeUndefined();
+    await cupola(w, ["run", "record", "csv-export/api", ...S1], { stdin: { outcome: "done" } });
+    expect(await runPhases(w, ["build", "verify", "review"])).toEqual([
+      "build",
+      "verify",
+      "review",
+    ]);
+    await cupola(w, ["run", "next", "csv-export/api", ...S1]);
+    const gate = (await cupola(w, ["status"])).json.turn.persons[0];
+    await cupola(w, ["choose", gate.id, "reject", "--by", "alice", "--why", "not in my home"]);
+
+    // The refusal goes back to build; a later redo (the review's) replaces the redo reason, not the decisions.
+    const build = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
+    expect(build.json.given.refused).toEqual([expect.objectContaining({ why: "not in my home" })]);
+    commitWork(build.json.given.worktree, build.json.given.branch, "src/h.txt", "h\n");
+    await cupola(w, ["run", "record", "csv-export/api", ...S1], { stdin: { outcome: "done" } });
+    await runPhases(w, ["verify"]);
+    await cupola(w, ["run", "next", "csv-export/api", ...S1]);
+    await cupola(w, ["run", "record", "csv-export/api", ...S1], {
+      stdin: { outcome: "redo", from: "note", note: "the reviewer's words" },
+    });
+    const note = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
+    expect(note.json.given.redoReason).toBe("the reviewer's words");
+    expect(note.json.given.refused).toEqual([expect.objectContaining({ why: "not in my home" })]);
+    expect(note.json.given.decided).toHaveLength(1);
+  }, 90_000);
+
   it("a redo sends the spec back to the phase it names", async () => {
     const w = world();
     await cupola(w, ["epic", "new", "csv-export", "--file", w.epicFile]);

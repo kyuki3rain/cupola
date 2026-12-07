@@ -315,6 +315,13 @@ in the wrong place.
 - **Rethink** keeps `rethinking` until G1 passes again; the AI then decides, per spec, keep (its phases
   stay), redo (its phases restart with the reason) or drop. A rethought epic's branch takes in the
   default branch first, so its revision can be merged again after a squash merge.
+- **What people decided travels with the work.** A phase is given the answers people made to the epic's
+  questions (and whether each departed from the recommendation, with the reason) and the reasons of the
+  No-Gos the work was sent back with. They override the epic's "adopted" lines and stand through redos;
+  the redo reason is only the latest. A phase never redoes work to undo a decision: if one cannot be met
+  without changing a goal, the phase is blocked. (Found in a trial: a departure answered after G1 was
+  recorded and became an ADR, but the build still followed the epic's text, and a review's redo replaced
+  the person's reason.)
 - **Stop** cleans up: worktrees and local branches go, and the work's locks are released.
 - **Epic branches are per repository.** `epic/<id>` exists in every repository where a spec works; with
   two or more specs, a spec's G2 change targets it, and G3 opens one change per repository whose epic

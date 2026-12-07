@@ -226,6 +226,40 @@ export function unanswered(st: State, work: string) {
     .map(message);
 }
 
+/**
+ * What people decided about a work, for the phases that build it: the answers to its questions, and
+ * the reasons of the No-Gos it was sent back with. A person's decision overrides what the epic's text
+ * says was adopted, and it stands for as long as the work does: a redo does not spend it.
+ */
+export function decidedOf(st: State, work: string) {
+  const out: { question: string; chose: string; departed: boolean; why?: string }[] = [];
+  const refused: { gate: string; why: string }[] = [];
+  const workOf = (a: { kind: string; id?: string; work?: string }) =>
+    a.kind === "work" ? a.id : a.kind === "spec" ? a.work : undefined;
+  for (const a of Object.values(st.derived.answers)) {
+    if (a.by.kind !== "person" || workOf(a.about as never) !== work) continue;
+    if (a.messageKind === "question")
+      out.push({
+        question: a.text,
+        chose: a.option,
+        departed: a.recommendation !== undefined && a.option !== a.recommendation,
+        ...(a.why ? { why: a.why } : {}),
+      });
+    else if (a.messageKind === "gate" && a.option === "reject" && a.why)
+      refused.push({ gate: a.text, why: a.why });
+  }
+  return { decided: out, refused };
+}
+
+/** The decisions a phase is given: only the kinds that exist. */
+function decidedGiven(st: State, work: string) {
+  const { decided, refused } = decidedOf(st, work);
+  return {
+    ...(decided.length > 0 ? { decided } : {}),
+    ...(refused.length > 0 ? { refused } : {}),
+  };
+}
+
 /** A plan as a skill reads it. */
 export function describePlan(plan: Plan): { kind: string } & Record<string, unknown> {
   switch (plan.kind) {
@@ -579,6 +613,7 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
     feature: `${work}-${specId}`,
     outcome: outcomePath(work, specId, plan.phase),
     ...(plan.redoReason === undefined ? {} : { redoReason: plan.redoReason }),
+    ...decidedGiven(st, work),
     ...(plan.reviewRound === undefined
       ? {}
       : { review: { round: plan.reviewRound, of: REVIEW_ROUNDS } }),

@@ -51,6 +51,16 @@ wrong and is not in the decisions must not be recorded as right. The diff is the
 production code must not differ from the base at all. Findings go back as `redo` from `pin` (an entry or its test)
 or `draft` (an area is missing or wrong); the last round's findings are `blocked`. Notes: `<given.notes>/review.md`.
 
+## What people decided
+
+`given.decided` lists what a person answered about this epic's questions (`chose`, and `why` when it departed
+from the recommendation), and `given.refused` the reasons a person refused a gate of this work with. They
+bind you, and they stand through redos (`redoReason` is only the latest reason). Where the epic's text (its
+"adopted" lines), the design note, or an earlier phase's work disagrees with one, the decision wins: follow
+it, and say so in your outcome note. A goal (`E#`) is still the contract: if a decision cannot be met without
+changing one, the outcome is `blocked` saying so. Never judge against a decision, and never send work back
+(`redo`) to undo one.
+
 ## The outcome file
 
 JSON at `given.outcome`:
