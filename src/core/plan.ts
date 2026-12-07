@@ -1,7 +1,7 @@
 import type { OpenMessage } from "./derive.js";
 import { type EpicDoc, type EpicSpec, hasEpicBranch } from "./epic-doc.js";
 import { type About, aboutKey } from "./events.js";
-import { LIGHT_PHASES, type LightPhase, progress } from "./phases.js";
+import { acceptProgress, type Mode, modeOf, PHASES, progress, skillOf } from "./phases.js";
 import type { State } from "./state.js";
 
 /**
@@ -18,8 +18,6 @@ export type Plan =
   /** A No-Go gave no reason: its author is asked what was wrong and where to restart. */
   | { kind: "no-go"; message: string }
   | { kind: "done" }
-  /** The spec's mode is not built yet. */
-  | { kind: "unsupported"; reason: string }
   /** The specs it depends on have not passed G2: it starts when they have. */
   | { kind: "depends"; on: string[] }
   /** Something blocking is open that is not the gate: a person's fix or answer is awaited. */
@@ -28,7 +26,18 @@ export type Plan =
   | { kind: "gate"; gate: OpenMessage }
   /** Every phase is done and the gate is not open yet: the run opens it. */
   | { kind: "open-gate" }
-  | { kind: "phase"; phase: LightPhase; redoReason?: string };
+  | {
+      kind: "phase";
+      phase: string;
+      mode: Mode;
+      skill: string;
+      phases: readonly string[];
+      redoReason?: string;
+      /** The shared environments the phase's plan named: taken before it runs again. */
+      needs?: string[];
+      /** For a review: which round this is, from 1. */
+      reviewRound?: number;
+    };
 
 export function specAbout(work: string, spec: string): Extract<About, { kind: "spec" }> {
   return { kind: "spec", work, spec };
@@ -49,8 +58,6 @@ export function planSpec(st: State, work: string, spec: EpicSpec): Plan {
   if (w.state === "held") return { kind: "held" };
   if (w.state === "stopped") return { kind: "stopped" };
   if (w.state === "done" || w.specs[spec.id]?.state === "done") return { kind: "done" };
-  if (spec.mode !== "light")
-    return { kind: "unsupported", reason: `${spec.mode} specs are not built yet` };
   const waitingOn = spec.depends_on.filter((d) => w.specs[d]?.state !== "done");
   if (waitingOn.length > 0) return { kind: "depends", on: waitingOn };
 
@@ -66,18 +73,25 @@ export function planSpec(st: State, work: string, spec: EpicSpec): Plan {
   );
   if (blocking.length > 0) return { kind: "blocked", messages: blocking };
   if (gate) return { kind: "gate", gate };
-  const p = progress(st.plain, st.derived, about);
-  const phase = LIGHT_PHASES[p.index];
+  const mode = modeOf(spec, w.specs[spec.id]?.raisedToFull);
+  const p = progress(st.plain, st.derived, about, mode);
+  const phase = PHASES[mode][p.index];
   if (!phase) return { kind: "open-gate" };
   return {
     kind: "phase",
     phase,
+    mode,
+    skill: skillOf(mode, phase),
+    phases: PHASES[mode],
     ...(p.redoReason === undefined ? {} : { redoReason: p.redoReason }),
+    ...(p.needs === undefined ? {} : { needs: p.needs }),
+    ...(phase === "review" && mode === "full" ? { reviewRound: (p.reviewRounds ?? 0) + 1 } : {}),
   };
 }
 
 /**
- * What an epic with several specs needs once its specs are through G2: G3, which merges the epic's
+ * What an epic with several specs needs once its specs are through G2: the accept phase (its goals
+ * checked mechanically on the epic branch, every spec merged into it), then G3, which merges the epic's
  * branches into the default branch and is the release (docs/model.md, "Gates"). An epic with one
  * spec has no G3 (its spec's G2 is the release), and while specs are still going there is nothing
  * at the epic's level.
@@ -86,7 +100,9 @@ export type EpicPlan =
   | { kind: "specs" }
   | { kind: "no-go"; message: string }
   | { kind: "blocked"; messages: OpenMessage[] }
-  /** Every spec passed G2 and G3 is not open: the run opens it. */
+  /** Every spec passed G2 and the epic's goals were not checked yet (or a spec was sent back since). */
+  | { kind: "accept"; needs?: string[] }
+  /** Every spec passed G2 and the goals are accepted; G3 is not open: the run opens it. */
   | { kind: "open-g3" }
   | { kind: "g3"; gate: OpenMessage }
   /** The last G3 was answered No-Go: the specs its reason names are redone (`run redo`). */
@@ -130,5 +146,8 @@ export function planEpic(st: State, work: string, doc: EpicDoc): EpicPlan {
       );
     if (!redone) return { kind: "g3-refused", ...(answer.why ? { reason: answer.why } : {}) };
   }
+  const accepted = acceptProgress(st.plain, work);
+  if (!accepted.accepted)
+    return { kind: "accept", ...(accepted.needs ? { needs: accepted.needs } : {}) };
   return { kind: "open-g3" };
 }

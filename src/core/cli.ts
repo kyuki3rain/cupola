@@ -54,6 +54,8 @@ export interface CoreOptions {
   spec?: string | undefined;
   /** What blocks taking in a base: a conflict about behavior (`run sync`). */
   blocked?: string | undefined;
+  /** A resource to release: `e2e:<environment>` (`run release`). */
+  resource?: string | undefined;
 }
 
 /** Exit code of a wait that timed out. */
@@ -84,7 +86,11 @@ const USAGE = `Usage: cupola ${CORE_GROUP} <command>
   run next <work>/<spec> --session <id> [--timeout <s>] [--interval <s>]
                                            The spec level: the next phase, or why none
   run record <work>/<spec> --session <id> [--file <outcome.json>]
-  run release <work>[/<spec>] [--session <id>] [--reason <text>]
+                                           A phase's outcome; without a spec (record <work>), the epic's accept phase
+  run release <work>[/<spec>] [--session <id>] [--resource e2e:<environment>] [--reason <text>]
+                                           Release the right to run, or a shared e2e environment (its holder: a reason is kept)
+  run accept <work> --session <id> [--timeout <s>]
+                                           Once every spec passed G2 (an epic with several specs): the accept phase, before G3
   run gate <work> --session <id> [--timeout <s>]
                                            Once every spec passed G2 (an epic with several specs): take the default branch in and open G3
   run sync <work>[/<spec>] --session <id> [--blocked <text>]

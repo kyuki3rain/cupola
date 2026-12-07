@@ -3,7 +3,17 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { forgetRemotes } from "../../src/git.js";
-import { commitWork, cupola, git, merge, mergeIn, runPhases, S1, world } from "./world.js";
+import {
+  acceptEpic,
+  commitWork,
+  cupola,
+  git,
+  merge,
+  mergeIn,
+  runPhases,
+  S1,
+  world,
+} from "./world.js";
 
 /**
  * Epics with several specs, on bare origins: specs merge into the epic's branch at G2, G3 merges
@@ -105,19 +115,25 @@ describe("two specs in one repository, through G3", () => {
     git(w.human, "push", "-q", "origin", "HEAD:main");
     await cupola(w, ["sync"]);
     const ready = await cupola(w, ["run", "next", "shop"]);
-    expect(ready.json).toMatchObject({ kind: "run", epic: { step: "open-g3" } });
+    expect(ready.json).toMatchObject({ kind: "run", epic: { step: "accept" } });
     st = await cupola(w, ["status"]);
     expect(st.json.steps.map((s: Record<string, string>) => [s.spec, s.who])).toEqual([
       [undefined, "ai"],
     ]);
 
-    const conflict = await cupola(w, ["run", "gate", "shop", ...S1]);
+    // The accept phase checks the epic as it will be released: the default branch is taken in first.
+    const conflict = await cupola(w, ["run", "accept", "shop", ...S1]);
     expect(conflict.json).toMatchObject({ kind: "conflict", files: ["src/pay.txt"] });
     // Not resolved yet: it is still the same conflict.
     expect((await cupola(w, ["run", "sync", "shop", ...S1])).json.kind).toBe("conflict");
     writeFileSync(join(conflict.json.worktree, "src/pay.txt"), "resolved\n");
     git(conflict.json.worktree, "add", "src/pay.txt");
     expect((await cupola(w, ["run", "sync", "shop", ...S1])).json.kind).toBe("synced");
+    const accept = await acceptEpic(w, "shop");
+    expect(accept.phase).toMatchObject({ phase: "accept", skill: "cupola-phase-accept" });
+    expect(accept.phase.given.trees).toHaveLength(1);
+    expect(accept.phase.given.trees[0].worktree).toMatch(/hub\.worktrees\/epic-shop$/);
+    expect(accept.rec.next).toMatchObject({ kind: "run", step: "open-g3" });
 
     // G3 opens: one change, the epic's branch into main; merging it is the release.
     const g3 = await cupola(w, ["run", "gate", "shop", ...S1]);
@@ -192,6 +208,40 @@ describe("two specs in one repository, through G3", () => {
       merge(w, `spec/shop/${id}`, "squash", "epic/shop");
     }
     await cupola(w, ["sync"]);
+    // A failing goal sends the spec at fault back, and the epic waits for it like for any spec.
+    expect((await cupola(w, ["run", "gate", "shop", ...S1])).json).toMatchObject({
+      kind: "run",
+      step: "accept",
+    });
+    // It names no environment the project lacks, and a block waits for a person's fix.
+    expect((await cupola(w, ["run", "accept", "shop", ...S1])).json.kind).toBe("phase");
+    const unknown = await cupola(w, ["run", "record", "shop", ...S1], {
+      stdin: { outcome: "needs-resource", resources: ["api.nowhere"] },
+    });
+    expect(unknown.code).toBe(1);
+    const blocked = await cupola(w, ["run", "record", "shop", ...S1], {
+      stdin: { outcome: "blocked", note: "E1 has no verify that runs" },
+    });
+    expect(blocked.json).toMatchObject({ outcome: "blocked", next: { reason: "blocked" } });
+    expect((await cupola(w, ["status"])).json.locks["run:shop"]).toBeUndefined();
+    await cupola(w, ["choose", blocked.json.message, "fixed", "--by", "alice"]);
+    const failed = await acceptEpic(w, "shop", {
+      outcome: "redo",
+      note: "E1 fails",
+      specs: [{ spec: "pay", from: "verify", note: "E1 fails: no header" }],
+    });
+    expect(failed.rec.next).toMatchObject({ kind: "specs" });
+    const again0 = await cupola(w, ["run", "next", "shop/pay", ...S1]);
+    expect(again0.json).toMatchObject({ kind: "phase", phase: "verify" });
+    expect(again0.json.given.redoReason).toBe("E1 fails: no header");
+    commitWork(again0.json.given.worktree, again0.json.given.branch, "src/pay.txt", "pay v2\n");
+    await cupola(w, ["run", "record", "shop/pay", ...S1], { stdin: { outcome: "done" } });
+    await runPhases(w, ["review"], "shop/pay");
+    expect((await cupola(w, ["run", "next", "shop/pay", ...S1])).json.opened).toBe(true);
+    merge(w, "spec/shop/pay", "squash", "epic/shop");
+    await cupola(w, ["sync"]);
+    // The specs passed again: the goals are checked again before G3 opens.
+    await acceptEpic(w, "shop");
     expect((await cupola(w, ["run", "gate", "shop", ...S1])).json).toMatchObject({ gate: "G3" });
     const gate = (await cupola(w, ["status"])).json.turn.persons[0];
     await cupola(w, ["choose", gate.id, "reject", "--by", "alice", "--why", "tax is wrong"]);
@@ -228,6 +278,7 @@ describe("two specs in one repository, through G3", () => {
     expect((await cupola(w, ["run", "next", "shop/tax", ...S1])).json.opened).toBe(true);
     merge(w, "spec/shop/tax", "squash", "epic/shop");
     await cupola(w, ["sync"]);
+    await acceptEpic(w, "shop");
     const g3 = await cupola(w, ["run", "gate", "shop", ...S1]);
     expect(g3.json).toMatchObject({ gate: "G3", opened: true });
     merge(w, "epic/shop", "squash");
@@ -330,6 +381,7 @@ describe("two specs in two repositories", () => {
     expect(st.json.works.shop.state).toBe("running");
 
     // G3: a change in each repository, opened together; the gate is answered by both merges.
+    await acceptEpic(w, "shop");
     const g3 = await cupola(w, ["run", "gate", "shop", ...S1]);
     expect(g3.json).toMatchObject({ gate: "G3", opened: true });
     expect(g3.json.changes.map((c: Record<string, string>) => c.repo).sort()).toEqual([

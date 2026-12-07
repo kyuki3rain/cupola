@@ -5,11 +5,13 @@ import { epicNew, epicRevise, epicTemplate, parseDecisions } from "./epic.js";
 import { aboutKey } from "./events.js";
 import {
   parseTarget,
+  runAccept,
   runFinish,
   runGate,
   runNextSpec,
   runNextWork,
   runRecord,
+  runRecordAccept,
   runRedo,
   runRelease,
   runSync,
@@ -38,6 +40,8 @@ export interface WorkOptions {
   spec?: string | undefined;
   /** What blocks taking in a base (`run sync`). */
   blocked?: string | undefined;
+  /** A resource to release (`run release`): `e2e:<environment>`. */
+  resource?: string | undefined;
 }
 
 export async function readStdin(): Promise<string> {
@@ -148,9 +152,9 @@ export async function runCommand(
 ): Promise<number> {
   if (
     !target ||
-    !["next", "record", "release", "finish", "gate", "sync", "redo"].includes(sub ?? "")
+    !["next", "record", "release", "finish", "gate", "accept", "sync", "redo"].includes(sub ?? "")
   )
-    throw new Error("run takes next|record|release|finish|gate|sync|redo <work>[/<spec>]");
+    throw new Error("run takes next|record|release|finish|gate|accept|sync|redo <work>[/<spec>]");
   const { work, spec } = parseTarget(target);
   const needSpec = () => {
     if (!spec) throw new Error(`${sub} takes <work>/<spec>`);
@@ -173,7 +177,7 @@ export async function runCommand(
   }
   // The right to run and the outcome of a phase belong to a session: it must say which.
   const session = opts.session ?? io.env?.CUPOLA_SESSION;
-  if (["next", "record", "gate", "sync"].includes(sub ?? "") && !session)
+  if (["next", "record", "gate", "accept", "sync"].includes(sub ?? "") && !session)
     throw new Error(
       `run ${sub} takes --session <id> (or CUPOLA_SESSION): the right to run is held by a session`,
     );
@@ -198,7 +202,8 @@ export async function runCommand(
     } catch (error) {
       throw new Error(`the outcome is not JSON: ${(error as Error).message}`);
     }
-    const r = await runRecord(ctx, work, needSpec(), raw);
+    // Without a spec it is the epic's own accept phase.
+    const r = spec ? await runRecord(ctx, work, spec, raw) : await runRecordAccept(ctx, work, raw);
     show(
       io,
       opts,
@@ -210,6 +215,15 @@ export async function runCommand(
   if (sub === "gate") {
     if (spec) throw new Error("gate takes <work>");
     const r = await runGate(ctx, work, {
+      timeoutSeconds: seconds(opts.timeout, "--timeout", 0),
+      intervalSeconds: seconds(opts.interval, "--interval", 5) || 5,
+    });
+    show(io, opts, r, `${work}: ${r.kind}${"reason" in r ? ` (${r.reason})` : ""}`);
+    return 0;
+  }
+  if (sub === "accept") {
+    if (spec) throw new Error("accept takes <work>");
+    const r = await runAccept(ctx, work, {
       timeoutSeconds: seconds(opts.timeout, "--timeout", 0),
       intervalSeconds: seconds(opts.interval, "--interval", 5) || 5,
     });
@@ -233,7 +247,11 @@ export async function runCommand(
     show(io, opts, r, `${target} goes back to ${r.from}`);
     return 0;
   }
-  const r = await runRelease(ctx, work, spec, { reason: opts.reason, session: opts.session });
+  const r = await runRelease(ctx, work, spec, {
+    reason: opts.reason,
+    session: opts.session,
+    resource: opts.resource,
+  });
   show(
     io,
     opts,

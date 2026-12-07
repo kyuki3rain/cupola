@@ -44,6 +44,9 @@ const passG2 = (id: string): Event[] => [
   merged(`c-${id}`, spec("e1", id)),
 ];
 
+const acceptDone = () =>
+  ev("phase.finished", work("e1"), { phase: "accept", outcome: { kind: "done" } });
+
 const kinds = (st: State, d: EpicDoc) => d.specs.map((x) => planSpec(st, "e1", x).kind);
 
 describe("several specs: order", () => {
@@ -67,10 +70,14 @@ describe("several specs: order", () => {
     expect(kinds(st, d)).toEqual(["g1", "g1"]);
   });
 
-  it("a full spec is not built yet, whatever it waits for", () => {
+  it("a full spec starts with the cc-sdd route, whatever the others wait for", () => {
     const full = doc(s("api").replace("light", "full") + s("web", "\n    depends_on: [api]"));
     const st = state(started(), full);
-    expect(planSpec(st, "e1", full.specs[0] as never).kind).toBe("unsupported");
+    expect(planSpec(st, "e1", full.specs[0] as never)).toMatchObject({
+      kind: "phase",
+      phase: "acceptance",
+      skill: "cupola-phase-spec",
+    });
     expect(planSpec(st, "e1", full.specs[1] as never).kind).toBe("depends");
   });
 });
@@ -78,13 +85,46 @@ describe("several specs: order", () => {
 describe("several specs: G3 and the release", () => {
   const d = doc(s("api") + s("job", "", "operation"));
 
-  it("opens G3 only after every spec passed G2, whatever they deliver", () => {
+  it("opens G3 only after every spec passed G2 and the accept phase, whatever they deliver", () => {
     expect(planEpic(state(started(), d), "e1", d).kind).toBe("specs");
     const one = state([...started(), ...passG2("api")], d);
     expect(planEpic(one, "e1", d).kind).toBe("specs");
     const both = state([...started(), ...passG2("api"), ...passG2("job")], d);
     expect(both.derived.works.e1?.state).toBe("running");
-    expect(planEpic(both, "e1", d).kind).toBe("open-g3");
+    expect(planEpic(both, "e1", d).kind).toBe("accept");
+    const accepted = state([...both.plain, acceptDone()], d);
+    expect(planEpic(accepted, "e1", d).kind).toBe("open-g3");
+  });
+
+  it("runs the accept phase again once a spec was sent back since it passed", () => {
+    const passed = [...started(), ...passG2("api"), ...passG2("job"), acceptDone()];
+    expect(planEpic(state(passed, d), "e1", d).kind).toBe("open-g3");
+    // A blocked or redone accept is not accepted; needs it named are kept until it is recorded again.
+    const needs = [
+      ...started(),
+      ...passG2("api"),
+      ...passG2("job"),
+      ev("phase.finished", work("e1"), {
+        phase: "accept",
+        outcome: { kind: "needs-resource", resources: ["api.staging"] },
+      }),
+    ];
+    expect(planEpic(state(needs, d), "e1", d)).toEqual({ kind: "accept", needs: ["api.staging"] });
+    const sentBack = [
+      ...passed,
+      ev("phase.finished", spec("e1", "api"), {
+        phase: "accept",
+        outcome: { kind: "redo", from: "build" },
+        note: "E1 fails",
+      }),
+      ...passG2("api"),
+    ];
+    expect(planEpic(state(sentBack, d), "e1", d).kind).toBe("accept");
+  });
+
+  it("has no accept phase for an epic with one spec", () => {
+    const one = doc(s("api"));
+    expect(planEpic(state([...started(), ...passG2("api")], one), "e1", one).kind).toBe("specs");
   });
 
   it("is released by the merge of every change of G3, and by nothing before", () => {
@@ -92,6 +132,7 @@ describe("several specs: G3 and the release", () => {
       ...started(),
       ...passG2("api"),
       ...passG2("job"),
+      acceptDone(),
       gateMessage("g-e1-g3", work("e1"), "G3"),
       openChange("c-g3a", work("e1"), "G3"),
       openChange("c-g3b", work("e1"), "G3"),
@@ -119,6 +160,7 @@ describe("several specs: G3 and the release", () => {
       ),
       ...passG2("api"),
       ...passG2("job"),
+      acceptDone(),
       gateMessage("gate-e1-g3-1", work("e1"), "G3"),
       openChange("c-g3", work("e1"), "G3"),
       ev(
@@ -180,9 +222,11 @@ describe("several specs: G3 and the release", () => {
     expect(steps[0]?.do).toMatch(/merge it into epic\/e1/);
     const through = [...started(), ...passG2("api"), ...passG2("job")];
     expect((await only(through)).map((x) => [x.spec, x.who])).toEqual([[undefined, "ai"]]);
-    expect((await only(through))[0]?.do).toMatch(/open G3/);
+    expect((await only(through))[0]?.do).toMatch(/accept phase/);
+    const accepted = [...through, acceptDone()];
+    expect((await only(accepted))[0]?.do).toMatch(/open G3/);
     const g3 = [
-      ...through,
+      ...accepted,
       gateMessage("gate-e1-g3-1", work("e1"), "G3"),
       openChange("c-g3", work("e1"), "G3"),
     ];
@@ -221,5 +265,38 @@ describe("operations created by the release", () => {
       d,
     );
     expect((await stepsOf({} as never, started2)).some((x) => x.work === "e1-job-1")).toBe(false);
+  });
+});
+
+describe("a full spec waiting for an environment", () => {
+  const d = doc(s("api").replace("light", "full"));
+  const phases = ["acceptance", "design", "impl", "mutation", "doc", "review"];
+
+  it("is still one step for the AI, which says who has the environment and since when", async () => {
+    const events = [
+      ...started(),
+      ...phases.map((phase) =>
+        ev("phase.finished", spec("e1", "api"), { phase, outcome: { kind: "done" } }),
+      ),
+      ev("phase.finished", spec("e1", "api"), {
+        phase: "e2e",
+        outcome: { kind: "needs-resource", resources: ["api.solo"] },
+      }),
+      ev(
+        "lock.requested",
+        spec("e1", "other"),
+        { id: "r1", resource: "e2e:api.solo" },
+        person("bob"),
+      ),
+    ];
+    const steps = (await stepsOf({} as never, state(events, d))).filter((x) => x.work === "e1");
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).toMatchObject({ who: "ai", skill: "cupola-run e1" });
+    expect(steps[0]?.do).toMatch(
+      /Run phase e2e of api; it waits for the environment: e2e:api.solo is held by bob/,
+    );
+    // Once it holds it itself, there is nothing to wait for.
+    const mine = [...events, ev("lock.released", spec("e1", "other"), { request: "r1" })];
+    expect((await stepsOf({} as never, state(mine, d)))[0]?.do).toBe("Run phase e2e of api");
   });
 });

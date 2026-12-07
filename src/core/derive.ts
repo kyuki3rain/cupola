@@ -72,6 +72,8 @@ export interface Reply {
 export interface Request {
   id: string;
   resource: string;
+  /** What the request was made for: a spec's phase, an epic's, a work. */
+  about: About;
   by: By;
   at: string;
   seq: number;
@@ -601,6 +603,7 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         const r: Request = {
           id: event.id,
           resource: event.resource,
+          about: event.about,
           by: event.by,
           at: event.at,
           seq,

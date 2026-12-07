@@ -105,7 +105,7 @@ describe("one epic with one light spec, from its creation to its release", () =>
     }, 60_000);
   }
 
-  it("accepts a full spec but does not run it yet, and refuses a second epic with the same id", async () => {
+  it("starts a full spec with the cc-sdd route, and refuses a second epic with the same id", async () => {
     const w = world();
     const full = join(w.base, "full.md");
     writeFileSync(full, EPIC.replace("mode: light", "mode: full"));
@@ -114,8 +114,20 @@ describe("one epic with one light spec, from its creation to its release", () =>
     merge(w, "epic/csv-export", "squash");
     await cupola(w, ["sync"]);
     const next = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
-    expect(next.json).toMatchObject({ kind: "unsupported" });
-    expect(next.json.reason).toMatch(/full specs are not built/);
+    expect(next.json).toMatchObject({
+      kind: "phase",
+      phase: "acceptance",
+      skill: "cupola-phase-spec",
+    });
+    expect(next.json.phases).toEqual([
+      "acceptance",
+      "design",
+      "impl",
+      "mutation",
+      "doc",
+      "review",
+      "e2e",
+    ]);
     const again = await cupola(w, ["epic", "new", "csv-export", "--file", w.epicFile]);
     expect(again.code).toBe(1);
     expect(again.out + again.err).toMatch(/exists/);

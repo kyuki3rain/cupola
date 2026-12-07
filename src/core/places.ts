@@ -16,7 +16,7 @@ export interface Place {
 
 const cached = new WeakMap<Ctx, Promise<Workspace | undefined>>();
 
-async function workspaceOf(ctx: Ctx): Promise<Workspace | undefined> {
+export async function workspaceOf(ctx: Ctx): Promise<Workspace | undefined> {
   let w = cached.get(ctx);
   if (!w) {
     w = workspace(ctx.io).catch(() => undefined);

@@ -1,9 +1,9 @@
 ---
-name: cupola-light
+name: cupola-phase-light
 description: Internal phase skill of the spec runner for a light spec, delivered by deploy (code) or by operation (a runbook) - the design note, build, verify, and review phases, one per fresh agent, given the phase as an argument. Called by cupola-run's spec runner, never by a person.
 ---
 
-# cupola-light
+# cupola-phase-light
 
 You run **one phase** of a light spec, in a fresh agent, inside the worktree you are given. The spec
 runner gave you the phase and `given` (the epic's document, the spec, the branch, the worktree, the path of

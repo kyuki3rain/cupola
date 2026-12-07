@@ -28,8 +28,11 @@ keys stay English.
   put it under "To judge at G1".
 - **One spec per component the change touches**, no more: a spec is the unit that passes G2. Light is your
   recommendation for a spec; say in "To judge at G1" why light is enough (or why it may not be), so that a
-  person sees it at G1. A `full` spec is accepted in the document but is not run yet in this version: use it
-  only when light is clearly not enough, and say so in "To judge at G1".
+  person sees it at G1. A `full` spec goes through cc-sdd (acceptance tests, requirements, design, tasks,
+  implementation) and then mutation, doc, review and e2e checks: recommend it when light is clearly not
+  enough (new behavior with an interface others rely on, a design with several moving parts, work that
+  deserves tests written before the code), and say so in "To judge at G1". An epic with two or more specs
+  also gets an accept phase before G3, which checks the goals together: write goals that can be.
 - **Delivery.** A spec is delivered by `deploy` (code merged and deployed with the release) or by `operation`
   (it writes or changes a runbook, which people follow after the release; `cupola core runbook template`).
   What is merged and deployed is `deploy`; what people or scripts do to the running system is `operation`.

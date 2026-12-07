@@ -93,6 +93,10 @@ mechanically.
   refactoring, upgrading a dependency, and adding a feature are all epics. (This is a trial: G1 is
   never skipped until practice shows it should be.)
 - A spec cannot change its epic's contract; that goes back to the epic.
+- An epic with two or more specs has one more phase of its own, **accept**, run once every spec has
+  passed G2 and before G3 opens: it checks the goals mechanically on the epic's branch, with every
+  spec merged and the default branch taken in. A failing goal sends the spec at fault back (the refused-G3
+  path), or, when no spec is at fault, blocks. An epic with one spec has none.
 - An epic ends at its release (see [Gates](#gates)).
   Running operations afterwards is not part of the epic.
 - Goals that depend on operations having run (for example, every tenant migrated) are not epic goals;
@@ -154,6 +158,10 @@ the CLI maps components to repositories and paths. Every spec has two independen
 
 - The AI proposes each spec's mode when it writes the epic, and a person sees it at G1. If light turns
   out not to be enough, the AI moves the spec to full; that touches nothing in production.
+- A full spec runs the cc-sdd route (acceptance tests written blind from the goals, design, implementation
+  of the tasks), then the shared phases: mutation check, doc, review, and e2e where the project has e2e
+  environments for the component (the design phase says when it has not, and the phase is skipped).
+  Review sends findings back to implementation, for a few rounds; then they go to a person.
 - Light still verifies: code by its tests, a runbook by a rehearsal in a test environment. G2 gets the
   same kind of evidence in either mode.
 - A **runbook** is a document kept in the repository: the steps, how to tell each worked, when to stop,
@@ -419,6 +427,13 @@ withdraws a waiter whose session is gone, or takes the resource over, with a mes
 
 Locks move into the log: today they are refs in each component's repository.
 
+Shared e2e environments are such resources, named `e2e:<environment>`. A phase whose plan names
+environments (an id, or `pool:<name>` for any one member) ends with the outcome "needs a resource"; the
+next run requests each (a pool's free member, else the shortest queue), one at a time in name order so that
+two phases never wait on each other, and gives the phase again once all are held. The requests are released
+when the phase is recorded, whatever its outcome. A run that waits longer than it was told to withdraws its
+requests, so that a runner that went away holds nobody up; a person frees a holder with a reason.
+
 ### Adapters
 
 Cupola depends on git and cc-sdd, and on nothing else. Cupola keeps the events; adapters connect them
@@ -465,9 +480,9 @@ argument it shows whose turn it is and the next step. Every skill it calls can a
 | `cupola-init` | Sets the project up, and keeps its steering (operations profile, design principles) current. |
 | `cupola-e2e-setup` | Sets up a component's end-to-end environments. |
 
-Phases are internal and run by agents, never by a person: the spec phases (full: acceptance tests,
-design, implementation; light: note, build, verify), the catalog phases, runbook writing and rehearsal,
-and the shared mutation, doc, review, e2e, and epic acceptance phases.
+Phases are internal and run by agents, never by a person, each as a skill named `cupola-phase-<name>`: the
+spec phases (full: acceptance tests, design, implementation; light: note, build, verify), the catalog
+phases, runbook writing and rehearsal, and the shared mutation, doc, review, e2e, and epic accept phases.
 
 ## Outside the flow
 

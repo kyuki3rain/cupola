@@ -125,6 +125,8 @@ export async function runPhases(
   phases: string[] = ["note", "build", "verify", "review"],
   target = "csv-export/api",
   files: Record<string, string> = { "src/export.txt": "csv\n" },
+  /** What a phase says when it is not simply done (a full spec's design may skip e2e). */
+  outcomes: Record<string, unknown> = {},
 ) {
   const seen: string[] = [];
   for (let i = 0; i < phases.length; i++) {
@@ -133,12 +135,28 @@ export async function runPhases(
     seen.push(next.json.phase);
     const { worktree, branch, note } = next.json.given;
     if (next.json.phase === "note") commitWork(worktree, branch, note, "# note\n");
-    if (next.json.phase === "build")
+    if (next.json.phase === "build" || next.json.phase === "impl")
       for (const [file, text] of Object.entries(files)) commitWork(worktree, branch, file, text);
     const rec = await cupola(w, ["run", "record", target, ...S1], {
-      stdin: { outcome: "done", note: `${next.json.phase} done` },
+      stdin: outcomes[next.json.phase] ?? { outcome: "done", note: `${next.json.phase} done` },
     });
     expect(rec.code, rec.err).toBe(0);
   }
   return seen;
+}
+
+/**
+ * The epic's accept phase, as the session and its fresh agent run it: `run accept` gives the phase
+ * (or what stops it), the agent checks and writes its outcome, and the session records it.
+ */
+export async function acceptEpic(
+  w: World,
+  work: string,
+  outcome: Record<string, unknown> = { outcome: "done", note: "goals pass" },
+) {
+  const phase = await cupola(w, ["run", "accept", work, ...S1]);
+  expect(phase.json.kind, phase.out + phase.err).toBe("phase");
+  const rec = await cupola(w, ["run", "record", work, ...S1], { stdin: outcome });
+  expect(rec.code, rec.err).toBe(0);
+  return { phase: phase.json, rec: rec.json };
 }

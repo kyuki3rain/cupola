@@ -1,8 +1,10 @@
 import type { Ctx } from "./ctx.js";
+import { envResource, requestsOf } from "./e2e-locks.js";
 import { type EpicDoc, hasEpicBranch } from "./epic-doc.js";
+import { type About, aboutKey } from "./events.js";
 import { epicBranch, epicRunResource, runResource, specBranch } from "./names.js";
 import { placeOf, placesOfEpic } from "./places.js";
-import { planEpic, planSpec } from "./plan.js";
+import { planEpic, planSpec, specAbout } from "./plan.js";
 import type { State } from "./state.js";
 import { treeLeft } from "./trees.js";
 
@@ -39,6 +41,28 @@ async function treesLeft(
     if (await treeLeft(main, specBranch(id, s))) return true;
   }
   return false;
+}
+
+/**
+ * What a phase that named shared environments waits for, when it is queued or someone else
+ * has one: who holds it and since when. Only the one next step is the AI's (the run waits);
+ * a person frees a holder whose session is gone with `cupola core run release --resource`.
+ */
+function waitingFor(st: State, about: About, needs: string[] | undefined): string {
+  const requests = requestsOf(st.derived, about);
+  const named = [
+    ...requests.map((r) => r.resource),
+    ...(needs ?? []).filter((n) => !n.startsWith("pool:")).map((n) => envResource(n)),
+  ];
+  const busy = named.flatMap((resource) => {
+    const l = st.derived.locks[resource];
+    if (!l || aboutKey(l.holder.about) === aboutKey(about)) return [];
+    const holder = l.holder.by.kind === "person" ? l.holder.by.id : l.holder.by.session;
+    return [`${resource} is held by ${holder} (${aboutKey(l.holder.about)}) since ${l.holder.at}`];
+  });
+  return busy.length === 0
+    ? ""
+    : `; it waits for the environment: ${busy.join("; ")} (a person frees a holder whose session is gone: cupola core run release <work> --resource <resource> --reason <why>)`;
 }
 
 const params = (p: Record<string, string> | undefined) =>
@@ -166,7 +190,10 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
             work: w.id,
             spec: s.id,
             who: "ai",
-            do: plan.kind === "phase" ? `Run phase ${plan.phase} of ${s.id}` : `Open G2 of ${s.id}`,
+            do:
+              plan.kind === "phase"
+                ? `Run phase ${plan.phase} of ${s.id}${waitingFor(st, specAbout(w.id, s.id), plan.needs)}`
+                : `Open G2 of ${s.id}`,
             skill: run(w.id),
           });
           break;
@@ -202,9 +229,6 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
           );
           break;
         }
-        case "unsupported":
-          steps.push({ work: w.id, spec: s.id, who: "none", do: `Spec ${s.id}: ${plan.reason}` });
-          break;
         case "depends":
           steps.push({
             work: w.id,
@@ -220,6 +244,14 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
     // Every spec through G2: the epic's own turn, G3 (the release).
     const epic = planEpic(st, w.id, doc);
     switch (epic.kind) {
+      case "accept":
+        steps.push({
+          work: w.id,
+          who: "ai",
+          do: `Every spec of ${w.id} passed G2: run the accept phase (its goals checked on ${epicBranch(w.id)})${waitingFor(st, { kind: "work", id: w.id }, epic.needs)}`,
+          skill: run(w.id),
+        });
+        break;
       case "open-g3":
         steps.push({
           work: w.id,

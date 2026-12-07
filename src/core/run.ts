@@ -4,9 +4,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { pathsAt } from "../config.js";
+import { E2E_PROFILE } from "../e2e.js";
 import { abortTakeIn, ensureEpicBranch, type TakeIn, takeIn } from "./branches.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import type { OpenMessage, Request } from "./derive.js";
+import {
+  acquireEnvironments,
+  chooseEnvironments,
+  type EnvironmentProfile,
+  isEnvResource,
+  profileOf,
+  releaseEnvironments,
+  requestsOf,
+  unknownNeeds,
+} from "./e2e-locks.js";
 import { type EpicDoc, type EpicSpec, hasEpicBranch } from "./epic-doc.js";
 import { type About, aboutKey } from "./events.js";
 import { openGate } from "./gates.js";
@@ -21,7 +32,16 @@ import {
   specDir,
   specWorktreeName,
 } from "./names.js";
-import { LIGHT_PHASES, LIGHT_SKILL, REJECT_RESTART } from "./phases.js";
+import {
+  ACCEPT_PHASE,
+  ACCEPT_SKILL,
+  LOCKING_PHASES,
+  modeOf,
+  PHASES,
+  REJECT_RESTART,
+  REVIEW_ROUNDS,
+  SKIPPABLE,
+} from "./phases.js";
 import { type Place, placeOf, placesOfEpic, rootOfPlace } from "./places.js";
 import { type EpicPlan, type Plan, planEpic, planSpec, specAbout } from "./plan.js";
 import { loadState, type State } from "./state.js";
@@ -135,12 +155,19 @@ export async function runRelease(
   ctx: Ctx,
   work: string,
   specId: string | undefined,
-  opts: { reason?: string | undefined; session?: string | undefined },
+  opts: {
+    reason?: string | undefined;
+    session?: string | undefined;
+    resource?: string | undefined;
+  },
 ): Promise<{ released: string[] }> {
   const st = await loadState(ctx, { ingest: false });
   if (specId) specOf(st, work, specId);
   else if (!st.derived.works[work]) throw new Error(`there is no work ${work}`);
-  const { about, resource } = specId ? specRight(work, specId) : epicRight(work);
+  // A shared e2e environment (`--resource e2e:<environment>`) may be held by any work.
+  const resource = opts.resource ?? (specId ? specRight(work, specId) : epicRight(work)).resource;
+  if (opts.resource !== undefined && !isEnvResource(resource) && !resource.startsWith("run:"))
+    throw new Error(`${resource} is not a resource (e2e:<environment>, run:<work>[/<spec>])`);
   const requests = opts.session
     ? Object.values(st.derived.requests).filter(
         (r) =>
@@ -153,9 +180,9 @@ export async function runRelease(
       ? [st.derived.locks[resource].holder]
       : [];
   if (!opts.session && requests.length > 0 && !opts.reason)
-    throw new Error("releasing the holder of the run takes a reason (--reason)");
+    throw new Error("releasing the holder takes a reason (--reason)");
   for (const r of requests)
-    await appendEvent(ctx, "lock.released", about, {
+    await appendEvent(ctx, "lock.released", r.about, {
       request: r.id,
       ...(opts.reason ? { reason: opts.reason } : {}),
     });
@@ -205,8 +232,6 @@ function describePlan(plan: Plan): { kind: string } & Record<string, unknown> {
       return { kind: "waiting", reason: "no-go-follow-up", message: plan.message };
     case "done":
       return { kind: "done" };
-    case "unsupported":
-      return { kind: "unsupported", reason: plan.reason };
     case "depends":
       return { kind: "waiting", reason: "depends", on: plan.on };
     case "blocked":
@@ -224,6 +249,8 @@ function describeEpicPlan(plan: EpicPlan): { kind: string } & Record<string, unk
   switch (plan.kind) {
     case "specs":
       return { kind: "specs" };
+    case "accept":
+      return { kind: "run", step: "accept" };
     case "open-g3":
       return { kind: "run", step: "open-g3" };
     case "g3":
@@ -258,7 +285,7 @@ export async function runNextWork(ctx: Ctx, work: string) {
   const kind =
     w.state === "done"
       ? "done"
-      : runnable.length > 0 || (epic.kind === "run" && epic.step === "open-g3")
+      : runnable.length > 0 || (epic.kind === "run" && epic.step !== "redo")
         ? "run"
         : "waiting";
   return {
@@ -281,11 +308,77 @@ export interface PhaseGiven {
   base: string;
   branch: string;
   worktree: string;
-  /** Where the design note (or the runbook spec's note) is, relative to the worktree. */
+  /** Where a light spec's design note (or a runbook spec's note) is, relative to the worktree. */
   note: string;
+  /** Where a full spec's phases leave their notes for the next phase, relative to the worktree. */
+  notes: string;
+  /** The name of the spec in cc-sdd (`.kiro/specs/<feature>/`). */
+  feature: string;
   /** Where the phase writes its outcome (JSON), for the runner to record. */
   outcome: string;
   redoReason?: string;
+  /** For a review: which round this is, and how many a spec gets before findings go to a person. */
+  review?: { round: number; of: number };
+  /** The shared e2e environments the phase may use: it holds them until it is recorded. */
+  locks?: string[];
+  /** Where the e2e profile is, for a phase that may need environments. */
+  e2e?: { profile: string; others: string[] };
+}
+
+/** What the phase needs to know of the e2e profile, and of the environments it was granted. */
+function e2eGiven(profile: EnvironmentProfile, locks: string[] | undefined) {
+  return {
+    e2e: { profile: E2E_PROFILE, others: profile.others },
+    ...(locks && locks.length > 0 ? { locks } : {}),
+  };
+}
+
+/** What a waiting for environments says: which one, who has it, since when. */
+function waitingForEnvironment(
+  work: string,
+  spec: string | undefined,
+  got: { resource: string; holder?: Request },
+) {
+  return {
+    work,
+    ...(spec === undefined ? {} : { spec }),
+    kind: "waiting",
+    reason: "environment",
+    resource: got.resource,
+    ...(got.holder ? { holder: who(got.holder), since: got.holder.at } : {}),
+  };
+}
+
+/**
+ * Takes the environments a phase's plan named, waiting for them. The ones its earlier request
+ * (another session resuming it) named are used again; otherwise each need chooses one (a pool's
+ * free member). Nothing to take (an emulator, an isolated environment) is held at once.
+ */
+async function takeEnvironments(
+  ctx: Ctx,
+  st: State,
+  about: About,
+  needs: string[],
+  root: string,
+  lock: LockOptions,
+): Promise<
+  | { held: true; environments: string[]; profile: EnvironmentProfile }
+  | { held: false; resource: string; holder?: Request }
+> {
+  const project = await profileOf(ctx, root);
+  const unknown = unknownNeeds(project.profile, needs);
+  if (!project.profile || unknown.length > 0)
+    throw new Error(
+      `${E2E_PROFILE} has no ${unknown.join(", ") || "profile"}: the phase's plan names environments the project does not have`,
+    );
+  const earlier = requestsOf(st.derived, about).map((r) => r.resource.slice("e2e:".length));
+  const environments =
+    earlier.length > 0 ? earlier : chooseEnvironments(project.profile, st.derived, needs);
+  const got =
+    environments.length === 0
+      ? { held: true as const }
+      : await acquireEnvironments(ctx, st, about, environments, lock);
+  return got.held ? { held: true, environments, profile: project } : got;
 }
 
 /** Where a phase agent writes its outcome for the runner: outside the worktree, never committed. */
@@ -386,6 +479,28 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
       );
   }
 
+  // A phase whose plan named shared environments takes them now, waiting for their turn in the
+  // log; holding the right to run meanwhile, so that nobody else runs this spec.
+  let granted: { environments: string[]; profile: EnvironmentProfile } | undefined;
+  if (plan.kind === "phase" && plan.needs) {
+    const phase = plan.phase;
+    const got = await takeEnvironments(ctx, st, about, plan.needs, worktree, lock);
+    if (!got.held) {
+      await release(ctx, await loadState(ctx, { ingest: false }), right);
+      return waitingForEnvironment(work, specId, got);
+    }
+    granted = got;
+    // What was waited for may have moved the spec (a hold, a No-Go): decide again.
+    st = await loadState(ctx);
+    ({ doc, spec } = specOf(st, work, specId));
+    plan = planSpec(st, work, spec);
+    if (plan.kind !== "phase" || plan.phase !== phase) {
+      await releaseEnvironments(ctx, st.derived, about, "the plan moved while it waited");
+      await release(ctx, st, right);
+      return { work, spec: specId, ...describePlan(plan) };
+    }
+  }
+
   if (plan.kind === "open-gate") {
     const multi = hasEpicBranch(doc);
     const opened = await openGate(ctx, st.derived, {
@@ -411,6 +526,10 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
 
   const paths = await pathsAt(ctx.root);
   await appendEvent(ctx, "phase.started", about, { phase: plan.phase, session: ctx.session });
+  // A phase that may need environments is told where the profile is, whether or not it needs one yet.
+  const e2e =
+    granted?.profile ??
+    (LOCKING_PHASES.includes(plan.phase) ? await profileOf(ctx, worktree) : undefined);
   const given: PhaseGiven = {
     epic: { id: work, title: doc.title, path: epicDocPath(paths, work) },
     spec,
@@ -419,16 +538,22 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
     branch,
     worktree,
     note: `${specDir(paths, work, specId)}/note.md`,
+    notes: `${specDir(paths, work, specId)}/notes`,
+    feature: `${work}-${specId}`,
     outcome: outcomePath(work, specId, plan.phase),
     ...(plan.redoReason === undefined ? {} : { redoReason: plan.redoReason }),
+    ...(plan.reviewRound === undefined
+      ? {}
+      : { review: { round: plan.reviewRound, of: REVIEW_ROUNDS } }),
+    ...(e2e ? e2eGiven(e2e, granted?.environments) : {}),
   };
   return {
     work,
     spec: specId,
     kind: "phase",
     phase: plan.phase,
-    skill: LIGHT_SKILL,
-    phases: LIGHT_PHASES,
+    skill: plan.skill,
+    phases: plan.phases,
     given,
   };
 }
@@ -436,6 +561,33 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
 // --- the epic's own steps: G3, taking in the default branch, redoing a spec ----
 
 const epicTrees = (ctx: Ctx, doc: EpicDoc) => placesOfEpic(ctx, doc.specs);
+
+/**
+ * The epic's branch in every repository it works in, with the default branch taken in so that
+ * what is checked and released is what will be merged. A conflict stops it, with its files left
+ * in the epic's worktree to resolve (`run sync`).
+ */
+async function epicTreesTakenIn(ctx: Ctx, doc: EpicDoc, work: string) {
+  const trees: { place: Place; root: string; branch: string; worktree: string }[] = [];
+  const base = await fetchDefaultBranch(ctx.root);
+  for (const place of await epicTrees(ctx, doc)) {
+    const branch = epicBranch(work);
+    await ensureEpicBranch(place.main, work);
+    const worktree = await ensureWorktree(place.main, branch, epicWorktreeName(work));
+    const merged = await takeIn(worktree, branch, { ref: `refs/remotes/origin/${base.name}` });
+    if (merged.kind === "conflict")
+      return {
+        conflict: conflictResult(
+          work,
+          undefined,
+          { repo: place.repo, branch, worktree, from: base.name },
+          merged.files,
+        ),
+      };
+    trees.push({ place, root: rootOfPlace(ctx, place), branch, worktree });
+  }
+  return { trees };
+}
 
 /**
  * `run gate <work>`: once every spec is through G2, takes the default branch into the epic's
@@ -464,24 +616,13 @@ export async function runGate(ctx: Ctx, work: string, lock: LockOptions) {
     await release(ctx, st, right);
     return { work, ...describeEpicPlan(plan) };
   }
+  const taken_in = await epicTreesTakenIn(ctx, doc, work);
+  if ("conflict" in taken_in) return taken_in.conflict;
   const targets = [];
-  const base = await fetchDefaultBranch(ctx.root);
-  for (const place of await epicTrees(ctx, doc)) {
-    const branch = epicBranch(work);
-    const root = rootOfPlace(ctx, place);
-    await ensureEpicBranch(place.main, work);
-    const worktree = await ensureWorktree(place.main, branch, epicWorktreeName(work));
-    const merged = await takeIn(worktree, branch, { ref: `refs/remotes/origin/${base.name}` });
-    if (merged.kind === "conflict")
-      return conflictResult(
-        work,
-        undefined,
-        { repo: place.repo, branch, worktree, from: base.name },
-        merged.files,
-      );
-    // The hub's branch carries the document G1 merged: nothing to accept there once it is in.
-    if ((await pushedBranch(root, branch))?.ahead) targets.push({ repo: place.repo, root, branch });
-  }
+  // The hub's branch carries the document G1 merged: nothing to accept there once it is in.
+  for (const t of taken_in.trees)
+    if ((await pushedBranch(t.root, t.branch))?.ahead)
+      targets.push({ repo: t.place.repo, root: t.root, branch: t.branch });
   const opened = await openGate(ctx, st.derived, {
     about: right.about,
     gate: "G3",
@@ -498,6 +639,150 @@ export async function runGate(ctx: Ctx, work: string, lock: LockOptions) {
     message: opened.message,
     changes: opened.changes,
     unanswered: unanswered(st, work),
+  };
+}
+
+/**
+ * `run accept <work>`: the epic's own phase once every spec is through G2 (an epic with several
+ * specs): its goals are checked on the epic's branch, every spec merged into it and the default
+ * branch taken in. Like a spec's phase it is given to a fresh agent, takes shared environments
+ * when its plan names them, and is recorded with `run record <work>`. G3 opens after it.
+ */
+export async function runAccept(ctx: Ctx, work: string, lock: LockOptions) {
+  let st = await loadState(ctx);
+  const doc = st.docs.get(work);
+  if (!st.derived.works[work] || !doc) throw new Error(`there is no epic ${work}`);
+  const right = epicRight(work);
+  let plan = planEpic(st, work, doc);
+  if (plan.kind !== "accept") return { work, ...describeEpicPlan(plan) };
+  const taken = await acquire(ctx, st, right, lock);
+  if (!taken.held)
+    return {
+      work,
+      kind: "waiting",
+      reason: "lock",
+      ...(taken.holder ? { holder: who(taken.holder), since: taken.holder.at } : {}),
+    };
+  st = await loadState(ctx);
+  plan = planEpic(st, work, doc);
+  if (plan.kind !== "accept") {
+    await release(ctx, st, right);
+    return { work, ...describeEpicPlan(plan) };
+  }
+  const prepared = await epicTreesTakenIn(ctx, doc, work);
+  if ("conflict" in prepared) return prepared.conflict;
+  const first = prepared.trees[0]?.worktree ?? ctx.root;
+  let granted: { environments: string[]; profile: EnvironmentProfile } | undefined;
+  if (plan.needs) {
+    const got = await takeEnvironments(ctx, st, right.about, plan.needs, first, lock);
+    if (!got.held) {
+      await release(ctx, await loadState(ctx, { ingest: false }), right);
+      return waitingForEnvironment(work, undefined, got);
+    }
+    granted = got;
+  }
+  const paths = await pathsAt(ctx.root);
+  await appendEvent(ctx, "phase.started", right.about, {
+    phase: ACCEPT_PHASE,
+    session: ctx.session,
+  });
+  const profile = granted?.profile ?? (await profileOf(ctx, first));
+  const given = {
+    epic: { id: work, title: doc.title, path: epicDocPath(paths, work) },
+    specs: doc.specs,
+    branch: epicBranch(work),
+    /** One worktree of the epic's branch per repository: the components are built and run from there. */
+    trees: prepared.trees.map((t) => ({ repo: t.place.repo, worktree: t.worktree })),
+    outcome: outcomePath(work, "epic", ACCEPT_PHASE),
+    ...e2eGiven(profile, granted?.environments),
+  };
+  return {
+    work,
+    kind: "phase",
+    phase: ACCEPT_PHASE,
+    skill: ACCEPT_SKILL,
+    phases: [ACCEPT_PHASE],
+    given,
+  };
+}
+
+/**
+ * `run record <work>`: the outcome of the epic's accept phase. Done lets G3 open; a failing goal
+ * sends the specs it names back to the phases it names (as a refused G3 does); anything else
+ * waits for a person.
+ */
+export async function runRecordAccept(ctx: Ctx, work: string, raw: unknown) {
+  const o = parseOutcome(raw);
+  const st = await loadState(ctx, { ingest: false });
+  const doc = st.docs.get(work);
+  if (!st.derived.works[work] || !doc) throw new Error(`there is no epic ${work}`);
+  const about: About = { kind: "work", id: work };
+  const running = st.derived.running[aboutKey(about)];
+  if (running?.phase !== ACCEPT_PHASE)
+    throw new Error(`no accept phase of ${work} is running: ask \`run accept\` first`);
+  if (running.session !== ctx.session)
+    throw new Error(`the running phase belongs to session ${running.session}, not ${ctx.session}`);
+  if (o.outcome === "blocked" && !o.note?.trim())
+    throw new Error("a blocked phase says what blocks it (note)");
+  if (o.skip) throw new Error("the accept phase skips nothing");
+  const redone = (o.specs ?? []).map((r) => {
+    const found = doc.specs.find((s) => s.id === r.spec);
+    if (!found) throw new Error(`epic ${work} has no spec ${r.spec}`);
+    return { spec: found, from: r.from, note: r.note };
+  });
+  if (o.outcome === "redo") {
+    if (redone.length === 0) throw new Error("a redo of the epic names the specs to redo (specs)");
+    for (const r of redone) {
+      const phases = phasesOf(st, work, r.spec);
+      const to =
+        r.from ??
+        REJECT_RESTART[modeOf(r.spec, st.derived.works[work]?.specs[r.spec.id]?.raisedToFull)];
+      if (!phases.includes(to) || !r.note.trim())
+        throw new Error(
+          `spec ${r.spec.id}: a redo goes back to ${phases.join(", ")}, and says why`,
+        );
+    }
+  }
+  let resources: string[] = [];
+  if (o.outcome === "needs-resource") {
+    const place = await placeOf(ctx, doc.specs[0]?.component ?? "");
+    const tree = await ensureWorktree(place.main, epicBranch(work), epicWorktreeName(work));
+    resources = await checkNeeds(ctx, st, about, ACCEPT_PHASE, o, tree);
+  }
+  const outcome =
+    o.outcome === "redo"
+      ? { kind: "redo", from: ACCEPT_PHASE }
+      : o.outcome === "needs-resource"
+        ? { kind: "needs-resource", resources }
+        : { kind: o.outcome };
+  await appendEvent(ctx, "phase.finished", about, {
+    phase: ACCEPT_PHASE,
+    outcome,
+    ...(o.note ? { note: o.note } : {}),
+  });
+  let message: string | undefined;
+  if (o.outcome === "blocked")
+    message = await openBlocked(
+      ctx,
+      about,
+      `${work}-accept`,
+      `The accept phase of ${work} is blocked: ${o.note}`,
+    );
+  for (const r of redone) {
+    const now = await loadState(ctx, { ingest: false });
+    await sendBack(ctx, now, work, r.spec, r.from, r.note, ACCEPT_PHASE);
+  }
+  const after = await loadState(ctx, { ingest: false });
+  await releaseEnvironments(ctx, after.derived, about);
+  // Done stays with this session: it opens G3 next. The others give the right up.
+  if (o.outcome === "blocked" || o.outcome === "redo")
+    await release(ctx, after, epicRight(work), o.outcome);
+  return {
+    work,
+    phase: ACCEPT_PHASE,
+    outcome: outcome.kind,
+    ...(message ? { message } : {}),
+    next: describeEpicPlan(planEpic(after, work, doc)),
   };
 }
 
@@ -591,10 +876,46 @@ export async function runSync(
   };
 }
 
+/** The phases a spec runs: by its mode. */
+function phasesOf(st: State, work: string, spec: EpicSpec): readonly string[] {
+  return PHASES[modeOf(spec, st.derived.works[work]?.specs[spec.id]?.raisedToFull)];
+}
+
+/**
+ * Sends a spec that passed G2 back to a phase: the open G3 changes are closed (their round is
+ * over), and the spec's next G2 is a new round; G3 opens again once every spec is through.
+ */
+async function sendBack(
+  ctx: Ctx,
+  st: State,
+  work: string,
+  spec: EpicSpec,
+  from: string | undefined,
+  reason: string | undefined,
+  by: string,
+): Promise<string> {
+  const phases = phasesOf(st, work, spec);
+  const mode = modeOf(spec, st.derived.works[work]?.specs[spec.id]?.raisedToFull);
+  const to = from ?? REJECT_RESTART[mode];
+  if (!phases.includes(to)) throw new Error(`a redo goes back to ${phases.join(", ")}, not ${to}`);
+  if (!reason?.trim()) throw new Error("a redo says why");
+  if (st.derived.running[`spec:${work}/${spec.id}`])
+    throw new Error(`a phase of spec ${spec.id} is running: record its outcome first`);
+  const own: About = { kind: "work", id: work };
+  for (const c of Object.values(st.derived.changes))
+    if (aboutKey(c.about) === aboutKey(own) && c.gate === "G3" && c.status === "open")
+      await appendEvent(ctx, "change.closed", own, { change: c.change });
+  await appendEvent(ctx, "phase.finished", specAbout(work, spec.id), {
+    phase: by,
+    outcome: { kind: "redo", from: to },
+    note: reason,
+  });
+  return to;
+}
+
 /**
  * `run redo <work>/<spec>`: sends a spec that passed G2 back to a phase, when the epic's G3 was
- * refused and its reason names the spec. The open G3 changes are closed (their round is over), and
- * the spec's next G2 is a new round; G3 opens again once every spec is through.
+ * refused and its reason names the spec.
  */
 export async function runRedo(
   ctx: Ctx,
@@ -603,80 +924,141 @@ export async function runRedo(
   opts: { from?: string | undefined; reason?: string | undefined },
 ) {
   const st = await loadState(ctx);
-  const { doc } = specOf(st, work, specId);
+  const { doc, spec } = specOf(st, work, specId);
   const plan = planEpic(st, work, doc);
   if (plan.kind !== "g3-refused" && plan.kind !== "g3")
     throw new Error(`epic ${work} has no G3 to redo a spec for`);
-  if (st.derived.running[`spec:${work}/${specId}`])
-    throw new Error(`a phase of spec ${specId} is running: record its outcome first`);
-  const from = opts.from ?? REJECT_RESTART;
-  if (!(LIGHT_PHASES as readonly string[]).includes(from))
-    throw new Error(`a redo goes back to ${LIGHT_PHASES.join(", ")}, not ${from}`);
   if (!opts.reason?.trim()) throw new Error("a redo says why (--reason)");
-  const about = specAbout(work, specId);
-  const own: About = { kind: "work", id: work };
-  for (const c of Object.values(st.derived.changes))
-    if (aboutKey(c.about) === aboutKey(own) && c.gate === "G3" && c.status === "open")
-      await appendEvent(ctx, "change.closed", own, { change: c.change });
-  await appendEvent(ctx, "phase.finished", about, {
-    phase: "release",
-    outcome: { kind: "redo", from },
-    note: opts.reason,
-  });
+  const from = await sendBack(ctx, st, work, spec, opts.from, opts.reason, "release");
   return { work, spec: specId, from };
 }
 
 // --- run record -----------------------------------------------------------
 
 export const PhaseOutcome = z.strictObject({
-  outcome: z.enum(["done", "redo", "blocked"]),
+  outcome: z.enum(["done", "redo", "blocked", "needs-resource"]),
   /** For a redo: the phase to go back to. */
   from: z.string().optional(),
   /** What happened; for blocked, what a person has to fix. */
   note: z.string().optional(),
+  /** For needs-resource: the environments (an id, or `pool:<name>`) the checks need. */
+  resources: z.array(z.string().min(1)).optional(),
+  /** For done: later phases that do not apply here, and are passed over. */
+  skip: z.array(z.string().min(1)).optional(),
+  /** For the epic's accept phase, a redo: the specs to send back, and from where. */
+  specs: z
+    .array(
+      z.strictObject({ spec: z.string().min(1), from: z.string().optional(), note: z.string() }),
+    )
+    .optional(),
 });
 export type PhaseOutcome = z.infer<typeof PhaseOutcome>;
 
-export async function runRecord(ctx: Ctx, work: string, specId: string, raw: unknown) {
+function parseOutcome(raw: unknown): PhaseOutcome {
   const parsed = PhaseOutcome.safeParse(raw);
   if (!parsed.success) throw new Error(`not a phase outcome:\n${z.prettifyError(parsed.error)}`);
-  const o = parsed.data;
+  return parsed.data;
+}
+
+/** What a phase may say about the environments it needs: only a phase that can, and only real ones. */
+async function checkNeeds(
+  ctx: Ctx,
+  st: State,
+  about: About,
+  phase: string,
+  o: PhaseOutcome,
+  root: string,
+): Promise<string[]> {
+  if (!LOCKING_PHASES.includes(phase) && phase !== ACCEPT_PHASE)
+    throw new Error(`phase ${phase} takes no shared environment`);
+  if (!o.resources || o.resources.length === 0)
+    throw new Error("needs-resource names the environments (resources)");
+  if (requestsOf(st.derived, about).length > 0)
+    throw new Error("the environments are held already: run the checks and record the result");
+  const unknown = unknownNeeds((await profileOf(ctx, root)).profile, o.resources);
+  if (unknown.length > 0)
+    throw new Error(
+      `resources: ${unknown.join(", ")} is neither an environment nor a pool of shared environments in ${E2E_PROFILE}`,
+    );
+  return o.resources;
+}
+
+/** The blocking message a blocked phase leaves: its answer is a fix in the world. */
+async function openBlocked(ctx: Ctx, about: About, label: string, text: string): Promise<string> {
+  const id = `blocked-${label}-${randomBytes(3).toString("hex")}`;
+  await appendEvent(ctx, "message.opened", about, {
+    id,
+    messageKind: "blocked",
+    text,
+    blocking: true,
+    options: [{ key: "fixed", label: "It is fixed in the world; run again" }],
+  });
+  return id;
+}
+
+export async function runRecord(ctx: Ctx, work: string, specId: string, raw: unknown) {
+  const o = parseOutcome(raw);
   const st = await loadState(ctx, { ingest: false });
-  specOf(st, work, specId);
+  const { spec } = specOf(st, work, specId);
   const about = specAbout(work, specId);
   const running = st.derived.running[`spec:${work}/${specId}`];
   if (!running) throw new Error(`no phase of ${work}/${specId} is running: ask \`run next\` first`);
   if (running.session !== ctx.session)
     throw new Error(`the running phase belongs to session ${running.session}, not ${ctx.session}`);
   const phase = running.phase;
+  const phases = phasesOf(st, work, spec);
+  const at = phases.indexOf(phase);
   if (o.outcome === "redo") {
-    const at = (LIGHT_PHASES as readonly string[]).indexOf(phase);
-    const from = o.from === undefined ? -1 : (LIGHT_PHASES as readonly string[]).indexOf(o.from);
+    const from = o.from === undefined ? -1 : phases.indexOf(o.from);
     if (from < 0 || from > at)
       throw new Error(
-        `a redo goes back to ${LIGHT_PHASES.slice(0, at + 1).join(", ")}, not ${o.from ?? "nothing"}`,
+        `a redo goes back to ${phases.slice(0, at + 1).join(", ")}, not ${o.from ?? "nothing"}`,
       );
   }
   if (o.outcome === "blocked" && !o.note?.trim())
     throw new Error("a blocked phase says what blocks it (note)");
-  const outcome = o.outcome === "redo" ? { kind: "redo", from: o.from } : { kind: o.outcome };
+  for (const s of o.skip ?? []) {
+    if (o.outcome !== "done") throw new Error("only a finished phase says what does not apply");
+    if (!SKIPPABLE.includes(s) || phases.indexOf(s) <= at)
+      throw new Error(`${s} cannot be skipped from ${phase} (${SKIPPABLE.join(", ")}, after it)`);
+  }
+  let resources: string[] = [];
+  if (o.outcome === "needs-resource") {
+    const place = await placeOf(ctx, spec.component);
+    const tree = await ensureWorktree(
+      place.main,
+      specBranch(work, specId),
+      specWorktreeName(work, specId),
+    );
+    resources = await checkNeeds(ctx, st, about, phase, o, tree);
+  }
+  const outcome =
+    o.outcome === "redo"
+      ? { kind: "redo", from: o.from }
+      : o.outcome === "needs-resource"
+        ? { kind: "needs-resource", resources }
+        : { kind: o.outcome };
   await appendEvent(ctx, "phase.finished", about, {
     phase,
     outcome,
     ...(o.note ? { note: o.note } : {}),
   });
-  let blockedMessage: string | undefined;
-  if (o.outcome === "blocked") {
-    blockedMessage = `blocked-${work}-${specId}-${phase}-${randomBytes(3).toString("hex")}`;
-    await appendEvent(ctx, "message.opened", about, {
-      id: blockedMessage,
-      messageKind: "blocked",
-      text: `Phase ${phase} of ${work}/${specId} is blocked: ${o.note}`,
-      blocking: true,
-      options: [{ key: "fixed", label: "It is fixed in the world; run again" }],
+  if (o.skip && o.skip.length > 0)
+    await appendEvent(ctx, "phase.finished", about, {
+      phase,
+      outcome: { kind: "skipped", phases: o.skip },
     });
-  }
+  let blockedMessage: string | undefined;
+  if (o.outcome === "blocked")
+    blockedMessage = await openBlocked(
+      ctx,
+      about,
+      `${work}-${specId}-${phase}`,
+      `Phase ${phase} of ${work}/${specId} is blocked: ${o.note}`,
+    );
   const after = await loadState(ctx, { ingest: false });
+  // The phase is recorded, whatever it said: its environments are free for the next in line.
+  await releaseEnvironments(ctx, after.derived, about);
   if (o.outcome === "blocked") await release(ctx, after, specRight(work, specId), "blocked");
   const next = planSpec(after, work, specOf(after, work, specId).spec);
   return {
@@ -725,6 +1107,17 @@ export async function runFinish(ctx: Ctx, work: string, opts: { dryRun?: boolean
           reason: "the work was stopped",
         });
     }
+    for (const r of Object.values(st.derived.requests))
+      if (
+        !r.released &&
+        isEnvResource(r.resource) &&
+        (r.about.kind === "spec" || r.about.kind === "work") &&
+        (r.about.kind === "spec" ? r.about.work : r.about.id) === work
+      )
+        await appendEvent(ctx, "lock.released", r.about, {
+          request: r.id,
+          reason: "the work was stopped",
+        });
     const own = st.derived.locks[epicRunResource(work)];
     for (const r of own ? [own.holder, ...own.waiting] : [])
       await appendEvent(

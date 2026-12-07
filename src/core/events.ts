@@ -65,7 +65,7 @@ export const Outcome = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("done") }),
   z.strictObject({ kind: z.literal("redo"), from: id }),
   z.strictObject({ kind: z.literal("blocked") }),
-  z.strictObject({ kind: z.literal("needs-resource"), resource: id }),
+  z.strictObject({ kind: z.literal("needs-resource"), resources: z.array(id).min(1) }),
   z.strictObject({ kind: z.literal("skipped"), phases: z.array(id).min(1) }),
 ]);
 export type Outcome = z.infer<typeof Outcome>;
