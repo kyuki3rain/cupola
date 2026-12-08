@@ -39,6 +39,14 @@ export async function adaptersFor(root: string): Promise<Adapter[]> {
         const path = epicDocPath(await pathsAt(root), work);
         return parseEpicDoc(await git(root, ["show", `${ref}:${path}`]), path).title;
       },
+      epicSpecs: async (work) => {
+        const ref = (await fetchDefaultBranch(root).catch(() => undefined))?.ref;
+        if (!ref) return undefined;
+        const path = epicDocPath(await pathsAt(root), work);
+        return parseEpicDoc(await git(root, ["show", `${ref}:${path}`]), path).specs.map(
+          (x) => x.id,
+        );
+      },
       repo: (name) => {
         const slug = name === "origin" ? hubSlug : name;
         // Repositories other than the hub's are reached through their own checkouts, which the

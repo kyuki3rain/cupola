@@ -61,6 +61,8 @@ export interface GithubOptions {
    * documents). A failure or no answer is not an error: the release note names the id alone.
    */
   epicTitle?(work: string): Promise<string | undefined> | string | undefined;
+  /** The specs the epic's document has, when it can be read: the log only knows the ones that started. */
+  epicSpecs?(work: string): Promise<string[] | undefined> | string[] | undefined;
 }
 
 const workOfAbout = (about: About): string =>
@@ -171,12 +173,17 @@ interface Notice {
  * The last spec of an epic with several specs was accepted: the change merged last says so,
  * until the release gate opens (then it is the AI's turn and a gate shows).
  */
-function acceptedNotice(view: View, c: ChangeState, t: Texts): Notice | undefined {
+function acceptedNotice(
+  view: View,
+  c: ChangeState,
+  t: Texts,
+  documented?: string[],
+): Notice | undefined {
   const w = view.derived.works[workOf(c)];
   if (c.status !== "merged" || c.gate !== "G2" || c.about.kind !== "spec" || w?.kind !== "epic")
     return undefined;
   if (w.state === "done" || w.state === "stopped") return undefined;
-  const specs = Object.keys(w.specs);
+  const specs = documented && documented.length > 0 ? documented : Object.keys(w.specs);
   if (specs.length < 2) return undefined;
   const changes = Object.values(view.derived.changes).filter((x) => workOf(x) === w.id);
   if (changes.some((x) => x.gate === "G3")) return undefined;
@@ -307,9 +314,10 @@ export function githubAdapter(opts: GithubOptions): Adapter {
     c: ChangeState,
     showing: OpenMessage[],
     s: { flipped: boolean; has(key: string): boolean },
+    documented?: string[],
   ): Notice[] {
     const out: Notice[] = [];
-    const accepted = acceptedNotice(view, c, t);
+    const accepted = acceptedNotice(view, c, t, documented);
     if (accepted) out.push(accepted);
     if (c.status !== "open") return out;
     // (a) A hold took effect: its question is on this pull request.
@@ -464,10 +472,20 @@ export function githubAdapter(opts: GithubOptions): Adapter {
             if (id && !ours.has(id)) ours.set(id, comment);
           }
           // 2a. What happened to the work, said before the messages it leads to.
-          for (const n of noticesOf(view, c, showing, {
-            flipped: flipped.has(c.change),
-            has: (key) => comments.some((x) => isNotice(x.body, key)),
-          })) {
+          const documented =
+            c.status === "merged" && c.about.kind === "spec"
+              ? await (async () => opts.epicSpecs?.(workOf(c)))().catch(() => undefined)
+              : undefined;
+          for (const n of noticesOf(
+            view,
+            c,
+            showing,
+            {
+              flipped: flipped.has(c.change),
+              has: (key) => comments.some((x) => isNotice(x.body, key)),
+            },
+            documented,
+          )) {
             // A pull request that was closed or merged is told nothing of what is yet to come.
             if (c.status === "open" && pr.state !== "open") continue;
             if (comments.some((x) => isNotice(x.body, n.key))) continue;
