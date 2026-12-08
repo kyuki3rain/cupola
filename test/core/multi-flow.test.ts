@@ -142,6 +142,12 @@ describe("two specs in one repository, through G3", () => {
     st = await cupola(w, ["status"]);
     expect(st.json.steps[0]).toMatchObject({ who: "person" });
     expect(st.json.steps[0].do).toMatch(/release the epic/);
+    // G3 says what it releases: each spec, its merged G2 change, where to try it, and what merging does.
+    const g3text = st.json.open.find((m: Record<string, string>) => m.id === g3.json.message).text;
+    expect(g3text).toMatch(/holds 2 specs/);
+    expect(g3text).toMatch(/- pay \[.*\]: G2 merged: spec\/shop\/pay into epic\/shop/);
+    expect(g3text).toMatch(/shop\/pay\/note\.md|shop\/pay\/notes\/impl\.md/);
+    expect(g3text).toMatch(/After you merge: the epic is released\./);
     expect(st.json.works.shop.state).toBe("running");
     // Asking again opens nothing new.
     expect((await cupola(w, ["run", "gate", "shop", ...S1])).json).toMatchObject({
@@ -177,9 +183,7 @@ describe("two specs in one repository, through G3", () => {
     expect(existsSync(join(w.base, "hub.worktrees", "shop--pay"))).toBe(false);
     expect(existsSync(join(w.base, "hub.worktrees", "epic-shop"))).toBe(false);
     st = await cupola(w, ["status"]);
-    expect(st.json.steps.find((s: Record<string, string>) => s.work === "shop")).toMatchObject({
-      who: "none",
-    });
+    expect(st.json.steps.find((s: Record<string, string>) => s.work === "shop")).toBeUndefined();
   }, 180_000);
 
   it("a refused G3 sends a named spec back, and G3 opens again once it is through", async () => {

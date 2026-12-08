@@ -361,6 +361,20 @@ describe("whose turn", () => {
     expect(t.next.kind === "person" && t.next.message.id).toBe("q1");
   });
 
+  it("names a blocking message that is not a gate before an older gate", () => {
+    const d = run([
+      ...started(),
+      gateMessage("g2", spec("e1", "s1"), "G2"),
+      question("c", work("e1")),
+    ]);
+    const t = whoseTurn(d);
+    expect(t.persons.map((m) => m.id)).toEqual(["g2", "c"]);
+    expect(t.next.kind === "person" && t.next.message.id).toBe("c");
+    // With nothing else blocking, the gate is next.
+    const only = whoseTurn(run([...started(), gateMessage("g2", spec("e1", "s1"), "G2")]));
+    expect(only.next.kind === "person" && only.next.message.id).toBe("g2");
+  });
+
   it("is also the AI's while someone's words wait to be read, and then cupola-talk is next", () => {
     const heard = ev(
       "words.received",

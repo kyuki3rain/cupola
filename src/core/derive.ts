@@ -805,7 +805,13 @@ export function whoseTurn(d: Derived, scope?: About, person?: string): Turn {
   // Words come first: a person who spoke is waiting for the reading, and it may change what is open.
   if (waiting.length > 0) next = { kind: "ai", step: "talk", words: waiting };
   else if (unexplained) next = { kind: "ai", step: "no-go-follow-up", unexplained };
-  else if (persons[0]) next = { kind: "person", message: persons[0] };
+  // The oldest blocking message that is not a gate comes first: a confirmation, a hold question or a
+  // follow-up is what stands in the way, and the gate (whose merge the person may think of first) waits.
+  else if (persons[0])
+    next = {
+      kind: "person",
+      message: persons.find((m) => m.messageKind !== "gate") ?? persons[0],
+    };
   else if (held)
     next = {
       kind: "ai",

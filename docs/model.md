@@ -199,6 +199,10 @@ A gate is a point fixed in advance where a person must judge.
   change stays, and the gate opens again, as a new round, once the phases are done. `status` shows
   "the base moved" for such a spec from the branches as last fetched (`sync` fetches them); a base that
   is not ahead changes nothing.
+- **What the gate says.** A G2 that is the release (one spec) says so, and that merging it releases the
+  epic. G3 lists the epic's specs, each with its component, mode, delivery, the G2 changes merged into
+  the epic's branch, and where to read how to try it (the spec's note on the epic branch), and ends with
+  "after you merge: the epic is released".
 - **A gate that needs several merges** (its changes are in several repositories) is answered only when
   all of them are merged.
 - **The release has one fixed order.** Code is deployed first; runbooks are followed after it, in the
@@ -261,7 +265,9 @@ stateDiagram-v2
 Whose turn it is follows from the log:
 
 - **A person's**, for every open blocking message addressed to them (or to anyone trusted, if no one is
-  named). Status lists them all; the next step it gives a person is the oldest of them.
+  named). Status lists them all. The next step it gives a person is the oldest of them that is not a
+  gate (a confirmation, a hold question, a stale-lock question, a follow-up), and a gate only when
+  nothing else blocks: what stands in the way comes before the merge a person may think of first.
 - **The AI's**, when no blocking message is open, or when someone's words have not been interpreted yet
   (the next step is then `cupola-talk`).
 
@@ -334,6 +340,12 @@ in the wrong place.
   "decided by <person>: <choice>", so that the epic read at G2 is true. (Found in a trial: a departure answered after G1 was
   recorded and became an ADR, but the build still followed the epic's text, and a review's redo replaced
   the person's reason.)
+- **A finished work shows no step once it is tidied up.** A released or stopped work has a tidy-up
+  step only while a worktree, a local branch or a lock of it is left (derived from them, so no event
+  records the tidy-up); after `run finish` only its one-line state remains in the status.
+- **Language.** Text the AI writes to people (questions, confirmations, readings, hold questions) is in
+  the configured `language`, whatever language the person wrote in; people may write in any language
+  and the AI reads it.
 - **Stop** cleans up: worktrees and local branches go, and the work's locks are released.
 - **Epic branches are per repository.** `epic/<id>` exists in every repository where a spec works; with
   two or more specs, a spec's G2 change targets it, and G3 opens one change per repository whose epic

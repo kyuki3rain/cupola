@@ -14,6 +14,9 @@ Arguments: none (read what is waiting), or what a person just said, with who the
 
 Write what humans read — your replies, the confirmation texts, your report — in the language set in
 `.cupola/config.json` (`language`); what only agents read, in English. IDs and keys stay English.
+Everything you write **to** people (replies, confirmations, readings shown back, the hold question, the
+follow-up of a No-Go) is in that configured `language`, whatever language the person wrote in. A person may
+write in any language: you read it, and answer in the configured one.
 
 ## Rules
 

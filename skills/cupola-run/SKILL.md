@@ -14,7 +14,8 @@ Argument: the epic id, or a catalog's id (the work `cupola catalog new` created:
 operation id is refused: operations are not run, a person walks through them (`cupola-operate`).
 
 Write what humans read — your report — in the language set in `.cupola/config.json` (`language`); notes
-and outcomes, which only agents read, in English. IDs and keys stay English.
+and outcomes, which only agents read, in English. IDs and keys stay English. Anything you word for people
+(a message, a question) is in the configured `language`, whatever language they wrote in.
 
 ## Rules
 
@@ -154,6 +155,10 @@ for the epic.
      repository that has something to release, opened together. A `kind: "conflict"` is handled as in 3.1:
      resolve (textual) and `cupola run sync <epic> --session <name>`, or give it up with `--blocked`;
      then `run gate` again. Then step 4 (the release is the merge of every change of G3).
+   - **After the last G2 of a multi-spec epic merges, go straight on**: run the accept phase and open G3
+     in the same run, without waiting for anyone. The human has nothing to do until G3 is open; do not
+     report "waiting" between the last G2 and G3. G3's message lists each spec, its merged G2 changes and where
+     to read how to try it, and says that merging releases the epic.
    - `epic.step: "redo"`: G3 was answered No-Go (`reason`). Read the reason; for each spec it names, `cupola
      run redo <epic>/<spec> --from <phase> --reason "<why>"` (the phase the reason names; `build` when
      it names none). A reason that names no spec is a question for its author: say so in the report (step 7)
@@ -175,6 +180,9 @@ for the epic.
      blocked, held, stopped, released), and whose turn it is. When held: by whom, and that the hold question
      is theirs. When non-blocking questions are unanswered (`unanswered` in the `run next` results), list
      them with the recommendation taken, so that a person can still depart from it at the gate.
+   - *Who does what next*: say it plainly, for the person and for the AI: what the person does now
+     (merge which branch to accept which gate, answer which message), or that they have nothing to do yet
+     and what you do next (for instance: "the accept phase runs, then G3 opens; you do nothing until then").
    - *Next*: exactly the one step `status` gives for each item that has one (a person's action, or a
      skill), or nothing when the epic is released and no operation is ready. After a release say what comes
      next in plain words: nothing; the operations ready to start (`cupola-operate <operation>`, each named);

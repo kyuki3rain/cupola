@@ -77,7 +77,7 @@ async function catalogTreeLeft(ctx: Ctx, component: string, id: string): Promise
  * The one next step of an operation (docs/model.md, "operation"): a person starts it and carries
  * out each step, so its turn is the person's, except while it waits for the one before it.
  */
-function operationStep(view: OperationView, st: State): Step {
+function operationStep(view: OperationView, st: State): Step | undefined {
   const w = st.derived.works[view.id];
   const base = { work: view.id };
   const detail = `${view.runbook || "a runbook"}${Object.keys(view.params).length > 0 ? ` (${params(view.params)})` : ""}`;
@@ -132,7 +132,7 @@ function operationStep(view: OperationView, st: State): Step {
     }
     case "done":
     case "stopped":
-      return { ...base, who: "none", do: `Operation ${view.id} is ${view.status}` };
+      return undefined;
   }
 }
 
@@ -183,15 +183,15 @@ async function catalogSteps(ctx: Ctx, st: State, id: string): Promise<Step[]> {
       st.derived.locks[epicRunResource(id)] !== undefined ||
       (await catalogTreeLeft(ctx, w.component, id));
     const what = w.state === "done" ? "recorded" : "stopped";
+    // Once tidied up, the state line under the work list is all that is left.
+    if (!left) return [];
     return [
-      left
-        ? {
-            ...base,
-            who: "ai",
-            do: `Catalog ${id} is ${what}; tidy up and free the catalog of ${w.component}`,
-            skill: run,
-          }
-        : { ...base, who: "none", do: `Catalog ${id} is ${what}` },
+      {
+        ...base,
+        who: "ai",
+        do: `Catalog ${id} is ${what}; tidy up and free the catalog of ${w.component}`,
+        skill: run,
+      },
     ];
   }
   const plan = planCatalog(st, id);
@@ -240,7 +240,8 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
   const run = (work: string) => `cupola-run ${work}`;
   for (const w of Object.values(st.derived.works)) {
     if (w.kind === "operation") {
-      steps.push(operationStep(viewOf(st, w.id), st));
+      const step = operationStep(viewOf(st, w.id), st);
+      if (step) steps.push(step);
       continue;
     }
     if (w.kind === "catalog") {
@@ -318,16 +319,14 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
         (stopped && st.derived.locks[epicRunResource(w.id)] !== undefined) ||
         catalogsLeft(st.derived, w.id) ||
         (await treesLeft(ctx, st, w.id, doc));
-      steps.push(
-        left
-          ? {
-              work: w.id,
-              who: "ai",
-              do: `Epic ${w.id} is ${stopped ? "stopped" : "released"}; tidy up its worktrees`,
-              skill: run(w.id),
-            }
-          : { work: w.id, who: "none", do: `Epic ${w.id} is ${stopped ? "stopped" : "released"}` },
-      );
+      // A finished work shows a step only while there is something to tidy up; afterwards its state line is all.
+      if (left)
+        steps.push({
+          work: w.id,
+          who: "ai",
+          do: `Epic ${w.id} is ${stopped ? "stopped" : "released"}; tidy up its worktrees`,
+          skill: run(w.id),
+        });
       continue;
     }
     if (!doc) {

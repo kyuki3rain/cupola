@@ -15,7 +15,8 @@ No-Go, or one that was held and rethought (`cupola status --json`: the epic is `
 
 Write what humans read (the title, the use cases, the points to judge) in the language set in
 `.cupola/config.json` (`language`); goals, verification and notes, which agents read, in English. IDs and
-keys stay English.
+keys stay English. Questions, option labels and every other text a person reads are in that `language`,
+whatever language the request was written in; the person may write in any language and you read it.
 
 ## Rules
 
@@ -103,9 +104,19 @@ keys stay English.
 6. For each point you could not settle: it is already in "To judge at G1" from step 3 as adopted with
    your recommendation; open a non-blocking message so that it stays visible after G1 (its option keys in
    plain words, see the rule above):
-   `cupola append` with `{"kind":"message.opened","about":{"kind":"work","id":"<id>"},
-   "messageKind":"question","text":"<the point and why>","blocking":false,"options":[{"key":"<a>"},
-   {"key":"<b>"}],"recommendation":"<a>"}` on stdin. Do this once the epic exists (step 5).
+   `cupola append` with this JSON on stdin:
+
+   ```json
+   {"kind":"message.opened","about":{"kind":"work","id":"<id>"},"messageKind":"question",
+    "text":"<what was adopted and the alternative, in one or two plain sentences>","blocking":false,
+    "options":[{"key":"<adopted-choice>","label":"<what it means for the person>"},
+               {"key":"<alternative>","label":"<what it means for the person>"}],
+    "recommendation":"<adopted-choice>"}
+   ```
+
+   `text` is all a person sees on the host besides the options: it states the choice you adopted and the
+   alternative in one or two plain sentences (what changes for them, not how it is built). Every option has a
+   `label`. Do this once the epic exists (step 5).
 7. Do not merge. Do not run anything else.
 
 ## Report
