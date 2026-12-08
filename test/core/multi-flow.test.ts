@@ -401,3 +401,91 @@ describe("two specs in two repositories", () => {
     expect(git(svc.mine, "branch", "--list", "spec/*")).toBe("");
   }, 240_000);
 });
+
+describe("a spec at G2 whose base moved", () => {
+  /** Two independent light specs, both through their phases and at G2; the first one is merged into the epic's branch. */
+  async function twoAtG2(taxFile: string) {
+    const w = world();
+    const file = join(w.base, "shop.md");
+    writeFileSync(
+      file,
+      front(`  - id: pay
+    component: api
+    mode: light
+    delivery: deploy
+  - id: tax
+    component: api
+    mode: light
+    delivery: deploy`),
+    );
+    expect((await cupola(w, ["epic", "new", "shop", "--file", file])).code).toBe(0);
+    merge(w, "epic/shop", "squash");
+    await cupola(w, ["sync"]);
+    const phases = ["note", "build", "verify", "review"];
+    await runPhases(w, phases, "shop/pay", { "src/pay.txt": "pay\n", "src/shared.txt": "pay\n" });
+    await runPhases(w, phases, "shop/tax", { [taxFile]: "tax\n" });
+    for (const spec of ["pay", "tax"])
+      expect((await cupola(w, ["run", "next", `shop/${spec}`, ...S1])).json.opened).toBe(true);
+    merge(w, "spec/shop/pay", "squash", "epic/shop");
+    await cupola(w, ["sync"]);
+    return w;
+  }
+
+  it("shows the hint in status, takes a clean base in, verifies again and reopens the gate", async () => {
+    const w = await twoAtG2("src/tax.txt");
+    const st = await cupola(w, ["status"]);
+    const step = st.json.steps.find((s: Record<string, string>) => s.spec === "tax");
+    expect(step.do).toMatch(/The base moved: `cupola-run` will take it in/);
+
+    // The base is taken in and pushed; the spec goes back to verify, with what came in as the reason.
+    const next = await cupola(w, ["run", "next", "shop/tax", ...S1]);
+    expect(next.json).toMatchObject({ kind: "phase", phase: "verify" });
+    expect(next.json.given.redoReason).toMatch(/base epic\/shop moved.*src\/pay\.txt/);
+    expect(existsSync(join(next.json.given.worktree, "src/pay.txt"))).toBe(true);
+    expect(git(w.remote, "show", "spec/shop/tax:src/pay.txt")).toBe("pay");
+    const after = await cupola(w, ["status"]);
+    expect(after.json.steps.find((s: Record<string, string>) => s.spec === "tax").do).not.toMatch(
+      /base moved/,
+    );
+
+    await cupola(w, ["run", "record", "shop/tax", ...S1], { stdin: { outcome: "done" } });
+    await runPhases(w, ["review"], "shop/tax");
+    const gate = await cupola(w, ["run", "next", "shop/tax", ...S1]);
+    expect(gate.json).toMatchObject({ reason: "gate", gate: "G2", opened: true });
+    // Nothing is ahead any more: the gate waits.
+    expect((await cupola(w, ["run", "next", "shop/tax", ...S1])).json).toMatchObject({
+      kind: "waiting",
+      reason: "gate",
+    });
+  }, 180_000);
+
+  it("returns a conflict at the gate, finishes with run sync, then verifies again", async () => {
+    const w = await twoAtG2("src/shared.txt");
+    const conflict = await cupola(w, ["run", "next", "shop/tax", ...S1]);
+    expect(conflict.json).toMatchObject({
+      kind: "conflict",
+      files: ["src/shared.txt"],
+      from: "epic/shop",
+    });
+    // Not resolved yet: still the same conflict, and the spec stays at its gate.
+    expect((await cupola(w, ["run", "sync", "shop/tax", ...S1])).json.kind).toBe("conflict");
+    writeFileSync(join(conflict.json.worktree, "src/shared.txt"), "pay and tax\n");
+    git(conflict.json.worktree, "add", "src/shared.txt");
+    const synced = await cupola(w, ["run", "sync", "shop/tax", ...S1]);
+    expect(synced.json).toMatchObject({ kind: "synced", redo: "verify" });
+    // Running sync again changes nothing more.
+    expect((await cupola(w, ["run", "sync", "shop/tax", ...S1])).json.redo).toBeUndefined();
+
+    const next = await cupola(w, ["run", "next", "shop/tax", ...S1]);
+    expect(next.json).toMatchObject({ kind: "phase", phase: "verify" });
+    expect(next.json.given.redoReason).toMatch(/moved and was taken in at G2/);
+    expect(git(w.remote, "show", "spec/shop/tax:src/shared.txt")).toBe("pay and tax");
+    await cupola(w, ["run", "record", "shop/tax", ...S1], { stdin: { outcome: "done" } });
+    await runPhases(w, ["review"], "shop/tax");
+    expect((await cupola(w, ["run", "next", "shop/tax", ...S1])).json).toMatchObject({
+      reason: "gate",
+      gate: "G2",
+      opened: true,
+    });
+  }, 180_000);
+});

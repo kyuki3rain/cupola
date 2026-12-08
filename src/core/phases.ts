@@ -84,6 +84,17 @@ export const REJECT_RESTART: Record<Mode, string> = {
   catalog: "pin",
 };
 
+/**
+ * Where a spec goes back to when its base was taken in at its gate: the phase that runs its tests
+ * again, so that what is verified is what will be merged (full: the mutation check runs the suite
+ * and everything after it follows).
+ */
+export const BASE_MOVED_RESTART: Record<Mode, string> = {
+  light: "verify",
+  full: "mutation",
+  catalog: "mutation",
+};
+
 /** Review rounds a full spec gets before what is still found goes to a person instead of back. */
 export const REVIEW_ROUNDS = 3;
 

@@ -103,6 +103,10 @@ for the epic.
         would behave differently from what either goal says) is not: the agent says so in its reply, and
         you run `cupola run sync <epic>/<spec> --session <name>-<spec> --blocked "<what conflicts,
         and the choice a person has to make>"`, which gives the merge up and opens a blocking message; step 7.
+        The same happens at the gate: `run next` on a spec waiting at G2 takes in its base when it moved
+        (another spec's G2 was merged into the epic's branch), so a conflict can be answered there, resolved
+        and finished with `run sync` as above. A base taken in at the gate sends the spec back to verify
+        (a `phase` with `redoReason`), and G2 opens again once the phases are done.
       - `kind: "waiting"` with `reason: "gate"`: the spec is at its gate; step 4.
       - `kind: "waiting"` with `reason: "lock"`: another session runs this spec (`holder`, `since`). Do not
         take over. Report it; step 7.

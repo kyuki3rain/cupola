@@ -190,6 +190,15 @@ A gate is a point fixed in advance where a person must judge.
   With two or more, specs merge into the epic's branches at G2, and G3 merges them into `main`. This
   holds whatever the specs deliver: runbooks can depend on each other, so an epic with several of them
   is released as one, even when it deploys nothing.
+- **A base that moves while a spec waits at G2.** Another spec's G2 merged into the epic's branch can
+  leave a waiting spec's change behind or conflicting. `run next` on a spec waiting at its G2 therefore
+  takes the base in like before a phase: a clean merge is pushed, a textual conflict is the AI's to
+  resolve and finish with `run sync`, a behavioral one a blocking message. A base taken in at the gate
+  sends the spec back to its tests (light: verify; full: the mutation check, and the phases after it)
+  as a redo noting that the base moved and what came in, which closes the gate's message; the same
+  change stays, and the gate opens again, as a new round, once the phases are done. `status` shows
+  "the base moved" for such a spec from the branches as last fetched (`sync` fetches them); a base that
+  is not ahead changes nothing.
 - **A gate that needs several merges** (its changes are in several repositories) is answered only when
   all of them are merged.
 - **The release has one fixed order.** Code is deployed first; runbooks are followed after it, in the

@@ -37,6 +37,35 @@ export async function ensureEpicBranch(main: string, work: string): Promise<stri
   return remoteRef(branch);
 }
 
+/**
+ * Whether a spec's base (the epic's branch) has commits the spec's branch lacks, by origin's
+ * branches as this checkout knows them. With `fetch` both are fetched first (one network call
+ * each); without it nothing leaves the machine, and the answer is as fresh as the last fetch
+ * (`cupola sync` fetches the branches of every open change). A missing branch is not ahead.
+ */
+export async function baseAhead(
+  main: string,
+  branch: string,
+  base: string,
+  opts: { fetch?: boolean } = {},
+): Promise<boolean> {
+  if (opts.fetch) {
+    await fetchBranch(main, base);
+    await fetchBranch(main, branch);
+  }
+  if (
+    !(await succeeds(main, ["rev-parse", "-q", "--verify", remoteRef(base)])) ||
+    !(await succeeds(main, ["rev-parse", "-q", "--verify", remoteRef(branch)]))
+  )
+    return false;
+  return !(await succeeds(main, [
+    "merge-base",
+    "--is-ancestor",
+    remoteRef(base),
+    remoteRef(branch),
+  ]));
+}
+
 export type TakeIn =
   /** Nothing to take in: the branch has everything its source has. */
   | { kind: "current" }
