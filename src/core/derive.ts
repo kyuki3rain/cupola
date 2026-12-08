@@ -8,6 +8,7 @@ import {
   HOLD_OPTIONS,
   type MessageKind,
   REJECT_OPTION,
+  STALE_OPTIONS,
   type WorkKind,
 } from "./events.js";
 
@@ -50,6 +51,8 @@ export interface OpenMessage {
   proposal?: Extract<Event, { kind: "message.opened" }>["proposal"];
   proposals?: Extract<Event, { kind: "message.opened" }>["proposals"];
   follows?: string;
+  /** For a question about a stale holder: the request that choosing `release` frees. */
+  releases?: string;
 }
 
 /** A No-Go that said nothing of what was wrong: its author is asked, before the work goes on. */
@@ -77,6 +80,9 @@ export interface Request {
   by: By;
   at: string;
   seq: number;
+  /** Where the requester ran, when it said (see `lock.requested`). */
+  host?: string;
+  process?: { pid: number };
   released?: { by: By; at: string; reason?: string };
 }
 
@@ -183,6 +189,8 @@ export interface Derived {
   /** Per resource: who holds it (the earliest unreleased request) and who waits, in order. */
   locks: Record<string, { holder: Request; waiting: Request[] }>;
   requests: Record<string, Request>;
+  /** Per request, the questions asked about its holder going stale: how many, and when last asked or answered. */
+  staleAsks: Record<string, { count: number; at: string }>;
   /** The counted answer to each message that was answered: the option, who chose it, and why. */
   answers: Record<string, Answer>;
   /** Every change, by its id: what git is asked about (merges) and what a gate waits for. */
@@ -228,6 +236,9 @@ export function derive(events: Event[], input: DeriveInput): Derived {
   const changeGate = new Map<string, string>();
   const changes: Derived["changes"] = {};
   const answers: Derived["answers"] = {};
+  const staleAsks: Derived["staleAsks"] = {};
+  /** When the event being derived was written: what a choice's effects are dated by. */
+  let now = "";
 
   const close = (id: string) => {
     messages.delete(id);
@@ -353,6 +364,18 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         ...(m.gate === undefined ? {} : { gate: m.gate }),
         by: by.id,
       });
+    // A question about a stale holder: `release` frees it; any answer starts the quiet interval.
+    if (m.releases !== undefined) {
+      const ask = staleAsks[m.releases];
+      if (ask) ask.at = now;
+      const r = requests[m.releases];
+      if (option === STALE_OPTIONS.release && r && !r.released)
+        r.released = {
+          by,
+          at: now,
+          reason: why?.trim() ? `chose release: ${why}` : "chose release",
+        };
+    }
     // A confirmation carries out what it proposed, as the confirming person's own choice.
     const p = proposalOf(m, option);
     if (p?.kind === "answer") apply(p.message, p.option, by, p.why ?? why);
@@ -388,6 +411,7 @@ export function derive(events: Event[], input: DeriveInput): Derived {
   }
 
   for (const [seq, event] of events.entries()) {
+    now = event.at;
     switch (event.kind) {
       case "case.opened":
         if (event.about.kind === "case" && !cases[event.about.id])
@@ -555,7 +579,12 @@ export function derive(events: Event[], input: DeriveInput): Derived {
           ...(event.proposal === undefined ? {} : { proposal: event.proposal }),
           ...(event.proposals === undefined ? {} : { proposals: event.proposals }),
           ...(event.follows === undefined ? {} : { follows: event.follows }),
+          ...(event.releases === undefined ? {} : { releases: event.releases }),
         });
+        if (event.releases !== undefined) {
+          const ask = staleAsks[event.releases];
+          staleAsks[event.releases] = { count: (ask?.count ?? 0) + 1, at: event.at };
+        }
         if (event.follows !== undefined) followedUp.add(event.follows);
         break;
       case "choice.made": {
@@ -649,6 +678,8 @@ export function derive(events: Event[], input: DeriveInput): Derived {
           by: event.by,
           at: event.at,
           seq,
+          ...(event.host === undefined ? {} : { host: event.host }),
+          ...(event.process === undefined ? {} : { process: event.process }),
         };
         requests[event.id] = r;
         order.push(r);
@@ -701,6 +732,7 @@ export function derive(events: Event[], input: DeriveInput): Derived {
     words: all,
     locks,
     requests,
+    staleAsks,
     answers,
     changes,
     running,

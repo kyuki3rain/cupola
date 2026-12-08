@@ -421,7 +421,7 @@ Every event has the same envelope: its place in the order (one file, ordered by 
 | | `choice.made` | The option chosen on a message, by whom, and why. |
 | Host facts | `change.opened` | A change (pull request): its repository, host reference, the commit it was at when opened, and the gate it is for. |
 | | `change.merged`, `change.closed` | A change merged, or closed unmerged. |
-| Exclusive use | `lock.requested`, `lock.released` | A request for a resource, and its release, with a reason when a person releases or withdraws someone else's. Taking over is a release followed by a request. |
+| Exclusive use | `lock.requested`, `lock.released` | A request for a resource (with the machine and session process it was made from, when known), and its release, with a reason when someone releases or withdraws another's: a person, or a waiter that proved the holder gone. Taking over is a release followed by a request. |
 
 - **Derived, not recorded**: statuses, open messages, whose turn it is, held / running / stopped (from
   the choices on the confirmation and the hold question), gates passed and the release (from merges),
@@ -461,9 +461,26 @@ Every event has the same envelope: its place in the order (one file, ordered by 
 
 Two simultaneous requests are always ordered by the branch, so a resource is never held twice unless a
 person takes it over; waiting can be slow, never wrong. The same `wait` covers a gate waiting for a
-merge or an answer, and an operation waiting for the one before it. Nothing is released automatically:
-the status shows who holds or waits for what and since when, and a person releases a holder or
-withdraws a waiter whose session is gone, or takes the resource over, with a message.
+merge or an answer, and an operation waiting for the one before it. The status shows who holds or
+waits for what and since when, and a person releases a holder or withdraws a waiter whose session is
+gone, or takes the resource over, with a message. `cupola run release` is that person's command; the AI
+never runs it.
+
+A holder whose session is gone is told from one that is only quiet, by the CLI and never by the AI's
+judgment. Every request records the machine (`host`) and the process that owns the requester's session
+(`process`: the topmost ancestor of the CLI that is not pid 1, so that if it is dead, everything under it
+is). Both are optional, so older events still validate.
+
+- **Provably gone.** A waiter that finds its holder on the same machine with that process gone releases
+  the holder itself, and the release records why. Anything short of proof (another machine, no record, a
+  process that is alive or cannot be checked) proves nothing.
+- **Stale, not proven.** When no event of the holder has been logged for a long time (four hours), the
+  waiter opens one blocking question to anyone trusted, with the holder's session, since when, its last
+  event, and its machine, and the options `release` (recommended) and `wait`. A person's `release` frees
+  the holder, with the person and the reason recorded. `wait` closes the question; it may be asked again,
+  but not before another such interval, and never on every poll.
+- Only resources held within a phase are judged this way (the right to run, shared e2e environments). A
+  catalog is held across its gate, with no session running meanwhile, so a quiet holder there is normal.
 
 Locks move into the log: today they are refs in each component's repository.
 
@@ -472,7 +489,7 @@ environments (an id, or `pool:<name>` for any one member) ends with the outcome 
 next run requests each (a pool's free member, else the shortest queue), one at a time in name order so that
 two phases never wait on each other, and gives the phase again once all are held. The requests are released
 when the phase is recorded, whatever its outcome. A run that waits longer than it was told to withdraws its
-requests, so that a runner that went away holds nobody up; a person frees a holder with a reason.
+requests, so that a runner that went away holds nobody up; a holder that is gone is freed as above.
 
 ### Adapters
 

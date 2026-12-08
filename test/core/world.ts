@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect } from "vitest";
 import { forgetRemotes } from "../../src/git.js";
+import type { Io } from "../../src/io.js";
 import { main } from "../../src/main.js";
 
 /**
@@ -61,7 +62,7 @@ export type World = ReturnType<typeof world>;
 export async function cupola(
   w: World,
   argv: string[],
-  opts: { stdin?: unknown; env?: NodeJS.ProcessEnv } = {},
+  opts: { stdin?: unknown; env?: NodeJS.ProcessEnv; io?: Partial<Io> } = {},
 ) {
   forgetRemotes();
   const out: string[] = [];
@@ -72,6 +73,7 @@ export async function cupola(
     cwd: w.hub,
     env: opts.env ?? {},
     sleep: async () => {},
+    ...opts.io,
     ...(opts.stdin === undefined ? {} : { stdin: async () => JSON.stringify(opts.stdin) }),
   });
   const text = out.join("\n");

@@ -16,6 +16,11 @@ export interface WaitOptions extends DeriveInput {
   adapters?: AdapterRun;
   /** What an adapter reported that did not go well; the wait goes on without it. */
   onWarning?: (warning: string) => void;
+  /**
+   * Looked at each reading in which the condition does not hold. It returns true when it wrote
+   * to the log (a holder released, a question asked), and the wait then reads again at once.
+   */
+  whileWaiting?: (derived: Derived, events: LoggedEvent[]) => Promise<boolean>;
 }
 
 /** Readings that fail in a row before the wait gives up: the origin is gone, not slow. */
@@ -54,6 +59,7 @@ export async function waitUntil(
     );
     if (holds(condition, derived)) return { held: true, derived, events };
     if (now() >= deadline) return { held: false, derived, events };
+    if (opts.whileWaiting && (await opts.whileWaiting(derived, events))) continue;
     await sleep(Math.min(opts.intervalMs, Math.max(0, deadline - now())));
   }
 }
