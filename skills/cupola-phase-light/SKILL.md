@@ -34,6 +34,14 @@ it, and say so in your outcome note. A goal (`E#`) is still the contract: if a d
 changing one, the outcome is `blocked` saying so. Never judge against a decision, and never send work back
 (`redo`) to undo one.
 
+**Keep the epic's text true.** A person reads the epic again at G2, and a line that still says what was
+adopted before they chose otherwise misleads them. When a decision contradicts an "adopted" line under "To
+judge at G1", or anything else in the epic's text that is not a goal (`E#`), and no one has amended it yet,
+you are the phase that first notices: amend that line in the epic's document in the same commit as your
+work, saying `decided by <person>: <choice>` (and the reason, in a few words, when it departed from the
+recommendation). Leave goals untouched; a decision that cannot be met without changing one is `blocked`.
+Say what you amended in your outcome note.
+
 ## The outcome file
 
 JSON at `given.outcome`, one of:
@@ -64,7 +72,11 @@ your worktree.
 Write the design note at `given.note` (inside the worktree): short, for the spec's component only.
 Read the epic and the code first. It holds: what changes and where, the approach in a few lines, how each
 goal that this spec serves will be verified (the test or command), and what is out of scope. No narrative;
-one fact per line. Commit and push. `done`.
+one fact per line. It ends with **How to try**, written for the person who will judge this spec at G2 (the
+note is what the gate shows them): the use cases (`U#`) this spec serves, each run as a person would run
+it (the command, the screen, the request) with what they should see, and no corner cases (tests and the
+catalog hold those). Verify fills in, at the end of it, which goals were checked and how. Commit and push.
+`done`.
 
 ### build
 
@@ -77,7 +89,9 @@ they must pass. Commit and push. `done`; `redo` from `note` when the note turns 
 Do not write production code. Run every goal's `verify` from the epic, and the project's full checks, and
 read the result honestly. If a goal's verification passes only because the test is weak (it would pass
 without the change), say so: that is a `redo` from `build` with the reason. Record the commands and their
-results in one line in the note's outcome. If something fails and the cause is the code, `redo` from
+results in one line in the note's outcome, and add to the design note, under its "How to try", the goals
+(`E#`) checked, how (the command or test) and the result, in a line each; amend the steps of "How to try"
+if running them showed them wrong. Commit and push. If something fails and the cause is the code, `redo` from
 `build`; if the cause is the note, from `note`. Anything the environment lacks (a service, a credential) is
 `blocked`. `done` when everything passes.
 
@@ -85,9 +99,11 @@ results in one line in the note's outcome. If something fails and the cause is t
 
 Read the whole change against the base branch (`git diff origin/<given.base>...HEAD`) as a reviewer who
 did not write it. Check it against the epic's goals and the note: missing behavior, behavior beyond the
-goals, broken conventions, risks the tests would not catch, leftovers. Fix nothing here. No findings:
-`done`. Findings that need code changes: `redo` from `build` (or `note`, if the approach is wrong), with
-the findings as the note, most important first. Do not redo for matters of taste.
+goals, broken conventions, risks the tests would not catch, leftovers, and a "How to try" a person could not
+follow or that shows nothing of what the goals promise. Fix nothing here. No findings: `done`. Findings
+that need code changes: `redo` from `build` (or `note`, if the approach is wrong), with the findings as the
+note, most important first. Do not redo for matters of taste. A finding that conflicts with a person's
+decision, or that only a person changing the epic can settle, is `blocked`, never `redo`.
 
 ## A runbook spec
 
@@ -96,6 +112,7 @@ For a spec delivered by operation, the phases do this instead of writing and tes
 - **note**: the same short note, for the runbook: what it does to the running system, the parameters, the
   steps in a line each, how each is checked, when to stop, how to undo, and what is needed to rehearse it
   (an environment, data, the code of a spec it depends on, already in your worktree when that spec merged).
+  Its "How to try" says how a person follows it in the rehearsal environment and what they should see.
 - **build**: write the runbook with `cupola runbook template` at the path the epic names (or
   `<paths.runbooks>/<id>.md` of the repository's configuration, `.cupola/runbooks/` by default). Steps are
   small and each has `do`, `check`, `stop when`, `undo`. Any script it runs is code: write it with its

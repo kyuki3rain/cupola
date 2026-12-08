@@ -319,7 +319,10 @@ in the wrong place.
   questions (and whether each departed from the recommendation, with the reason) and the reasons of the
   No-Gos the work was sent back with. They override the epic's "adopted" lines and stand through redos;
   the redo reason is only the latest. A phase never redoes work to undo a decision: if one cannot be met
-  without changing a goal, the phase is blocked. (Found in a trial: a departure answered after G1 was
+  without changing a goal, the phase is blocked; a review that finds a conflict with a decision, or needs
+  a person to change the epic, is blocked too, never a redo. The first phase to notice that a decision
+  contradicts a line of the epic's text (an "adopted" line, anything but a goal) amends that line, saying
+  "decided by <person>: <choice>", so that the epic read at G2 is true. (Found in a trial: a departure answered after G1 was
   recorded and became an ADR, but the build still followed the epic's text, and a review's redo replaced
   the person's reason.)
 - **Stop** cleans up: worktrees and local branches go, and the work's locks are released.

@@ -99,4 +99,6 @@ Write what humans read — your report, the epic's human layer — in the langua
 ## Report
 
 End with *where things stand* (the status in one or two lines) and *what comes next* (exactly one thing,
-the skill or the person's action). Nothing after that.
+the skill or the person's action). Nothing after that. For an epic that was just released, say in plain
+words what follows it: nothing; the operations ready to start (`cupola-operate <operation>`); or the case it
+served that now waits to be judged (`cupola-resolve <case>`).

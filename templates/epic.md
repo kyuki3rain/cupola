@@ -35,6 +35,7 @@ FORMAT NOTES (for agents; delete nothing above the first heading)
 <!-- Points a human might settle differently, one line each: what it is and what was adopted.
      A point the AI could not settle here is a non-blocking message with a recommendation. -->
 - {{point}} — {{what was adopted}}
+<!-- After a person decides a point otherwise, the line is amended to say so: "decided by <person>: <choice>". -->
 
 <!-- precise layer -->
 

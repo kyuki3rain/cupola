@@ -39,6 +39,14 @@ it, and say so in your outcome note. A goal (`E#`) is still the contract: if a d
 changing one, the outcome is `blocked` saying so. Never judge against a decision, and never send work back
 (`redo`) to undo one.
 
+**Keep the epic's text true.** A person reads the epic again at G2, and a line that still says what was
+adopted before they chose otherwise misleads them. When a decision contradicts an "adopted" line under "To
+judge at G1", or anything else in the epic's text that is not a goal (`E#`), and no one has amended it yet,
+you are the phase that first notices: amend that line in the epic's document in the same commit as your
+work, saying `decided by <person>: <choice>` (and the reason, in a few words, when it departed from the
+recommendation). Leave goals untouched; a decision that cannot be met without changing one is `blocked`.
+Say what you amended in your outcome note.
+
 ## The outcome file
 
 JSON at `given.outcome`, one of:
@@ -108,4 +116,8 @@ that a misreading in the design cannot write itself into them.
 5. Run the project's own checks (build, type check, lint, the whole test suite) and the `verify` of the goals
    this spec serves; they must pass. Problems outside this spec's scope are not fixed here: list them in
    the notes. Commit and push. Write `<given.notes>/impl.md`: tasks done, entries added, changed or
-   retired, tests whose expectation changed, problems found. `done`.
+   retired, tests whose expectation changed, problems found. It ends with **How to try**, written for the
+   person who will judge this spec at G2 (the spec's summary is what the gate shows): the use cases (`U#`)
+   this spec serves, each run as a person would run it (the command, the screen, the request) with what
+   they should see, no corner cases (tests and the catalog hold those); then the goals (`E#`) checked, how
+   (the command or test) and the result, a line each. Commit and push. `done`.

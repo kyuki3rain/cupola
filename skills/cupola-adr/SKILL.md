@@ -52,6 +52,10 @@ Arguments: none (record what is pending), or a decision made outside Cupola in t
 6. Commit (`adr: <id>`) and push, then open the change, ready to merge: `cupola change open adr-<first
    id> --title "ADR: <title>" --body-file <file>`, the file written from `cupola template
    changes/adr`.
-7. Report from `cupola template report`. *Done in this run*: the ADRs written. *Where things stand*: the
-   change is open and nothing waits for it. *Next*: merge it when convenient; `cupola adr pending`
-   lists nothing once the ADRs exist.
+7. **After the change is merged, tidy up**: remove its worktree and local branch with `cupola worktree
+   adr-<first id> --remove` (run from the repository's main checkout, after `cupola sync --json`). Do it in the same
+   session when you see the merge, or the next time the skill runs and finds it merged; until then
+   the worktree is harmless, and the remote branch is the host's.
+8. Report from `cupola template report`. *Done in this run*: the ADRs written. *Where things stand*: the
+   change is open and nothing waits for it. *Next*: merge it when convenient (and the worktree is removed
+   afterwards); `cupola adr pending` lists nothing once the ADRs exist.

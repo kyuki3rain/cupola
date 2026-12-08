@@ -24,11 +24,15 @@ whether the change goes on, or back. Write notes in English.
    (`git diff origin/<given.base>...HEAD`), and, only after it has listed what the diff changes in its own
    words, the spec's requirements and design (`.kiro/specs/<given.feature>/`) and `<given.notes>`. Ask for
    findings as: file and line, the problem, and a concrete failure. It reports **drift** too: behavior the
-   diff adds that no goal asks for, and a goal the diff does not meet.
+   diff adds that no goal asks for, and a goal the diff does not meet. For a spec it also reads the "How to try"
+at the end of `<given.notes>/impl.md` as the person who will run it: can each step be followed, does it show
+what the use cases promise, and does it say which goals were checked and how. A missing or unusable one is a
+finding to fix.
 2. Triage each finding, in this order:
    - Already answered by the work (the requirements, the design, the tests)? Note where, and drop it.
-   - Would it change a goal or a contract? It cannot be fixed here: the round is `blocked`, saying what must
-     change in the epic.
+   - Would it change a goal or a contract, conflict with a person's decision, or need a person to change the
+     epic? It cannot be fixed here: the round is `blocked`, saying what must change or be settled, never
+     `redo`.
    - Derivable from the goals, the requirements, and the steering? It is a finding to fix.
    - Otherwise it is a gap that would be noticed and could be undone: decline it, with the reason.
    A security finding is fixed only when it rests on a goal, a declared unacceptable failure, or an attack
@@ -60,6 +64,17 @@ bind you, and they stand through redos (`redoReason` is only the latest reason).
 it, and say so in your outcome note. A goal (`E#`) is still the contract: if a decision cannot be met without
 changing one, the outcome is `blocked` saying so. Never judge against a decision, and never send work back
 (`redo`) to undo one.
+
+**A finding that meets a decision is `blocked`, not `redo`.** When a finding conflicts with a person's decision
+(`given.decided`, `given.refused`), or can be met only if a person changes the epic (a goal, or a line a
+person chose against), the outcome is `blocked`, saying what conflicts and what the person must settle.
+`redo` is only for what the AI can fix within the decisions; sending work back to undo what a person chose
+would replace their reason with the reviewer's.
+
+**Keep the epic's text true.** When a decision contradicts an "adopted" line under "To judge at G1", or
+anything else in the epic's text that is not a goal (`E#`), and it is still unamended, amend that line in the
+epic's document in the same commit as your notes, saying `decided by <person>: <choice>`. Leave goals
+untouched.
 
 ## The outcome file
 
