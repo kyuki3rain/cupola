@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { z } from "zod";
 import { pathsAt } from "../config.js";
 import { E2E_PROFILE } from "../e2e.js";
-import { abortTakeIn, ensureEpicBranch, type TakeIn, takeIn } from "./branches.js";
+import { git } from "../git.js";
+import { abortTakeIn, baseAhead, ensureEpicBranch, type TakeIn, takeIn } from "./branches.js";
 import { acquireCatalog, catalogsLeft, releaseCatalogs } from "./catalog-locks.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import type { OpenMessage, Request } from "./derive.js";
@@ -39,6 +40,7 @@ import {
 import {
   ACCEPT_PHASE,
   ACCEPT_SKILL,
+  BASE_MOVED_RESTART,
   LOCKING_PHASES,
   modeOf,
   PHASES,
@@ -467,6 +469,34 @@ async function baseOfSpec(
   return { name: base.name, ref: `origin/${base.name}` };
 }
 
+/**
+ * A spec at its gate whose base was taken in goes back to the phase that runs its tests again, as
+ * a redo (the way a No-Go reopens a round): the gate's message is closed with it, the fresh phases
+ * verify what will actually be merged, and `run next` opens the gate again once they are done.
+ */
+async function sendBackBaseMoved(
+  ctx: Ctx,
+  st: State,
+  work: string,
+  spec: EpicSpec,
+  worktree: string,
+  from: string,
+): Promise<string> {
+  const mode = modeOf(spec, st.derived.works[work]?.specs[spec.id]?.raisedToFull);
+  const to = BASE_MOVED_RESTART[mode];
+  const came = (await git(worktree, ["diff", "--name-only", "HEAD^1", "HEAD"]).catch(() => ""))
+    .split("\n")
+    .filter((f) => f !== "");
+  const shown =
+    came.slice(0, 10).join(", ") + (came.length > 10 ? `, and ${came.length - 10} more` : "");
+  await appendEvent(ctx, "phase.finished", specAbout(work, spec.id), {
+    phase: "base",
+    outcome: { kind: "redo", from: to },
+    note: `The base ${from} moved and was taken in at G2${shown ? `; what came in changed: ${shown}` : ""}. Verify the spec as it is now.`,
+  });
+  return to;
+}
+
 /** The spec level: takes the right to run, then starts the next phase or opens the gate. */
 export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: LockOptions) {
   let st = await loadState(ctx);
@@ -474,7 +504,20 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
   const right = specRight(work, specId);
   const about = right.about as ReturnType<typeof specAbout>;
   let plan = planSpec(st, work, spec);
-  if (plan.kind !== "phase" && plan.kind !== "open-gate") {
+  // A spec waiting at its G2 into the epic's branch checks whether that branch moved: when it did,
+  // the run takes it in (and the spec verifies again) instead of waiting for a person.
+  const moved =
+    plan.kind === "gate" &&
+    hasEpicBranch(doc) &&
+    (await baseAhead(
+      rootOfPlace(ctx, await placeOf(ctx, spec.component)),
+      specBranch(work, specId),
+      epicBranch(work),
+      { fetch: true },
+    ));
+  const runs = (p: Plan) =>
+    p.kind === "phase" || p.kind === "open-gate" || (moved && p.kind === "gate");
+  if (!runs(plan)) {
     await release(ctx, st, right);
     return {
       work,
@@ -496,7 +539,7 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
   st = await loadState(ctx);
   ({ doc, spec } = specOf(st, work, specId));
   plan = planSpec(st, work, spec);
-  if (plan.kind !== "phase" && plan.kind !== "open-gate") {
+  if (!runs(plan)) {
     await release(ctx, st, right);
     return {
       work,
@@ -551,6 +594,21 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
         { repo: place.repo, branch, worktree, from: base.name },
         merged.files,
       );
+    if (plan.kind === "gate") {
+      // At the gate nothing was left to take in after all: it waits as it did.
+      if (merged.kind === "current") {
+        await release(ctx, st, right);
+        return { work, spec: specId, ...describePlan(plan), unanswered: unanswered(st, work) };
+      }
+      await sendBackBaseMoved(ctx, st, work, spec, worktree, base.name);
+      st = await loadState(ctx);
+      ({ doc, spec } = specOf(st, work, specId));
+      plan = planSpec(st, work, spec);
+    }
+  }
+  if (plan.kind !== "phase" && plan.kind !== "open-gate") {
+    await release(ctx, st, right);
+    return { work, spec: specId, ...describePlan(plan) };
   }
 
   // A phase whose plan named shared environments takes them now, waiting for their turn in the
@@ -944,11 +1002,20 @@ export async function runSync(
       },
       conflict.result.files,
     );
+  // A spec at its gate whose base is now taken in goes back to verify, like a base taken in by `run next`.
+  let redo: string | undefined;
+  const first = results[0];
+  if (specId && first?.result.kind === "merged") {
+    const { spec } = specOf(st, work, specId);
+    if (planSpec(st, work, spec).kind === "gate")
+      redo = await sendBackBaseMoved(ctx, st, work, spec, first.worktree, first.from);
+  }
   return {
     work,
     ...(specId ? { spec: specId } : {}),
     kind: "synced",
     taken: results.filter((r) => r.result.kind === "merged").map((r) => r.repo),
+    ...(redo === undefined ? {} : { redo, why: "the base moved while the spec waited at G2" }),
   };
 }
 

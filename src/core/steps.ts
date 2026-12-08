@@ -1,3 +1,4 @@
+import { baseAhead } from "./branches.js";
 import { catalogsLeft, waitingForCatalog } from "./catalog-locks.js";
 import type { Ctx } from "./ctx.js";
 import { envResource, requestsOf } from "./e2e-locks.js";
@@ -353,17 +354,28 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
             skill: run(w.id),
           });
           break;
-        case "gate":
+        case "gate": {
+          // Read from the branches as last fetched: no network call to show a status.
+          const moved =
+            hasEpicBranch(doc) &&
+            (await baseAhead(
+              (
+                await placeOf(ctx, s.component)
+              ).main,
+              specBranch(w.id, s.id),
+              epicBranch(w.id),
+            ));
           steps.push({
             work: w.id,
             spec: s.id,
             who: "person",
             do: hasEpicBranch(doc)
-              ? `Review branch ${specBranch(w.id, s.id)} and merge it into ${epicBranch(w.id)} to accept G2; to answer No-Go, choose \`reject\` on ${plan.gate.id} with the reason. Then:`
+              ? `Review branch ${specBranch(w.id, s.id)} and merge it into ${epicBranch(w.id)} to accept G2; to answer No-Go, choose \`reject\` on ${plan.gate.id} with the reason.${moved ? " The base moved: `cupola-run` will take it in." : ""} Then:`
               : `Review branch ${specBranch(w.id, s.id)} and merge it into the default branch to accept G2, which releases the epic; to answer No-Go, choose \`reject\` on ${plan.gate.id} with the reason. Then:`,
             skill: run(w.id),
           });
           break;
+        }
         case "blocked": {
           const first = plan.messages[0];
           steps.push(
