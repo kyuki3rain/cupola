@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import { isOwn, parseCommand, renderMessage } from "../../src/adapters/github-text.js";
 import { derive } from "../../src/core/derive.js";
 import type { Event } from "../../src/core/events.js";
+import { attemptNote } from "../../src/core/gates.js";
 import { sync } from "../../src/core/sync.js";
 import {
   createEpic,
   ev,
   gateMessage,
+  merged,
   openChange,
   person,
   question,
@@ -352,6 +354,178 @@ describe("when the host fails", () => {
     expect(synced.warnings).toEqual(["broken: unreachable", "broken: unreachable"]);
     // The other adapter still ran.
     expect(r.host.changes.size).toBe(1);
+  });
+});
+
+describe("a gate that opens again", () => {
+  const A = spec("w", "a");
+  const gate2 = (id: string, text: string) =>
+    ev("message.opened", A, {
+      id,
+      messageKind: "gate",
+      text,
+      blocking: true,
+      options: [{ key: "reject" }],
+      gate: "G2",
+    });
+  const round1 = (why?: string): Event[] => [
+    createEpic("w"),
+    gate2("gate-w-a-g2-1", "G2: accept a"),
+    openChange("c1", A, "G2"),
+    ev(
+      "choice.made",
+      A,
+      { message: "gate-w-a-g2-1", option: "reject", ...(why ? { why } : {}) },
+      person("alice"),
+    ),
+    ev("change.closed", A, { change: "c1" }),
+  ];
+
+  it("says in core text which attempt it is and what the last was refused for", () => {
+    const d = derive(round1("the list is not sorted"), { trusted: () => true });
+    expect(attemptNote(d, A, "G2", 1)).toBe("");
+    expect(attemptNote(d, A, "G2", 2)).toBe(
+      ' (the second attempt; the last was refused: "the list is not sorted")',
+    );
+    expect(attemptNote(d, A, "G2", 3)).toContain("third attempt");
+  });
+
+  it("reads the reason from the follow-up when the No-Go gave none", () => {
+    const events = [
+      ...round1(),
+      ev("message.opened", A, {
+        id: "f1",
+        messageKind: "no-go-follow-up",
+        text: "what?",
+        blocking: true,
+        options: [{ key: "build" }],
+        follows: "gate-w-a-g2-1",
+      }),
+      ev(
+        "choice.made",
+        A,
+        { message: "f1", option: "build", why: "tests are missing" },
+        person("alice"),
+      ),
+    ];
+    const d = derive(events, { trusted: () => true });
+    expect(attemptNote(d, A, "G2", 2)).toContain('"tests are missing"');
+    expect(attemptNote(derive(round1(), { trusted: () => true }), A, "G2", 2)).toBe(
+      " (the second attempt; the last was refused)",
+    );
+  });
+
+  it("is told in the title and the description of the new change, and not on the first", async () => {
+    const before = derive(round1("the list is not sorted"), { trusted: () => true });
+    const r = rig([
+      ...round1("the list is not sorted"),
+      gate2("gate-w-a-g2-2", `G2: accept a${attemptNote(before, A, "G2", 2)}.`),
+      openChange("c2", A, "G2"),
+    ]);
+    await sync(r.log, undefined, r.run);
+    const pr = r.host.changes.get("#c2");
+    expect(pr?.title).toBe("G2 acceptance: w/a (second attempt)");
+    expect(pr?.body).toContain("the second attempt; the last was refused");
+    expect(pr?.body).toContain("the list is not sorted");
+    const first = rig([
+      createEpic("w"),
+      gate2("gate-w-a-g2-1", "G2: accept a"),
+      openChange("c1", A, "G2"),
+    ]);
+    await sync(first.log, undefined, first.run);
+    expect(first.host.changes.get("#c1")?.title).toBe("G2 acceptance: w/a");
+  });
+});
+
+describe("what the pull request says", () => {
+  it("calls itself a draft only when it is one", async () => {
+    const ready = rig(atG1());
+    await sync(ready.log, undefined, ready.run);
+    expect(ready.host.changes.get("#c1")?.body).not.toContain("draft");
+    const draft = rig([...atG1(), question("q1", W)]);
+    await sync(draft.log, undefined, draft.run);
+    expect(draft.host.changes.get("#c1")?.body).toContain("It is a draft because");
+  });
+
+  it("puts its markers at the end of every comment, open or closed, and still finds them", async () => {
+    const r = rig([...atG1(), question("q1", W)]);
+    await sync(r.log, undefined, r.run);
+    const q = (r.forum.comments_.get(1) ?? []).find((c) => c.body.includes("message q1"));
+    expect(q?.body.startsWith("**Question**")).toBe(true);
+    expect(q?.body.trimEnd().endsWith("<!-- cupola:message q1 -->")).toBe(true);
+    await r.log.append(answer("q1", "b", "alice", "because"));
+    await sync(r.log, undefined, r.run);
+    const closed = (r.forum.comments_.get(1) ?? []).find((c) => c.body.includes("message q1"));
+    expect(closed?.body.startsWith("**Closed.**")).toBe(true);
+    expect(closed?.body.trimEnd().endsWith("<!-- cupola:closed -->")).toBe(true);
+    const writes = r.forum.writes.length;
+    await sync(r.log, undefined, r.run);
+    expect(r.forum.writes).toHaveLength(writes);
+  });
+});
+
+describe("a release", () => {
+  const A = spec("w", "a");
+  const op = (from: string) =>
+    ev("work.created", work("op1"), {
+      work: "op1",
+      workKind: "operation",
+      component: "api",
+      from,
+      cases: [],
+      runbook: "rb",
+      params: {},
+    });
+  // One spec: its G2 is the release.
+  const released = (): Event[] => [
+    createEpic("w"),
+    gateMessage("g1", W, "G1"),
+    openChange("c1", W, "G1"),
+    merged("c1", W),
+    gateMessage("g2a", A, "G2"),
+    openChange("ca", A, "G2"),
+    merged("ca", A),
+  ];
+  /** The pull request of the merged change exists on the host already (it was merged there). */
+  const merge = (r: ReturnType<typeof rig>) =>
+    r.host.openChange({ branch: "#ca", base: "main", title: "", body: "", draft: false });
+  const notes = (r: ReturnType<typeof rig>) =>
+    (r.forum.comments_.get(1) ?? []).filter((c) => c.body.includes("cupola:released"));
+
+  it("is said once on the merged change of the last gate, with the operations created for it", async () => {
+    const r = rig([...released(), op("the release of epic w (spec a)")]);
+    await merge(r);
+    await sync(r.log, undefined, r.run);
+    expect(notes(r)).toHaveLength(1);
+    expect(notes(r)[0]?.body).toContain("Epic `w` is released");
+    expect(notes(r)[0]?.body).toContain("`op1`");
+    expect(notes(r)[0]?.body.trimEnd().endsWith("<!-- cupola:released w -->")).toBe(true);
+    const writes = r.forum.writes.length;
+    await sync(r.log, undefined, r.run);
+    expect(r.forum.writes).toHaveLength(writes);
+  });
+
+  it("says none are ready when there are none, and leaves another epic's operations out", async () => {
+    const r = rig([...released(), op("the release of epic other (spec a)")]);
+    await merge(r);
+    await sync(r.log, undefined, r.run);
+    expect(notes(r)[0]?.body).toContain("no operations are ready");
+    expect(notes(r)[0]?.body).not.toContain("op1");
+  });
+
+  it("is not said before the last gate: not on a spec's G2 of an epic with more specs", async () => {
+    const B = spec("w", "b");
+    const r = rig([
+      createEpic("w"),
+      gateMessage("g2a", A, "G2"),
+      openChange("ca", A, "G2"),
+      merged("ca", A),
+      gateMessage("g2b", B, "G2"),
+      openChange("cb", B, "G2"),
+    ]);
+    await merge(r);
+    await sync(r.log, undefined, r.run);
+    expect(notes(r)).toHaveLength(0);
   });
 });
 

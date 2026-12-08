@@ -489,6 +489,15 @@ own business.
   draft exactly while a blocking message is open (the change's own gate message, which waits for the
   merge, does not count). It reconciles the host to the current state instead
   of reacting to single events, so a missed or repeated run corrects itself.
+- **For a person who only sees GitHub.** From derived state alone, the GitHub adapter also shows:
+  (1) once the last gate's change is merged and the epic is `done`, one comment on that merged change
+  saying epic `<id>` is released and what comes next (the operations its release created, or that none
+  are ready), deduplicated by a marker comment; (2) a gate that opens again after a No-Go says it is
+  the second (third, ...) attempt and quotes what the last one was refused for, in the gate message
+  itself (built in core, so `cupola status` shows it too), the change's title and its description; (3) the
+  change's description mentions being a draft only when it is one; (4) the hidden markers
+  (`<!-- cupola:... -->`) of Cupola's comments sit at the end of the body, since some views of GitHub
+  show the start of a comment as it is. None of this adds an event kind.
 - **Cupola still judges.** It checks every choice (the message is open, the key is one of its options,
   the author may answer) and counts only trusted authors, decided at derivation so that changing the
   trust settings needs no re-ingesting. Adapters declare what they can do; where none can capture a

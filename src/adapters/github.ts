@@ -1,15 +1,18 @@
 import type { ChangeState, OpenMessage } from "../core/derive.js";
 import { aboutKey } from "../core/events.js";
+import { ordinal, roundOfGate } from "../core/gates.js";
 import type { Adapter, Inbound, View, WorkView } from "../core/sync.js";
 import type { Change, CodeHost } from "../host/host.js";
 import type { Forum, HostComment } from "./github-forum.js";
 import {
   isClosed,
   isOwn,
+  isReleaseNote,
   messageOf,
   parseCommand,
   renderClosed,
   renderMessage,
+  renderReleased,
   THUMBS_DOWN,
   THUMBS_UP,
 } from "./github-text.js";
@@ -74,19 +77,56 @@ export function wantDraft(work: WorkView | undefined, c: ChangeState): boolean {
 }
 
 /** Title and description of a pull request, made from the gate and the work, never from a template. */
-export function describeChange(c: ChangeState, base: string, gateText: string | undefined) {
-  const title = `${c.gate} ${GATE_NAMES[c.gate]}: ${label(c)}`;
+export function describeChange(
+  c: ChangeState,
+  base: string,
+  gate: OpenMessage | undefined,
+  draft = false,
+) {
+  const round = gate ? roundOfGate(gate.id) : undefined;
+  const again = round !== undefined && round > 1 ? ` (${ordinal(round)} attempt)` : "";
+  const gateText = gate?.text;
+  const title = `${c.gate} ${GATE_NAMES[c.gate]}: ${label(c)}${again}`;
   const body = [
     `**${c.gate} (${GATE_NAMES[c.gate]})** of \`${label(c)}\`: merge this pull request into \`${base}\` to accept it.`,
     ...(gateText ? ["", gateText] : []),
     "",
     "- Merging answers the gate. Approving the pull request does not.",
     "- To answer No-Go, comment `/cupola reject <what was wrong, and where to restart>`.",
-    "- It is a draft while Cupola waits for a person about something else (see the comments), and ready otherwise.",
+    ...(draft
+      ? [
+          "- It is a draft because Cupola waits for a person about something else (see the comments); it is made ready once that is answered.",
+        ]
+      : []),
     "- Any other comment is read by the AI.",
   ].join("\n");
   return { title, body };
 }
+
+/**
+ * What a merged change released, if it did: the epic that is done because this change was merged
+ * as the last of its gates (G3, or the only spec's G2). A person who merged it sees nothing else
+ * of that on GitHub. The first of the gate's changes carries the note.
+ */
+export function releasedBy(
+  view: View,
+  c: ChangeState,
+): { epic: string; operations: string[] } | undefined {
+  const w = view.derived.works[workOf(c)];
+  if (c.status !== "merged" || w?.kind !== "epic" || w.state !== "done") return undefined;
+  const merged = Object.values(view.derived.changes).filter(
+    (x) => workOf(x) === w.id && x.status === "merged",
+  );
+  const last = merged.some((x) => x.gate === "G3") ? "G3" : "G2";
+  if (c.gate !== last || merged.find((x) => x.gate === last)?.change !== c.change) return undefined;
+  const operations = Object.values(view.derived.works)
+    .filter((o) => o.kind === "operation" && o.from !== undefined && epicOf(o.from) === w.id)
+    .map((o) => o.id);
+  return { epic: w.id, operations };
+}
+
+/** The epic an operation's creation names: "the release of epic <id> (spec ...)" or "... of epic <id>". */
+const epicOf = (from: string): string | undefined => /\bepic (\S+?)(?: \(|$)/.exec(from)?.[1];
 
 /** A change, its repository and its pull request (when it has one) for the length of one run. */
 interface Seen {
@@ -196,7 +236,7 @@ export function githubAdapter(opts: GithubOptions): Adapter {
             if (!s.pr) {
               const base = await repo.base(c, view);
               const gate = open(view, c).find((m) => ownGate(c, m));
-              const { title, body } = describeChange(c, base, gate?.text);
+              const { title, body } = describeChange(c, base, gate, draft);
               s.pr = await repo.host.openChange({ branch: c.ref, base, title, body, draft });
               s.key = `${c.repo}#${s.pr.number}`;
             } else if (s.pr.state === "open" && s.pr.draft !== draft) {
@@ -253,6 +293,13 @@ export function githubAdapter(opts: GithubOptions): Adapter {
               ),
             );
           }
+          // 3. The change whose merge released an epic says so, once.
+          const released = releasedBy(view, c);
+          if (released && !comments.some((x) => isReleaseNote(x.body, released.epic)))
+            await repo.forum.post(
+              pr.number,
+              renderReleased(released.epic, `${c.gate} ${GATE_NAMES[c.gate]}`, released.operations),
+            );
           if (c.status !== "open" && showing.length === 0 && !left) settled.add(c.change);
         } catch (error) {
           warnings.push(`${c.change}: ${(error as Error).message}`);

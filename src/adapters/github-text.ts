@@ -4,8 +4,8 @@ import type { OpenMessage } from "../core/derive.js";
  * What the GitHub adapter writes, and how it reads what people write back. The conventions
  * (documented in each comment itself, so a person never needs this file):
  *
- * - a comment of Cupola's carries a hidden marker with its message's id: that is how it finds
- *   its comments again (it keeps no list), and how it tells them from everyone's;
+ * - a comment of Cupola's carries a hidden marker with its message's id, at its end (some views
+ *   of GitHub show the start of a comment as it is): that is how it finds its comments again (it keeps no list), and how it tells them from everyone's;
  * - `confirm` is a 👍 on the comment and `cancel` a 👎;
  * - every option is also a comment starting with `/cupola <option> [reason]`, and when several
  *   messages are open on the pull request, `/cupola <message> <option> [reason]`;
@@ -27,6 +27,24 @@ export const isOwn = (body: string): boolean => body.includes(OWN);
 /** The message a comment of Cupola's presents. */
 export function messageOf(body: string): string | undefined {
   return /<!-- cupola:message (\S+) -->/.exec(body)?.[1];
+}
+
+/** The comment that says an epic is released (once, on the change whose merge released it). */
+const RELEASED = (epic: string) => `<!-- cupola:released ${epic} -->`;
+
+export const isReleaseNote = (body: string, epic: string): boolean => body.includes(RELEASED(epic));
+
+/** What a person sees on the change whose merge released an epic, and what happens next. */
+export function renderReleased(epic: string, gate: string, operations: string[]): string {
+  return [
+    `**Released.** Epic \`${epic}\` is released: merging this pull request answered its last gate (${gate}).`,
+    "",
+    operations.length > 0
+      ? `Next: its operations are ready to be started, in this order: ${operations.map((o) => `\`${o}\``).join(", ")}. Each is followed by a person (\`cupola status\` shows where they stand).`
+      : "Next: no operations are ready; the epic had none to follow, or `cupola status` will show them once they exist.",
+    "",
+    RELEASED(epic),
+  ].join("\n");
 }
 
 export const isClosed = (body: string): boolean => body.includes(CLOSED);
@@ -65,7 +83,6 @@ function optionLine(m: OpenMessage, key: string, label: string | undefined): str
 /** A message as a comment: what it asks, who is asked, and how to answer it. Deterministic, so that it can be compared. */
 export function renderMessage(m: OpenMessage): string {
   const lines = [
-    MESSAGE(m.id),
     `**${LABELS[m.messageKind]}** about ${aboutText(m)}${m.addressee ? ` (asked of @${m.addressee})` : ""}. ${
       m.blocking
         ? "The work waits for an answer."
@@ -85,7 +102,7 @@ export function renderMessage(m: OpenMessage): string {
   }
   if (m.messageKind === "gate")
     lines.push("", "To accept, merge the pull request. Approving it is not an answer.");
-  lines.push("", "Any other comment is read by the AI.");
+  lines.push("", "Any other comment is read by the AI.", "", MESSAGE(m.id));
   return lines.join("\n");
 }
 
@@ -97,12 +114,13 @@ export function renderClosed(
 ): string {
   const text = new RegExp(`${TEXT_START}\\n([\\s\\S]*?)\\n${TEXT_END}`).exec(previous)?.[1];
   return [
-    MESSAGE(id),
-    CLOSED,
     answer
       ? `**Closed.** Answered \`${answer.option}\` by @${answer.by}.`
       : "**Closed.** It is no longer open.",
     ...(text === undefined ? [] : ["", `> ${text.split("\n").join("\n> ")}`]),
+    "",
+    MESSAGE(id),
+    CLOSED,
   ].join("\n");
 }
 
