@@ -1,6 +1,6 @@
 import { appendEvent, type Ctx } from "./ctx.js";
 import type { Derived } from "./derive.js";
-import { type About, aboutKey, type Gate } from "./events.js";
+import { type About, aboutKey, type Gate, REJECT_OPTION } from "./events.js";
 import { pushedBranch } from "./merges.js";
 
 /** What a gate is called in ids: the work, and the spec for a spec's gate. */
@@ -31,6 +31,57 @@ export interface OpenedGate {
   head: string;
   round: number;
   changes: { change: string; repo: string; branch: string; base: string; head: string }[];
+}
+
+const ORDINALS = [
+  "first",
+  "second",
+  "third",
+  "fourth",
+  "fifth",
+  "sixth",
+  "seventh",
+  "eighth",
+  "ninth",
+  "tenth",
+];
+
+/** `second` for 2, `11th` past the words. */
+export const ordinal = (n: number): string => ORDINALS[n - 1] ?? `${n}th`;
+
+/** The round of a gate message from its id (`gate-<work>-<gate>-<round>`), or undefined if it is not one. */
+export const roundOfGate = (messageId: string): number | undefined => {
+  const m = /^gate-.+-g[123]-(\d+)$/.exec(messageId);
+  return m?.[1] ? Number(m[1]) : undefined;
+};
+
+/**
+ * Why the earlier rounds of this gate were refused, oldest first: the reason of each No-Go, or,
+ * when it gave none, what its author said to the follow-up question. Rounds refused with no
+ * reason at all are absent.
+ */
+export function refusalReasons(derived: Derived, about: About, gate: Gate): string[] {
+  const prefix = `gate-${slug(about)}-${gate.toLowerCase()}-`;
+  const entries = Object.entries(derived.answers);
+  const out: string[] = [];
+  entries.forEach(([id, a], at) => {
+    if (!id.startsWith(prefix) || a.messageKind !== "gate" || a.option !== REJECT_OPTION) return;
+    const followUp = entries
+      .slice(at + 1)
+      .find(
+        ([, f]) => f.messageKind === "no-go-follow-up" && aboutKey(f.about) === aboutKey(about),
+      );
+    const why = a.why?.trim() || followUp?.[1].why?.trim();
+    if (why) out.push(why);
+  });
+  return out;
+}
+
+/** What a gate's message says of its being opened again: the attempt, and what the last one was refused for. */
+export function attemptNote(derived: Derived, about: About, gate: Gate, round: number): string {
+  if (round <= 1) return "";
+  const last = refusalReasons(derived, about, gate).at(-1);
+  return ` (the ${ordinal(round)} attempt; the last was refused${last ? `: "${last}"` : ""})`;
 }
 
 const idPart = (repo: string) => repo.toLowerCase().replace(/[^a-z0-9]+/g, "-");
@@ -81,7 +132,7 @@ export async function openGate(
   await appendEvent(ctx, "message.opened", p.about, {
     id: `gate-${id}`,
     messageKind: "gate",
-    text: `${p.gate}: ${p.what}. Accept it by merging ${merging}${pushed.length > 1 ? " (all of them)" : ""}; or answer No-Go (reject) with the reason.`,
+    text: `${p.gate}: ${p.what}${attemptNote(derived, p.about, p.gate, round)}. Accept it by merging ${merging}${pushed.length > 1 ? " (all of them)" : ""}; or answer No-Go (reject) with the reason.`,
     blocking: true,
     options: [{ key: "reject", label: "No-Go" }],
     gate: p.gate,

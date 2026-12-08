@@ -110,6 +110,8 @@ export interface WorkState {
   /** For an operation: the runbook it follows and the parameters it is given. */
   runbook?: string;
   params?: Record<string, string>;
+  /** For an operation: where it came from, in the words of its creation ("the release of epic <id> ..."). */
+  from?: string;
   /** Why a stopped work was stopped. */
   stopReason?: string;
   specs: Record<string, SpecState>;
@@ -448,6 +450,7 @@ export function derive(events: Event[], input: DeriveInput): Derived {
           cases: [...event.cases],
           ...(event.runbook === undefined ? {} : { runbook: event.runbook }),
           ...(event.params === undefined ? {} : { params: event.params }),
+          ...(event.workKind === "operation" ? { from: event.from } : {}),
           specs: {},
         };
         for (const id of event.cases) cases[id]?.works.push(event.work);
