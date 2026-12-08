@@ -89,6 +89,8 @@ export type MessageKind = z.infer<typeof MessageKind>;
 
 /** The options of the hold question, by key. Stopping and rethinking are only ever these answers. */
 export const HOLD_OPTIONS = { goOn: "go-on", rethink: "rethink", stop: "stop" } as const;
+/** The options of the question about a stale holder, by key. */
+export const STALE_OPTIONS = { release: "release", wait: "wait" } as const;
 /** The options of a confirmation, by key. */
 export const CONFIRM_OPTIONS = { confirm: "confirm", cancel: "cancel" } as const;
 /** The answer to a gate that is not the merge: No-Go. */
@@ -174,6 +176,8 @@ export const EventSchema = z.discriminatedUnion("kind", [
     follows: id.optional(),
     /** For a gate: which one, so that its merge or No-Go closes it. */
     gate: Gate.optional(),
+    /** For a question about a stale holder: the request that choosing `release` frees. */
+    releases: id.optional(),
   }),
   event("choice.made", { message: id, option: id, why: text.optional() }),
   // Host facts
@@ -196,7 +200,17 @@ export const EventSchema = z.discriminatedUnion("kind", [
   event("change.merged", { change: id }),
   event("change.closed", { change: id }),
   // Exclusive use
-  event("lock.requested", { id, resource: id }),
+  event("lock.requested", {
+    id,
+    resource: id,
+    /**
+     * Where the requester runs, for telling a holder that is gone from one that is only quiet:
+     * the machine, and the long-lived process that owns its session. Both are optional, and a
+     * request without them is never proven gone.
+     */
+    host: id.optional(),
+    process: z.strictObject({ pid: z.number().int().positive() }).optional(),
+  }),
   event("lock.released", { request: id, reason: text.optional() }),
 ]);
 

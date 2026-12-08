@@ -22,6 +22,7 @@ import {
 import { type EpicDoc, type EpicSpec, hasEpicBranch } from "./epic-doc.js";
 import { type About, aboutKey } from "./events.js";
 import { openGate } from "./gates.js";
+import { reconcileHolder, whereIAm } from "./holders.js";
 import { fetchDefaultBranch, pushedBranch } from "./merges.js";
 import {
   catalogBranch,
@@ -121,13 +122,15 @@ export async function acquire(
   let id = ownRequests(st, ctx, resource)[0]?.id;
   if (!id) {
     id = `run-${ctx.session}-${randomBytes(3).toString("hex")}`;
-    await appendEvent(ctx, "lock.requested", about, { id, resource });
+    await appendEvent(ctx, "lock.requested", about, { id, resource, ...whereIAm(ctx) });
   }
+  const waiter = id;
   const result = await waitUntil(
     ctx.log,
     { kind: "holds", request: id },
     {
       trusted: ctx.trusted,
+      whileWaiting: (d, e) => reconcileHolder(ctx, { request: waiter, about, resource }, d, e),
       timeoutMs: opts.timeoutSeconds * 1000,
       intervalMs: opts.intervalSeconds * 1000,
       ...(ctx.io.sleep ? { sleep: ctx.io.sleep } : {}),

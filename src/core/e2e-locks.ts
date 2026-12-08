@@ -7,6 +7,7 @@ import { git } from "../git.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import type { Derived, Request } from "./derive.js";
 import { type About, aboutKey } from "./events.js";
+import { reconcileHolder, whereIAm } from "./holders.js";
 import { fetchDefaultBranch } from "./merges.js";
 import { workspaceOf } from "./places.js";
 import type { State } from "./state.js";
@@ -121,13 +122,15 @@ export async function acquireEnvironments(
     let id = requestsOf(st.derived, about).find((r) => r.resource === resource)?.id;
     if (!id) {
       id = `e2e-${ctx.session}-${randomBytes(3).toString("hex")}`;
-      await appendEvent(ctx, "lock.requested", about, { id, resource });
+      await appendEvent(ctx, "lock.requested", about, { id, resource, ...whereIAm(ctx) });
     }
+    const waiter = id;
     const result = await waitUntil(
       ctx.log,
       { kind: "holds", request: id },
       {
         trusted: ctx.trusted,
+        whileWaiting: (d, e) => reconcileHolder(ctx, { request: waiter, about, resource }, d, e),
         timeoutMs: Math.max(0, deadline - now()),
         intervalMs: budget.intervalSeconds * 1000,
         ...(ctx.io.sleep ? { sleep: ctx.io.sleep } : {}),

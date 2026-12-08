@@ -124,7 +124,7 @@ export const FLOW_USAGE = `  append [--file <file>] [--by <person>]   An event a
   run record <work>/<spec> --session <id> [--file <outcome.json>]
                                            A phase's outcome; without a spec (record <work>), the epic's accept phase
   run release <work>[/<spec>] [--session <id>] [--resource e2e:<environment>|catalog:<component>] [--reason <text>]
-                                           Release the right to run, or a shared e2e environment (its holder: a reason is kept)
+                                           A person's command: free a holder whose session is gone (--reason is kept). A waiter frees a holder that is provably dead by itself, and asks a person about one that is only stale; the AI never runs this
   run accept <work> --session <id> [--timeout <s>]
                                            Once every spec passed G2 (an epic with several specs): the accept phase, before G3
   run gate <work> --session <id> [--timeout <s>]

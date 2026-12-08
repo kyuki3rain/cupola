@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { appendEvent, type Ctx } from "./ctx.js";
 import type { Derived, Request } from "./derive.js";
 import { type About, aboutKey } from "./events.js";
+import { whereIAm } from "./holders.js";
 import { catalogResource, isCatalogResource } from "./names.js";
 import type { State } from "./state.js";
 import { waitUntil } from "./wait.js";
@@ -50,7 +51,7 @@ export async function acquireCatalog(
   let id = catalogRequestsOf(st.derived, about).find((r) => r.resource === resource)?.id;
   if (!id) {
     id = `catalog-${ctx.session}-${randomBytes(3).toString("hex")}`;
-    await appendEvent(ctx, "lock.requested", about, { id, resource });
+    await appendEvent(ctx, "lock.requested", about, { id, resource, ...whereIAm(ctx) });
   }
   const result = await waitUntil(
     ctx.log,

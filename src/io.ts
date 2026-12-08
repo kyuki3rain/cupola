@@ -1,3 +1,4 @@
+import type { Processes } from "./core/holders.js";
 import type { Adapter } from "./core/sync.js";
 import type { EngineGenerator } from "./engine/cc-sdd.js";
 import type { CodeHost } from "./host/host.js";
@@ -20,6 +21,8 @@ export interface Io {
   tracker?: (root: string) => Tracker;
   /** The adapters of the project at a root, injectable for tests (the real ones come from its configuration). */
   adapters?: (root: string) => Promise<Adapter[]>;
+  /** The machine's processes, for telling a lock holder that is gone from one that is quiet; injectable for tests. */
+  processes?: Processes;
   /** Produces the spec engine's files, injectable for tests (the real one runs npx). */
   engine?: EngineGenerator;
 }
