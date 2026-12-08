@@ -528,7 +528,7 @@ describe("a release", () => {
     const r = rig([...released(), op("the release of epic other (spec a)")]);
     await merge(r);
     await sync(r.log, undefined, r.run);
-    expect(notes(r)[0]?.body).toContain("no operations are ready");
+    expect(notes(r)[0]?.body).toContain("No further steps.");
     expect(notes(r)[0]?.body).not.toContain("op1");
   });
 

@@ -3,6 +3,8 @@ import type { Change, CodeHost } from "../src/host/host.js";
 /** An in-memory code host: changes keyed by branch. */
 export interface FakeHost extends CodeHost {
   changes: Map<string, Change & { base: string; title: string; body: string }>;
+  /** When set, opening a change fails with this message (and makes no change). */
+  openFails?: string;
 }
 
 export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
@@ -14,7 +16,7 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
     for (const c of changes.values()) if (c.number === n) return c;
     throw new Error(`no change #${n}`);
   };
-  return {
+  const host: FakeHost = {
     changes,
     async findChange(branch) {
       const c = changes.get(branch) ?? changes.get("*");
@@ -29,6 +31,7 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
         : undefined;
     },
     async openChange({ branch, base, title, body, draft }) {
+      if (host.openFails) throw new Error(host.openFails);
       const number = changes.size + 1;
       const c = {
         number,
@@ -49,4 +52,5 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
       byNumber(number).draft = true;
     },
   };
+  return host;
 }

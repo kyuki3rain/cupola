@@ -31,6 +31,9 @@ export interface FakeForum extends Forum {
   closers: Map<number, string>;
   writes: string[];
   failing: boolean;
+  /** The reactions the account made, as `<comment>:<content>`; and whether reacting fails. */
+  reacted: string[];
+  reactFails: boolean;
   /** A person comments on a pull request. */
   comment(number: number, author: string, body: string, bot?: boolean): string;
   react(commentId: string, author: string, content: string): void;
@@ -44,6 +47,8 @@ export function fakeForum(): FakeForum {
     closers: new Map(),
     writes: [],
     failing: false,
+    reacted: [],
+    reactFails: false,
     comment(number, author, body, bot = false) {
       const id = String(++n);
       const list = forum.comments_.get(number) ?? [];
@@ -64,7 +69,10 @@ export function fakeForum(): FakeForum {
     },
     async comments(number) {
       if (forum.failing) throw new Error("GitHub: rate limit exceeded");
-      return (forum.comments_.get(number) ?? []).map((c) => ({ ...c }));
+      return (forum.comments_.get(number) ?? []).map((c) => ({
+        ...c,
+        eyes: (forum.reactions_.get(c.id) ?? []).filter((r) => r.content === "eyes").length,
+      }));
     },
     async post(number, body) {
       if (forum.failing) throw new Error("GitHub: rate limit exceeded");
@@ -75,6 +83,14 @@ export function fakeForum(): FakeForum {
       forum.writes.push(`edit ${commentId}`);
       for (const list of forum.comments_.values())
         for (const c of list) if (c.id === commentId) c.body = body;
+    },
+    async addReaction(commentId, content) {
+      if (forum.reactFails) throw new Error("GitHub: forbidden");
+      forum.reacted.push(`${commentId}:${content}`);
+      forum.react(commentId, "cupola-account", content);
+    },
+    async account() {
+      return "cupola-account";
     },
     async reactions(commentId) {
       return (forum.reactions_.get(commentId) ?? []).map((r) => ({ ...r }));

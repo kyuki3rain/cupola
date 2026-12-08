@@ -1,7 +1,9 @@
-import { ConfigError, hostKindOf, loadConfig } from "../config.js";
+import { ConfigError, hostKindOf, loadConfig, pathsAt } from "../config.js";
+import { parseEpicDoc } from "../core/epic-doc.js";
 import { fetchDefaultBranch } from "../core/merges.js";
-import { epicBranch } from "../core/names.js";
+import { epicBranch, epicDocPath } from "../core/names.js";
 import type { Adapter } from "../core/sync.js";
+import { git } from "../git.js";
 import { github } from "../host/github.js";
 import { identifyRepo } from "../workspace.js";
 import { githubAdapter } from "./github.js";
@@ -29,6 +31,14 @@ export async function adaptersFor(root: string): Promise<Adapter[]> {
   let defaultBranch: Promise<string> | undefined;
   return [
     githubAdapter({
+      language: config.language,
+      // The epic's document as the default branch has it once released; no title is no error.
+      epicTitle: async (work) => {
+        const ref = (await fetchDefaultBranch(root).catch(() => undefined))?.ref;
+        if (!ref) return undefined;
+        const path = epicDocPath(await pathsAt(root), work);
+        return parseEpicDoc(await git(root, ["show", `${ref}:${path}`]), path).title;
+      },
       repo: (name) => {
         const slug = name === "origin" ? hubSlug : name;
         // Repositories other than the hub's are reached through their own checkouts, which the

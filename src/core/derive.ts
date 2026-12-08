@@ -96,6 +96,8 @@ export interface ChangeState {
   /** The branch it is made against; the default branch when absent. */
   base?: string;
   status: "open" | "merged" | "closed";
+  /** When it was merged (the first `change.merged` for it): what tells which of several merged last. */
+  mergedAt?: string;
 }
 
 export interface WorkState {
@@ -637,7 +639,10 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         const wasOpen = changes[event.change]?.status === "open";
         round.changes.set(event.change, event.kind === "change.merged" ? "merged" : "closed");
         const known = changes[event.change];
-        if (known) known.status = event.kind === "change.merged" ? "merged" : "closed";
+        if (known) {
+          known.status = event.kind === "change.merged" ? "merged" : "closed";
+          if (event.kind === "change.merged") known.mergedAt ??= event.at;
+        }
         if (byHand !== undefined && wasOpen && !round.passed) {
           // With nothing left to accept, the gate's message is moot; resuming opens a new round.
           if ([...round.changes.values()].every((s) => s === "closed"))

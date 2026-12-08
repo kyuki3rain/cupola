@@ -14,6 +14,8 @@ export interface HostComment {
   bot: boolean;
   body: string;
   at: string;
+  /** How many 👀 reactions it has, when the host says (so that nobody is asked for them needlessly). */
+  eyes?: number;
 }
 
 export interface HostReaction {
@@ -31,6 +33,10 @@ export interface Forum {
   post(number: number, body: string): Promise<string>;
   /** Replaces a comment's body. */
   edit(commentId: string, body: string): Promise<void>;
+  /** Reacts to a comment as the account Cupola runs as; reacting again is no change. `content` is GitHub's name (`eyes`). */
+  addReaction(commentId: string, content: string): Promise<void>;
+  /** The account Cupola runs as, when the host says. */
+  account(): Promise<string | undefined>;
   /** The reactions on a comment. */
   reactions(commentId: string): Promise<HostReaction[]>;
   /** Who closed the pull request last, when the host says. */
@@ -48,6 +54,7 @@ interface RawComment {
   type: string | null;
   body: string | null;
   at: string;
+  eyes: number | null;
 }
 
 interface RawReaction {
@@ -70,13 +77,14 @@ export function ghForum(dir: string): Forum {
         "--paginate",
         `repos/{owner}/{repo}/issues/${number}/comments`,
         "--jq",
-        ".[] | {id, login: .user.login, type: .user.type, body, at: .created_at}",
+        ".[] | {id, login: .user.login, type: .user.type, body, at: .created_at, eyes: .reactions.eyes}",
       ]);
       return lines<RawComment>(out).map((c) => ({
         id: String(c.id),
         ...who(c),
         body: c.body ?? "",
         at: c.at,
+        ...(c.eyes === null || c.eyes === undefined ? {} : { eyes: c.eyes }),
       }));
     },
     async post(number, body) {
@@ -102,6 +110,20 @@ export function ghForum(dir: string): Forum {
           `body=@${file}`,
         ]),
       );
+    },
+    async addReaction(commentId, content) {
+      await gh(dir, [
+        "api",
+        "-X",
+        "POST",
+        `repos/{owner}/{repo}/issues/comments/${commentId}/reactions`,
+        "-f",
+        `content=${content}`,
+      ]);
+    },
+    async account() {
+      // An app's token has no user of its own: then nobody can tell whose reaction is whose.
+      return (await gh(dir, ["api", "user", "--jq", ".login"]).catch(() => "")) || undefined;
     },
     async reactions(commentId) {
       const out = await gh(dir, [

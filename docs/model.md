@@ -518,15 +518,36 @@ own business.
   draft exactly while a blocking message is open (the change's own gate message, which waits for the
   merge, does not count). It reconciles the host to the current state instead
   of reacting to single events, so a missed or repeated run corrects itself.
-- **For a person who only sees GitHub.** From derived state alone, the GitHub adapter also shows:
-  (1) once the last gate's change is merged and the epic is `done`, one comment on that merged change
-  saying epic `<id>` is released and what comes next (the operations its release created, or that none
-  are ready), deduplicated by a marker comment; (2) a gate that opens again after a No-Go says it is
-  the second (third, ...) attempt and quotes what the last one was refused for, in the gate message
-  itself (built in core, so `cupola status` shows it too), the change's title and its description; (3) the
-  change's description mentions being a draft only when it is one; (4) the hidden markers
-  (`<!-- cupola:... -->`) of Cupola's comments sit at the end of the body, since some views of GitHub
-  show the start of a comment as it is. None of this adds an event kind.
+- **For a person who only sees GitHub.** From derived state alone (and the host), the GitHub adapter also
+  shows, so that nobody is left guessing:
+  (1) *Reading is acknowledged.* Every comment of a person's it ingests as words or a command, and every
+  message comment a 👍/👎 on which it read as a choice, gets a 👀 from the account Cupola runs as, once
+  (not again if that account already reacted; a failed reaction is a warning). (2) *Moves are said.* A short
+  comment, once per occurrence (its own marker): a hold took effect ("Paused at your request; the pull
+  request is a draft until you answer below"); a go-on made the pull request ready again ("Resumed ...");
+  the last spec of an epic with two or more specs was accepted and the release gate is not open yet ("Both
+  specs are accepted. Next the AI checks the epic as a whole and then opens the release pull request (G3).
+  Nothing for you to do yet"), on the change merged last; a No-Go was read ("Refused: <reason>. The AI will
+  redo it and this pull request will be ready again"), unless the new attempt's own text already says why.
+  (3) *A release says what was released.* Once the last gate's change is merged and the epic is `done`, one
+  comment on that merged change names the epic (by its title when its document is at hand, else its id) and
+  its specs, then what comes next (the operations its release created, or "No further steps."),
+  deduplicated by a marker comment. (4) *A gate that opens again after a No-Go* says it is the second (third,
+  ...) attempt and quotes what the last one was refused for, in the gate message itself (built in core, so
+  `cupola status` shows it too), the change's title and its description. (5) *Plain wording.* The reason
+  line ("Add a reason after the option ...") appears only on a message that has a recommendation or a stop
+  option; a confirmation says only "👍 to confirm, 👎 to cancel, or just write what you meant"; the hold
+  question says what each option does to the pull request; a confirmation or hold question a person raised
+  says "Cupola is waiting for your answer" instead of "The work waits for an answer". The description of
+  every gate's pull request carries, once, a two-line glossary (what the gate is for: "G1: do we start
+  this?", "G2: is this piece good?", "G3: release everything"; "No-Go = refuse; light/full = how much
+  ceremony") and what to say if GitHub reports conflicts (the AI updates the branch); it mentions being a
+  draft only when it is one. (6) *No silence.* An open change that still has no pull request after
+  reconcile, or whose host call failed, is a warning that names the change; "a pull request already exists
+  for that branch" from the host's create call is success (the existing one is used). (7) *Language.* All of
+  this is written in the configured language (English and Japanese are provided; any other falls back to
+  English). The hidden markers (`<!-- cupola:... -->`) of Cupola's comments sit at the end of the body, since
+  some views of GitHub show the start of a comment as it is. None of this adds an event kind.
 - **Cupola still judges.** It checks every choice (the message is open, the key is one of its options,
   the author may answer) and counts only trusted authors, decided at derivation so that changing the
   trust settings needs no re-ingesting. Adapters declare what they can do; where none can capture a
