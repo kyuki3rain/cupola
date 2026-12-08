@@ -165,7 +165,10 @@ export function githubAdapter(opts: GithubOptions): Adapter {
       if (!repo) continue;
       if (c.status !== "open" && !targets.has(c.change) && settled.has(c.change)) continue;
       try {
-        const pr = await repo.host.findChange(c.ref);
+        const found = await repo.host.findChange(c.ref);
+        // A change that is open now cannot be a pull request already merged: a later gate of the
+        // same work uses the same branch (G3 after G1), and its pull request is yet to be made.
+        const pr = c.status === "open" && found?.state === "merged" ? undefined : found;
         out.push({
           change: c,
           repo,

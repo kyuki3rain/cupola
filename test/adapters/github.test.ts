@@ -48,6 +48,25 @@ describe("the pull request of a change", () => {
     expect(pr?.body).toContain("/cupola reject");
   });
 
+  it("is made new for a later gate on a branch whose earlier pull request was merged", async () => {
+    const r = rig(atG1());
+    // The G1 pull request of this branch was merged long ago; a gate that opens now is another change.
+    r.host.changes.set("#c1", {
+      number: 9,
+      url: "https://example.test/pr/9",
+      state: "merged",
+      draft: false,
+      base: "main",
+      title: "",
+      body: "",
+    });
+    const { warnings } = await sync(r.log, undefined, r.run);
+    expect(warnings).toEqual([]);
+    const pr = r.host.changes.get("#c1");
+    expect(pr?.state).toBe("open");
+    expect(pr?.number).not.toBe(9);
+  });
+
   it("is a draft exactly while another blocking message is open, ready again once it is answered", async () => {
     const r = rig([...atG1(), question("q1", W)]);
     await sync(r.log, undefined, r.run);
