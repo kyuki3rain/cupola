@@ -581,7 +581,7 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
       about,
       gate: "G2",
       targets: [{ repo: place.repo, root, branch, ...(multi ? { base: base.name } : {}) }],
-      what: `accept spec ${specId} of epic ${work}: ${doc.title}${multi ? ` (merging it into ${base.name} takes it in; G3 releases the epic)` : " (merging it releases the epic)"}`,
+      what: `accept spec ${specId} of epic ${work}: ${doc.title}${multi ? ` (merging it into ${base.name} takes it in; G3 releases the epic)` : " (merging it releases the epic)"}. To judge it, read how to try it in ${specDir(await pathsAt(ctx.root), work, specId)}/${spec.mode === "light" ? "note.md" : "notes/impl.md"}`,
     });
     await release(ctx, await loadState(ctx, { ingest: false }), right);
     return {
