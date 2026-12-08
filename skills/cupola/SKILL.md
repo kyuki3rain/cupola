@@ -8,7 +8,9 @@ description: Front door of Cupola. With no argument, shows whose turn it is and 
 The one skill a person needs to remember. Everything it leads to can also be called directly.
 
 Write what humans read — your report, the epic's human layer — in the language set in
-`.cupola/config.json` (`language`); what only agents read, in English. IDs and keys stay English.
+`.cupola/config.json` (`language`); what only agents read, in English. IDs and keys stay English. Text for
+people (questions, confirmations, readings, hold questions) is in the configured `language` whatever language
+the person wrote in; they may write in any language and you read it.
 
 ## Rules
 
@@ -63,6 +65,9 @@ Write what humans read — your report, the epic's human layer — in the langua
    - The AI's turn: do it now (`cupola-run <work>`, `cupola-epic <work>`, `cupola-talk`): call that skill. A run
      is an instruction a person gives, and this is that instruction.
    - Nothing: say so.
+   **`turn.next` names the one step that comes first**: the oldest blocking message that is not a gate (a
+   confirmation, a hold question, a stale-lock question, a follow-up) while there is one, and a gate only when
+   nothing else blocks. Say that one first, then the rest of `steps`.
    Words waiting to be read come first: when `turn.next` is `cupola-talk`, call it before anything else.
    Say who it is you are talking to when it matters: `cupola status --by <you>` shows what is theirs.
 

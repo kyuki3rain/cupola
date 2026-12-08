@@ -182,8 +182,10 @@ export async function worktreeRemove(
     opts.json
       ? JSON.stringify({ removed: path ?? null, branchDeleted: local !== undefined })
       : path
-        ? `removed ${path}`
-        : `nothing to remove: ${name} has no worktree here (already removed)`,
+        ? `removed ${path}${local ? ` and the local branch ${branch}` : ""}`
+        : local
+          ? `removed the local branch ${branch} (no worktree was left)`
+          : `nothing to remove: ${name} has no worktree here (already removed)`,
   );
   return 0;
 }

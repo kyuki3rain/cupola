@@ -278,10 +278,8 @@ describe("the status of operations", () => {
       started("e1-job-1"),
       step("e1-job-1", "R3", "ok", { last: true }),
     ]);
-    expect(ended.map((s) => s.do)).toEqual([
-      "Operation e1-job-1 is done",
-      expect.stringMatching(/operation ready/),
-    ]);
+    // A done operation shows no step: only the one still to start.
+    expect(ended.map((s) => s.do)).toEqual([expect.stringMatching(/operation ready/)]);
   });
 });
 

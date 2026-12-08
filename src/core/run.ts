@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { pathsAt } from "../config.js";
+import { type Paths, pathsAt } from "../config.js";
 import { E2E_PROFILE } from "../e2e.js";
 import { git } from "../git.js";
 import { abortTakeIn, baseAhead, ensureEpicBranch, type TakeIn, takeIn } from "./branches.js";
@@ -639,7 +639,12 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
       about,
       gate: "G2",
       targets: [{ repo: place.repo, root, branch, ...(multi ? { base: base.name } : {}) }],
-      what: `accept spec ${specId} of epic ${work}: ${doc.title}${multi ? ` (merging it into ${base.name} takes it in; G3 releases the epic)` : " (merging it releases the epic)"}. To judge it, read how to try it in ${specDir(await pathsAt(ctx.root), work, specId)}/${spec.mode === "light" ? "note.md" : "notes/impl.md"}`,
+      what: `accept spec ${specId} of epic ${work}: ${doc.title}${multi ? ` (merging it into ${base.name} takes it in; G3 releases the epic)` : " (it is the release: merging it releases the epic)"}. To judge it, read how to try it in ${specDir(await pathsAt(ctx.root), work, specId)}/${spec.mode === "light" ? "note.md" : "notes/impl.md"}`,
+      details: [
+        multi
+          ? `After you merge: the spec is taken into ${base.name}; the epic is not released yet (G3 releases it once every spec has passed G2).`
+          : "After you merge: the epic is released.",
+      ],
     });
     await release(ctx, await loadState(ctx, { ingest: false }), right);
     return {
@@ -723,6 +728,32 @@ async function epicTreesTakenIn(ctx: Ctx, doc: EpicDoc, work: string) {
 }
 
 /**
+ * What G3 releases, for the person who judges it: each spec of the epic with what it delivers,
+ * the G2 changes already merged into the epic's branch, and where to read how to try it. Ends with
+ * what the merge does.
+ */
+function releaseDetails(paths: Paths, st: State, doc: EpicDoc, work: string): string[] {
+  const out = [`This releases epic ${work}, which holds ${doc.specs.length} specs:`];
+  for (const s of doc.specs) {
+    const merged = Object.values(st.derived.changes)
+      .filter(
+        (c) =>
+          c.gate === "G2" &&
+          c.status === "merged" &&
+          c.about.kind === "spec" &&
+          c.about.work === work &&
+          c.about.spec === s.id,
+      )
+      .map((c) => `${c.ref} into ${c.base ?? "the default branch"} (${c.repo})`);
+    out.push(
+      `- ${s.id} [${s.component}, ${s.mode}, delivered by ${s.delivery}]: G2 merged: ${merged.join("; ") || "none recorded"}. How to try it: ${specDir(paths, work, s.id)}/${s.mode === "light" ? "note.md" : "notes/impl.md"} (on ${epicBranch(work)})`,
+    );
+  }
+  out.push("After you merge: the epic is released.");
+  return out;
+}
+
+/**
  * `run gate <work>`: once every spec is through G2, takes the default branch into the epic's
  * branch in each repository (so that the release can be merged) and opens G3: one change for
  * each repository whose epic branch has something the default branch lacks, all opened together.
@@ -761,6 +792,7 @@ export async function runGate(ctx: Ctx, work: string, lock: LockOptions) {
     gate: "G3",
     targets,
     what: `release epic ${work}: ${doc.title}`,
+    details: releaseDetails(await pathsAt(ctx.root), st, doc, work),
   });
   await release(ctx, await loadState(ctx, { ingest: false }), right);
   return {

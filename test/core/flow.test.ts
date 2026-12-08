@@ -74,6 +74,12 @@ describe("one epic with one light spec, from its creation to its release", () =>
       expect(st.json.works["csv-export"].state).toBe("running");
       expect(st.json.locks).toEqual({});
       expect(st.json.steps[0]).toMatchObject({ who: "person", spec: "api" });
+      // The one spec's G2 is the release, and says so.
+      const g2text = st.json.open.find(
+        (m: Record<string, string>) => m.id === gate.json.message,
+      ).text;
+      expect(g2text).toMatch(/it is the release/);
+      expect(g2text).toMatch(/After you merge: the epic is released\./);
       // Asking again changes nothing and does not open a second gate.
       const again = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
       expect(again.json).toMatchObject({ kind: "waiting", reason: "gate" });
@@ -100,7 +106,8 @@ describe("one epic with one light spec, from its creation to its release", () =>
       expect(existsSync(specTree)).toBe(false);
       expect(git(w.hub, "branch", "--list", "spec/*")).toBe("");
       st = await cupola(w, ["status"]);
-      expect(st.json.steps[0]).toMatchObject({ who: "none" });
+      // A tidied-up work shows only its state line, no step.
+      expect(st.json.steps).toEqual([]);
     }, 60_000);
   }
 

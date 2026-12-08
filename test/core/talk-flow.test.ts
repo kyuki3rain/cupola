@@ -220,7 +220,7 @@ describe("hold, the hold question, and what follows", () => {
     expect(git(w.hub, "branch", "--list", "spec/*", "epic/*")).toBe("");
     st = await cupola(w, ["status"]);
     expect(st.json.locks).toEqual({});
-    expect(st.json.steps[0]).toMatchObject({ who: "none" });
+    expect(st.json.steps).toEqual([]);
     expect((await cupola(w, ["run", "next", "csv-export/api", ...S1])).json).toMatchObject({
       kind: "waiting",
       reason: "stopped",

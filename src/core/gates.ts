@@ -97,7 +97,7 @@ const idPart = (repo: string) => repo.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 export async function openGate(
   ctx: Ctx,
   derived: Derived,
-  p: { about: About; gate: Gate; what: string; targets: GateTarget[] },
+  p: { about: About; gate: Gate; what: string; targets: GateTarget[]; details?: string[] },
 ): Promise<OpenedGate> {
   if (p.targets.length === 0) throw new Error(`${p.gate} has no change to open`);
   const pushed = [];
@@ -132,7 +132,7 @@ export async function openGate(
   await appendEvent(ctx, "message.opened", p.about, {
     id: `gate-${id}`,
     messageKind: "gate",
-    text: `${p.gate}: ${p.what}${attemptNote(derived, p.about, p.gate, round)}. Accept it by merging ${merging}${pushed.length > 1 ? " (all of them)" : ""}; or answer No-Go (reject) with the reason.`,
+    text: `${p.gate}: ${p.what}${attemptNote(derived, p.about, p.gate, round)}. Accept it by merging ${merging}${pushed.length > 1 ? " (all of them)" : ""}; or answer No-Go (reject) with the reason.${p.details && p.details.length > 0 ? `\n${p.details.join("\n")}` : ""}`,
     blocking: true,
     options: [{ key: "reject", label: "No-Go" }],
     gate: p.gate,
