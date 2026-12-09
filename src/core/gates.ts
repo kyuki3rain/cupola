@@ -80,6 +80,12 @@ export function refusalReasons(derived: Derived, about: About, gate: Gate): stri
 /** What a gate's message says of its being opened again: the attempt, and what the last one was refused for. */
 export function attemptNote(derived: Derived, about: About, gate: Gate, round: number): string {
   if (round <= 1) return "";
+  const prefix = `gate-${slug(about)}-${gate.toLowerCase()}-`;
+  const refused = Object.entries(derived.answers).some(
+    ([id, a]) => id.startsWith(prefix) && a.messageKind === "gate" && a.option === REJECT_OPTION,
+  );
+  if (!refused)
+    return ` (the ${ordinal(round)} attempt; the work changed after the last one was opened, which nobody refused)`;
   const last = refusalReasons(derived, about, gate).at(-1);
   return ` (the ${ordinal(round)} attempt; the last was refused${last ? `: "${last}"` : ""})`;
 }

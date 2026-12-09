@@ -326,7 +326,17 @@ function describe(
     out.push(
       `${w.kind} ${w.id} [${w.component}]: ${w.state}${w.state === "held" && w.heldBy ? ` by ${w.heldBy}` : ""}${w.state === "stopped" && w.stopReason ? ` (${w.stopReason})` : ""}`,
     );
-    for (const s of Object.values(w.specs)) out.push(`  spec ${s.id}: ${s.state}`);
+    for (const s of Object.values(w.specs)) {
+      const at =
+        s.state === "running"
+          ? open.find(
+              (m) => m.messageKind === "gate" && aboutKey(m.about) === `spec:${w.id}/${s.id}`,
+            )
+          : undefined;
+      out.push(
+        `  spec ${s.id}: ${at ? `waiting at ${/^gate-.+-(g[123])-\d+$/.exec(at.id)?.[1]?.toUpperCase() ?? "a gate"}` : s.state}`,
+      );
+    }
   }
   for (const s of caseSteps) {
     const c = d.cases[s.case];
