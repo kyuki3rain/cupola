@@ -49,8 +49,14 @@ export interface Texts {
   labels: Record<Kind, string>;
   project: string;
   caseOf(id: string): string;
-  /** A message's first line, after its label and what it is about. */
-  line(label: string, about: string, addressee: string | undefined, wait: Wait): string;
+  /** A message's first line: its label, what it is about, whom it asks (when that is worth saying), and what is waited for. */
+  line(label: string, about: string, addressee: string | undefined, waiting: string): string;
+  /** What is waited for from a person, by kind of message ("Waiting for you: ..."). */
+  waiting: Record<Kind, string>;
+  /** What a message that does not block says about itself. */
+  noWait: string;
+  /** The short comment under a gate whose pull request description carries the whole text. */
+  gateWaiting(gate: Gate): string;
   options: string;
   recommended: string;
   reactUp: string;
@@ -66,6 +72,10 @@ export interface Texts {
   notOpen: string;
   theAi: string;
   /** Pull request description. */
+  howToTry: string;
+  seeFile: string;
+  fullNote(path: string, url: string | undefined): string;
+  prSpecsPending: string;
   prLead(gate: Gate, name: string, label: string, base: string): string;
   prMerging: string;
   prReject: string;
@@ -80,6 +90,21 @@ export interface Texts {
   held: string;
   resumed: string;
   accepted(n: number): string;
+  /** A spec was accepted and others are still to go. */
+  acceptedOf(n: number, of: number): string;
+  /** The release pull request is open: every spec is accepted. */
+  acceptedForRelease: string;
+  started: string;
+  conflict: string;
+  draftBecause(question: string, how: string): string;
+  /** How to answer a message, in a sentence: by its option keys, or with a 👍 or 👎. */
+  answerWith(keys: string[], confirmation: boolean): string;
+  unrecognized(command: string, valid: string[]): string;
+  needsReason(command: string, example: string): string;
+  /** What a notice says of itself once its reason is over. */
+  noticeClosed(reason: "pause" | "accepted" | "released" | "conflict" | "question"): string;
+  releasedWith(epic: string, title: string | undefined): string;
+  releasedBranches(patterns: string[]): string;
   refused(reason: string): string;
   released(epic: string, title: string | undefined, gate: string, specs: string[]): string;
   releasedNext(operations: string[]): string;
@@ -87,30 +112,34 @@ export interface Texts {
   noPullRequest(change: string, branch: string): string;
 }
 
-export type Wait = "waits" | "waits-for-you" | "does-not-wait";
-
 const code = (s: string) => `\`${s}\``;
 
 const EN: Texts = {
   labels: {
-    gate: "Gate",
+    gate: "Your decision",
     question: "Question",
-    blocked: "Blocked",
-    "hold-question": "Hold",
+    blocked: "Stuck",
+    "hold-question": "Paused",
     confirmation: "Please confirm",
-    "no-go-follow-up": "What was wrong",
+    "no-go-follow-up": "What was wrong?",
     reply: "Note",
   },
   project: "the project",
   caseOf: (id) => `case ${id}`,
-  line: (label, about, addressee, wait) =>
-    `**${label}** about ${about}${addressee ? ` (asked of @${addressee})` : ""}. ${
-      wait === "waits"
-        ? "The work waits for an answer."
-        : wait === "waits-for-you"
-          ? "Cupola is waiting for your answer."
-          : "The work does not wait; if nobody answers, the recommendation is taken."
-    }`,
+  line: (label, about, addressee, waiting) =>
+    `**${label}** about ${about}${addressee ? ` (asked of @${addressee})` : ""}. ${waiting}`,
+  waiting: {
+    gate: "Waiting for you: merge the pull request to answer.",
+    question: "Waiting for you: your answer, before the work goes on.",
+    blocked: "Waiting for you: the work is stuck until you answer.",
+    "hold-question": "Waiting for you: say how to go on; the work is paused until then.",
+    confirmation: "Waiting for you: confirm or cancel.",
+    "no-go-follow-up": "Waiting for you: say what was wrong, so the AI knows what to redo.",
+    reply: "Waiting for you: your answer.",
+  },
+  noWait: "Nothing is waiting for this; if nobody answers, the recommendation is taken.",
+  gateWaiting: (gate) =>
+    `Waiting for your answer: merge to ${{ G1: "start", G2: "accept", G3: "release" }[gate]}, or comment ${code("/cupola reject <what was wrong, and where to restart>")}.`,
   options: "Options:",
   recommended: "recommended",
   reactUp: "react with 👍 to this comment",
@@ -118,7 +147,7 @@ const EN: Texts = {
   commentOption: (key) => `comment ${code(`/cupola ${key}`)}`,
   holdHints: {
     "go-on": "the pull request is ready again and the work continues",
-    rethink: "the plan is revised and goes back through the start gate (G1), then work continues",
+    rethink: "the plan is revised and comes back for your approval to start, then work continues",
     stop: "the work ends for good (a reason is needed)",
   },
   reasonFooter:
@@ -129,17 +158,22 @@ const EN: Texts = {
   answered: (option, by) => `**Closed.** Answered ${code(option)} by @${by}.`,
   notOpen: "**Closed.** It is no longer open.",
   theAi: "the AI",
+  howToTry: "How to try",
+  seeFile: "…see the file",
+  fullNote: (path, url) => (url ? `Full note: [${path}](${url})` : `Full note: ${code(path)}`),
+  prSpecsPending:
+    "- If another part of this epic is merged first, this pull request may show a conflict; the AI resolves it, you do not need to.",
   prLead: (gate, name, label, base) =>
     `**${gate} (${name})** of ${code(label)}: merge this pull request into ${code(base)} to accept it.`,
   prMerging: "- Merging answers the gate. Approving the pull request does not.",
-  prReject: "- To answer No-Go, comment `/cupola reject <what was wrong, and where to restart>`.",
+  prReject: "- To refuse, comment `/cupola reject <what was wrong, and where to restart>`.",
   prDraft:
     "- It is a draft because Cupola waits for a person about something else (see the comments); it is made ready once that is answered.",
   prOther: "- Any other comment is read by the AI.",
   prGlossary: (gate) => [
     "In plain words:",
     `- ${gate}: ${{ G1: "do we start this?", G2: "is this piece good?", G3: "release everything" }[gate]}`,
-    "- No-Go = refuse; light/full = how much ceremony.",
+    gate === "G1" ? "- No-Go = refuse; light/full = how much ceremony." : "- No-Go = refuse.",
   ],
   prConflict:
     "- If GitHub says this cannot be merged because of conflicts, say so in a comment: the AI will update the branch.",
@@ -148,7 +182,41 @@ const EN: Texts = {
   held: "Paused at your request; the pull request is a draft until you answer below.",
   resumed: "Resumed: this pull request is open for you to review and merge.",
   accepted: (n) =>
-    `${n === 2 ? "Both specs are" : `All ${n} specs are`} accepted. Next the AI checks the epic as a whole and then opens the release pull request (G3). Nothing for you to do yet.`,
+    `${n === 2 ? "Both specs are" : `All ${n} specs are`} accepted. Next the AI checks the epic as a whole and then opens the release pull request. Nothing for you to do yet.`,
+  acceptedOf: (n, of) =>
+    `**Accepted.** Merging answered the acceptance gate: this part is good. ${n} of ${of} specs accepted so far.`,
+  acceptedForRelease:
+    "Every spec of this epic is accepted and the AI has checked the epic as a whole. Merging this pull request releases it.",
+  started:
+    "**Started.** Merging answered the start gate: go. Next the AI plans and builds the specs.",
+  conflict:
+    "This pull request now conflicts with the branch it merges into: the base moved, for example because another part of this epic was merged first. Nothing for you to do: the AI takes the base in the next time it runs, and then it can be merged again.",
+  draftBecause: (question, how) =>
+    `This pull request is a draft for now: the AI is waiting for your answer to “${question}”. ${how} It is ready again once that is answered.`,
+  answerWith: (keys, confirmation) =>
+    confirmation
+      ? "React with 👍 on its comment to confirm, or 👎 to cancel."
+      : `Answer by commenting ${keys.map((k) => code(`/cupola ${k}`)).join(" or ")}.`,
+  unrecognized: (command, valid) =>
+    `I could not read ${code(command)} as an answer.${
+      valid.length > 0
+        ? ` What can be answered here now: ${valid.map(code).join(", ")}.`
+        : " Nothing here is waiting for an answer now; your comment was passed on as words for the AI to read."
+    }`,
+  needsReason: (command, example) =>
+    `${code(command)} was not counted: choosing anything but the recommendation takes a reason. Comment again as ${code(example)}.`,
+  noticeClosed: (reason) =>
+    ({
+      pause: "**Closed.** The pause is over.",
+      accepted: "**Closed.** The release step has begun; see the release pull request.",
+      released: "**Closed.** The epic has been released.",
+      conflict: "**Closed.** The conflict is gone.",
+      question: "**Closed.** That question was answered.",
+    })[reason],
+  releasedWith: (epic, title) =>
+    `**Released** with epic ${title ? `${title} (${code(epic)})` : code(epic)}.`,
+  releasedBranches: (patterns) =>
+    `The ${patterns.length === 1 ? "branch" : "branches"} ${patterns.map(code).join(" and ")} can be deleted on the host.`,
   refused: (reason) =>
     `Refused: ${reason}. The AI will redo it and this pull request will be ready again.`,
   released: (epic, title, gate, specs) =>
@@ -165,24 +233,32 @@ const EN: Texts = {
 
 const JA: Texts = {
   labels: {
-    gate: "ゲート",
+    gate: "ご判断ください",
     question: "質問",
     blocked: "止まっています",
-    "hold-question": "保留",
+    "hold-question": "一時停止中",
     confirmation: "確認してください",
-    "no-go-follow-up": "何が問題だったか",
+    "no-go-follow-up": "何が問題でしたか？",
     reply: "お知らせ",
   },
   project: "プロジェクト",
   caseOf: (id) => `ケース ${id}`,
-  line: (label, about, addressee, wait) =>
-    `**${label}**（対象: ${about}${addressee ? `、宛先: @${addressee}` : ""}）。${
-      wait === "waits"
-        ? "答えが出るまで作業は待ちます。"
-        : wait === "waits-for-you"
-          ? "Cupola はあなたの答えを待っています。"
-          : "作業は待ちません。誰も答えなければ推奨が採用されます。"
-    }`,
+  line: (label, about, addressee, waiting) =>
+    `**${label}**（対象: ${about}${addressee ? `、宛先: @${addressee}` : ""}）。${waiting}`,
+  waiting: {
+    gate: "あなたを待っています: プルリクエストをマージして答えてください。",
+    question: "あなたを待っています: 答えが出るまで作業は進みません。",
+    blocked: "あなたを待っています: 答えが出るまで作業は止まったままです。",
+    "hold-question":
+      "あなたを待っています: どう進めるか答えてください。それまで作業は一時停止です。",
+    confirmation: "あなたを待っています: 確認または取り消しをしてください。",
+    "no-go-follow-up":
+      "あなたを待っています: 何が問題だったかを教えてください。AI がやり直す箇所を知るためです。",
+    reply: "あなたを待っています: 答えてください。",
+  },
+  noWait: "待っている作業はありません。誰も答えなければ推奨が採用されます。",
+  gateWaiting: (gate) =>
+    `答えを待っています: ${{ G1: "開始", G2: "受け入れ", G3: "リリース" }[gate]}するならマージ、却下するなら ${code("/cupola reject <何が問題か、どこからやり直すか>")} とコメントしてください。`,
   options: "選択肢:",
   recommended: "推奨",
   reactUp: "このコメントに 👍 でリアクション",
@@ -190,7 +266,7 @@ const JA: Texts = {
   commentOption: (key) => `${code(`/cupola ${key}`)} とコメント`,
   holdHints: {
     "go-on": "プルリクエストは再び ready になり、作業は続きます",
-    rethink: "計画を見直し、開始ゲート（G1）を通し直してから作業を続けます",
+    rethink: "計画を見直し、開始の承認をもう一度もらってから作業を続けます",
     stop: "作業を完全に終えます（理由が必要です）",
   },
   reasonFooter:
@@ -202,18 +278,25 @@ const JA: Texts = {
   answered: (option, by) => `**クローズ。** @${by} が ${code(option)} と答えました。`,
   notOpen: "**クローズ。** もう開いていません。",
   theAi: "AI",
+  howToTry: "試し方",
+  seeFile: "…続きはファイルを見てください",
+  fullNote: (path, url) => (url ? `ノート全文: [${path}](${url})` : `ノート全文: ${code(path)}`),
+  prSpecsPending:
+    "- このエピックの別の部分が先にマージされると、このプルリクエストにコンフリクトが表示されることがあります。AI が解消するので、あなたは何もしなくて大丈夫です。",
   prLead: (gate, name, label, base) =>
     `${code(label)} の **${gate}（${name}）**: 受け入れるには、このプルリクエストを ${code(base)} にマージしてください。`,
   prMerging: "- マージがゲートへの答えです。承認（Approve）は答えになりません。",
   prReject:
-    "- No-Go と答えるには、`/cupola reject <何が問題か、どこからやり直すか>` とコメントしてください。",
+    "- 却下するには、`/cupola reject <何が問題か、どこからやり直すか>` とコメントしてください。",
   prDraft:
     "- 別の件で Cupola が人を待っているため、ドラフトです（コメントを参照）。答えが出ると ready に戻ります。",
   prOther: "- それ以外のコメントは AI が読みます。",
   prGlossary: (gate) => [
     "やさしい説明:",
     `- ${gate}: ${{ G1: "これを始めてよいか？", G2: "この部分は出来がよいか？", G3: "すべてをリリースしてよいか？" }[gate]}`,
-    "- No-Go = 却下。light/full = 手続きをどこまで丁寧にするか。",
+    gate === "G1"
+      ? "- No-Go = 却下。light/full = 手続きをどこまで丁寧にするか。"
+      : "- No-Go = 却下。",
   ],
   prConflict:
     "- GitHub が「コンフリクトのためマージできない」と表示したら、コメントでそう伝えてください。AI がブランチを更新します。",
@@ -222,7 +305,42 @@ const JA: Texts = {
   held: "ご依頼により一時停止しました。下の質問に答えるまで、このプルリクエストはドラフトです。",
   resumed: "再開しました。このプルリクエストはレビューとマージができる状態です。",
   accepted: (n) =>
-    `${n === 2 ? "2つの" : `${n}つの`}スペックがすべて受け入れられました。次に AI がエピック全体を確認し、リリースのプルリクエスト（G3）を開きます。今は何もする必要はありません。`,
+    `${n === 2 ? "2つの" : `${n}つの`}スペックがすべて受け入れられました。次に AI がエピック全体を確認し、リリースのプルリクエストを開きます。今は何もする必要はありません。`,
+  acceptedOf: (n, of) =>
+    `**受け入れました。** マージが受け入れゲートへの答えでした: この部分は良し。ここまでに ${of} 件中 ${n} 件のスペックが受け入れられています。`,
+  acceptedForRelease:
+    "このエピックのスペックはすべて受け入れられ、AI がエピック全体も確認しました。このプルリクエストをマージするとリリースされます。",
+  started:
+    "**開始しました。** マージが開始ゲートへの答えでした: 進めてよい。次に AI がスペックを計画して作ります。",
+  conflict:
+    "このプルリクエストは、マージ先のブランチとコンフリクトしています。マージ先が進んだためです（たとえば、このエピックの別の部分が先にマージされたなど）。あなたがすることはありません。AI が次に動くときにマージ先を取り込み、再びマージできる状態になります。",
+  draftBecause: (question, how) =>
+    `このプルリクエストはいまドラフトです: AI が「${question}」への答えを待っています。${how} 答えが出ると ready に戻ります。`,
+  answerWith: (keys, confirmation) =>
+    confirmation
+      ? "コメントに 👍 で確認、👎 で取り消しができます。"
+      : `${keys.map((k) => code(`/cupola ${k}`)).join(" または ")} とコメントして答えてください。`,
+  unrecognized: (command, valid) =>
+    `${code(command)} を答えとして読み取れませんでした。${
+      valid.length > 0
+        ? ` 今ここで答えられるもの: ${valid.map(code).join("、")}。`
+        : " 今ここには答えを待っているものがありません。コメントは AI が読む言葉として渡しました。"
+    }`,
+  needsReason: (command, example) =>
+    `${code(command)} は数えられませんでした。推奨以外を選ぶには理由が必要です。${code(example)} の形でもう一度コメントしてください。`,
+  noticeClosed: (reason) =>
+    ({
+      pause: "**クローズ。** 一時停止は終わりました。",
+      accepted:
+        "**クローズ。** リリースの段階に進みました。リリースのプルリクエストを見てください。",
+      released: "**クローズ。** エピックはリリースされました。",
+      conflict: "**クローズ。** コンフリクトは解消されました。",
+      question: "**クローズ。** その質問には答えが出ました。",
+    })[reason],
+  releasedWith: (epic, title) =>
+    `エピック ${title ? `${title}（${code(epic)}）` : code(epic)} と一緒に**リリースされました**。`,
+  releasedBranches: (patterns) =>
+    `ブランチ ${patterns.map(code).join(" と ")} はホスト上で削除できます。`,
   refused: (reason) =>
     `却下されました: ${reason}。AI がやり直し、このプルリクエストは再び ready になります。`,
   released: (epic, title, gate, specs) =>
@@ -248,6 +366,47 @@ export const isNotice = (body: string, key: string): boolean => body.includes(NO
 /** A short comment that says the work moved. */
 export const renderNotice = (key: string, text: string): string => `${text}\n\n${NOTICE(key)}`;
 
+/** The key of a notice comment, if it is one. */
+export const noticeKeyOf = (body: string): string | undefined =>
+  /<!-- cupola:notice (\S+) -->/.exec(body)?.[1];
+
+/** A notice whose reason is over: what it says now, and what it said. */
+export function renderNoticeClosed(key: string, previous: string, why: string): string {
+  const said = previous.split("\n\n<!-- cupola:notice")[0]?.trim() ?? "";
+  return [why, "", `> ${said.split("\n").join("\n> ")}`, "", NOTICE(key), CLOSED].join("\n");
+}
+
+/** The text of a section of a markdown document, by its heading (outside code fences), or undefined. */
+export function sectionOf(markdown: string, heading: string): string | undefined {
+  const lines = markdown.split("\n");
+  let level = 0;
+  let fenced = false;
+  const out: string[] = [];
+  for (const line of lines) {
+    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+    const h = fenced ? undefined : /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+    if (level === 0) {
+      if (h?.[1] && h[2]?.toLowerCase() === heading.toLowerCase()) level = h[1].length;
+      continue;
+    }
+    if (h?.[1] && h[1].length <= level) break;
+    out.push(line);
+  }
+  const text = out.join("\n").trim();
+  return level > 0 && text !== "" ? text : undefined;
+}
+
+/** A section cut to at most `max` characters at a line, saying so when it was cut. */
+export function capped(text: string, max: number, cutNote: string): string {
+  if (text.length <= max) return text;
+  const lines = text.slice(0, max).split("\n");
+  lines.pop();
+  let kept = lines.join("\n").trimEnd();
+  // Never leave a code fence open.
+  if ((kept.match(/^\s*(```|~~~)/gm) ?? []).length % 2 === 1) kept += "\n```";
+  return `${kept}\n\n${cutNote}`;
+}
+
 /** The comment that says an epic is released (once, on the change whose merge released it). */
 const RELEASED = (epic: string) => `<!-- cupola:released ${epic} -->`;
 
@@ -258,13 +417,20 @@ export function renderReleased(
   epic: string,
   gate: string,
   operations: string[],
-  opts: { title?: string | undefined; specs?: string[]; texts?: Texts } = {},
+  opts: {
+    title?: string | undefined;
+    specs?: string[];
+    /** The branches (patterns) that still exist on the host and can be deleted. */
+    branches?: string[];
+    texts?: Texts;
+  } = {},
 ): string {
   const t = opts.texts ?? EN;
   return [
     t.released(epic, opts.title, gate, opts.specs ?? []),
     "",
     t.releasedNext(operations),
+    ...(opts.branches && opts.branches.length > 0 ? ["", t.releasedBranches(opts.branches)] : []),
     "",
     RELEASED(epic),
   ].join("\n");
@@ -299,12 +465,25 @@ function optionLine(m: OpenMessage, key: string, label: string | undefined, t: T
  * that it can be compared. The reason line only appears where a reason can be needed (a
  * recommendation to depart from, or a stop); a confirmation says only how to answer it.
  */
-export function renderMessage(m: OpenMessage, t: Texts = EN): string {
-  // A confirmation or the hold question is what a person set going by their own words.
-  const raisedByPerson = m.messageKind === "confirmation" || m.messageKind === "hold-question";
-  const wait: Wait = !m.blocking ? "does-not-wait" : raisedByPerson ? "waits-for-you" : "waits";
+export function renderMessage(
+  m: OpenMessage,
+  t: Texts = EN,
+  opts: {
+    /** Whom it asks is not worth saying (the only person who can answer, or the author of the pull request). */
+    plain?: boolean;
+    /** The gate of the pull request it is shown on, whose description already carries the whole text. */
+    ownGate?: boolean;
+  } = {},
+): string {
+  if (m.messageKind === "gate" && opts.ownGate && m.gate)
+    return [t.gateWaiting(m.gate), "", MESSAGE(m.id)].join("\n");
   const lines = [
-    t.line(t.labels[m.messageKind], aboutText(m, t), m.addressee, wait),
+    t.line(
+      t.labels[m.messageKind],
+      aboutText(m, t),
+      opts.plain ? undefined : m.addressee,
+      m.blocking ? t.waiting[m.messageKind] : t.noWait,
+    ),
     "",
     TEXT_START,
     m.text,

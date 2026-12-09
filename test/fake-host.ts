@@ -5,6 +5,10 @@ export interface FakeHost extends CodeHost {
   changes: Map<string, Change & { base: string; title: string; body: string }>;
   /** When set, opening a change fails with this message (and makes no change). */
   openFails?: string;
+  /** Files by `<branch>:<path>`, for `readFile`. */
+  files: Map<string, string>;
+  /** The branches that exist on the remote. */
+  remote: Set<string>;
 }
 
 export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
@@ -18,6 +22,8 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
   };
   const host: FakeHost = {
     changes,
+    files: new Map(),
+    remote: new Set(),
     async findChange(branch) {
       const c = changes.get(branch) ?? changes.get("*");
       return c
@@ -27,8 +33,20 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
             state: c.state,
             draft: c.draft,
             ...(c.head ? { head: c.head } : {}),
+            ...(c.author ? { author: c.author } : {}),
+            ...(c.conflicting === undefined ? {} : { conflicting: c.conflicting }),
           }
         : undefined;
+    },
+    async readFile(branch, path) {
+      return host.files.get(`${branch}:${path}`);
+    },
+    async fileUrl(branch, path) {
+      return `https://example.test/blob/${branch}/${path}`;
+    },
+    async remoteBranches(patterns) {
+      const res = patterns.map((p) => new RegExp(`^${p.split("*").join(".*")}$`));
+      return [...host.remote].filter((b) => res.some((r) => r.test(b)));
     },
     async openChange({ branch, base, title, body, draft }) {
       if (host.openFails) throw new Error(host.openFails);

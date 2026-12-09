@@ -1,21 +1,26 @@
 import type { ChangeState, OpenMessage } from "../core/derive.js";
 import { type About, aboutKey, REJECT_OPTION } from "../core/events.js";
 import { ordinal, roundOfGate } from "../core/gates.js";
+import { epicBranch, specBranch } from "../core/names.js";
 import type { Adapter, Inbound, View, WorkView } from "../core/sync.js";
 import type { Change, CodeHost } from "../host/host.js";
 import type { Forum, HostComment } from "./github-forum.js";
 import {
+  capped,
   EYES,
   isClosed,
   isNotice,
   isOwn,
   isReleaseNote,
   messageOf,
+  noticeKeyOf,
   parseCommand,
   renderClosed,
   renderMessage,
   renderNotice,
+  renderNoticeClosed,
   renderReleased,
+  sectionOf,
   type Texts,
   THUMBS_DOWN,
   THUMBS_UP,
@@ -94,6 +99,42 @@ export function wantDraft(work: WorkView | undefined, c: ChangeState): boolean {
   );
 }
 
+/** The notes a gate's text points to (its spec's note, or each spec's on the epic branch). */
+const NOTE_PATH = /(?:[\w.@-]+\/)+(?:note\.md|notes\/impl\.md)/g;
+
+const code = (s: string) => `\`${s}\``;
+
+/**
+ * The "How to try" sections of the notes a gate's text points to, read from the change's branch
+ * as the host has it, each cut to a sensible length and followed by a link to the whole file.
+ * A missing file or section, or a host that cannot say, adds nothing.
+ */
+export async function howToTryOf(
+  host: CodeHost,
+  branch: string,
+  gateText: string | undefined,
+  t: Texts,
+): Promise<string[]> {
+  if (!gateText || !host.readFile) return [];
+  const paths = [...new Set(gateText.match(NOTE_PATH) ?? [])];
+  const perFile = paths.length <= 1 ? 2000 : Math.max(500, Math.floor(6000 / paths.length));
+  const parts: string[] = [];
+  for (const path of paths) {
+    const text = await host.readFile(branch, path).catch(() => undefined);
+    const section = text === undefined ? undefined : sectionOf(text, "How to try");
+    if (!section) continue;
+    const url = await (async () => host.fileUrl?.(branch, path))().catch(() => undefined);
+    parts.push(
+      ...(paths.length > 1 ? [`**${code(path)}**`, ""] : []),
+      capped(section, perFile, t.seeFile),
+      "",
+      t.fullNote(path, url),
+      "",
+    );
+  }
+  return parts.length === 0 ? [] : [`## ${t.howToTry}`, "", ...parts];
+}
+
 /** Title and description of a pull request, made from the gate and the work, never from a template. */
 export function describeChange(
   c: ChangeState,
@@ -101,6 +142,7 @@ export function describeChange(
   gate: OpenMessage | undefined,
   draft = false,
   t: Texts = textsOf("en"),
+  extras: { howToTry?: string[]; otherSpecsPending?: boolean } = {},
 ) {
   const round = gate ? roundOfGate(gate.id) : undefined;
   const again = round !== undefined && round > 1 ? t.attempt(ordinal(round)) : "";
@@ -109,12 +151,13 @@ export function describeChange(
   const body = [
     t.prLead(c.gate, t.gateNames[c.gate], label(c), base),
     ...(gateText ? ["", gateText] : []),
+    ...(extras.howToTry && extras.howToTry.length > 0 ? ["", ...extras.howToTry] : []),
     "",
     t.prMerging,
     t.prReject,
     ...(draft ? [t.prDraft] : []),
     t.prOther,
-    t.prConflict,
+    extras.otherSpecsPending ? t.prSpecsPending : t.prConflict,
     "",
     ...t.prGlossary(c.gate),
   ].join("\n");
@@ -162,6 +205,15 @@ function refusalsOf(view: View, c: ChangeState): { id: string; round: number; re
   });
   return out;
 }
+
+/** The notices whose reason can end later, so that the change is looked at again. */
+const MAY_END = /^(held|draft|conflict|accepted):/;
+
+/** The first line of a text, cut to a length that reads in a sentence. */
+const firstLine = (text: string, max = 140): string => {
+  const line = text.trim().split("\n")[0]?.trim() ?? "";
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+};
 
 /** A short comment that says the work moved, said once (its key is its marker). */
 interface Notice {
@@ -308,18 +360,142 @@ export function githubAdapter(opts: GithubOptions): Adapter {
   const open = (view: View, c: ChangeState) =>
     view.works.find((w) => w.work === workOf(c))?.open ?? [];
 
+  /** Whether another spec of the epic is yet to be merged, so that this one's base may move under it. */
+  async function othersPending(view: View, c: ChangeState): Promise<boolean> {
+    if (c.gate !== "G2" || c.about.kind !== "spec") return false;
+    const w = view.derived.works[c.about.work];
+    if (w?.kind !== "epic") return false;
+    const documented = await (async () => opts.epicSpecs?.(w.id))().catch(() => undefined);
+    const specs = documented && documented.length > 0 ? documented : Object.keys(w.specs);
+    const merged = new Set(
+      Object.values(view.derived.changes)
+        .filter((x) => workOf(x) === w.id && x.gate === "G2" && x.status === "merged")
+        .map((x) => (x.about.kind === "spec" ? x.about.spec : "")),
+    );
+    const own = c.about.spec;
+    return specs.some((sp) => sp !== own && !merged.has(sp));
+  }
+
+  /** Whether whom a message asks is not worth saying: the author of the pull request, or the only person who has taken part. */
+  function isPlain(view: View, m: OpenMessage, pr: Change): boolean {
+    if (!m.addressee) return false;
+    if (pr.author !== undefined && pr.author === m.addressee) return true;
+    const people = new Set<string>();
+    for (const x of view.derived.words)
+      if (x.trusted && x.by.kind === "person") people.add(x.by.id);
+    for (const a of Object.values(view.derived.answers))
+      if (a.by.kind === "person") people.add(a.by.id);
+    return people.size === 1 && people.has(m.addressee);
+  }
+
+  /** What a merge answered, said once on the merged pull request (the release is said by its own note). */
+  function mergeNotices(
+    view: View,
+    c: ChangeState,
+    ctx: { documented?: string[] | undefined; title?: string | undefined },
+  ): Notice[] {
+    const w = view.derived.works[workOf(c)];
+    if (c.status !== "merged" || !w) return [];
+    if (c.gate === "G1" && c.about.kind === "work")
+      return w.state === "done" || w.state === "stopped"
+        ? []
+        : [{ key: `merged:${c.change}`, text: t.started }];
+    if (c.gate !== "G2" || c.about.kind !== "spec" || w.kind !== "epic") return [];
+    if (w.state === "done")
+      return releasedBy(view, c)
+        ? []
+        : [{ key: `released-with:${w.id}`, text: t.releasedWith(w.id, ctx.title) }];
+    if (w.state === "stopped") return [];
+    const specs =
+      ctx.documented && ctx.documented.length > 0 ? ctx.documented : Object.keys(w.specs);
+    if (specs.length < 2) return [];
+    const done = new Set(
+      Object.values(view.derived.changes)
+        .filter(
+          (x) =>
+            workOf(x) === w.id &&
+            x.gate === "G2" &&
+            x.status === "merged" &&
+            x.about.kind === "spec" &&
+            specs.includes(x.about.spec),
+        )
+        .map((x) => (x.about.kind === "spec" ? x.about.spec : "")),
+    );
+    return done.size < specs.length
+      ? [{ key: `merged:${c.change}`, text: t.acceptedOf(done.size, specs.length) }]
+      : [];
+  }
+
+  /** Why a notice is over, when it is: what it said no longer holds. */
+  function overReason(
+    view: View,
+    c: ChangeState,
+    pr: Change,
+    key: string,
+  ): Parameters<Texts["noticeClosed"]>[0] | undefined {
+    const at = key.indexOf(":");
+    const kind = key.slice(0, at);
+    const id = key.slice(at + 1);
+    switch (kind) {
+      case "held":
+        return view.derived.closedMessages.includes(id) ? "pause" : undefined;
+      case "draft":
+        return view.derived.closedMessages.includes(id) ? "question" : undefined;
+      case "conflict":
+        return c.status !== "open" || pr.state !== "open" || pr.conflicting === false
+          ? "conflict"
+          : undefined;
+      case "accepted":
+        if (view.derived.works[id]?.state === "done") return "released";
+        return Object.values(view.derived.changes).some((x) => workOf(x) === id && x.gate === "G3")
+          ? "accepted"
+          : undefined;
+      default:
+        return undefined;
+    }
+  }
+
   /** The notices an open change's pull request should carry, from the derived state alone. */
   function noticesOf(
     view: View,
     c: ChangeState,
     showing: OpenMessage[],
     s: { flipped: boolean; has(key: string): boolean },
-    documented?: string[],
+    pr: Change,
+    ctx: { documented?: string[] | undefined; title?: string | undefined } = {},
   ): Notice[] {
     const out: Notice[] = [];
+    const documented = ctx.documented;
     const accepted = acceptedNotice(view, c, t, documented);
     if (accepted) out.push(accepted);
+    out.push(...mergeNotices(view, c, ctx));
     if (c.status !== "open") return out;
+    // (e) A pull request made a draft for a question says which, and how to answer it.
+    const wk = view.works.find((x) => x.work === workOf(c));
+    if (wantDraft(wk, c))
+      for (const m of wk?.open ?? [])
+        if (
+          m.blocking &&
+          m.messageKind !== "gate" &&
+          m.messageKind !== "hold-question" &&
+          (m.about.kind === "work" || aboutKey(m.about) === aboutKey(c.about))
+        )
+          out.push({
+            key: `draft:${m.id}`,
+            text: t.draftBecause(
+              firstLine(m.text),
+              t.answerWith(
+                m.options.map((o) => o.key),
+                m.messageKind === "confirmation",
+              ),
+            ),
+          });
+    // (f) The base moved under a gate's pull request.
+    if ((c.gate === "G2" || c.gate === "G3") && pr.state === "open" && pr.conflicting === true)
+      out.push({ key: `conflict:${pr.head ?? "base"}`, text: t.conflict });
+    // (g) The release gate opened: every spec was accepted, said where the person will look.
+    if (c.gate === "G3" && view.derived.works[workOf(c)]?.kind === "epic" && pr.state === "open")
+      out.push({ key: `accepted-g3:${workOf(c)}`, text: t.acceptedForRelease });
     // (a) A hold took effect: its question is on this pull request.
     for (const m of showing)
       if (m.messageKind === "hold-question") out.push({ key: `held:${m.id}`, text: t.held });
@@ -391,7 +567,13 @@ export function githubAdapter(opts: GithubOptions): Adapter {
               continue;
             }
             if (comment.bot) continue;
-            inbound.push(commentInput(comment, c, here, key));
+            const input = commentInput(comment, c, here, key);
+            inbound.push(input);
+            // A command that did not count says why, once, when it is first read (a comment
+            // that already has our 👀 was read before, when its message may have been open).
+            const reply = comment.eyes === 0 ? replyTo(comment, input, here, t) : undefined;
+            if (reply && !comments.some((x) => isNotice(x.body, `reply:${comment.id}`)))
+              await repo.forum.post(pr.number, renderNotice(`reply:${comment.id}`, reply));
             await acknowledge(repo, comment, key, c, warnings);
           }
         } catch (error) {
@@ -420,7 +602,13 @@ export function githubAdapter(opts: GithubOptions): Adapter {
             if (!s.pr) {
               const base = await repo.base(c, view);
               const gate = open(view, c).find((m) => ownGate(c, m));
-              const { title, body } = describeChange(c, base, gate, draft, t);
+              const howToTry =
+                c.gate === "G1" ? [] : await howToTryOf(repo.host, c.ref, gate?.text, t);
+              const otherSpecsPending = await othersPending(view, c);
+              const { title, body } = describeChange(c, base, gate, draft, t, {
+                howToTry,
+                otherSpecsPending,
+              });
               try {
                 s.pr = await repo.host.openChange({ branch: c.ref, base, title, body, draft });
               } catch (error) {
@@ -471,10 +659,17 @@ export function githubAdapter(opts: GithubOptions): Adapter {
             const id = isOwn(comment.body) ? messageOf(comment.body) : undefined;
             if (id && !ours.has(id)) ours.set(id, comment);
           }
+          let waitingToEnd = false;
           // 2a. What happened to the work, said before the messages it leads to.
           const documented =
             c.status === "merged" && c.about.kind === "spec"
               ? await (async () => opts.epicSpecs?.(workOf(c)))().catch(() => undefined)
+              : undefined;
+          const title =
+            c.status === "merged" &&
+            c.gate === "G2" &&
+            view.derived.works[workOf(c)]?.state === "done"
+              ? await (async () => opts.epicTitle?.(workOf(c)))().catch(() => undefined)
               : undefined;
           for (const n of noticesOf(
             view,
@@ -484,15 +679,32 @@ export function githubAdapter(opts: GithubOptions): Adapter {
               flipped: flipped.has(c.change),
               has: (key) => comments.some((x) => isNotice(x.body, key)),
             },
-            documented,
+            pr,
+            { documented, title },
           )) {
             // A pull request that was closed or merged is told nothing of what is yet to come.
             if (c.status === "open" && pr.state !== "open") continue;
             if (comments.some((x) => isNotice(x.body, n.key))) continue;
             await repo.forum.post(pr.number, renderNotice(n.key, n.text));
+            if (MAY_END.test(n.key)) waitingToEnd = true;
+          }
+          // A notice whose reason is over says so; one that may still end keeps the change in view.
+          for (const comment of comments) {
+            const nkey = isOwn(comment.body) ? noticeKeyOf(comment.body) : undefined;
+            if (!nkey || isClosed(comment.body)) continue;
+            const why = overReason(view, c, pr, nkey);
+            if (why)
+              await repo.forum.edit(
+                comment.id,
+                renderNoticeClosed(nkey, comment.body, t.noticeClosed(why)),
+              );
+            else if (MAY_END.test(nkey)) waitingToEnd = true;
           }
           for (const m of showing) {
-            const body = renderMessage(m, t);
+            const body = renderMessage(m, t, {
+              plain: isPlain(view, m, pr),
+              ownGate: ownGate(c, m),
+            });
             const there = ours.get(m.id);
             if (!there) await repo.forum.post(pr.number, body);
             else if (!isClosed(there.body) && there.body.trim() !== body.trim())
@@ -522,9 +734,21 @@ export function githubAdapter(opts: GithubOptions): Adapter {
           // 3. The change whose merge released an epic says so, once.
           const released = releasedBy(view, c);
           if (released && !comments.some((x) => isReleaseNote(x.body, released.epic))) {
-            const title = await (async () => opts.epicTitle?.(released.epic))().catch(
+            const releasedTitle = await (async () => opts.epicTitle?.(released.epic))().catch(
               () => undefined,
             );
+            // The branches are not deleted here: a person is told they may be, if they are still there.
+            const names = await (async () =>
+              repo.host.remoteBranches?.([
+                epicBranch(released.epic),
+                specBranch(released.epic, "*"),
+              ]))().catch(() => undefined);
+            const branches = [
+              ...(names?.includes(epicBranch(released.epic)) ? [epicBranch(released.epic)] : []),
+              ...(names?.some((n) => n.startsWith(`spec/${released.epic}/`))
+                ? [specBranch(released.epic, "*")]
+                : []),
+            ];
             await repo.forum.post(
               pr.number,
               renderReleased(
@@ -532,14 +756,16 @@ export function githubAdapter(opts: GithubOptions): Adapter {
                 `${c.gate} ${t.gateNames[c.gate]}`,
                 released.operations,
                 {
-                  title,
+                  title: releasedTitle,
                   specs: released.specs,
+                  branches,
                   texts: t,
                 },
               ),
             );
           }
-          if (c.status !== "open" && showing.length === 0 && !left) settled.add(c.change);
+          if (c.status !== "open" && showing.length === 0 && !left && !waitingToEnd)
+            settled.add(c.change);
         } catch (error) {
           warnings.push(`${c.change}: ${(error as Error).message}`);
         }
@@ -606,4 +832,34 @@ function commentInput(
     ...(reason ? { why: reason } : {}),
     asWords: comment.body,
   };
+}
+
+/**
+ * What to tell a person whose command was read and did not count: it names nothing that can be
+ * answered here (and lists what can), or it is an answer that takes a reason and has none.
+ */
+function replyTo(
+  comment: HostComment,
+  input: Inbound,
+  here: OpenMessage[],
+  t: Texts,
+): string | undefined {
+  if (!parseCommand(comment.body)) return undefined;
+  const said = (comment.body.trim().split("\n")[0] ?? "").slice(0, 80);
+  if (input.kind === "words") {
+    const valid = here.flatMap((m) =>
+      m.options.map((o) => `/cupola ${here.length > 1 ? `${m.id} ` : ""}${o.key}`),
+    );
+    return t.unrecognized(said, valid);
+  }
+  if (input.kind !== "choice") return undefined;
+  const m = here.find((x) => x.id === input.message);
+  const departs =
+    m !== undefined &&
+    m.messageKind !== "confirmation" &&
+    ((m.recommendation !== undefined && input.option !== m.recommendation) ||
+      (m.messageKind === "hold-question" && input.option === "stop"));
+  return departs && !input.why
+    ? t.needsReason(said, `/cupola ${input.option} <reason>`)
+    : undefined;
 }

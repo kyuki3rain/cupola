@@ -15,6 +15,8 @@ interface GhPr {
   isDraft: boolean;
   headRepositoryOwner?: { login: string };
   headRefOid?: string;
+  author?: { login?: string } | null;
+  mergeable?: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
 }
 
 /** Exits that are answers, not failures: (exit code, stderr) → accepted. */
@@ -76,10 +78,29 @@ function toChange(pr: GhPr): Change {
     state: pr.state.toLowerCase() as Change["state"],
     draft: pr.isDraft,
     ...(pr.headRefOid ? { head: pr.headRefOid } : {}),
+    ...(pr.author?.login ? { author: pr.author.login } : {}),
+    // GitHub computes this lazily: UNKNOWN is no answer.
+    ...(pr.mergeable === "CONFLICTING" || pr.mergeable === "MERGEABLE"
+      ? { conflicting: pr.mergeable === "CONFLICTING" }
+      : {}),
   };
 }
 
-const FIELDS = "number,url,title,state,isDraft,headRepositoryOwner,headRefOid";
+const FIELDS = "number,url,title,state,isDraft,headRepositoryOwner,headRefOid,author,mergeable";
+
+/** The web address of a repository from a remote URL of any form (https, ssh, scp-like), or undefined. */
+export function webUrlOf(remote: string): string | undefined {
+  const m = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^@/]+@)?([^/:]+)[:/](.+?)(?:\.git)?\/?$/i.exec(
+    remote.trim(),
+  );
+  return m ? `https://${m[1]}/${m[2]}` : undefined;
+}
+
+/** Whether a branch name matches a pattern whose `*` stands for anything. */
+function matches(pattern: string, name: string): boolean {
+  const parts = pattern.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp(`^${parts.join(".*")}$`).test(name);
+}
 
 /** GitHub through the `gh` CLI, run in the repository so that it targets its remote. */
 export function github(cwd: string): CodeHost {
@@ -130,6 +151,46 @@ export function github(cwd: string): CodeHost {
     },
     async markDraft(number) {
       await gh(cwd, ["pr", "ready", String(number), "--undo"]);
+    },
+    async readFile(branch, path) {
+      // The remote's branch is what a reviewer sees; the local one is only a fallback.
+      for (const ref of [`origin/${branch}`, branch]) {
+        try {
+          const { stdout } = await exec("git", ["show", `${ref}:${path}`], {
+            cwd,
+            maxBuffer: 16 * 1024 * 1024,
+          });
+          return stdout;
+        } catch {
+          // try the next
+        }
+      }
+      return undefined;
+    },
+    async fileUrl(branch, path) {
+      try {
+        const { stdout } = await exec("git", ["remote", "get-url", "origin"], { cwd });
+        const base = webUrlOf(stdout);
+        return base ? `${base}/blob/${branch}/${path}` : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    async remoteBranches(patterns) {
+      if (patterns.length === 0) return [];
+      try {
+        const { stdout } = await exec(
+          "git",
+          ["ls-remote", "--heads", "origin", ...patterns.map((p) => `refs/heads/${p}`)],
+          { cwd },
+        );
+        return stdout
+          .split("\n")
+          .map((l) => /\trefs\/heads\/(.+)$/.exec(l)?.[1])
+          .filter((n): n is string => n !== undefined && patterns.some((p) => matches(p, n)));
+      } catch {
+        return [];
+      }
     },
   };
 }

@@ -538,7 +538,7 @@ own business.
   comment, once per occurrence (its own marker): a hold took effect ("Paused at your request; the pull
   request is a draft until you answer below"); a go-on made the pull request ready again ("Resumed ...");
   the last spec of an epic with two or more specs was accepted and the release gate is not open yet ("Both
-  specs are accepted. Next the AI checks the epic as a whole and then opens the release pull request (G3).
+  specs are accepted. Next the AI checks the epic as a whole and then opens the release pull request.
   Nothing for you to do yet"), on the change merged last; a No-Go was read ("Refused: <reason>. The AI will
   redo it and this pull request will be ready again"), unless the new attempt's own text already says why.
   (3) *A release says what was released.* Once the last gate's change is merged and the epic is `done`, one
@@ -550,16 +550,34 @@ own business.
   line ("Add a reason after the option ...") appears only on a message that has a recommendation or a stop
   option; a confirmation says only "👍 to confirm, 👎 to cancel, or just write what you meant"; the hold
   question says what each option does to the pull request; a confirmation or hold question a person raised
-  says "Cupola is waiting for your answer" instead of "The work waits for an answer". The description of
-  every gate's pull request carries, once, a two-line glossary (what the gate is for: "G1: do we start
-  this?", "G2: is this piece good?", "G3: release everything"; "No-Go = refuse; light/full = how much
-  ceremony") and what to say if GitHub reports conflicts (the AI updates the branch); it mentions being a
+  says what it waits for ("Waiting for you: ...") rather than a bare "The work waits for an answer"; whom a
+  message is asked of is left out when it is the pull request's author or the only person who has taken part. The description of
+  every gate's pull request carries, once, a short glossary (what the gate is for: "G1: do we start
+  this?", "G2: is this piece good?", "G3: release everything"; "No-Go = refuse", and "light/full = how much
+  ceremony" for the start gate only) and what to do about conflicts; it mentions being a
   draft only when it is one. (6) *No silence.* An open change that still has no pull request after
   reconcile, or whose host call failed, is a warning that names the change; "a pull request already exists
   for that branch" from the host's create call is success (the existing one is used). (7) *Language.* All of
   this is written in the configured language (English and Japanese are provided; any other falls back to
   English). The hidden markers (`<!-- cupola:... -->`) of Cupola's comments sit at the end of the body, since
   some views of GitHub show the start of a comment as it is. None of this adds an event kind.
+  (8) *The description carries the whole gate, once.* The gate's text is in the pull request description
+  together with the `## How to try` section of each note the gate text points to (read from the head
+  branch with git, cut at a sensible length with "…see the file", and a link to the file on the host); a
+  missing file or section adds nothing. The gate's comment is only a short line ("Waiting for your answer:
+  merge to accept, or comment `/cupola reject <what was wrong, and where to restart>`"). (9) *Conflicts are
+  explained.* When the host says a G2 or G3 pull request conflicts, one notice per state of its branch says
+  why (the base moved, e.g. another part of the epic was merged first) and that the AI takes it in the next
+  time it runs; a G2 description says in advance that this may happen while other specs of the epic are
+  unmerged. (10) *Merges and drafts are answered.* The first sync that sees a gate merged says what it
+  answered and what happens next ("Started"; "Accepted, N of M specs"; the last G2 as above, and on the G3
+  pull request once it opens); each merged spec pull request of a released epic says "Released with epic
+  ..." and the release note adds that the branches `epic/<id>` and `spec/<id>/*` can be deleted on the host
+  when they still exist (nothing is deleted). A notice whose reason is over is edited to "Closed" with its
+  old text quoted (the pause, the "all accepted" note, a conflict, a draft). Whenever a pull request is made a
+  draft for a question, a notice names it and says how to answer. (11) *A command that did not count gets a
+  reply*, once: an unrecognized `/cupola ...` lists what can be answered here; an answer that needs a reason
+  and has none says so.
 - **Cupola still judges.** It checks every choice (the message is open, the key is one of its options,
   the author may answer) and counts only trusted authors, decided at derivation so that changing the
   trust settings needs no re-ingesting. Adapters declare what they can do; where none can capture a

@@ -182,7 +182,7 @@ describe("saying when the work moves", () => {
       expect(said(r, "Both specs are accepted", 1)).toHaveLength(0);
       const note = said(r, "Both specs are accepted", 2);
       expect(note).toHaveLength(1);
-      expect(note[0]).toContain("opens the release pull request (G3). Nothing for you to do yet");
+      expect(note[0]).toContain("opens the release pull request. Nothing for you to do yet");
       await sync(r.log, undefined, r.run);
       expect(said(r, "Both specs are accepted", 2)).toHaveLength(1);
     });
@@ -317,8 +317,8 @@ describe("the words of Cupola's comments", () => {
     });
     expect(text).toContain("👍 to confirm, 👎 to cancel, or just write what you meant");
     expect(text).not.toContain("Add a reason");
-    expect(text).not.toContain("The work waits for an answer");
-    expect(text).toContain("Cupola is waiting for your answer");
+    expect(text).not.toContain("Nothing is waiting for this");
+    expect(text).toContain("Waiting for you: ");
   });
 
   it("says what each answer to the hold question does", () => {
@@ -330,11 +330,11 @@ describe("the words of Cupola's comments", () => {
     expect(text).toContain("`go-on`: comment `/cupola go-on`; the pull request is ready again");
     expect(text).toContain("`rethink`, recommended");
     expect(text).toContain("`stop`: comment `/cupola stop`; the work ends for good");
-    expect(text).toContain("Cupola is waiting for your answer");
+    expect(text).toContain("Waiting for you: ");
   });
 
-  it("keeps 'The work waits for an answer' for a question the AI raised", () => {
-    expect(message({})).toContain("The work waits for an answer.");
+  it("says what is waited for, in 'Waiting for you' words, for a question the AI raised", () => {
+    expect(message({})).toContain("Waiting for you: your answer, before the work goes on.");
   });
 
   it("explains the gate in plain words, once, with the conflict hint, in the description", async () => {
@@ -348,7 +348,9 @@ describe("the words of Cupola's comments", () => {
       await sync(r.log, undefined, r.run);
       const body = r.host.changes.get("#c")?.body ?? "";
       expect(body).toContain(words);
-      expect(body.split("No-Go = refuse; light/full = how much ceremony").length).toBe(2);
+      // The ceremony line is for the start gate alone.
+      expect(body.includes("light/full")).toBe(gate === "G1");
+      expect(body).toContain("No-Go = refuse");
       expect(body).toContain("cannot be merged because of conflicts");
     }
   });

@@ -114,15 +114,19 @@ describe("presentations", () => {
     const r = rig([...atG1(), question("q1", W, { recommendation: "a" })]);
     await sync(r.log, undefined, r.run);
     const bodies = (r.forum.comments_.get(1) ?? []).map((c) => c.body);
-    expect(bodies).toHaveLength(2);
+    // The gate, the question, and the note that says why the pull request is a draft.
+    expect(bodies).toHaveLength(3);
     const q = bodies.find((b) => b.includes("cupola:message q1")) ?? "";
     expect(q).toContain("which?");
     expect(q).toContain("`a`, recommended: comment `/cupola a`");
     expect(q).toContain("`b`: comment `/cupola b`");
-    expect(q).toContain("The work waits for an answer");
+    expect(q).toContain("Waiting for you: your answer");
     const g = bodies.find((b) => b.includes("cupola:message g1")) ?? "";
-    expect(g).toContain("`reject`");
-    expect(g).toContain("merge the pull request");
+    expect(g).toContain(
+      "Waiting for your answer: merge to start, or comment `/cupola reject <what was wrong, and where to restart>`",
+    );
+    // The description carries the whole gate; the comment does not repeat it.
+    expect(g).not.toContain("gate G1");
   });
 
   it("asks for a 👍 on `confirm` and a 👎 on `cancel`", () => {

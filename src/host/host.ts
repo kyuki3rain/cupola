@@ -9,6 +9,13 @@ export interface Change {
   draft: boolean;
   /** The commit at the head of the change, when the host says. */
   head?: string;
+  /** Who opened it, when the host says. */
+  author?: string;
+  /**
+   * Whether the host says it cannot be merged as it is because of a conflict with its base:
+   * true or false when the host knows (it computes this lazily), absent when it does not.
+   */
+  conflicting?: boolean;
 }
 
 /**
@@ -31,4 +38,13 @@ export interface CodeHost {
   markReady(number: number): Promise<void>;
   /** Turns a change back into a draft. */
   markDraft(number: number): Promise<void>;
+  /**
+   * The text of a file on a branch as the remote has it (what a reviewer would see), or undefined
+   * when there is no such file or branch. Optional: a host that cannot say shows no file contents.
+   */
+  readFile?(branch: string, path: string): Promise<string | undefined>;
+  /** The address on the host where a file of a branch can be read, when it can be told. */
+  fileUrl?(branch: string, path: string): Promise<string | undefined>;
+  /** Which remote branches exist among the patterns (`*` stands for anything within a name, as in `spec/w/*`). */
+  remoteBranches?(patterns: string[]): Promise<string[]>;
 }
