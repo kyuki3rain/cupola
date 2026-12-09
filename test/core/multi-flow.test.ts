@@ -48,10 +48,12 @@ describe("two specs in one repository, through G3", () => {
       file,
       front(`  - id: pay
     component: api
+    goal: "A shopper can pay for the basket"
     mode: light
     delivery: deploy
   - id: migrate
     component: api
+    goal: "Existing orders are moved to the new format"
     mode: light
     delivery: operation
     depends_on: [pay]
@@ -83,6 +85,17 @@ describe("two specs in one repository, through G3", () => {
     const g2 = Object.values<Record<string, string>>(st.json.changes).find((c) => c.gate === "G2");
     expect(g2).toMatchObject({ ref: "spec/shop/pay", base: "epic/shop", repo: "origin" });
     expect(st.json.steps[0].do).toMatch(/merge it into epic\/shop/);
+    // G2 says what the spec delivers in a person's words, where to try it, and warns of a conflict.
+    const g2text = st.json.open.find(
+      (m: Record<string, string>) => m.id === gate.json.message,
+    ).text;
+    expect(g2text).toContain("This spec delivers: A shopper can pay for the basket");
+    expect(g2text).toContain('follow "How to try" in');
+    expect(g2text).toContain("on the branch spec/shop/pay");
+    expect(g2text).toMatch(/may show a conflict, which the AI resolves/);
+    expect(g2text).not.toMatch(/\blight\b|delivered by/);
+    expect(st.json.labels["spec:shop/pay"]).toBe("waiting at G2");
+    expect(st.json.labels["work:shop"]).toBe("waiting at G2 (pay)");
 
     // Merged into the epic's branch, not main: the spec is done, the epic is not released.
     merge(w, "spec/shop/pay", "squash", "epic/shop");
@@ -116,7 +129,10 @@ describe("two specs in one repository, through G3", () => {
     await cupola(w, ["sync"]);
     const ready = await cupola(w, ["run", "next", "shop"]);
     expect(ready.json).toMatchObject({ kind: "run", epic: { step: "accept" } });
+    expect(ready.json.epic.why).toMatch(/checked as a whole/);
     st = await cupola(w, ["status"]);
+    expect(st.json.labels["work:shop"]).toBe("being checked as a whole before G3");
+    expect(st.json.steps[0].do).toMatch(/^Nothing for you; the AI is checking the epic as a whole/);
     expect(st.json.steps.map((s: Record<string, string>) => [s.spec, s.who])).toEqual([
       [undefined, "ai"],
     ]);
@@ -140,12 +156,16 @@ describe("two specs in one repository, through G3", () => {
     expect(g3.json).toMatchObject({ reason: "gate", gate: "G3", opened: true });
     expect(g3.json.changes).toHaveLength(1);
     st = await cupola(w, ["status"]);
+    expect(st.json.labels["work:shop"]).toBe("waiting at G3");
     expect(st.json.steps[0]).toMatchObject({ who: "person" });
     expect(st.json.steps[0].do).toMatch(/release the epic/);
     // G3 says what it releases: each spec, its merged G2 change, where to try it, and what merging does.
     const g3text = st.json.open.find((m: Record<string, string>) => m.id === g3.json.message).text;
     expect(g3text).toMatch(/holds 2 specs/);
-    expect(g3text).toMatch(/- pay \[.*\]: G2 merged: spec\/shop\/pay into epic\/shop/);
+    expect(g3text).toContain("- pay (api): A shopper can pay for the basket. How to try it: ");
+    expect(g3text).toContain("- migrate (api): Existing orders are moved to the new format. ");
+    expect(g3text).toContain("on the branch epic/shop");
+    expect(g3text).not.toMatch(/light|delivered by|G2 merged/);
     expect(g3text).toMatch(/shop\/pay\/note\.md|shop\/pay\/notes\/impl\.md/);
     expect(g3text).toMatch(/After you merge: the epic is released\./);
     expect(st.json.works.shop.state).toBe("running");
@@ -163,6 +183,13 @@ describe("two specs in one repository, through G3", () => {
     st = await cupola(w, ["status"]);
     expect(st.json.works.shop.state).toBe("done");
     expect(st.json.rejected).toEqual([]);
+    // The branches the host did not delete stay on origin: the run says which can be deleted there.
+    const released = await cupola(w, ["run", "next", "shop"]);
+    expect(released.json.kind).toBe("done");
+    expect(released.json.finish.remoteBranches).toEqual(
+      expect.arrayContaining(["epic/shop", "spec/shop/pay", "spec/shop/migrate"]),
+    );
+    expect(released.json.finish.hint).toMatch(/can be deleted on the host: /);
     expect(readFileSync(join(w.human, "src/pay.txt"), "utf8")).toBe("resolved\n");
 
     // The release created the operation, ready for a person; a second read creates nothing more.
@@ -483,6 +510,8 @@ describe("a spec at G2 whose base moved", () => {
     const next = await cupola(w, ["run", "next", "shop/tax", ...S1]);
     expect(next.json).toMatchObject({ kind: "phase", phase: "verify" });
     expect(next.json.given.redoReason).toMatch(/moved and was taken in at G2/);
+    expect(next.json.given.redoReason).toMatch(/refresh every note that cites test counts/);
+    expect(next.json.given.baseMoved).toMatch(/refresh every note/);
     expect(git(w.remote, "show", "spec/shop/tax:src/shared.txt")).toBe("pay and tax");
     await cupola(w, ["run", "record", "shop/tax", ...S1], { stdin: { outcome: "done" } });
     await runPhases(w, ["review"], "shop/tax");

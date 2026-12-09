@@ -415,7 +415,7 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
         steps.push({
           work: w.id,
           who: "ai",
-          do: `Every spec of ${w.id} passed G2: run the accept phase (its goals checked on ${epicBranch(w.id)})${waitingFor(st, { kind: "work", id: w.id }, epic.needs)}`,
+          do: `Nothing for you; the AI is checking the epic as a whole (the accept phase: every spec of ${w.id} passed G2, and its goals are checked on ${epicBranch(w.id)}) before G3 opens${waitingFor(st, { kind: "work", id: w.id }, epic.needs)}`,
           skill: run(w.id),
         });
         break;
@@ -423,7 +423,7 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
         steps.push({
           work: w.id,
           who: "ai",
-          do: `Every spec of ${w.id} passed G2: open G3 (the release)`,
+          do: `Nothing for you yet; every spec of ${w.id} passed G2 and the epic as a whole checks out: next the AI will open G3 (the release)`,
           skill: run(w.id),
         });
         break;

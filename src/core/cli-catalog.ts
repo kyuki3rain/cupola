@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { Io } from "../io.js";
 import { catalogNew, catalogTemplate, decisionsTemplate } from "./catalog.js";
+import { type Host, urlSuffix, urlsOf, withUrls } from "./cli-host.js";
 import { input, runCommand, seconds, show, type WorkOptions } from "./cli-work.js";
 import { appendEvent, openCtx } from "./ctx.js";
 import { configuredComponents } from "./epic.js";
@@ -68,6 +69,7 @@ export async function runRouted(
   sub: string | undefined,
   target: string | undefined,
   opts: WorkOptions,
+  host?: Host,
 ): Promise<number> {
   if (target && !target.includes("/") && (sub === "next" || sub === "record")) {
     const ctx = await openCtx(io, opts.session);
@@ -84,15 +86,16 @@ export async function runRouted(
         );
       const own = await openCtx(io, session);
       if (sub === "next") {
-        const r = await runNextCatalog(own, target, {
+        const next = await runNextCatalog(own, target, {
           timeoutSeconds: seconds(opts.timeout, "--timeout", 0),
           intervalSeconds: seconds(opts.interval, "--interval", 5) || 5,
         });
+        const r = "opened" in next ? withUrls(next, (await host?.reconcile())?.urls ?? {}) : next;
         show(
           io,
           opts,
           r,
-          `${target}: ${r.kind}${"phase" in r ? ` ${r.phase}` : "reason" in r ? ` (${r.reason})` : ""}`,
+          `${target}: ${r.kind}${"phase" in r ? ` ${r.phase}` : "reason" in r ? ` (${r.reason})` : ""}${urlSuffix(urlsOf(r))}`,
         );
         return 0;
       }
@@ -112,5 +115,5 @@ export async function runRouted(
       return 0;
     }
   }
-  return runCommand(io, sub, target, opts);
+  return runCommand(io, sub, target, opts, host);
 }

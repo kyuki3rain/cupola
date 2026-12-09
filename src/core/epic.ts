@@ -3,8 +3,9 @@ import { dirname, join } from "node:path";
 import { loadConfig, pathsAt, resolveComponents } from "../config.js";
 import { commitPaths, git } from "../git.js";
 import { templateFile } from "../templates.js";
+import { checkoutBehind } from "./behind.js";
 import { appendEvent, type Ctx } from "./ctx.js";
-import { assertSupported, parseEpicDoc } from "./epic-doc.js";
+import { assertSupported, parseEpicDoc, specsWithoutGoal } from "./epic-doc.js";
 import { aboutKey } from "./events.js";
 import { openGate } from "./gates.js";
 import { fetchDefaultBranch } from "./merges.js";
@@ -71,7 +72,15 @@ export async function epicNew(
   id: string,
   text: string,
   from: string,
-): Promise<{ work: string; branch: string; worktree: string; gate: string; change: string }> {
+): Promise<{
+  work: string;
+  branch: string;
+  worktree: string;
+  gate: string;
+  change: string;
+  /** What the author should know and nothing refused: a spec without a goal, a checkout that is behind. */
+  warnings: string[];
+}> {
   const doc = parseEpicDoc(text);
   if (doc.id !== id) throw new Error(`the document is epic ${doc.id}, not ${id}`);
   assertSupported(doc);
@@ -81,6 +90,7 @@ export async function epicNew(
       throw new Error(
         `spec ${s.id}: ${s.component} is not a configured component (${known.join(", ")})`,
       );
+  const warnings = await epicWarnings(ctx, doc);
   const st = await loadState(ctx, { ingest: false });
   if (st.derived.works[id])
     throw new Error(`the work ${id} exists: revise it with \`epic revise\``);
@@ -112,7 +122,18 @@ export async function epicNew(
     worktree: worktreePath(ctx.main, epicWorktreeName(id)),
     gate: gate.message,
     change: gate.change,
+    warnings,
   };
+}
+
+/** What is worth telling the author of an epic, none of it a reason to refuse it. */
+async function epicWarnings(ctx: Ctx, doc: ReturnType<typeof parseEpicDoc>): Promise<string[]> {
+  const out = specsWithoutGoal(doc).map(
+    (s) => `spec ${s} has no goal: say in one line what the user gets from it (gate texts show it)`,
+  );
+  const behind = await checkoutBehind(ctx.root);
+  if (behind) out.push(behind);
+  return out;
 }
 
 /** What a rethink does with a spec of the epic as it was (docs/model.md, "The hold question"). */
@@ -152,10 +173,19 @@ export async function epicRevise(
   id: string,
   text: string,
   decisions: Record<string, SpecDecision> = {},
-): Promise<{ work: string; branch: string; reopened: boolean; gate?: string }> {
+): Promise<{
+  work: string;
+  branch: string;
+  reopened: boolean;
+  gate?: string;
+  warnings: string[];
+}> {
   const doc = parseEpicDoc(text);
   if (doc.id !== id) throw new Error(`the document is epic ${doc.id}, not ${id}`);
   assertSupported(doc);
+  const warnings = specsWithoutGoal(doc).map(
+    (s) => `spec ${s} has no goal: say in one line what the user gets from it (gate texts show it)`,
+  );
   const st = await loadState(ctx, { ingest: true });
   const w = st.derived.works[id];
   if (w?.kind !== "epic") throw new Error(`there is no epic ${id}: create it with \`epic new\``);
@@ -206,12 +236,12 @@ export async function epicRevise(
     (m) =>
       m.messageKind === "gate" && m.gate === "G1" && m.about.kind === "work" && m.about.id === id,
   );
-  if (open) return { work: id, branch: epicBranch(id), reopened: false, gate: open.id };
+  if (open) return { work: id, branch: epicBranch(id), reopened: false, gate: open.id, warnings };
   const gate = await openGate(ctx, fresh.derived, {
     about: { kind: "work", id },
     gate: "G1",
     targets: [{ repo: (await hubPlace(ctx)).repo, root: ctx.root, branch: epicBranch(id) }],
     what: `accept epic ${id}: ${doc.title}`,
   });
-  return { work: id, branch: gate.branch, reopened: true, gate: gate.message };
+  return { work: id, branch: gate.branch, reopened: true, gate: gate.message, warnings };
 }

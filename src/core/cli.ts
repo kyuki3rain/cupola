@@ -6,10 +6,12 @@ import { changeOpen } from "../commands/change.js";
 import type { Io } from "../io.js";
 import { repoRoot } from "../repo.js";
 import { version } from "../version.js";
+import { checkoutBehind } from "./behind.js";
 import { type CaseStep, caseStep } from "./case.js";
 import { adrCommand } from "./cli-adr.js";
 import { caseCommand, epicNewServing } from "./cli-case.js";
 import { catalogCommand, runRouted } from "./cli-catalog.js";
+import { gateUrls, type Host, type HostReport, withHost } from "./cli-host.js";
 import { operationCommand } from "./cli-operation.js";
 import { ask, changeClosed, interpret, say } from "./cli-talk.js";
 import { choose, epicCommand, readStdin, syncCommand } from "./cli-work.js";
@@ -27,6 +29,7 @@ import {
   parseAboutKey,
   parseEvent,
 } from "./events.js";
+import { waitingLabels } from "./labels.js";
 import { type Log, openLog } from "./log.js";
 import { loadState } from "./state.js";
 import { type Step, stepsOf } from "./steps.js";
@@ -145,11 +148,11 @@ export async function flowCommand(io: Io, args: string[], opts: FlowOptions): Pr
     case "append":
       return append(io, await log(), opts);
     case "status":
-      return withAdapters(io, () => status(io, rest[0], opts));
+      return withHost(io, (host) => status(io, rest[0], opts, host));
     case "wait":
       return wait(io, await log(), opts);
     case "sync":
-      return withAdapters(io, () => syncCommand(io, opts));
+      return withHost(io, (host) => syncCommand(io, opts, host));
     case "choose":
       return choose(io, rest[0], rest[1], opts);
     case "say":
@@ -166,15 +169,15 @@ export async function flowCommand(io: Io, args: string[], opts: FlowOptions): Pr
       return withAdapters(io, () => caseCommand(io, rest[0], rest.slice(1), opts));
     case "epic":
       if (rest[0] === "new" && opts.serves && opts.serves.length > 0)
-        return epicNewServing(io, rest[1], opts.serves, opts);
-      return epicCommand(io, rest[0], rest[1], opts);
+        return withHost(io, (host) => epicNewServing(io, rest[1], opts.serves ?? [], opts, host));
+      return withHost(io, (host) => epicCommand(io, rest[0], rest[1], opts, host));
     case "operation":
       return operationCommand(io, rest[0], rest.slice(1), opts);
     case "catalog":
       return catalogCommand(io, rest[0], rest.slice(1), opts);
     case "run":
-      return rest[0] === "next"
-        ? withAdapters(io, () => runRouted(io, rest[0], rest[1], opts))
+      return rest[0] === "next" || rest[0] === "gate" || rest[0] === "accept"
+        ? withHost(io, (host) => runRouted(io, rest[0], rest[1], opts, host))
         : runRouted(io, rest[0], rest[1], opts);
     case "adr":
       return adrCommand(io, rest[0], opts);
@@ -237,7 +240,12 @@ async function append(io: Io, log: Log, opts: FlowOptions): Promise<number> {
   return 0;
 }
 
-async function status(io: Io, about: string | undefined, opts: FlowOptions): Promise<number> {
+async function status(
+  io: Io,
+  about: string | undefined,
+  opts: FlowOptions,
+  host: Host,
+): Promise<number> {
   let scope: About | undefined;
   if (about !== undefined) {
     scope = parseAboutKey(about);
@@ -263,11 +271,27 @@ async function status(io: Io, about: string | undefined, opts: FlowOptions): Pro
         (scope.kind !== "case" && c.works.includes(scope.kind === "spec" ? scope.work : scope.id)),
     )
     .map((c) => caseStep(d, c));
+  // The host shows the derived state before it is read out, so that a change presented now has its address.
+  const shown = await host.reconcile();
+  const labels = waitingLabels(st);
+  const behind = await checkoutBehind(ctx.root);
+  if (behind) warn(io, behind);
   if (opts.json) {
-    io.out(JSON.stringify({ scope: about ?? null, ...d, turn, steps, caseSteps }));
+    io.out(
+      JSON.stringify({
+        scope: about ?? null,
+        ...d,
+        turn,
+        steps,
+        caseSteps,
+        labels,
+        urls: shown.urls,
+        ...(behind ? { behind } : {}),
+      }),
+    );
     return 0;
   }
-  for (const line of describe(d, scope, turn, steps, caseSteps)) io.out(line);
+  for (const line of describe(d, scope, turn, steps, caseSteps, labels, shown)) io.out(line);
   return 0;
 }
 
@@ -277,6 +301,8 @@ function describe(
   turn: ReturnType<typeof whoseTurn>,
   steps: Step[],
   caseSteps: CaseStep[],
+  labels: Record<string, string>,
+  shown: HostReport,
 ): string[] {
   const out: string[] = [];
   const who = [turn.persons.length > 0 ? "a person's" : undefined, turn.ai ? "the AI's" : undefined]
@@ -317,6 +343,8 @@ function describe(
     out.push(
       `  ${m.blocking ? "blocking" : "open"} ${m.id} (${m.messageKind}, ${aboutKey(m.about)}${m.addressee ? `, to ${m.addressee}` : ""}): ${m.text} [${options}]`,
     );
+    const at = m.messageKind === "gate" && m.gate ? gateUrls(d, m.about, m.gate, shown.urls) : [];
+    if (at.length > 0) out.push(`    presented at: ${at.join(", ")}`);
   }
   const inScope = (id: string) =>
     scope === undefined ||
@@ -324,19 +352,10 @@ function describe(
     (scope.kind === "spec" && scope.work === id);
   for (const w of Object.values(d.works).filter((w) => inScope(w.id))) {
     out.push(
-      `${w.kind} ${w.id} [${w.component}]: ${w.state}${w.state === "held" && w.heldBy ? ` by ${w.heldBy}` : ""}${w.state === "stopped" && w.stopReason ? ` (${w.stopReason})` : ""}`,
+      `${w.kind} ${w.id} [${w.component}]: ${labels[`work:${w.id}`] ?? w.state}${w.state === "held" && w.heldBy ? ` by ${w.heldBy}` : ""}${w.state === "stopped" && w.stopReason ? ` (${w.stopReason})` : ""}`,
     );
-    for (const s of Object.values(w.specs)) {
-      const at =
-        s.state === "running"
-          ? open.find(
-              (m) => m.messageKind === "gate" && aboutKey(m.about) === `spec:${w.id}/${s.id}`,
-            )
-          : undefined;
-      out.push(
-        `  spec ${s.id}: ${at ? `waiting at ${/^gate-.+-(g[123])-\d+$/.exec(at.id)?.[1]?.toUpperCase() ?? "a gate"}` : s.state}`,
-      );
-    }
+    for (const s of Object.values(w.specs))
+      out.push(`  spec ${s.id}: ${labels[`spec:${w.id}/${s.id}`] ?? s.state}`);
   }
   for (const s of caseSteps) {
     const c = d.cases[s.case];

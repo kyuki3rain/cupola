@@ -78,7 +78,7 @@ describe("one epic with one light spec, from its creation to its release", () =>
       const g2text = st.json.open.find(
         (m: Record<string, string>) => m.id === gate.json.message,
       ).text;
-      expect(g2text).toMatch(/it is the release/);
+      expect(g2text).toMatch(/merging it is the release/);
       expect(g2text).toMatch(/After you merge: the epic is released\./);
       // Asking again changes nothing and does not open a second gate.
       const again = await cupola(w, ["run", "next", "csv-export/api", ...S1]);

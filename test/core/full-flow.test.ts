@@ -76,7 +76,7 @@ describe("one epic with one full spec", () => {
     await step(); // doc
     // The review's findings send the spec back to impl, with the findings as the reason.
     const round1 = await step({ outcome: "redo", from: "impl", note: "the header is missing" });
-    expect(round1.next.given.review).toEqual({ round: 1, of: 3 });
+    expect(round1.next.given.review).toEqual({ round: 1, maxRounds: 3, of: 3 });
     const again = await cupola(w, ["run", "next", T, ...S1]);
     expect(again.json).toMatchObject({ phase: "impl", skill: "cupola-phase-spec" });
     expect(again.json.given.redoReason).toBe("the header is missing");
@@ -84,7 +84,7 @@ describe("one epic with one full spec", () => {
     await step(); // mutation
     await step(); // doc
     const round2 = await step(); // review, round 2
-    expect(round2.next.given.review).toEqual({ round: 2, of: 3 });
+    expect(round2.next.given.review).toEqual({ round: 2, maxRounds: 3, of: 3 });
     expect(order.map(([phase]) => phase)).toEqual([
       "acceptance",
       "design",

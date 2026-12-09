@@ -9,6 +9,8 @@ export interface Problem {
   file: string;
   line?: number;
   message: string;
+  /** A warning is shown and does not fail the check; absent means an error. */
+  severity?: "warning";
 }
 
 const VERIFIED = /^(acceptance|acceptance-check|test|e2e|none|manual: .+|untestable: .+)$/;

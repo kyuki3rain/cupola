@@ -162,10 +162,11 @@ People never give IDs or structure. Say what you mean, in a session or on the ho
 - **Confirmations.** Words that would answer a question or hold a work are shown back first ("recorded as
   answer B to the question on authentication; the run resumes") and take effect only when you confirm.
   When several readings are possible, the AI offers them as options. A misreading can never move work.
-- **Hold.** "Wait" in any words ("not yet", "let me look first") is the only way to stop a work. A hold
-  is per work, not per spec: the specs of an epic share its goals, so stopping one while the rest runs
-  would leave a half-changed whole. The AI shows it back as a hold; once you
-  confirm, running specs stop at their next phase boundary.
+- **Hold.** "Wait" in any words ("not yet", "let me look first") is the only way to stop a work. The AI
+  shows it back as a hold; once you confirm, no new phase starts (a phase already running may finish).
+  A hold is per work, not per spec: the specs of an epic share its goals, so stopping one while the rest
+  runs would leave a half-changed whole. Words about one spec pause the whole epic, nothing already merged
+  is undone, and the confirmation says so.
 - **The hold question.** Once a work is held, the AI asks whoever held it: **go on**, **rethink** (an
   epic only: it goes back through G1, and each spec is kept or redone), or **stop** (with a reason).
   Stopping is only ever this answer.

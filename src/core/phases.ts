@@ -112,7 +112,16 @@ export interface Progress {
   needs?: string[];
   /** Review rounds already run: the redos the review phase gave, since the last No-Go. */
   reviewRounds?: number;
+  /**
+   * Set once the spec's base was taken in at its gate: what the phases that follow are told, so that
+   * notes citing test counts or other figures from before are refreshed.
+   */
+  baseMoved?: string;
 }
+
+/** What every phase after a base was taken in is told (the redo's own reason says why it ran again). */
+export const BASE_MOVED_NOTICE =
+  "The base moved after this spec's notes were written: refresh every note that cites test counts, file lists or other figures from before, so that the notes describe the code as it is now.";
 
 /**
  * Where a spec stands in its phases, from the log. A phase finished `done`
@@ -142,6 +151,7 @@ export function progress(
   let redoTarget = -1;
   let needs: string[] | undefined;
   let reviewRounds = 0;
+  let baseMoved: string | undefined;
   /** What each phase said does not apply: spent when that phase is done again (it decides again). */
   const skips = new Map<string, string[]>();
   const passSkipped = () => {
@@ -182,7 +192,12 @@ export function progress(
         const from = phases.indexOf(e.outcome.from);
         if (from >= 0 && from <= index) {
           if (e.phase === "review") reviewRounds += 1;
-          sendBack(from, e.note);
+          if (e.phase === "base") baseMoved = BASE_MOVED_NOTICE;
+          // A redo always says why: the phase that runs again reads it.
+          sendBack(
+            from,
+            e.note?.trim() ? e.note : `sent back by the ${e.phase} phase, which gave no note`,
+          );
         }
       }
     } else if (
@@ -209,6 +224,7 @@ export function progress(
     ...(redoReason === undefined ? {} : { redoReason }),
     ...(needs === undefined ? {} : { needs }),
     ...(reviewRounds > 0 ? { reviewRounds } : {}),
+    ...(baseMoved === undefined ? {} : { baseMoved }),
   };
 }
 
