@@ -8,6 +8,7 @@ import type { Adapter } from "../../src/core/sync.js";
 import { forgetRemotes } from "../../src/git.js";
 import { main } from "../../src/main.js";
 import { cupola, world } from "../core/world.js";
+import { multiRepo } from "../workspace-fixture.js";
 
 const config = (host: string) => ({
   version: 1,
@@ -31,6 +32,13 @@ function repoWith(cfg?: unknown): string {
 describe("which adapter runs", () => {
   it("is the GitHub adapter for a GitHub host", async () => {
     expect((await adaptersFor(repoWith(config("github")))).map((a) => a.name)).toEqual(["github"]);
+  });
+
+  it("is made for a workspace of several repositories, cloned or not", async () => {
+    const m = multiRepo();
+    expect((await adaptersFor(m.hub)).map((a) => a.name)).toEqual(["github"]);
+    await m.cupola(m.hub, "workspace", "setup");
+    expect((await adaptersFor(m.hub)).map((a) => a.name)).toEqual(["github"]);
   });
 
   it("is none for a plain git host: `cupola status` is its only window", async () => {

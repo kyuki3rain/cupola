@@ -184,7 +184,12 @@ export async function workspaceOfHub(io: Io): Promise<Workspace> {
 }
 
 export async function workspace(io: Io, assumeHub = false): Promise<Workspace> {
-  const root = await repoRoot(io.cwd);
+  return workspaceAt(io.cwd, assumeHub);
+}
+
+/** The workspace of the checkout at a directory (see `workspace`). */
+export async function workspaceAt(cwd: string, assumeHub = false): Promise<Workspace> {
+  const root = await repoRoot(cwd);
   const config = await loadConfig(root);
   const slugs = slugsOf(config);
   const repos = reposOf(config);

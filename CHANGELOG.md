@@ -26,6 +26,8 @@ method keeps working either.
   <option>` comments) and plain git, where `cupola status` is the window.
 - Skills: `cupola` as the front door, `cupola-case`, `cupola-epic`, `cupola-catalog`, `cupola-operate`,
   `cupola-talk`, `cupola-run`, `cupola-resolve`, and the `cupola-phase-*` phases.
+- A rethink can drop a spec (`spec.dropped`); the gates follow the revised epic (one spec left: its G2 is the release).
+- The GitHub adapter keeps a gate's pull request description current (a new round, a changed note), makes the pull request a draft while the AI redoes the work behind it, closes the pull request of a dropped spec, and presents pull requests of the other repositories of a workspace.
 - The guide and README are rewritten for the new model.
 
 ### Removed

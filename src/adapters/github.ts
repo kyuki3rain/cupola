@@ -312,8 +312,24 @@ interface Seen {
 }
 
 export function githubAdapter(rawOpts: GithubOptions): Adapter {
-  /** What was done on the host during the current reconcile, one line each. */
-  let did: string[] = [];
+  /** What was done on the host since the last report, one line each (reads are not counted). */
+  const did: string[] = [];
+  /** An object whose calls of the named methods are noted in `did`, once they succeed. */
+  const noting = <T extends object>(target: T, says: Record<string, string>, slug: string): T =>
+    new Proxy(target, {
+      get(from, key, receiver) {
+        const v = Reflect.get(from, key, receiver);
+        if (typeof v !== "function") return v;
+        const say = typeof key === "string" ? says[key] : undefined;
+        return say
+          ? async (...a: unknown[]) => {
+              const out = await v.apply(from, a);
+              did.push(`${say} on ${slug}`);
+              return out;
+            }
+          : v.bind(from);
+      },
+    });
   const opts: GithubOptions = {
     ...rawOpts,
     repo(slug) {
@@ -321,45 +337,18 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
       if (!r) return r;
       return {
         ...r,
-        host: new Proxy(r.host, {
-          get(target, key, receiver) {
-            const v = Reflect.get(target, key, receiver);
-            if (typeof v !== "function") return v;
-            const label: Record<string, string> = {
-              openChange: "opened a pull request",
-              updateChange: "refreshed the description of a pull request",
-              closeChange: "closed a pull request",
-              markDraft: "made a pull request a draft",
-              markReady: "made a pull request ready",
-            };
-            const say = typeof key === "string" ? label[key] : undefined;
-            return say
-              ? async (...a: unknown[]) => {
-                  const out = await v.apply(target, a);
-                  did.push(`${say} on ${slug}`);
-                  return out;
-                }
-              : v.bind(target);
+        host: noting(
+          r.host,
+          {
+            openChange: "opened a pull request",
+            updateChange: "refreshed the description of a pull request",
+            closeChange: "closed a pull request",
+            markDraft: "made a pull request a draft",
+            markReady: "made a pull request ready",
           },
-        }),
-        forum: new Proxy(r.forum, {
-          get(target, key, receiver) {
-            const v = Reflect.get(target, key, receiver);
-            if (typeof v !== "function") return v;
-            const label: Record<string, string> = {
-              post: "posted a comment",
-              edit: "updated a comment",
-            };
-            const say = typeof key === "string" ? label[key] : undefined;
-            return say
-              ? async (...a: unknown[]) => {
-                  const out = await v.apply(target, a);
-                  did.push(`${say} on ${slug}`);
-                  return out;
-                }
-              : v.bind(target);
-          },
-        }),
+          slug,
+        ),
+        forum: noting(r.forum, { post: "posted a comment", edit: "updated a comment" }, slug),
       };
     },
   };
@@ -747,7 +736,6 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
     },
 
     async reconcile(view) {
-      did = [];
       const warnings: string[] = [];
       const seen = await find(view, warnings);
       /** Pull requests of dropped specs closed by this run (`<repo>#<number>`), once each. */
@@ -983,7 +971,7 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
         .filter((s) => s.change.status === "open" && s.pr?.url)
         .map((s) => ({ change: s.change.change, url: s.pr?.url as string }));
       const summary = new Map<string, number>();
-      for (const d of did) summary.set(d, (summary.get(d) ?? 0) + 1);
+      for (const d of did.splice(0)) summary.set(d, (summary.get(d) ?? 0) + 1);
       return {
         warnings,
         changes,

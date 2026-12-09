@@ -6,7 +6,7 @@ import { epicBranch, epicDocPath } from "../core/names.js";
 import type { Adapter } from "../core/sync.js";
 import { git } from "../git.js";
 import { github } from "../host/github.js";
-import { identifyRepo } from "../workspace.js";
+import { identifyRepo, workspaceAt } from "../workspace.js";
 import { githubAdapter } from "./github.js";
 import { ghForum } from "./github-forum.js";
 
@@ -29,7 +29,22 @@ export async function adaptersFor(root: string): Promise<Adapter[]> {
   const hubSlug = (await identifyRepo(root, config)) ?? config.hub;
   const onGithub = (slug: string) => hostKindOf(config, slug) === "github";
   if (!onGithub(hubSlug)) return [];
-  let defaultBranch: Promise<string> | undefined;
+  const defaultBranch = new Map<string, Promise<string>>();
+  // The other repositories of the project that are on GitHub, found where the workspace has cloned
+  // them; one that is not cloned here shows nothing (its changes read as not merged, too).
+  const others = new Map<string, string>();
+  try {
+    const ws = await workspaceAt(root);
+    for (const repo of ws.repos)
+      if (repo.toLowerCase() !== hubSlug.toLowerCase() && onGithub(repo))
+        try {
+          others.set(repo.toLowerCase(), ws.checkout(repo).main);
+        } catch {
+          // not cloned
+        }
+  } catch {
+    // not a workspace of several repositories: the hub is all there is
+  }
   return [
     githubAdapter({
       language: config.language,
@@ -50,12 +65,11 @@ export async function adaptersFor(root: string): Promise<Adapter[]> {
       },
       repo: (name) => {
         const slug = name === "origin" ? hubSlug : name;
-        // Repositories other than the hub's are reached through their own checkouts, which the
-        // multi-repository workspace code owns; until it is wired here only the hub is shown.
-        if (slug !== hubSlug) return undefined;
+        const dir = slug === hubSlug ? root : others.get(slug.toLowerCase());
+        if (!dir) return undefined;
         return {
-          host: github(root),
-          forum: ghForum(root),
+          host: github(dir),
+          forum: ghForum(dir),
           // A spec of an epic with several specs integrates on the epic's branch (the release gate
           // merges that into the default branch); anything else goes to the default branch.
           base: async (c, view) => {
@@ -63,8 +77,12 @@ export async function adaptersFor(root: string): Promise<Adapter[]> {
               const w = view.derived.works[c.about.work];
               if (w && liveSpecs(w).length > 1) return epicBranch(c.about.work);
             }
-            defaultBranch ??= fetchDefaultBranch(root).then((b) => b.name);
-            return defaultBranch;
+            let name = defaultBranch.get(dir);
+            if (!name) {
+              name = fetchDefaultBranch(dir).then((b) => b.name);
+              defaultBranch.set(dir, name);
+            }
+            return name;
           },
         };
       },
