@@ -165,7 +165,7 @@ the CLI maps components to repositories and paths. Every spec has two independen
   environments for the component (the design phase says when it has not, and the phase is skipped).
   Review sends findings back to implementation, for a few rounds; then they go to a person. A phase is
   given `redoReason` whenever it runs again (the review's findings, what a later phase sent back, a No-Go's
-  reason, a base that moved), a review is given its `round` and `maxRounds`, and every phase after a base
+  reason, a base that moved), a review is given `review.round` and `review.maxRounds`, and every phase after a base
   was taken in at G2 is given `baseMoved`: notes that cite test counts or other figures from before are
   refreshed.
 - Light still verifies: code by its tests, a runbook by a rehearsal in a test environment. G2 gets the

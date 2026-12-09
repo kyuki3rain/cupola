@@ -251,7 +251,7 @@ describe("saying when the work moves", () => {
       const notice = said(r, "cupola:notice refused:");
       expect(notice).toHaveLength(1);
       expect(notice[0]).toContain("<!-- cupola:closed -->");
-      expect(notice[0]).toContain("The AI has answered the refusal");
+      expect(notice[0]).toContain("the AI has answered the refusal");
 
       const direct = rig(refused("the list is not sorted", next));
       await sync(direct.log, undefined, direct.run);

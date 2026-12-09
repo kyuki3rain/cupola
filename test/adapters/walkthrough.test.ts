@@ -92,7 +92,7 @@ describe("how to try, in the description of a gate's pull request (A1)", () => {
     expect(body).toContain("Expected: `1. Milk`");
     expect(body).not.toContain("nothing here");
     expect(body).toContain(
-      "Full note: [docs/epics/w/a/note.md](https://example.test/blob/#ca/docs/epics/w/a/note.md)",
+      "Full note: [read it in full](https://example.test/blob/#ca/docs/epics/w/a/note.md)",
     );
   });
 
@@ -278,11 +278,12 @@ describe("a conflict is explained (A4)", () => {
     pr.conflicting = false;
     pr.head = "h2";
     await sync(r.log, undefined, r.run);
-    expect(said(r, "The conflict is gone")).toHaveLength(1);
+    expect(said(r, "the conflict is gone")).toHaveLength(1);
     pr.conflicting = true;
     pr.head = "h3";
     await sync(r.log, undefined, r.run);
-    expect(said(r, "Nothing for you to do: the AI takes the base")).toHaveLength(2);
+    expect(said(r, "Nothing for you to do: the AI takes the base")).toHaveLength(1);
+    expect(said(r, "cupola:notice conflict:")).toHaveLength(2);
   });
 
   it("says nothing of a pull request that is not conflicting, or that is unknown to the host", async () => {
@@ -362,13 +363,12 @@ describe("what a merge answered is said (A5)", () => {
     await mergedOnHost(r, "#ca", "#cb");
     await sync(r.log, undefined, r.run);
     expect(said(r, "Both specs are accepted", 2)).toHaveLength(1);
-    expect(said(r, "Both specs are accepted", 2)[0]).not.toContain("**Closed.**");
+    expect(said(r, "cupola:notice accepted:", 2)[0]).not.toContain("No longer needed");
     await r.log.append(gateMessage("g3", W, "G3"));
     await r.log.append(openChange("c3", W, "G3"));
     await sync(r.log, undefined, r.run);
-    const closed = said(r, "Both specs are accepted", 2)[0] ?? "";
-    expect(closed.includes("**Closed.** The release step has begun")).toBe(true);
-    expect(closed).toContain("> Both specs are accepted");
+    const closed = said(r, "cupola:notice accepted:", 2)[0] ?? "";
+    expect(closed.includes("**No longer needed:** the release step has begun")).toBe(true);
     expect(said(r, "Merging this pull request releases it", 3)).toHaveLength(1);
     const writes = r.forum.writes.length;
     await sync(r.log, undefined, r.run);
@@ -397,10 +397,10 @@ describe("what a merge answered is said (A5)", () => {
   it("closes the pause notice once the hold is answered", async () => {
     const r = rig([...atG1(), ...hold("w")]);
     await sync(r.log, undefined, r.run);
-    expect(said(r, "Paused at your request")[0]).not.toContain("**Closed.**");
+    expect(said(r, "Paused at your request")[0]).not.toContain("No longer needed");
     await r.log.append(choose("h1", "go-on"));
     await sync(r.log, undefined, r.run);
-    expect(said(r, "Paused at your request")[0]).toContain("**Closed.** The pause is over.");
+    expect(said(r, "cupola:notice held:")[0]).toContain("**No longer needed:** the pause is over.");
     expect(said(r, "Resumed:")).toHaveLength(1);
   });
 });
@@ -420,8 +420,8 @@ describe("a draft says why (A6)", () => {
     expect(said(r, "This pull request is a draft for now")).toHaveLength(1);
     await r.log.append(choose("q1", "a"));
     await sync(r.log, undefined, r.run);
-    expect(said(r, "This pull request is a draft for now")[0]).toContain(
-      "**Closed.** That question was answered.",
+    expect(said(r, "cupola:notice draft:")[0]).toContain(
+      "**No longer needed:** that question was answered.",
     );
     expect(r.host.changes.get("#c1")?.draft).toBe(false);
   });
@@ -467,7 +467,9 @@ describe("answers are acknowledged on the comment (A7)", () => {
       option,
     });
     await sync(r.log, undefined, r.run);
-    expect(messageComment(r, "h1")?.body).toContain(`**Closed.** Answered \`${option}\` by @alice`);
+    expect(messageComment(r, "h1")?.body).toContain(
+      `**Resolved.** Answered \`${option}\` by @alice`,
+    );
   });
 
   it("a 👍 on a confirmation gets a 👀 and the comment is closed", async () => {
@@ -488,7 +490,7 @@ describe("answers are acknowledged on the comment (A7)", () => {
     await sync(r.log, undefined, r.run);
     expect(r.forum.reacted).toContain(`${c?.id}:eyes`);
     await sync(r.log, undefined, r.run);
-    expect(messageComment(r, "c9")?.body).toContain("**Closed.** Answered `cancel` by @alice");
+    expect(messageComment(r, "c9")?.body).toContain("**Resolved.** Answered `cancel` by @alice");
   });
 
   it("answers a command that names nothing that can be answered, listing what can", async () => {

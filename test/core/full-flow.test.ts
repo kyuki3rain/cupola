@@ -60,8 +60,11 @@ describe("one epic with one full spec", () => {
         const { worktree, branch } = next.json.given;
         commitWork(worktree, branch, "src/export.txt", `csv ${order.length}\n`);
       }
-      const rec = await cupola(w, ["run", "record", T, ...S1], { stdin: outcome });
+      const rec = await cupola(w, ["run", "record", T, ...S1, "--with-next"], { stdin: outcome });
       expect(rec.code, rec.err).toBe(0);
+      // The result already carries what the next phase is given: nobody has to ask again.
+      if (rec.json.next.kind === "phase")
+        expect(rec.json.next.given.worktree).toBe(next.json.given.worktree);
       return { next: next.json, rec: rec.json };
     };
 

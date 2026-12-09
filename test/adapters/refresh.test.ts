@@ -152,7 +152,7 @@ describe("a pull request is a draft while its work is redone (E3)", () => {
       await r.log.append(e);
     await sync(r.log, undefined, r.run);
     expect(r.host.changes.get("spec/w/a")?.draft).toBe(false);
-    expect(said(r, "The AI is updating this")[0]).toContain("The AI has finished updating this");
+    expect(said(r, "cupola:notice updating:")[0]).toContain("the AI has finished updating this");
   });
 
   it("holds after a No-Go as well, until the next round opens", async () => {

@@ -12,7 +12,7 @@ import { adaptersFor } from "./index.js";
 export async function adapterRun(io: Io): Promise<AdapterRun | undefined> {
   try {
     const root = await repoRoot(io.cwd);
-    const adapters = await (io.adapters ?? adaptersFor)(root);
+    const adapters = await (io.adapters ?? adaptersFor)(root, (line) => io.err(line));
     if (adapters.length === 0) return undefined;
     return {
       adapters: adapters.map((a) => telling(io, a)),

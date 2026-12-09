@@ -31,6 +31,8 @@ export interface WorkOptions {
   from?: string | undefined;
   /** A file holding the person's words, verbatim, in place of `from` (`epic new`). */
   fromFile?: string | undefined;
+  /** `run record --with-next`: start the next phase and return what it is given. */
+  withNext?: boolean | undefined;
   /** What changed since a refusal, in plain words (`epic revise`). */
   note?: string | undefined;
   reason?: string | undefined;
@@ -247,7 +249,21 @@ export async function runCommand(
       throw new Error(`the outcome is not JSON: ${(error as Error).message}`);
     }
     // Without a spec it is the epic's own accept phase.
-    const r = spec ? await runRecord(ctx, work, spec, raw) : await runRecordAccept(ctx, work, raw);
+    const recorded = spec
+      ? await runRecord(ctx, work, spec, raw)
+      : await runRecordAccept(ctx, work, raw);
+    let r = recorded;
+    // The next phase comes with what it is given (what `run next` would say), so that nobody asks twice.
+    if (opts.withNext && spec && (recorded.next as { kind?: string }).kind === "phase") {
+      try {
+        const next = await runNextSpec(ctx, work, spec, { timeoutSeconds: 0, intervalSeconds: 5 });
+        r = { ...recorded, next };
+      } catch (error) {
+        io.err(
+          `warning: the next phase was not started (${(error as Error).message}); ask \`run next\``,
+        );
+      }
+    }
     show(
       io,
       opts,

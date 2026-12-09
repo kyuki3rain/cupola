@@ -75,6 +75,11 @@ export interface Texts {
   howToTry: string;
   seeFile: string;
   fullNote(path: string, url: string | undefined): string;
+  /** The start gate's pull request: the heading above the epic's own words, and the link to the whole document. */
+  epicHeading: string;
+  fullEpic(path: string, url: string | undefined): string;
+  /** What "quick path" and "full design path" mean, said once, in the start gate's description. */
+  pathsDefined: string;
   prSpecsPending: string;
   prLead(gate: Gate, name: string, label: string, base: string): string;
   prMerging: string;
@@ -99,7 +104,8 @@ export interface Texts {
   acceptedOf(n: number, of: number): string;
   /** The release pull request is open: every spec is accepted. */
   acceptedForRelease: string;
-  started: string;
+  /** The start gate was merged; `attempt` says which one when it was not the first. */
+  started(attempt: number | undefined): string;
   conflict: string;
   draftBecause(question: string, how: string): string;
   /** How to answer a message, in a sentence: by its option keys, or with a 👍 or 👎. */
@@ -188,12 +194,18 @@ const EN: Texts = {
   confirmFooter: "👍 to confirm, 👎 to cancel, or just write what you meant.",
   gateFooter: "To accept, merge the pull request. Approving it is not an answer.",
   otherComments: "Any other comment is read by the AI.",
-  answered: (option, by) => `**Closed.** Answered ${code(option)} by @${by}.`,
-  notOpen: "**Closed.** It is no longer open.",
+  answered: (option, by) => `**Resolved.** Answered ${code(option)} by @${by}.`,
+  notOpen: "**Resolved.** It is no longer open.",
   theAi: "the AI",
   howToTry: "How to try",
   seeFile: "…see the file",
-  fullNote: (path, url) => (url ? `Full note: [${path}](${url})` : `Full note: ${code(path)}`),
+  fullNote: (path, url) =>
+    url ? `Full note: [read it in full](${url})` : `Full note: ${code(path)}`,
+  epicHeading: "What you are judging",
+  fullEpic: (path, url) =>
+    url ? `Full document: [read it in full](${url})` : `Full document: ${code(path)}`,
+  pathsDefined:
+    "Quick path = a short check by the AI before you see it; full design path = requirements, design and tests first, then build.",
   prSpecsPending:
     "- If another part of this epic is merged first, this pull request may show a conflict; the AI resolves it, you do not need to.",
   prLead: (gate, name, label, base) =>
@@ -229,8 +241,8 @@ const EN: Texts = {
     `**Accepted.** Merging answered the acceptance gate: this part is good. ${n} of ${of} specs accepted so far.`,
   acceptedForRelease:
     "Every spec of this epic is accepted and the AI has checked the epic as a whole. Merging this pull request releases it.",
-  started:
-    "**Started.** Merging answered the start gate: go. Next the AI plans and builds the specs.",
+  started: (attempt) =>
+    `**Started${attempt ? ` (plan, attempt ${attempt})` : ""}.** Merging answered the start gate: go. Next the AI plans and builds the specs.`,
   conflict:
     "This pull request now conflicts with the branch it merges into: the base moved, for example because another part of this epic was merged first. Nothing for you to do: the AI takes the base in the next time it runs, and then it can be merged again.",
   draftBecause: (question, how) =>
@@ -258,15 +270,16 @@ const EN: Texts = {
   closedTitle: (title) => `Closed: ${title}`,
   noticeClosed: (reason) =>
     ({
-      updated: "**Closed.** The AI has finished updating this; it is ready for you again.",
-      superseded: "**Closed.** This pull request is no longer being updated.",
-      pause: "**Closed.** The pause is over.",
-      accepted: "**Closed.** The release step has begun; see the release pull request.",
-      released: "**Closed.** The epic has been released.",
-      conflict: "**Closed.** The conflict is gone.",
-      question: "**Closed.** That question was answered.",
+      updated:
+        "**No longer needed:** the AI has finished updating this; it is ready for you again.",
+      superseded: "**No longer needed:** this pull request is no longer being updated.",
+      pause: "**No longer needed:** the pause is over.",
+      accepted: "**No longer needed:** the release step has begun; see the release pull request.",
+      released: "**No longer needed:** the epic has been released.",
+      conflict: "**No longer needed:** the conflict is gone.",
+      question: "**No longer needed:** that question was answered.",
       refused:
-        "**Closed.** The AI has answered the refusal: the new attempt is on this pull request.",
+        "**No longer needed:** the AI has answered the refusal: the new attempt is on this pull request.",
     })[reason],
   releasedWith: (epic, title) =>
     `**Released** with epic ${title ? `${title} (${code(epic)})` : code(epic)}.`,
@@ -330,12 +343,17 @@ const JA: Texts = {
   gateFooter:
     "受け入れるには、プルリクエストをマージしてください。承認（Approve）は答えになりません。",
   otherComments: "それ以外のコメントは AI が読みます。",
-  answered: (option, by) => `**クローズ。** @${by} が ${code(option)} と答えました。`,
-  notOpen: "**クローズ。** もう開いていません。",
+  answered: (option, by) => `**解決済み。** @${by} が ${code(option)} と答えました。`,
+  notOpen: "**解決済み。** もう開いていません。",
   theAi: "AI",
   howToTry: "試し方",
   seeFile: "…続きはファイルを見てください",
-  fullNote: (path, url) => (url ? `ノート全文: [${path}](${url})` : `ノート全文: ${code(path)}`),
+  fullNote: (path, url) => (url ? `ノート全文: [全文を読む](${url})` : `ノート全文: ${code(path)}`),
+  epicHeading: "判断していただく内容",
+  fullEpic: (path, url) =>
+    url ? `ドキュメント全文: [全文を読む](${url})` : `ドキュメント全文: ${code(path)}`,
+  pathsDefined:
+    "クイックパス = 見ていただく前に AI が行う短い確認。フルデザインパス = 要件・設計・テストを先に作り、そのあとで実装します。",
   prSpecsPending:
     "- このエピックの別の部分が先にマージされると、このプルリクエストにコンフリクトが表示されることがあります。AI が解消するので、あなたは何もしなくて大丈夫です。",
   prLead: (gate, name, label, base) =>
@@ -372,8 +390,8 @@ const JA: Texts = {
     `**受け入れました。** マージが受け入れゲートへの答えでした: この部分は良し。ここまでに ${of} 件中 ${n} 件のスペックが受け入れられています。`,
   acceptedForRelease:
     "このエピックのスペックはすべて受け入れられ、AI がエピック全体も確認しました。このプルリクエストをマージするとリリースされます。",
-  started:
-    "**開始しました。** マージが開始ゲートへの答えでした: 進めてよい。次に AI がスペックを計画して作ります。",
+  started: (attempt) =>
+    `**開始しました${attempt ? `（計画、${attempt}回目）` : ""}。** マージが開始ゲートへの答えでした: 進めてよい。次に AI がスペックを計画して作ります。`,
   conflict:
     "このプルリクエストは、マージ先のブランチとコンフリクトしています。マージ先が進んだためです（たとえば、このエピックの別の部分が先にマージされたなど）。あなたがすることはありません。AI が次に動くときにマージ先を取り込み、再びマージできる状態になります。",
   draftBecause: (question, how) =>
@@ -401,15 +419,15 @@ const JA: Texts = {
   closedTitle: (title) => `クローズ: ${title}`,
   noticeClosed: (reason) =>
     ({
-      updated: "**クローズ。** AI の更新が終わりました。再びあなたの番です。",
-      superseded: "**クローズ。** このプルリクエストは、もう更新されません。",
-      pause: "**クローズ。** 一時停止は終わりました。",
+      updated: "**もう不要です:** AI の更新が終わりました。再びあなたの番です。",
+      superseded: "**もう不要です:** このプルリクエストは、もう更新されません。",
+      pause: "**もう不要です:** 一時停止は終わりました。",
       accepted:
-        "**クローズ。** リリースの段階に進みました。リリースのプルリクエストを見てください。",
-      released: "**クローズ。** エピックはリリースされました。",
-      conflict: "**クローズ。** コンフリクトは解消されました。",
-      question: "**クローズ。** その質問には答えが出ました。",
-      refused: "**クローズ。** AI が却下に答えました。新しい版がこのプルリクエストにあります。",
+        "**もう不要です:** リリースの段階に進みました。リリースのプルリクエストを見てください。",
+      released: "**もう不要です:** エピックはリリースされました。",
+      conflict: "**もう不要です:** コンフリクトは解消されました。",
+      question: "**もう不要です:** その質問には答えが出ました。",
+      refused: "**もう不要です:** AI が却下に答えました。新しい版がこのプルリクエストにあります。",
     })[reason],
   releasedWith: (epic, title) =>
     `エピック ${title ? `${title}（${code(epic)}）` : code(epic)} と一緒に**リリースされました**。`,
@@ -444,32 +462,25 @@ export const isRetiredNotice = (body: string): boolean =>
 export const renderNotice = (key: string, text: string, t: Texts = EN): string =>
   `${t.byAi}\n\n${text}\n\n${NOTICE(key)}`;
 
-/** A comment's text without the label that says who speaks. */
-const unlabeled = (body: string): string => body.replace(/^\*\*Cupola[^\n]*\n\n/, "");
-
 /** The key of a notice comment, if it is one. */
 export const noticeKeyOf = (body: string): string | undefined =>
   /<!-- cupola:notice (\S+) -->/.exec(body)?.[1];
 
-/** A notice whose reason is over: what it says now, and what it said. */
-export function renderNoticeClosed(
-  key: string,
-  previous: string,
-  why: string,
-  t: Texts = EN,
-  date?: string,
-): string {
-  const said = unlabeled(previous.split("\n\n<!-- cupola:notice")[0]?.trim() ?? "");
-  return [
-    t.byAi,
-    "",
-    date ? `${why} (${date})` : why,
-    "",
-    `> ${said.split("\n").join("\n> ")}`,
-    "",
-    NOTICE(key),
-    CLOSED,
-  ].join("\n");
+/** The first sentence of a text, or its first 160 characters: what a closed comment keeps to say what it asked. */
+function leadOf(text: string): string {
+  const flat = text
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .trim()
+    .replace(/\s+/g, " ");
+  const end = /[.!?。！？](?=\s|$)/u.exec(flat);
+  const sentence = end ? flat.slice(0, end.index + 1) : flat;
+  return sentence.length <= 160 ? sentence : `${sentence.slice(0, 159).trimEnd()}…`;
+}
+
+/** A notice whose reason is over: what it says now (one line; what it said is no longer true). */
+export function renderNoticeClosed(key: string, why: string, t: Texts = EN, date?: string): string {
+  // One short line: what a closed notice said is no longer true, so it is not repeated.
+  return [t.byAi, "", date ? `${why} (${date})` : why, "", NOTICE(key), CLOSED].join("\n");
 }
 
 /** The text of a section of a markdown document, by its heading (outside code fences), or undefined. */
@@ -490,6 +501,20 @@ export function sectionOf(markdown: string, heading: string): string | undefined
   }
   const text = out.join("\n").trim();
   return level > 0 && text !== "" ? text : undefined;
+}
+
+/**
+ * What a person judges at the start gate, taken from the epic's document: everything before the
+ * `precise layer` marker, without the front matter and the comments (those are for the AI).
+ */
+export function humanLayerOf(markdown: string): string {
+  const text = markdown.replace(/\r\n/g, "\n").replace(/^---\n[\s\S]*?\n---\n/, "");
+  const marker = /^[ \t]*<!--\s*precise layer\s*-->[ \t]*$/im.exec(text);
+  const human = marker ? text.slice(0, marker.index) : text;
+  return human
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 /** A section cut to at most `max` characters at a line, saying so when it was cut. */
@@ -620,7 +645,7 @@ export function renderClosed(
     t.byAi,
     "",
     answer ? t.answered(answer.option, answer.by) : t.notOpen,
-    ...(text === undefined ? [] : ["", `> ${text.split("\n").join("\n> ")}`]),
+    ...(text === undefined ? [] : ["", `> ${leadOf(text)}`]),
     "",
     MESSAGE(id),
     CLOSED,

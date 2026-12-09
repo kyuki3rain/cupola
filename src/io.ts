@@ -20,7 +20,7 @@ export interface Io {
   /** The tracker adapter for the hub, injectable for tests. */
   tracker?: (root: string) => Tracker;
   /** The adapters of the project at a root, injectable for tests (the real ones come from its configuration). */
-  adapters?: (root: string) => Promise<Adapter[]>;
+  adapters?: (root: string, say?: (line: string) => void) => Promise<Adapter[]>;
   /** The machine's processes, for telling a lock holder that is gone from one that is quiet; injectable for tests. */
   processes?: Processes;
   /** Produces the spec engine's files, injectable for tests (the real one runs npx). */

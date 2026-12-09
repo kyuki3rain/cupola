@@ -4,17 +4,18 @@ import { loadConfig, pathsAt, resolveComponents } from "../config.js";
 import { commitPaths, git } from "../git.js";
 import { templateFile } from "../templates.js";
 import { checkoutBehind } from "./behind.js";
+import { takeInMessage } from "./branches.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import { liveSpecs } from "./derive.js";
 import { assertSupported, parseEpicDoc, specsWithoutGoal } from "./epic-doc.js";
-import { aboutKey } from "./events.js";
+import { aboutKey, type Event } from "./events.js";
 import { openGate } from "./gates.js";
 import { fetchDefaultBranch } from "./merges.js";
 import { epicBranch, epicDocPath, epicWorktreeName } from "./names.js";
 import { BASE_MOVED_RESTART, LIGHT_PHASES, modeOf } from "./phases.js";
 import { hubPlace } from "./places.js";
 import { specAbout } from "./plan.js";
-import { loadState } from "./state.js";
+import { deriveAfter, loadState } from "./state.js";
 import { ensureWorktree, worktreePath } from "./trees.js";
 
 /** A template of the package. */
@@ -49,7 +50,7 @@ async function commitDoc(
     // merge left it without the branch's history), so that the revision can be merged again.
     const base = await fetchDefaultBranch(ctx.root);
     try {
-      await git(path, ["merge", "--quiet", "--no-edit", base.ref]);
+      await git(path, ["merge", "--quiet", "-m", takeInMessage(base.ref), base.ref]);
     } catch (error) {
       await git(path, ["merge", "--abort"]).catch(() => undefined);
       throw new Error(
@@ -92,14 +93,17 @@ export async function epicNew(
       throw new Error(
         `spec ${s.id}: ${s.component} is not a configured component (${known.join(", ")})`,
       );
-  const warnings = await epicWarnings(ctx, doc);
-  const st = await loadState(ctx, { ingest: false });
+  const [warnings, st] = await Promise.all([
+    epicWarnings(ctx, doc),
+    loadState(ctx, { ingest: false }),
+  ]);
   if (st.derived.works[id])
     throw new Error(`the work ${id} exists: revise it with \`epic revise\``);
 
+  ctx.io.err("pushing the epic branch…");
   await commitDoc(ctx, id, text, `epic ${id}: ${doc.title}`);
   const component = doc.specs[0]?.component ?? "";
-  await appendEvent(
+  const created = await appendEvent(
     ctx,
     "work.created",
     { kind: "work", id },
@@ -111,8 +115,10 @@ export async function epicNew(
       cases: [],
     },
   );
-  const fresh = await loadState(ctx, { ingest: false });
-  const gate = await openGate(ctx, fresh.derived, {
+  // What was just appended is all that changed: nothing is read from origin again to know it.
+  const fresh = deriveAfter(ctx, st, [created], [[id, doc]]);
+  ctx.io.err("opening the start gate…");
+  const gate = await openGate(ctx, fresh, {
     about: { kind: "work", id },
     gate: "G1",
     targets: [{ repo: (await hubPlace(ctx)).repo, root: ctx.root, branch: epicBranch(id) }],
@@ -211,6 +217,7 @@ export async function epicRevise(
   const warnings = specsWithoutGoal(doc).map(
     (s) => `spec ${s} has no goal: say in one line what the user gets from it (gate texts show it)`,
   );
+  ctx.io.err("reading the project's state…");
   const st = await loadState(ctx, { ingest: true });
   const w = st.derived.works[id];
   if (w?.kind !== "epic") throw new Error(`there is no epic ${id}: create it with \`epic new\``);
@@ -272,17 +279,25 @@ export async function epicRevise(
     }
   } else if (Object.keys(decisions).length > 0)
     throw new Error(`epic ${id} was not rethought: there is nothing to decide for its specs`);
+  ctx.io.err("pushing the revised epic branch…");
   await commitDoc(ctx, id, text, `epic ${id}: revised`, { catchUp: w.rethinking === true });
+  /** What this command appends: the state after it is derived from these, not read again. */
+  const appended: Event[] = [];
+  const append: typeof appendEvent = async (...a) => {
+    const e = await appendEvent(...a);
+    appended.push(e);
+    return e;
+  };
   const closeChanges = async (about: ReturnType<typeof specAbout>) => {
     for (const c of Object.values(st.derived.changes))
       if (aboutKey(c.about) === aboutKey(about) && c.status === "open")
-        await appendEvent(ctx, "change.closed", about, { change: c.change });
+        await append(ctx, "change.closed", about, { change: c.change });
   };
   for (const spec of redo) {
     const about = specAbout(id, spec);
     // The round of G2 it had is moot: its change is closed, and the next G2 is a new round.
     await closeChanges(about);
-    await appendEvent(ctx, "phase.finished", about, {
+    await append(ctx, "phase.finished", about, {
       phase: "rethink",
       outcome: { kind: "redo", from: LIGHT_PHASES[0] },
       note: "the epic was rethought: this spec starts over",
@@ -300,7 +315,7 @@ export async function epicRevise(
     );
     // Its change was made against the other base: it is closed, and verified and opened again against the right one.
     await closeChanges(about);
-    await appendEvent(ctx, "phase.finished", about, {
+    await append(ctx, "phase.finished", about, {
       phase: "rethink",
       outcome: { kind: "redo", from: BASE_MOVED_RESTART[mode] },
       note: `the epic was rethought and now has ${doc.specs.length === 1 ? "one spec: its G2 is the release, into the default branch" : "several specs: G2 merges into the epic's branch"}; verify the spec as it is, then it is presented again`,
@@ -311,22 +326,22 @@ export async function epicRevise(
     await closeChanges(about);
     for (const r of Object.values(st.derived.requests))
       if (!r.released && aboutKey(r.about) === aboutKey(about))
-        await appendEvent(ctx, "lock.released", about, {
+        await append(ctx, "lock.released", about, {
           request: r.id,
           reason: "the spec was dropped",
         });
-    await appendEvent(ctx, "spec.dropped", about, {
+    await append(ctx, "spec.dropped", about, {
       reason: "the epic was rethought: this spec is no longer part of it",
     });
   }
-  const fresh =
-    redo.length + reopen.length + drop.length > 0 ? await loadState(ctx, { ingest: false }) : st;
-  const open = fresh.derived.open.find(
+  const fresh = deriveAfter(ctx, st, appended, [[id, doc]]);
+  const open = fresh.open.find(
     (m) =>
       m.messageKind === "gate" && m.gate === "G1" && m.about.kind === "work" && m.about.id === id,
   );
   if (open) return { work: id, branch: epicBranch(id), reopened: false, gate: open.id, warnings };
-  const gate = await openGate(ctx, fresh.derived, {
+  ctx.io.err("opening the start gate again…");
+  const gate = await openGate(ctx, fresh, {
     about: { kind: "work", id },
     gate: "G1",
     targets: [{ repo: (await hubPlace(ctx)).repo, root: ctx.root, branch: epicBranch(id) }],

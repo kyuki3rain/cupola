@@ -42,8 +42,7 @@ unusable one is a finding to fix (`redo` from `impl`).
    answered, one line each. Commit and push.
 4. Outcome:
    - Nothing to fix: `done`.
-   - Findings to fix, and this is not the last round (`given.round` below `given.maxRounds`; the older
-     `given.review.round`/`of` mean the same): `redo` from `impl`, the findings as the note, most important
+   - Findings to fix, and this is not the last round (`given.review.round` below `given.review.maxRounds`: only the review phase has `given.review`): `redo` from `impl`, the findings as the note, most important
      first. Do not redo for matters of taste. Read `given.redoReason` and the earlier rounds in `review.md`
      first: a finding already fixed is not raised again.
    - Findings to fix in the last round: `blocked`, listing them: a person decides.

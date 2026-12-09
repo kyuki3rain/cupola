@@ -67,6 +67,8 @@ export interface FlowOptions {
   resolved?: boolean | undefined;
   notSolved?: boolean | undefined;
   withdrawn?: boolean | undefined;
+  /** `run record --with-next`: start the next phase and return what it is given. */
+  withNext?: boolean | undefined;
   /** The cases an epic or a catalog serves (`epic new`, `catalog new`), one flag each. */
   serves?: string[] | undefined;
   /** The decisions file of a catalog (`catalog new`). */
@@ -129,7 +131,7 @@ export const FLOW_USAGE = `  append [--file <file>] [--by <person>]   An event a
   run next <work>                          The session level: each spec and what it needs (a catalog: --session <id>, its one runner: the next phase)
   run next <work>/<spec> --session <id> [--timeout <s>] [--interval <s>]
                                            The spec level: the next phase, or why none
-  run record <work>/<spec> --session <id> [--file <outcome.json>]
+  run record <work>/<spec> --session <id> [--file <outcome.json>] [--with-next]
                                            A phase's outcome; without a spec (record <work>), the epic's accept phase
   run release <work>[/<spec>] [--session <id>] [--resource e2e:<environment>|catalog:<component>] [--reason <text>]
                                            A person's command: free a holder whose session is gone (--reason is kept). A waiter frees a holder that is provably dead by itself, and asks a person about one that is only stale; the AI never runs this
@@ -174,8 +176,12 @@ export async function flowCommand(io: Io, args: string[], opts: FlowOptions): Pr
       return withAdapters(io, () => caseCommand(io, rest[0], rest.slice(1), opts));
     case "epic":
       if (rest[0] === "new" && opts.serves && opts.serves.length > 0)
-        return withHost(io, (host) => epicNewServing(io, rest[1], opts.serves ?? [], opts, host));
-      return withHost(io, (host) => epicCommand(io, rest[0], rest[1], opts, host));
+        return withHost(io, (host) => epicNewServing(io, rest[1], opts.serves ?? [], opts, host), {
+          ingestAlongside: true,
+        });
+      return withHost(io, (host) => epicCommand(io, rest[0], rest[1], opts, host), {
+        ingestAlongside: rest[0] === "new",
+      });
     case "operation":
       return operationCommand(io, rest[0], rest.slice(1), opts);
     case "catalog":
@@ -300,6 +306,20 @@ async function status(
   return 0;
 }
 
+/** The options of a message, on the line where its text ends: ` [reject, go-on*]` (`*` is the recommendation). */
+function optionsOf(m: { options: { key: string }[]; recommendation?: string | undefined }): string {
+  if (m.options.length === 0) return "";
+  return ` [${m.options.map((o) => (o.key === m.recommendation ? `${o.key}*` : o.key)).join(", ")}]`;
+}
+
+/** The first sentence of a text (at most about 160 characters), to name a message already shown in full. */
+function firstSentence(text: string, max = 160): string {
+  const flat = text.trim().replace(/\s+/g, " ");
+  const end = /[.!?。！？](?=\s|$)/u.exec(flat);
+  const sentence = end ? flat.slice(0, end.index + 1) : flat;
+  return sentence.length <= max ? sentence : `${sentence.slice(0, max - 1).trimEnd()}…`;
+}
+
 function describe(
   d: Derived,
   scope: About | undefined,
@@ -315,10 +335,13 @@ function describe(
     .join(" and ");
   out.push(`turn: ${who}`);
   const n = turn.next;
+  /** Messages whose whole text `next:` has shown: under `open messages:` they are only named. */
+  const shownInFull = new Set<string>();
+  if (n.kind === "person") shownInFull.add(n.message.id);
   out.push(
     `next: ${
       n.kind === "person"
-        ? `${n.message.addressee ?? "anyone trusted"} answers ${n.message.id}: ${n.message.text}`
+        ? `${n.message.addressee ?? "anyone trusted"} answers ${n.message.id}: ${n.message.text}${optionsOf(n.message)}`
         : n.kind === "ai"
           ? n.step === "talk"
             ? `cupola-talk (${n.words.length} words to read)`
@@ -342,11 +365,9 @@ function describe(
   const open = [...turn.persons, ...turn.nonBlocking].sort((a, b) => a.seq - b.seq);
   if (open.length > 0) out.push("open messages:");
   for (const m of open) {
-    const options = m.options
-      .map((o) => (o.key === m.recommendation ? `${o.key}*` : o.key))
-      .join(", ");
+    const named = shownInFull.has(m.id);
     out.push(
-      `  ${m.blocking ? "blocking" : "open"} ${m.id} (${m.messageKind}, ${aboutKey(m.about)}${m.addressee ? `, to ${m.addressee}` : ""}): ${m.text} [${options}]`,
+      `  ${m.blocking ? "blocking" : "open"} ${m.id} (${m.messageKind}, ${aboutKey(m.about)}${m.addressee ? `, to ${m.addressee}` : ""}): ${named ? firstSentence(m.text) : `${m.text}${optionsOf(m)}`}`,
     );
     const at = m.messageKind === "gate" && m.gate ? gateUrls(d, m.about, m.gate, shown.urls) : [];
     if (at.length > 0) out.push(`    presented at: ${at.join(", ")}`);

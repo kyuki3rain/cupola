@@ -56,6 +56,12 @@ export interface RetryPolicy {
 const THREE_TRIES: RetryPolicy = { attempts: 3 };
 
 export function branchStore(root: string, branch: string, trackingRef: string): BranchStore {
+  /**
+   * What this store pushed last: the next write goes on top of it without asking origin first (a
+   * command that appends several events in a row saves a round trip each). If someone pushed in
+   * between, the push is refused as a lost race and the write goes on top of origin's tip.
+   */
+  let pushed: string | undefined;
   async function tip(): Promise<string | undefined> {
     // Fetching is the one round trip a present branch needs; only a failure asks whether the
     // branch is absent (a new project) or origin cannot be reached.
@@ -136,7 +142,7 @@ export function branchStore(root: string, branch: string, trackingRef: string): 
     },
     async write(change, message, retry = THREE_TRIES) {
       for (let attempt = 0; ; attempt++) {
-        const parent = await tip();
+        const parent = attempt === 0 && pushed !== undefined ? pushed : await tip();
         const file = await change(parent, attempt > 0);
         if (file === undefined) return undefined;
         const dir = await mkdtemp(join(tmpdir(), "cupola-store-"));
@@ -157,8 +163,10 @@ export function branchStore(root: string, branch: string, trackingRef: string): 
           );
           try {
             await git(root, ["push", "--quiet", "origin", `${commit}:refs/heads/${branch}`]);
+            pushed = commit;
             return commit;
           } catch (error) {
+            pushed = undefined;
             const stderr = (error as { stderr?: string }).stderr ?? "";
             // Only a race is retried: someone else's write landed first (or created the branch first).
             // Anything else is reported.

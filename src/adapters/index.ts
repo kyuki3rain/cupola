@@ -18,7 +18,7 @@ import { ghForum } from "./github-forum.js";
  * A change names its repository as `origin` while one repository is all there is (the hub's own
  * checkout); that is the hub's slug here.
  */
-export async function adaptersFor(root: string): Promise<Adapter[]> {
+export async function adaptersFor(root: string, say?: (line: string) => void): Promise<Adapter[]> {
   let config: Awaited<ReturnType<typeof loadConfig>>;
   try {
     config = await loadConfig(root);
@@ -48,6 +48,7 @@ export async function adaptersFor(root: string): Promise<Adapter[]> {
   return [
     githubAdapter({
       language: config.language,
+      ...(say ? { say } : {}),
       // The epic's document as the default branch has it once released; no title is no error.
       epicTitle: async (work) => {
         const ref = (await fetchDefaultBranch(root).catch(() => undefined))?.ref;
@@ -55,6 +56,7 @@ export async function adaptersFor(root: string): Promise<Adapter[]> {
         const path = epicDocPath(await pathsAt(root), work);
         return parseEpicDoc(await git(root, ["show", `${ref}:${path}`]), path).title;
       },
+      epicPath: async (work) => epicDocPath(await pathsAt(root), work),
       epicSpecs: async (work) => {
         const ref = (await fetchDefaultBranch(root).catch(() => undefined))?.ref;
         if (!ref) return undefined;

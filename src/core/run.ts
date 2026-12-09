@@ -22,7 +22,7 @@ import {
 } from "./e2e-locks.js";
 import { type EpicDoc, type EpicSpec, goalOf, hasEpicBranch } from "./epic-doc.js";
 import { type About, aboutKey } from "./events.js";
-import { changedSince, openGate } from "./gates.js";
+import { CAME_IN, CAME_IN_END, changedSince, openGate } from "./gates.js";
 import { reconcileHolder, whereIAm } from "./holders.js";
 import { fetchDefaultBranch, pushedBranch } from "./merges.js";
 import {
@@ -537,10 +537,21 @@ async function sendBackBaseMoved(
     .filter((f) => f !== "");
   const shown =
     came.slice(0, 10).join(", ") + (came.length > 10 ? `, and ${came.length - 10} more` : "");
+  // The commits the merge took in, in a person's words: their subject lines (the gate says them).
+  const subjects = (await git(worktree, ["log", "--format=%s", "HEAD^1..HEAD^2"]).catch(() => ""))
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "");
+  const cameIn =
+    subjects.length === 0
+      ? "the base moved"
+      : subjects.length > 5
+        ? `the base moved: ${subjects.length} commits taken in, among them ${subjects.slice(0, 5).join("; ")}`
+        : subjects.join("; ");
   await appendEvent(ctx, "phase.finished", specAbout(work, spec.id), {
     phase: "base",
     outcome: { kind: "redo", from: to },
-    note: `The base ${from} moved and was taken in at G2${shown ? `; what came in changed: ${shown}` : ""}. Verify the spec as it is now, and refresh every note that cites test counts or other figures from before the base moved.`,
+    note: `The base ${from} moved and was taken in at G2${shown ? `; what came in changed: ${shown}` : ""}${CAME_IN}${cameIn}${CAME_IN_END}. Verify the spec as it is now, and refresh every note that cites test counts or other figures from before the base moved.`,
   });
   return to;
 }

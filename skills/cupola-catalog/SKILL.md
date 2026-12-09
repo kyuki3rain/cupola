@@ -27,7 +27,8 @@ agents read, in English. IDs and keys stay English.
 
 1. Run from the repository's main checkout, up to date: `git fetch origin`, then `git pull --ff-only` on the
    default branch (the CLI warns when it is behind). With local changes in the way, never discard them:
-   carry on and say so in the report.
+   carry on and say so in the report. Changes to `.claude/skills` and `.cupola/manifest.json` are expected after Cupola's skills were installed or
+   updated and are harmless: carry on, and do not report them as being in the way.
    `cupola status --json`. When a catalog of this component is under way (`works` has `kind: "catalog"`,
    its `component`, and a state other than `done` or `stopped`), do not create another: report its state and
    exactly its `step`, and stop.

@@ -170,11 +170,15 @@ export async function pushedBranch(
   branch: string,
   against?: string,
 ): Promise<{ head: string; ahead: boolean; base: string } | undefined> {
-  const base = against ? await fetchBranch(root, against) : await fetchDefaultBranch(root);
+  // The base and the branch are asked of origin together: two independent round trips, not in turn.
+  const [base, there] = await Promise.all([
+    against ? fetchBranch(root, against) : fetchDefaultBranch(root),
+    fetchBranches(root, [branch]),
+  ]);
   if (!base)
     throw new Error(`${against} is not on origin: the change has nothing to be made against`);
   const tracking = `refs/remotes/origin/${branch}`;
-  if (!(await fetchBranches(root, [branch])).has(branch)) return undefined;
+  if (!there.has(branch)) return undefined;
   const head = await git(root, ["rev-parse", tracking]);
   const ahead = !(await succeeds(root, ["merge-base", "--is-ancestor", head, base.ref]));
   return { head, ahead, base: base.name };

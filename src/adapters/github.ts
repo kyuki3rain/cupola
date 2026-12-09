@@ -8,6 +8,7 @@ import type { Forum, HostComment } from "./github-forum.js";
 import {
   capped,
   EYES,
+  humanLayerOf,
   isClosed,
   isNotice,
   isOwn,
@@ -90,6 +91,10 @@ export interface GithubOptions {
    */
   epicTitle?(work: string): Promise<string | undefined> | string | undefined;
   /** The specs the epic's document has, when it can be read: the log only knows the ones that started. */
+  /** Where the epic's document is in its repository (relative to the root), to show its human layer at the start gate. */
+  epicPath?(work: string): Promise<string | undefined> | string | undefined;
+  /** Tells people which long wait is on (a progress line on the error stream): opening a pull request takes seconds. */
+  say?(line: string): void;
   epicSpecs?(work: string): Promise<string[] | undefined> | string[] | undefined;
 }
 
@@ -144,7 +149,24 @@ const releases = (c: ChangeState): boolean => c.gate === "G3" || (c.gate === "G2
 /** The notes a gate's text points to (its spec's note, or each spec's on the epic branch). */
 const NOTE_PATH = /(?:[\w.@-]+\/)+(?:note\.md|notes\/impl\.md)/g;
 
-const code = (s: string) => `\`${s}\``;
+/** The spec a note belongs to, as a person names it (the folder next to the note), not its path. */
+const specOfNote = (path: string): string =>
+  /([^/]+)\/(?:note\.md|notes\/impl\.md)$/.exec(path)?.[1] ?? path;
+
+/** The sentences of a gate's text that send a person to a file (G2 and G3): the logged text keeps them. */
+const G2_POINTER =
+  / To judge it, follow "How to try" in (\S+) \(on the branch [^)]*\)(?:\. (Other specs[^\n]*))?/;
+const G3_POINTER = / How to try it: (\S+) \(on [^)]*\)/g;
+
+/** The gate's text as a person reads it on the pull request: no pointer to a file whose "How to try" is shown there. */
+export function visibleGateText(gateText: string, shown: string): string {
+  if (shown === "") return gateText;
+  return gateText
+    .replace(G2_POINTER, (whole, path: string, rest?: string) =>
+      shown.includes(path) ? (rest ? ` ${rest}` : "") : whole,
+    )
+    .replace(G3_POINTER, (whole, path: string) => (shown.includes(path) ? "" : whole));
+}
 
 /**
  * The "How to try" sections of the notes a gate's text points to, read from the change's branch
@@ -167,7 +189,7 @@ export async function howToTryOf(
     if (!section) continue;
     const url = await (async () => host.fileUrl?.(branch, path))().catch(() => undefined);
     parts.push(
-      ...(paths.length > 1 ? [`**${code(path)}**`, ""] : []),
+      ...(paths.length > 1 ? [`**${specOfNote(path)}**`, ""] : []),
       capped(section, perFile, t.seeFile),
       "",
       t.fullNote(path, url),
@@ -175,6 +197,35 @@ export async function howToTryOf(
     );
   }
   return parts.length === 0 ? [] : [`## ${t.howToTry}`, "", ...parts];
+}
+
+/** How much of the epic's own words the start gate's description carries before it points to the file. */
+const EPIC_LAYER_MAX = 3500;
+
+/**
+ * What the person who starts an epic judges: the human layer of the epic's document, read from
+ * the epic's branch as the host has it, cut to a sensible length with a link to the whole file.
+ * No path, no file or a host that cannot say adds nothing.
+ */
+export async function epicLayerOf(
+  host: CodeHost,
+  branch: string,
+  path: string | undefined,
+  t: Texts,
+): Promise<string[]> {
+  if (!path || !host.readFile) return [];
+  const text = await host.readFile(branch, path).catch(() => undefined);
+  const layer = text === undefined ? "" : humanLayerOf(text);
+  if (layer === "") return [];
+  const url = await (async () => host.fileUrl?.(branch, path))().catch(() => undefined);
+  return [
+    `## ${t.epicHeading}`,
+    "",
+    capped(layer, EPIC_LAYER_MAX, t.seeFile),
+    "",
+    t.fullEpic(path, url),
+    "",
+  ];
 }
 
 /**
@@ -196,7 +247,13 @@ export function describeChange(
   gate: OpenMessage | undefined,
   draft = false,
   t: Texts = textsOf("en"),
-  extras: { howToTry?: string[]; otherSpecsPending?: boolean; releases?: boolean } = {},
+  extras: {
+    howToTry?: string[];
+    /** The epic's own words (start gate only), from `epicLayerOf`. */
+    epicLayer?: string[];
+    otherSpecsPending?: boolean;
+    releases?: boolean;
+  } = {},
 ) {
   const round = gate ? roundOfGate(gate.id) : undefined;
   const again = round !== undefined && round > 1 ? t.attempt(ordinal(round)) : "";
@@ -205,7 +262,9 @@ export function describeChange(
   const title = `${c.gate} ${t.gateNames[c.gate]}: ${label(c)}${epicTitle ? ` (${epicTitle})` : ""}${again}`;
   const body = [
     t.prLead(c.gate, t.gateNames[c.gate], label(c), base),
-    ...(gateText ? ["", gateText] : []),
+    ...(gateText ? ["", visibleGateText(gateText, (extras.howToTry ?? []).join("\n"))] : []),
+    ...(c.gate === "G1" ? ["", t.pathsDefined] : []),
+    ...(extras.epicLayer && extras.epicLayer.length > 0 ? ["", ...extras.epicLayer] : []),
     ...(extras.howToTry && extras.howToTry.length > 0 ? ["", ...extras.howToTry] : []),
     "",
     t.prMerging,
@@ -331,6 +390,12 @@ function acceptedNotice(
   return { key: `accepted:${w.id}`, text: t.accepted(specs.length) };
 }
 
+/** Which attempt of its gate a change answers (`change-<work>-g1-<round>`), when it is not the first. */
+const roundOfChange = (change: string): number | undefined => {
+  const n = Number(/^change-.+-g[123]-(\d+)(?:-.+)?$/.exec(change)?.[1]);
+  return n > 1 ? n : undefined;
+};
+
 /** The epic an operation's creation names: "the release of epic <id> (spec ...)" or "... of epic <id>". */
 const epicOf = (from: string): string | undefined => /\bepic (\S+?)(?: \(|$)/.exec(from)?.[1];
 
@@ -357,6 +422,51 @@ interface Seen {
 
 /** A change of the log and the changes of the host that carry its branch, newest first, and which of them is its own. */
 const byNumberDesc = (a: Change, b: Change) => b.number - a.number;
+
+/** Whether the host said what it says of something that is not there (a comment someone deleted, a pull request just replaced). */
+const isGone = (error: unknown): boolean => /not found|\b404\b/i.test((error as Error).message);
+
+/**
+ * Two processes may work on the same pull request at once, so a comment or pull request that was
+ * read a moment ago can be gone when it is written to. Editing or reacting to a comment that is
+ * gone changes nothing that matters: nothing is said, and the next run looks again. A post is tried
+ * once more (a pull request just made may not be visible yet), and then dropped the same way.
+ */
+export function vanishing(
+  forum: Forum,
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Forum {
+  return new Proxy(forum, {
+    get(from, key, receiver) {
+      const v = Reflect.get(from, key, receiver);
+      if (typeof v !== "function") return v;
+      if (key === "edit" || key === "addReaction")
+        return async (...a: unknown[]) => {
+          try {
+            return await v.apply(from, a);
+          } catch (error) {
+            if (!isGone(error)) throw error;
+          }
+        };
+      if (key === "post")
+        return async (...a: unknown[]) => {
+          try {
+            return await v.apply(from, a);
+          } catch (error) {
+            if (!isGone(error)) throw error;
+          }
+          await wait(500);
+          try {
+            return await v.apply(from, a);
+          } catch (error) {
+            if (!isGone(error)) throw error;
+            return "";
+          }
+        };
+      return v.bind(from);
+    },
+  });
+}
 
 export function githubAdapter(rawOpts: GithubOptions): Adapter {
   /** What was done on the host since the last report, one line each (reads are not counted). */
@@ -420,7 +530,7 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
           slug,
         ),
         forum: written(
-          noting(r.forum, { post: "posted a comment", edit: "updated a comment" }, slug),
+          vanishing(noting(r.forum, { post: "posted a comment", edit: "updated a comment" }, slug)),
           ["post", "edit", "addReaction"],
           slug,
         ),
@@ -637,6 +747,13 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
     view.works.find((w) => w.work === workOf(c))?.open ?? [];
 
   /** Whether another spec of the epic is yet to be merged, so that this one's base may move under it. */
+  /** The epic's own words for the description of its start gate; nothing for any other gate. */
+  async function epicLayerFor(repo: GithubRepo, c: ChangeState): Promise<string[]> {
+    if (c.gate !== "G1" || c.about.kind !== "work" || !opts.epicPath) return [];
+    const path = await Promise.resolve(opts.epicPath(c.about.id)).catch(() => undefined);
+    return epicLayerOf(repo.host, c.ref, path, t);
+  }
+
   async function othersPending(view: View, c: ChangeState): Promise<boolean> {
     if (c.gate !== "G2" || c.about.kind !== "spec") return false;
     const w = view.derived.works[c.about.work];
@@ -675,7 +792,7 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
     if (c.gate === "G1" && c.about.kind === "work")
       return w.state === "done" || w.state === "stopped"
         ? []
-        : [{ key: `merged:${c.change}`, text: t.started }];
+        : [{ key: `merged:${c.change}`, text: t.started(roundOfChange(c.change)) }];
     if (c.gate !== "G2" || c.about.kind !== "spec" || w.kind !== "epic") return [];
     if (w.state === "done")
       return releasedBy(view, c)
@@ -947,13 +1064,16 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
               const gate = open(view, c).find((m) => ownGate(c, m));
               const howToTry =
                 c.gate === "G1" ? [] : await howToTryOf(repo.host, c.ref, gate?.text, t);
+              const epicLayer = await epicLayerFor(repo, c);
               const otherSpecsPending = await othersPending(view, c);
               const { title, body } = describeChange(c, base, gate, draft, t, {
                 howToTry,
+                epicLayer,
                 otherSpecsPending,
                 releases: releases(c),
               });
               try {
+                opts.say?.("opening the pull request…");
                 s.pr = await repo.host.openChange({ branch: c.ref, base, title, body, draft });
               } catch (error) {
                 // One already exists for the branch (made by someone, or by an earlier run that
@@ -986,9 +1106,11 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
               const base = await repo.base(c, view);
               const howToTry =
                 c.gate === "G1" ? [] : await howToTryOf(repo.host, c.ref, gate.text, t);
+              const epicLayer = await epicLayerFor(repo, c);
               const otherSpecsPending = await othersPending(view, c);
               const want = describeChange(c, base, gate, draft, t, {
                 howToTry,
+                epicLayer,
                 otherSpecsPending,
                 releases: releases(c),
               });
@@ -1132,7 +1254,6 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
                 comment.id,
                 renderNoticeClosed(
                   nkey,
-                  comment.body,
                   t.noticeClosed(why),
                   t,
                   new Date().toISOString().slice(0, 10),

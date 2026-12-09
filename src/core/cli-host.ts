@@ -26,21 +26,35 @@ export interface Host {
  * just opened has its pull request only after the reconcile). The adapters ingest first; the host
  * is made to match once, when the command asks or, if it never does, after it.
  */
-export async function withHost<T>(io: Io, command: (host: Host) => Promise<T>): Promise<T> {
+export async function withHost<T>(
+  io: Io,
+  command: (host: Host) => Promise<T>,
+  opts: {
+    /**
+     * The command only adds to the log and reads nothing the host says (`epic new`): the host is
+     * read while the command works, and is waited for before the host is made to match.
+     */
+    ingestAlongside?: boolean;
+  } = {},
+): Promise<T> {
   const run = await adapterRun(io);
   if (!run) return command({ reconcile: async () => ({ did: [], urls: {} }) });
   const log = openLog(await repoRoot(io.cwd));
   const read: string[] = [];
-  try {
-    const got = await ingestAdaptersReport(log, run);
-    for (const w of got.warnings) warn(io, w);
-    read.push(...got.did);
-  } catch (error) {
-    warn(io, (error as Error).message);
-  }
+  const ingest = (async () => {
+    try {
+      const got = await ingestAdaptersReport(log, run);
+      for (const w of got.warnings) warn(io, w);
+      read.push(...got.did);
+    } catch (error) {
+      warn(io, (error as Error).message);
+    }
+  })();
+  if (!opts.ingestAlongside) await ingest;
   let reported: Promise<HostReport> | undefined;
   const reconcile = (): Promise<HostReport> => {
     reported ??= (async () => {
+      await ingest;
       try {
         const got = await reconcileAdaptersReport(log, run);
         for (const w of got.warnings) warn(io, w);
@@ -54,7 +68,7 @@ export async function withHost<T>(io: Io, command: (host: Host) => Promise<T>): 
     })();
     return reported;
   };
-  const result = await command({ reconcile });
+  const result = await command({ reconcile }).finally(() => ingest);
   await reconcile();
   return result;
 }

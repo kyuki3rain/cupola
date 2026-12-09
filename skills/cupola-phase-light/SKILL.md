@@ -20,8 +20,8 @@ project's usual language.
   is wrong or cannot be met, the outcome is `blocked` with what is wrong, not an edit to the epic.
 - Commit and push before you write the outcome. Never put the outcome file in the repository.
 - When `redoReason` is given, it is why you are here again: read it **first** and address it before
-  anything else. `given.round` and `given.maxRounds` say which attempt this phase is on and how many it
-  gets; in the review phase, use them (a finding in the last round is `blocked`, not `redo`). When the
+  anything else. In the review phase only, `given.review.round` and `given.review.maxRounds` say which attempt it is on
+  and how many it gets (a finding in the last round is `blocked`, not `redo`). When the
   redo happened because the base branch moved (the reason says so), refresh every figure your notes quote
   (test counts, file counts, command output) by running the commands again: old numbers are wrong now.
 - If you cannot go on without asking someone, the outcome is `blocked`, saying exactly what a person has
@@ -76,7 +76,9 @@ your worktree.
 Write the design note at `given.note` (inside the worktree): short, for the spec's component only.
 Read the epic and the code first. It holds: what changes and where, the approach in a few lines, how each
 goal that this spec serves will be verified (the test or command), and what is out of scope. No narrative;
-one fact per line. It ends with the `## How to try` section (build and verify keep it true):
+one fact per line. It ends with the `## How to try` section. The code does not exist yet, so here you
+only **draft** it from what the note promises (nothing in the text says it is a draft; people never see
+that); the verify phase runs every step and makes it true:
 
    **How to try** is a section headed exactly `## How to try`: the human-facing part that the gate shows a person
    (its body is inlined in the pull request). Write it for someone who has never seen the change and will judge
@@ -90,9 +92,9 @@ one fact per line. It ends with the `## How to try` section (build and verify ke
      succeeds" or "it fails and prints ..."), not `echo $?`.
    - It covers the feature as a whole, including how it works with what is already there (an existing list, an
      existing setting), not only the new part by itself. No corner cases (tests and the catalog hold those).
-   - Every step must really run: run them yourself before you finish, and correct what they print.
+   - Every step must really run: the verify phase runs them and corrects what they print.
 
-Verify adds, after it, which goals were checked and how, outside `## How to try` (the person does not
+Verify must run every step (see verify); the review phase checks that it did. Verify adds, after it, which goals were checked and how, outside `## How to try` (the person does not
 need them). Commit and push. `done`.
 
 ### build
@@ -108,8 +110,10 @@ read the result honestly. If a goal's verification passes only because the test 
 without the change), say so: that is a `redo` from `build` with the reason. Record the commands and their
 results in one line in the note's outcome, and add to the design note, in a section after `## How to try`
 (for example `## Checks`), the goals (`E#`) checked, how (the command or test) and the result, in a line
-each. **Run every step of `## How to try` yourself, in a throwaway directory**, and amend the steps and the
-output they show wherever running them proved them wrong; the section must be true when you finish. Commit and push. If something fails and the cause is the code, `redo` from
+each. **You MUST run every step of `## How to try` yourself, in a throwaway directory** (the note phase only
+drafted it, before the code existed), and amend the steps and the output they show wherever running them
+proved them wrong; the section must be true when you finish, and you say in the outcome's note that you ran
+every step. Commit and push. If something fails and the cause is the code, `redo` from
 `build`; if the cause is the note, from `note`. Anything the environment lacks (a service, a credential) is
 `blocked`. `done` when everything passes.
 
@@ -117,12 +121,12 @@ output they show wherever running them proved them wrong; the section must be tr
 
 Read the whole change against the base branch (`git diff origin/<given.base>...HEAD`) as a reviewer who
 did not write it. Check it against the epic's goals and the note: missing behavior, behavior beyond the
-goals, broken conventions, risks the tests would not catch, leftovers, and a `## How to try` that is missing, that a stranger could not
+goals, broken conventions, risks the tests would not catch, leftovers, and a `## How to try` that is missing, that the verify phase did not run (its outcome says it ran every step; check a few yourself), that a stranger could not
 run (internal IDs, redirect tricks, no expected output, steps that need the author's machine), or that shows
 nothing of what the goals promise or of how the feature combines with what is already there. A missing or
 unrunnable one is a `redo` from `build` (or `note`), reported as a finding. Fix nothing here. No findings: `done`. Findings
 that need code changes: `redo` from `build` (or `note`, if the approach is wrong), with the findings as the
-note, most important first, as long as `given.round` is below `given.maxRounds`; in the last round the same
+note, most important first, as long as `given.review.round` is below `given.review.maxRounds`; in the last round the same
 findings are `blocked`, listing them, because a person decides then. Do not redo for matters of taste. A finding that conflicts with a person's
 decision, or that only a person changing the epic can settle, is `blocked`, never `redo`.
 

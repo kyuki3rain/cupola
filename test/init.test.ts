@@ -28,7 +28,8 @@ function write(dir: string, path: string, text: string) {
 
 async function cupola(cwd: string, ...argv: string[]) {
   const out: string[] = [];
-  const code = await main([...argv, "--json"], {
+  const text = argv.includes("--text");
+  const code = await main([...argv.filter((a) => a !== "--text"), ...(text ? [] : ["--json"])], {
     out: (l) => out.push(l),
     err: () => {},
     cwd,
@@ -49,7 +50,7 @@ async function cupola(cwd: string, ...argv: string[]) {
       { path: ".kiro/settings/templates/specs/requirements.md", content: "# Requirements\n" },
     ],
   });
-  return { code, json: JSON.parse(out.join("\n")) };
+  return { code, json: text ? undefined : JSON.parse(out.join("\n")), out: out.join("\n") };
 }
 
 describe("init", () => {
@@ -63,6 +64,12 @@ describe("init", () => {
     expect(config.hub).toBe("acme/shop");
     expect(config.components).toHaveLength(1);
     expect(json.next).toMatch(/cupola-init/);
+  });
+
+  it("says to commit what it wrote, so that everyone has the same skills", async () => {
+    const dir = repo();
+    const { out } = await cupola(dir, "init", "--text");
+    expect(out).toMatch(/^Commit these .* so everyone has the same skills\.$/m);
   });
 });
 

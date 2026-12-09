@@ -161,7 +161,7 @@ describe("presentations", () => {
     await r.log.append(answer("q1", "b", "alice", "because"));
     await sync(r.log, undefined, r.run);
     const q = (r.forum.comments_.get(1) ?? []).find((c) => c.body.includes("cupola:message q1"));
-    expect(q?.body).toContain("**Closed.** Answered `b` by @alice");
+    expect(q?.body).toContain("**Resolved.** Answered `b` by @alice");
     expect(q?.body).toContain("> which?");
     const writes = r.forum.writes.length;
     await sync(r.log, undefined, r.run);
@@ -480,7 +480,7 @@ describe("what the pull request says", () => {
     await r.log.append(answer("q1", "b", "alice", "because"));
     await sync(r.log, undefined, r.run);
     const closed = (r.forum.comments_.get(1) ?? []).find((c) => c.body.includes("message q1"));
-    expect(closed?.body).toContain("**Closed.**");
+    expect(closed?.body).toContain("**Resolved.**");
     expect(closed?.body.trimEnd().endsWith("<!-- cupola:closed -->")).toBe(true);
     const writes = r.forum.writes.length;
     await sync(r.log, undefined, r.run);

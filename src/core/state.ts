@@ -184,3 +184,23 @@ export function refusal(st: State, ctx: Ctx, event: Event): string | undefined {
   });
   return d.rejected.find((r) => r.seq === st.plain.length)?.reason;
 }
+
+/**
+ * The state after events this process has just appended, derived without reading anything again
+ * (no fetch, no log read): what a command that goes on to act on its own appends needs, and what
+ * a second `loadState` would only repeat over the network. `docs` are epic documents this
+ * process has just written, which replace what was read.
+ */
+export function deriveAfter(
+  ctx: Ctx,
+  st: State,
+  appended: Event[],
+  docs: [string, EpicDoc][] = [],
+): Derived {
+  const all = new Map(st.docs);
+  for (const [id, doc] of docs) all.set(id, doc);
+  return derive([...st.plain, ...appended], {
+    trusted: ctx.trusted,
+    specs: (work) => all.get(work)?.specs.map((s) => s.id),
+  });
+}

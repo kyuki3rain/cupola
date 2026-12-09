@@ -474,6 +474,9 @@ describe("a spec at G2 whose base moved", () => {
     expect(next.json.given.redoReason).toMatch(/base epic\/shop moved.*src\/pay\.txt/);
     expect(existsSync(join(next.json.given.worktree, "src/pay.txt"))).toBe(true);
     expect(git(w.remote, "show", "spec/shop/tax:src/pay.txt")).toBe("pay");
+    expect(git(w.remote, "log", "-1", "--format=%s", "spec/shop/tax")).toBe(
+      "Take in epic/shop (done by the AI; no behavior of this spec changed except where the notes say)",
+    );
     const after = await cupola(w, ["status"]);
     expect(after.json.steps.find((s: Record<string, string>) => s.spec === "tax").do).not.toMatch(
       /base moved/,
@@ -483,6 +486,12 @@ describe("a spec at G2 whose base moved", () => {
     await runPhases(w, ["review"], "shop/tax");
     const gate = await cupola(w, ["run", "next", "shop/tax", ...S1]);
     expect(gate.json).toMatchObject({ reason: "gate", gate: "G2", opened: true });
+    // The reopened gate says what came in with the base, in the subject lines of its commits.
+    const text = (await cupola(w, ["status", "--json"])).json.open.find(
+      (m: { id: string }) => m.id === gate.json.message,
+    ).text;
+    expect(text).toMatch(/Changed since you last saw it: .*\S/);
+    expect(text).not.toMatch(/since the refusal/);
     // Nothing is ahead any more: the gate waits.
     expect((await cupola(w, ["run", "next", "shop/tax", ...S1])).json).toMatchObject({
       kind: "waiting",

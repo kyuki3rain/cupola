@@ -103,6 +103,28 @@ describe("the flow commands", () => {
     expect(j.turn.ai).toBe(false);
   });
 
+  it("prints a message's whole text once: in next, and only its first sentence under open messages", async () => {
+    const dir = hub();
+    await cupola(
+      dir,
+      ["append"],
+      question("q1", {
+        text: "Pick one. Then a second sentence with more words.",
+        addressee: "bob",
+      }),
+    );
+    await cupola(dir, ["append"], question("q2", { text: "Another question here." }));
+    const r = await cupola(dir, ["status"]);
+    expect(r.out.match(/second sentence/g)).toHaveLength(1);
+    expect(r.out).toMatch(
+      /next: bob answers q1: Pick one\. Then a second sentence with more words\./,
+    );
+    expect(r.out).toMatch(/blocking q1 \(question, project, to bob\): Pick one\.$/m);
+    expect(r.out).toMatch(/blocking q2 \(question, project\): Another question here\./);
+    const j = JSON.parse((await cupola(dir, ["status", "--json"])).out);
+    expect(j.open[0].text).toContain("second sentence");
+  });
+
   it("counts only trusted choices", async () => {
     const dir = hub();
     await cupola(dir, ["append"], question("q1"));

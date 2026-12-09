@@ -61,6 +61,10 @@ export async function baseAhead(
   ]));
 }
 
+/** The commit message of a base taken in by the CLI: plain, so that a reader of the history is not alarmed. */
+export const takeInMessage = (ref: string): string =>
+  `Take in ${ref.replace(/^refs\/remotes\/origin\//, "").replace(/^origin\//, "")} (done by the AI; no behavior of this spec changed except where the notes say)`;
+
 export type TakeIn =
   /** Nothing to take in: the branch has everything its source has. */
   | { kind: "current" }
@@ -115,7 +119,7 @@ export async function takeIn(
   if (await succeeds(worktree, ["merge-base", "--is-ancestor", from.ref, "HEAD"]))
     return { kind: "current" };
   try {
-    await git(worktree, ["merge", "--quiet", "--no-edit", from.ref]);
+    await git(worktree, ["merge", "--quiet", "-m", takeInMessage(from.ref), from.ref]);
   } catch (error) {
     const files = await unmerged(worktree);
     if (files.length > 0) return { kind: "conflict", files };

@@ -29,6 +29,10 @@ async function isHub(root: string, config: Config): Promise<boolean> {
   return !slug || slug.toLowerCase() === config.hub.toLowerCase();
 }
 
+/** What to do with the files just written: the skills and the manifest are part of the project. */
+const COMMIT_THESE =
+  "Commit these (the skills under .claude/skills and .cupola/manifest.json) so everyone has the same skills.";
+
 /** After init: the dialogue decides the components and fills the rest. */
 const INIT_NEXT =
   "in Claude Code, run `cupola-init`: it decides the components with you, sets up the tools, and writes the steering";
@@ -43,6 +47,7 @@ function report(
   else {
     if (r.written.length) io.out(`wrote: ${r.written.join(", ")}`);
     if (r.kept.length) io.out(`kept: ${r.kept.join(", ")}`);
+    if (r.written.length) io.out(COMMIT_THESE);
     for (const c of r.conflicts) {
       io.out(
         `conflict: ${c} was edited here and changed in Cupola; rerun with --keep ${c} or --take-new ${c}`,

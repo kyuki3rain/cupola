@@ -81,7 +81,9 @@ whatever language the request was written in; the person may write in any langua
 1. Run from the repository's main checkout, up to date: `git fetch origin`, then `git pull --ff-only` on
    the default branch (the CLI warns when the checkout is behind, but do not wait for the warning). When
    the tree has local changes that stop the pull, never discard them: carry on from what you have and say
-   so in the report (the epic may then be written against an older default branch). `cupola status
+   so in the report (the epic may then be written against an older default branch). Changes to
+   `.claude/skills` and `.cupola/manifest.json` are expected after Cupola's skills were installed or updated
+   and are harmless: they do not stop the pull in any way you need to report. `cupola status
    --json` shows what exists: a request for an epic that already exists under another id is a rewrite of
    it, not a new one.
 2. Understand the request: who needs what, in which component. Read the code for what already exists and

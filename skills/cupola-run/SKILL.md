@@ -63,7 +63,8 @@ for the epic.
 
 1. Run from the repository's main checkout, up to date: `git fetch origin`, then `git pull --ff-only` on the
    default branch (the CLI warns when it is behind). With local changes in the way, never discard them:
-   carry on and say so in the report.
+   carry on and say so in the report. Changes to `.claude/skills` and `.cupola/manifest.json` are expected after Cupola's skills were installed or
+   updated and are harmless: carry on, and do not report them as being in the way.
    Choose the session name **once for this epic run**: `cupola-<epic>-<unix seconds>`, and write it in the
    first line of your report. When you resume (after a gate, a pause, a hold, a block), **reuse the name
    from the earlier report** (or from the `holder` of `cupola status`) instead of choosing a new one: a new
@@ -85,7 +86,10 @@ for the epic.
    you run agents side by side, run the runners of independent specs at the same time (each in its own
    agent, with its own session name); otherwise one after the other. The CLI is correct for both: each
    spec has its own right to run. Each runner:
-   1. `cupola run next <epic>/<spec> --session <name>-<spec> --timeout 600 --json`.
+   1. `cupola run next <epic>/<spec> --session <name>-<spec> --timeout 600 --json`. With `--with-next`, the
+      result of `cupola run record` carries the next phase: when its `next.kind` is `phase`, `next` is
+      what `run next` would answer (`phase`, `skill`, `given`), and that phase is started: use it
+      instead of asking again (without the flag, or to begin or resume, use `run next`).
       - `kind: "phase"`: start a fresh agent (Agent tool, foreground; never end while it runs; if your
         tools start it in the background, wait for its completion notice) with this prompt, filled in:
 
@@ -99,15 +103,19 @@ for the epic.
         > phase outcome as JSON to `<given.outcome>` as the skill says, and reply with one line saying what
         > you did.
 
-        `given` also carries `round` and `maxRounds` (the attempt this phase is on, and how many it gets)
-        and, on a redo, `redoReason`; pass them on unchanged, they are inside `given`.
+        `given` also carries, on a redo, `redoReason`, and, **on the `review` phase only**, `review`:
+        `{ round, maxRounds }` (the attempt the review is on, and how many it gets); no other phase has it. Pass
+        `given` on unchanged.
         Always write the outcome to the exact path `given.outcome`, never to another one. If `given.e2e`
         names an e2e profile whose file does not exist, the phase skips e2e and says so in its outcome
         note; it never invents the profile.
         In the outcome of a phase that finishes (`done`) after a refusal or a redo, `note` says in one plain
         sentence what changed for the person; it becomes "Changed since the refusal" on the new gate.
 
-        Then `cupola run record <epic>/<spec> --session <name>-<spec> --file <given.outcome> --json`.
+        Then `cupola run record <epic>/<spec> --session <name>-<spec> --file <given.outcome> --with-next --json`.
+        A runner may be flattened: when sub-agents cannot nest, one orchestrator runs each spec's loop
+        itself and starts the fresh phase agents itself. That is fine as long as each phase is still a
+        fresh agent and `--session <name>-<spec>` stays per spec.
         If the record is refused because the outcome is invalid, ask the same agent once to correct the
         file and record again; if it is refused again, stop (step 7). Read `next` of the result: a `phase`
         loops to 3.1; anything else also goes to 3.1, which answers it (when every phase is done,

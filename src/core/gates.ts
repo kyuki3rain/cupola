@@ -100,6 +100,10 @@ export function attemptNote(derived: Derived, about: About, gate: Gate, round: n
   return ` (the ${ordinal(round)} attempt; the last was refused${last ? `: "${last}"` : ""})`;
 }
 
+/** The words around what came in with a base, inside the note of the phase that sends the spec back. */
+export const CAME_IN = "; what came in: ";
+export const CAME_IN_END = " (end)";
+
 /**
  * What the work said it changed since the gate was last refused: the notes of the phases recorded
  * after that refusal (the phases that answered it), for the
@@ -107,14 +111,29 @@ export function attemptNote(derived: Derived, about: About, gate: Gate, round: n
  */
 export function changedSince(plain: Event[], about: About, gate: Gate): string {
   const prefix = `gate-${slug(about)}-${gate.toLowerCase()}-`;
-  const at = plain.findLastIndex(
+  const refused = plain.findLastIndex(
     (e) => e.kind === "choice.made" && e.message.startsWith(prefix) && e.option === REJECT_OPTION,
   );
+  // Without a refusal, what changed is what came in with the base since the gate was last opened.
+  const at =
+    refused >= 0
+      ? refused
+      : plain.findLastIndex((e) => e.kind === "message.opened" && e.id.startsWith(prefix));
   if (at < 0) return "";
   const work = about.kind === "spec" ? about.work : about.kind === "work" ? about.id : "";
   const notes: string[] = [];
   for (const e of plain.slice(at + 1)) {
     if (e.kind !== "phase.finished" || !e.note?.trim()) continue;
+    if (e.phase === "base") {
+      const came = e.note.split(CAME_IN)[1]?.split(CAME_IN_END)[0]?.trim();
+      const same =
+        about.kind === "spec"
+          ? aboutKey(e.about) === aboutKey(about)
+          : e.about.kind === "spec" && e.about.work === work;
+      if (came && same && !notes.includes(came)) notes.push(came);
+      continue;
+    }
+    if (refused < 0) continue;
     // A redo's note says what was wrong (the refusal over again), a finished phase's what it did.
     if (e.outcome.kind !== "done") continue;
     const mine =
@@ -128,6 +147,22 @@ export function changedSince(plain: Event[], about: About, gate: Gate): string {
   }
   const joined = notes.join("; ");
   return joined.length > 600 ? `${joined.slice(0, 599)}…` : joined;
+}
+
+/**
+ * Sentences of a gate's text run on in one paragraph (so that nothing dangles on a line of its
+ * own); a list ("- ...") and what follows it start on new lines.
+ */
+function paragraphs(lines: string[]): string {
+  let out = "";
+  lines.forEach((line, i) => {
+    const prev = lines[i - 1];
+    const apart =
+      line.startsWith("- ") ||
+      (prev !== undefined && (prev.startsWith("- ") || prev.endsWith(":")));
+    out += `${apart ? "\n" : " "}${line}`;
+  });
+  return out;
 }
 
 const idPart = (repo: string) => repo.toLowerCase().replace(/[^a-z0-9]+/g, "-");
@@ -180,11 +215,16 @@ export async function openGate(
   const round = Math.max(0, earlier.length > 0 ? 1 : 0, ...rounds) + 1;
   const id = `${slug(p.about)}-${p.gate.toLowerCase()}-${round}`;
   const changed = round > 1 && p.changed?.trim() ? p.changed.trim() : undefined;
+  const refusedBefore =
+    derived.answers[`${prefix}${round - 1}`]?.messageKind === "gate" &&
+    derived.answers[`${prefix}${round - 1}`]?.option === REJECT_OPTION;
   const lines = [
     ...(p.rethought && round > 1
       ? [`This replaces the earlier plan after your pause${changed ? `: ${changed}` : "."}`]
       : changed
-        ? [`Changed since the refusal: ${changed}`]
+        ? [
+            `${refusedBefore ? "Changed since the refusal" : "Changed since you last saw it"}: ${changed}`,
+          ]
         : []),
     ...(p.details ?? []),
   ];
@@ -197,7 +237,7 @@ export async function openGate(
   await appendEvent(ctx, "message.opened", p.about, {
     id: `gate-${id}`,
     messageKind: "gate",
-    text: `${p.gate}: ${p.what}${p.rethought ? "" : attemptNote(derived, p.about, p.gate, round)}. Accept it by merging ${merging}${pushed.length > 1 ? " (all of them)" : ""}; or answer No-Go (reject) with the reason.${lines.length > 0 ? `\n${lines.join("\n")}` : ""}`,
+    text: `${p.gate}: ${p.what}${p.rethought ? "" : attemptNote(derived, p.about, p.gate, round)}. Accept it by merging ${merging}${pushed.length > 1 ? " (all of them)" : ""}; or answer No-Go (reject) with the reason.${paragraphs(lines)}`,
     blocking: true,
     options: [{ key: "reject", label: "No-Go" }],
     gate: p.gate,
