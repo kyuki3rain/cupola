@@ -52,8 +52,12 @@ write in any language: you read it, and answer in the configured one.
      "option":"<key>","why":"<their reason>"}`. An answer that departs from the message's recommendation
      takes a reason, and the CLI refuses it without one: when the person gave none, record a reply saying that
      the answer needs a reason and what the recommendation was; that is what to report as next.
-   - **A hold**: the words say wait, let me think, stop for now, I want to change this. Show it back as a
-     hold: `{"reading":"hold","text":"<recorded as a hold on <work>; the run stops at the next phase
+   - **A hold**: the words say wait, let me think, stop for now, I want to change this, or any plain
+     phrase that means the same ("hold on", "not yet", "let me look at it first", "I need to check
+     something"): read it as a hold, in any wording and language; a person never has to say "hold". Show it
+     back as a hold, and say in the confirmation text why it is for the **whole work**, not one spec:
+     specs of an epic depend on each other and share its goals, so stopping one piece while the rest
+     runs would leave a half-changed whole (say it in a clause, in plain words). Show it back as: `{"reading":"hold","text":"<recorded as a hold on <work>; the run stops at the next phase
      boundary and you decide what follows>","work":"<id>"}`. Only a running epic or a draft before G1 can be
      held. A change wanted **before G1** is not a hold: the epic is a draft, so rewrite it
      (`cupola-epic <epic>`) and reply that you did. A change wanted **after G1** is a hold: the hold question
@@ -72,7 +76,9 @@ write in any language: you read it, and answer in the configured one.
    nobody has been asked what comes next: `cupola ask work:<id> --kind hold-question --json` with
    `{"recommendation":"<key>","text":"<where it stands>"}` (or `{}`). It goes to whoever held the work.
    Recommend `rethink` when the work is an epic past G1 and the person wanted something changed;
-   `go-on` when they only wanted time; otherwise recommend nothing. Its options are `go-on`, `rethink` (an
+   `go-on` when they only wanted time; otherwise recommend nothing. When the person is undecided (they
+   do not know whether to change anything), leave out `recommendation` and say why in one clause in the
+   text ("I do not recommend one: you have not said yet whether anything should change"). Its options are `go-on`, `rethink` (an
    epic only), `stop` (a reason is required). Stopping a work is only ever this answer.
 5. **A No-Go that gave no reason.** When `turn.next` is `{"step":"no-go-follow-up"}`:
    `cupola ask <about> --kind no-go-follow-up --json` with `{"follows":"<gate message>"}`. It goes to
@@ -85,11 +91,18 @@ write in any language: you read it, and answer in the configured one.
      and decides each spec (keep, redo; drop is not built).
    - **stop**: the work has ended. Tidy up: `cupola run finish <work> --json` removes its worktrees and
      local branches and releases the right to run its specs. The remote branches are the host's.
-7. When every waiting word has been read, stop. If new words arrived meanwhile, take them (back to 2).
+7. **How people answer on the code host, and when it shows.** A person answers a message there with a comment
+   `/cupola <option> [reason]` (the option's key, then the reason), or with 👍/👎 on a confirmation; the
+   merge answers a gate. None of it moves anything until the AI next runs: **always run `cupola sync
+   --json`** at the end of your work, so that the host shows what was recorded, and say so in the report.
+   Whenever a person acts on the host (comments, reacts, merges, closes), tell them in plain words that
+   they will see the AI's feedback only the next time the AI runs (Cupola has no server).
+8. When every waiting word has been read, stop. If new words arrived meanwhile, take them (back to 2).
 
 ## Report
 
 End with *where things stand* (the status of what was talked about, in one or two lines: held or not,
 which messages are open and to whom) and *what comes next* (exactly one thing, the person's action or the
 skill). What you recorded, in a line each: replies given, readings shown back and to whom, messages
-asked. Nothing after that.
+asked, and that you ran `cupola sync` (so the host shows it now). Add one line of expectation when a
+person acted on the host: the AI answers only when it next runs. Nothing after that.

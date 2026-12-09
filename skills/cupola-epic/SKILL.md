@@ -78,21 +78,48 @@ whatever language the request was written in; the person may write in any langua
 
 ## Steps
 
-1. Run from the repository's main checkout. `cupola status --json` shows what exists: a request for
-   an epic that already exists under another id is a rewrite of it, not a new one.
+1. Run from the repository's main checkout, up to date: `git fetch origin`, then `git pull --ff-only` on
+   the default branch (the CLI warns when the checkout is behind, but do not wait for the warning). When
+   the tree has local changes that stop the pull, never discard them: carry on from what you have and say
+   so in the report (the epic may then be written against an older default branch). `cupola status
+   --json` shows what exists: a request for an epic that already exists under another id is a rewrite of
+   it, not a new one.
 2. Understand the request: who needs what, in which component. Read the code for what already exists and
    the project's components (`.cupola/config.json`, when it has them).
 3. Get the template: `cupola epic template`. Fill it:
    - the front matter: `id` (kebab-case, short, never reused: check that no branch `epic/<id>` exists on
      origin), `title` (who can do what once this is done), the specs (each: `id`, `component`, `mode`,
-     `delivery`, `depends_on`, and `operations` for a delivery by operation);
+     `delivery`, `goal`, `depends_on`, and `operations` for a delivery by operation). A spec's `goal` is
+     one line: what the user gets from this spec, in plain words as a user would say it (`goal: "Shoppers
+     can rename an item, keeping its place on the list"`). The gate texts show it to the people who judge,
+     so it never carries an ID, a mode or a phase;
    - the human layer: two or three sentences as if it already shipped, one use case, and the points to
      judge at G1;
    - the precise layer: the goals, `E1`, `E2`, … with `covers` and `verify`.
-   Keep it small. Delete every template comment you leave unused.
+   Keep it small. Delete the FORMAT NOTES comment of the template, and every other template comment you
+   leave unused. Nothing else in the template needs guidance beyond this skill.
+
+   **Light or full, for each spec.** Light unless one of these holds: the spec needs a design decision (more
+   than one reasonable approach with consequences); it touches stored data, a file format or a public
+   interface others rely on; it spans more than about one group of files of its component, or its goals
+   need separate acceptance tests. A small feature with an error path is still light. When in doubt between
+   the two, choose light and say in "To judge at G1" what would make it full; the AI moves a light spec to
+   full when it proves not enough.
+
+   **Two specs that will probably touch the same file.** Do not serialize them with `depends_on` for that
+   reason alone, and there is no field for overlap: they run together, and a textual conflict is resolved
+   later by the AI when the second one takes in the first. Mention it under "To judge at G1" only when it
+   would surprise a person (for example both change the same behavior, not only the same file).
+
+   **What goes where.** Every point you could not settle from the request, the code and the documents (it
+   needs an answer from a person) is a non-blocking message with your recommendation (step 6) and also a
+   line under "To judge at G1". A point settled by adopting the obvious reading is a line of text there
+   only, with no message. A point already settled by an ADR or an earlier decision is text only too.
 4. Save it to a file outside the repository (for example `$TMPDIR/<id>.md`).
-5. New epic: `cupola epic new <id> --file <file> --from "<the request in a line>" [--serves <case>]... --json`
-   (`--serves` ties the epic to each case it meets; a case is optional). It writes the
+5. New epic: `cupola epic new <id> --file <file> --from "<the person's request, verbatim, in quotes>"
+   [--serves <case>]... --json` (`--from` is the person's own words, never your summary: the summary goes
+   in the epic's text. `--serves` ties the epic to each case it meets, for example `--serves
+   shoppers-cannot-reorder`; a case is optional). It writes the
    document on branch `epic/<id>`, pushes it, and opens G1. Rewrite after a No-Go:
    `cupola epic revise <id> --file <file> --json` (the reason is `answers` in `cupola status --json`, under the
    gate's message; after a rethink it is in the `words` of that work, and in the hold question's answer).
@@ -125,6 +152,8 @@ whatever language the request was written in; the person may write in any langua
   depends on, and the operations the release will create.
 - *For you to look at*: the goals in a line each, the points under "To judge at G1", any non-blocking
   messages opened, and a second epic that should follow this one, if there is one.
-- *Where things stand*: G1 is open; it is the person's turn.
+- *Where things stand*: G1 is open; it is the person's turn. Anything a person does on the host (a
+  comment, a merge, a reaction) is answered by the AI only on its next run: say so, so that no one waits
+  for a reply that comes by itself.
 - *Next*: "Review `<branch>` and merge it into the default branch to accept G1 (to refuse, `cupola
   choose <gate message> reject --by <you> --why "<reason>"`). Then `cupola-run <epic>`."

@@ -1,5 +1,5 @@
 import { pathsAt } from "../config.js";
-import { git } from "../git.js";
+import { fetchBranches, git, originDefaultBranch } from "../git.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import { type Derived, derive } from "./derive.js";
 import { type EpicDoc, parseEpicDoc, releaseOperations } from "./epic-doc.js";
@@ -39,9 +39,7 @@ async function readEpicDoc(
   draft: boolean,
 ): Promise<EpicDoc | undefined> {
   const branch = `refs/remotes/origin/epic/${id}`;
-  await git(ctx.root, ["fetch", "--quiet", "origin", `+refs/heads/epic/${id}:${branch}`]).catch(
-    () => undefined,
-  );
+  await fetchBranches(ctx.root, [`epic/${id}`]).catch(() => undefined);
   for (const ref of draft ? [branch, defaultRef] : [defaultRef, branch]) {
     if (!ref) continue;
     try {
@@ -68,8 +66,15 @@ export async function loadState(ctx: Ctx, opts: { ingest?: boolean } = {}): Prom
   const first = derive(plain, { trusted });
   const paths = await pathsAt(ctx.root);
   const docs = new Map<string, EpicDoc>();
+  // The default branch and every epic's branch come in one fetch, not one each.
+  const epics = Object.values(first.works).filter((w) => w.kind === "epic");
+  const mainName = await originDefaultBranch(ctx.root);
+  await fetchBranches(ctx.root, [
+    ...(mainName ? [mainName] : []),
+    ...epics.map((w) => `epic/${w.id}`),
+  ]).catch(() => undefined);
   const defaultRef = (await fetchDefaultBranch(ctx.root).catch(() => undefined))?.ref;
-  for (const w of Object.values(first.works).filter((w) => w.kind === "epic")) {
+  for (const w of epics) {
     const doc = await readEpicDoc(
       ctx,
       defaultRef,

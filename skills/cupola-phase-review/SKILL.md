@@ -24,10 +24,11 @@ whether the change goes on, or back. Write notes in English.
    (`git diff origin/<given.base>...HEAD`), and, only after it has listed what the diff changes in its own
    words, the spec's requirements and design (`.kiro/specs/<given.feature>/`) and `<given.notes>`. Ask for
    findings as: file and line, the problem, and a concrete failure. It reports **drift** too: behavior the
-   diff adds that no goal asks for, and a goal the diff does not meet. For a spec it also reads the "How to try"
-at the end of `<given.notes>/impl.md` as the person who will run it: can each step be followed, does it show
-what the use cases promise, and does it say which goals were checked and how. A missing or unusable one is a
-finding to fix.
+   diff adds that no goal asks for, and a goal the diff does not meet. For a spec it also reads the `## How to try` at the end of `<given.notes>/impl.md` (light:
+the note) as a stranger who will run it: it must exist, every step must be copy-pasteable with its expected
+output, in a throwaway directory, with no internal IDs, no redirect tricks, and it must cover the feature as
+a whole, including how it combines with what is already there. Run it yourself when you can. A missing or
+unusable one is a finding to fix (`redo` from `impl`).
 2. Triage each finding, in this order:
    - Already answered by the work (the requirements, the design, the tests)? Note where, and drop it.
    - Would it change a goal or a contract, conflict with a person's decision, or need a person to change the
@@ -41,8 +42,10 @@ finding to fix.
    answered, one line each. Commit and push.
 4. Outcome:
    - Nothing to fix: `done`.
-   - Findings to fix, and this is not the last round (`given.review.round` below `given.review.of`): `redo`
-     from `impl`, the findings as the note, most important first. Do not redo for matters of taste.
+   - Findings to fix, and this is not the last round (`given.round` below `given.maxRounds`; the older
+     `given.review.round`/`of` mean the same): `redo` from `impl`, the findings as the note, most important
+     first. Do not redo for matters of taste. Read `given.redoReason` and the earlier rounds in `review.md`
+     first: a finding already fixed is not raised again.
    - Findings to fix in the last round: `blocked`, listing them: a person decides.
 
 ## For a catalog

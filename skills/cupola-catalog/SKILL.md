@@ -25,7 +25,10 @@ agents read, in English. IDs and keys stay English.
 
 ## Steps
 
-1. `cupola status --json`. When a catalog of this component is under way (`works` has `kind: "catalog"`,
+1. Run from the repository's main checkout, up to date: `git fetch origin`, then `git pull --ff-only` on the
+   default branch (the CLI warns when it is behind). With local changes in the way, never discard them:
+   carry on and say so in the report.
+   `cupola status --json`. When a catalog of this component is under way (`works` has `kind: "catalog"`,
    its `component`, and a state other than `done` or `stopped`), do not create another: report its state and
    exactly its `step`, and stop.
 2. **The decisions.** Given a decisions file, use it. Called directly, run `cupola-phase-reconcile` first, in a

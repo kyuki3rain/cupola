@@ -97,15 +97,18 @@ upgrading a dependency are all epics.
 2. **The AI writes the epic.** It reads the code and the ADRs, then writes the epic on its own branch
    `epic/<id>`: a few sentences and a use case as if it had shipped, the points you may judge, and
    **goals** it sets so that each can be checked by a command or test. It splits the change into
-   **specs**, one per component touched. It never asks you anything while writing; a point it cannot
+   **specs**, one per component touched, each with a one-line `goal` saying what you get from it, in
+   plain words. It never asks you anything while writing; a point it cannot
    settle is adopted with its recommendation, listed for you, and kept visible.
 3. **G1 (start).** The epic opens as a change (a pull request on GitHub). You read the use cases and the
    points to judge. **Merging it accepts G1.** To refuse, choose `reject` with a reason; the AI rewrites
    the epic and opens G1 again.
 4. **Run.** `cupola-run <epic>` moves it to the next gate: each spec runs its phases, each in a fresh
    agent, in the order the CLI gives. You can leave; any session can pick the work up again.
-5. **G2 (acceptance).** Each spec stops at a change with what it does differently and how each goal was
-   verified. Merge it to accept. A No-Go sends the spec back to the phase your reason names.
+5. **G2 (acceptance).** Each spec stops at a change with what it does differently, a **How to try**
+   (short steps to copy in a throwaway directory, each with what it prints; it covers the feature as a
+   whole, including how it combines with what is there) and how each goal was verified. Merge it to
+   accept. A No-Go sends the spec back to the phase your reason names.
 6. **G3 (release)**, only with two or more specs: the AI first checks the goals together on the epic's
    branch (the **accept** phase), then opens the release change. Merge it to release.
 7. **After the release**, `cupola-run <epic>` tidies up and creates the epic's operations, if any
@@ -159,7 +162,9 @@ People never give IDs or structure. Say what you mean, in a session or on the ho
 - **Confirmations.** Words that would answer a question or hold a work are shown back first ("recorded as
   answer B to the question on authentication; the run resumes") and take effect only when you confirm.
   When several readings are possible, the AI offers them as options. A misreading can never move work.
-- **Hold.** "Wait" in any words is the only way to stop a work. The AI shows it back as a hold; once you
+- **Hold.** "Wait" in any words ("not yet", "let me look first") is the only way to stop a work. A hold
+  is per work, not per spec: the specs of an epic share its goals, so stopping one while the rest runs
+  would leave a half-changed whole. The AI shows it back as a hold; once you
   confirm, running specs stop at their next phase boundary.
 - **The hold question.** Once a work is held, the AI asks whoever held it: **go on**, **rethink** (an
   epic only: it goes back through G1, and each spec is kept or redone), or **stop** (with a reason).
@@ -257,6 +262,15 @@ decide how to show it.
   holds it, and the one next step. You merge changes yourself, and answer in a session. Cases are files in
   the hub.
 
+There is no server, so GitHub shows only what the AI last synced. A comment, a reaction or a merge of
+yours is read, and answered on GitHub, the next time the AI runs (it always runs `cupola sync`); the AI's
+reports say so. Texts shown to people use plain words: no gate IDs, phase names or internal IDs. You can
+delete the branches `epic/<id>` and `spec/<id>/*` on the host once an epic is released, or let the host
+delete them. Merge commits are the plainest way to merge a gate; squash and rebase are read too, except a
+squash of a change whose files also changed on the default branch meanwhile and were merged with a mix of
+both, which reads as not merged until someone looks. The status shows what is waiting and for whom, and
+the epic's own accept step.
+
 Sync happens when you run `cupola status`, `cupola wait`, and before each phase. There is no server;
 unattended runs are out of scope. To wait without a model running:
 `cupola wait --until no-open-blocking:work:<epic>`.
@@ -343,7 +357,7 @@ and a gate is answered only when all are merged.
 | `verification` | `test_reports`: globs of JUnit XML your test run writes, for `cupola trace`. |
 
 Unknown keys are rejected, so a configuration from the earlier method (`review`, `run`, `models`,
-`board`, `engine`) must drop them. `trust.associations` is accepted, but nothing applies it yet.
+`board`, `engine`) must drop them. `trust.associations` applies only to who may write case text on GitHub issues (the `github-issues` tracker); a gate or a message is judged by `trust.logins` alone, since a session has no association with the repository to look up.
 
 ## Commands
 
