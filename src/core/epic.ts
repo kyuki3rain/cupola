@@ -137,6 +137,11 @@ export function plannedAs(doc: ReturnType<typeof parseEpicDoc>): string {
   return `Planned as: ${doc.specs.map((s) => `${s.id}: ${s.mode === "full" ? "full design path" : "quick path"}`).join("; ")}.`;
 }
 
+/** The plan in one plain line: the title, and each spec with what the user gets from it. */
+export function planLine(doc: ReturnType<typeof parseEpicDoc>): string {
+  return `Plan: ${doc.title}; specs: ${doc.specs.map((s) => (s.goal ? `${s.id} (${s.goal})` : s.id)).join("; ")}.`;
+}
+
 /** What is worth telling the author of an epic, none of it a reason to refuse it. */
 async function epicWarnings(ctx: Ctx, doc: ReturnType<typeof parseEpicDoc>): Promise<string[]> {
   const out = specsWithoutGoal(doc).map(
@@ -326,8 +331,9 @@ export async function epicRevise(
     gate: "G1",
     targets: [{ repo: (await hubPlace(ctx)).repo, root: ctx.root, branch: epicBranch(id) }],
     what: `accept epic ${id}: ${doc.title}`,
-    details: [plannedAs(doc)],
+    details: [planLine(doc), plannedAs(doc)],
     ...(opts.note ? { changed: opts.note } : {}),
+    ...(w.rethinking ? { rethought: true } : {}),
   });
   return { work: id, branch: gate.branch, reopened: true, gate: gate.message, warnings };
 }

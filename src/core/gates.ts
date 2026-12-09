@@ -84,13 +84,16 @@ export function inSentence(reason: string, max = 140): string {
   return cut.replace(/[\s.。!?！？]+$/u, "");
 }
 
-/** What a gate's message says of its being opened again: the attempt, and what the last one was refused for. */
+/**
+ * What a gate's message says of its being opened again: the attempt, and what the last one was
+ * refused for. Only the round right before this one counts: when that was refused, the note says
+ * so; when it was not (the work changed under it), it says nobody refused it.
+ */
 export function attemptNote(derived: Derived, about: About, gate: Gate, round: number): string {
   if (round <= 1) return "";
   const prefix = `gate-${slug(about)}-${gate.toLowerCase()}-`;
-  const refused = Object.entries(derived.answers).some(
-    ([id, a]) => id.startsWith(prefix) && a.messageKind === "gate" && a.option === REJECT_OPTION,
-  );
+  const previous = derived.answers[`${prefix}${round - 1}`];
+  const refused = previous?.messageKind === "gate" && previous.option === REJECT_OPTION;
   if (!refused)
     return ` (the ${ordinal(round)} attempt; the work changed after the last one was opened, which nobody refused)`;
   const last = refusalReasons(derived, about, gate).at(-1);
@@ -148,6 +151,8 @@ export async function openGate(
     details?: string[];
     /** What changed since the refusal of the round before, in plain words; shown when the gate is opened again. */
     changed?: string;
+    /** The gate is opened again because the person paused the work and rethought it (not because the last round was refused). */
+    rethought?: boolean;
   },
 ): Promise<OpenedGate> {
   if (p.targets.length === 0) throw new Error(`${p.gate} has no change to open`);
@@ -176,7 +181,11 @@ export async function openGate(
   const id = `${slug(p.about)}-${p.gate.toLowerCase()}-${round}`;
   const changed = round > 1 && p.changed?.trim() ? p.changed.trim() : undefined;
   const lines = [
-    ...(changed ? [`Changed since the refusal: ${changed}`] : []),
+    ...(p.rethought && round > 1
+      ? [`This replaces the earlier plan after your pause${changed ? `: ${changed}` : "."}`]
+      : changed
+        ? [`Changed since the refusal: ${changed}`]
+        : []),
     ...(p.details ?? []),
   ];
   const merging = pushed
@@ -188,7 +197,7 @@ export async function openGate(
   await appendEvent(ctx, "message.opened", p.about, {
     id: `gate-${id}`,
     messageKind: "gate",
-    text: `${p.gate}: ${p.what}${attemptNote(derived, p.about, p.gate, round)}. Accept it by merging ${merging}${pushed.length > 1 ? " (all of them)" : ""}; or answer No-Go (reject) with the reason.${lines.length > 0 ? `\n${lines.join("\n")}` : ""}`,
+    text: `${p.gate}: ${p.what}${p.rethought ? "" : attemptNote(derived, p.about, p.gate, round)}. Accept it by merging ${merging}${pushed.length > 1 ? " (all of them)" : ""}; or answer No-Go (reject) with the reason.${lines.length > 0 ? `\n${lines.join("\n")}` : ""}`,
     blocking: true,
     options: [{ key: "reject", label: "No-Go" }],
     gate: p.gate,

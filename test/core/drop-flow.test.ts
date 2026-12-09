@@ -102,6 +102,15 @@ describe("a rethink drops a spec", () => {
       "pay=keep,wish=drop",
     ]);
     expect(revised.json, revised.err).toMatchObject({ reopened: true });
+    // The new start gate does not claim a refusal: it says it replaces the plan after the pause.
+    const g1 = (await cupola(w, ["status"])).json.open.find(
+      (m: { id: string }) => m.id === revised.json.gate,
+    );
+    expect(g1.text).not.toMatch(/attempt|refused/);
+    expect(g1.text).toContain("This replaces the earlier plan after your pause");
+    expect(g1.text).toContain(
+      "Plan: A shopper can pay and keep a wish list; specs: pay (A shopper can pay for the basket).",
+    );
 
     st = await cupola(w, ["status"]);
     expect(st.json.rejected).toEqual([]);

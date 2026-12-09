@@ -77,7 +77,7 @@ function holdOptions(kind: string) {
           {
             key: HOLD_OPTIONS.rethink,
             label:
-              "Rethink: the epic goes back to its start (G1) to be rewritten, and you say for each spec whether to keep, redo or drop what was done",
+              "Rethink: the plan is rewritten and you are asked to start it again (G1); anything you asked to remove is dropped and its pull request closed",
           },
         ]
       : []),

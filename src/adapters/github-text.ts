@@ -163,7 +163,8 @@ const EN: Texts = {
   commentOption: (key) => `comment ${code(`/cupola ${key}`)}`,
   holdHints: {
     "go-on": "the pull request is ready again and the work continues",
-    rethink: "the plan is revised and comes back for your approval to start, then work continues",
+    rethink:
+      "the plan is rewritten and you are asked to start it again; anything you asked to remove is dropped and its pull request closed",
     stop: "the work ends for good (a reason is needed)",
   },
   reasonFooter:
@@ -290,7 +291,8 @@ const JA: Texts = {
   commentOption: (key) => `${code(`/cupola ${key}`)} とコメント`,
   holdHints: {
     "go-on": "プルリクエストは再び ready になり、作業は続きます",
-    rethink: "計画を見直し、開始の承認をもう一度もらってから作業を続けます",
+    rethink:
+      "計画を書き直し、もう一度開始の承認をお願いします。外してほしいとお伝えのものは取りやめ、そのプルリクエストは閉じます",
     stop: "作業を完全に終えます（理由が必要です）",
   },
   reasonFooter:

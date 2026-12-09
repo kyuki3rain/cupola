@@ -77,7 +77,7 @@ describe("hold texts", () => {
     expect(question.text).toMatch(/paused at alice's request/);
     expect(question.text).toContain("nothing already merged is undone");
     expect(question.options.map((o: { label: string }) => o.label).join(" ")).toMatch(
-      /Rethink: the epic goes back to its start \(G1\)/,
+      /Rethink: the plan is rewritten and you are asked to start it again \(G1\); anything you asked to remove is dropped/,
     );
   });
 
