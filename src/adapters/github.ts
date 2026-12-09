@@ -172,6 +172,18 @@ export async function howToTryOf(
   return parts.length === 0 ? [] : [`## ${t.howToTry}`, "", ...parts];
 }
 
+/**
+ * The epic's title as G1's message says it ("G1: accept epic <id>: <title>", before the attempt
+ * note), so that the pull request's title follows a revision of the epic's title or goal.
+ */
+export function epicTitleOfGate(gateText: string | undefined): string | undefined {
+  const m =
+    /^G1: accept epic [^:\n]+: (.+?)(?: \(the \w+ attempt;[^\n]*?\))?\. Accept it by merging/s.exec(
+      gateText ?? "",
+    );
+  return m?.[1]?.trim() || undefined;
+}
+
 /** Title and description of a pull request, made from the gate and the work, never from a template. */
 export function describeChange(
   c: ChangeState,
@@ -184,14 +196,15 @@ export function describeChange(
   const round = gate ? roundOfGate(gate.id) : undefined;
   const again = round !== undefined && round > 1 ? t.attempt(ordinal(round)) : "";
   const gateText = gate?.text;
-  const title = `${c.gate} ${t.gateNames[c.gate]}: ${label(c)}${again}`;
+  const epicTitle = c.gate === "G1" ? epicTitleOfGate(gateText) : undefined;
+  const title = `${c.gate} ${t.gateNames[c.gate]}: ${label(c)}${epicTitle ? ` (${epicTitle})` : ""}${again}`;
   const body = [
     t.prLead(c.gate, t.gateNames[c.gate], label(c), base),
     ...(gateText ? ["", gateText] : []),
     ...(extras.howToTry && extras.howToTry.length > 0 ? ["", ...extras.howToTry] : []),
     "",
     t.prMerging,
-    t.prReject,
+    t.prReject(t.gateNames[c.gate]),
     ...(draft ? [t.prDraft] : []),
     t.prOther,
     extras.otherSpecsPending ? t.prSpecsPending : t.prConflict,
@@ -244,7 +257,7 @@ function refusalsOf(view: View, c: ChangeState): { id: string; round: number; re
 }
 
 /** The notices whose reason can end later, so that the change is looked at again. */
-const MAY_END = /^(held|draft|conflict|accepted|updating):/;
+const MAY_END = /^(held|draft|conflict|accepted|updating|refused):/;
 
 /** Whether two descriptions are the same text, whatever line endings and trailing space the host keeps. */
 const sameText = (a: string, b: string): boolean =>
@@ -581,6 +594,16 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
         );
         return shown ? "updated" : of.status === "open" ? undefined : "superseded";
       }
+      case "refused": {
+        // Over once a later round of the gate is shown (the notice's key is the refused round's message).
+        const round = roundOfGate(id);
+        const prefix = id.slice(0, id.length - String(round).length);
+        const shown = open(view, c).some(
+          (m) =>
+            ownGate(c, m) && m.id.startsWith(prefix) && (roundOfGate(m.id) ?? 0) > (round ?? 0),
+        );
+        return round !== undefined && shown ? "refused" : undefined;
+      }
       case "accepted":
         if (view.derived.works[id]?.state === "done") return "released";
         return Object.values(view.derived.changes).some((x) => workOf(x) === id && x.gate === "G3")
@@ -656,14 +679,14 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
           (s.flipped || s.has(`held:${id}`))
         )
           out.push({ key: `resumed:${id}`, text: t.resumed });
-    // (d) A No-Go was read; unless the new attempt already says why, say it here.
+    // (d) A No-Go was read; until the new attempt is shown, say so in one line (never the reason:
+    // the new attempt and the closed gate comment show it).
     const last = refusalsOf(view, c).at(-1);
     if (last) {
       const next = open(view, c).find(
         (m) => ownGate(c, m) && (roundOfGate(m.id) ?? 0) > last.round,
       );
-      if (!next?.text.includes(last.reason))
-        out.push({ key: `refused:${last.id}`, text: t.refused(last.reason) });
+      if (!next) out.push({ key: `refused:${last.id}`, text: t.refused });
     }
     return out;
   }

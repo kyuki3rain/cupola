@@ -117,6 +117,7 @@ export async function epicNew(
     gate: "G1",
     targets: [{ repo: (await hubPlace(ctx)).repo, root: ctx.root, branch: epicBranch(id) }],
     what: `accept epic ${id}: ${doc.title}`,
+    details: [plannedAs(doc)],
   });
   return {
     work: id,
@@ -126,6 +127,14 @@ export async function epicNew(
     change: gate.change,
     warnings,
   };
+}
+
+/**
+ * What G1 says of how each spec is planned, in plain words: a person who starts the epic sees what
+ * kind of work each spec will get, not the names of the modes.
+ */
+export function plannedAs(doc: ReturnType<typeof parseEpicDoc>): string {
+  return `Planned as: ${doc.specs.map((s) => `${s.id}: ${s.mode === "full" ? "full design path" : "quick path"}`).join("; ")}.`;
 }
 
 /** What is worth telling the author of an epic, none of it a reason to refuse it. */
@@ -180,6 +189,10 @@ export async function epicRevise(
   id: string,
   text: string,
   decisions: Record<string, SpecDecision> = {},
+  opts: {
+    /** What changed since the refusal, in plain words: the reopened gate shows it. */
+    note?: string | undefined;
+  } = {},
 ): Promise<{
   work: string;
   branch: string;
@@ -313,6 +326,8 @@ export async function epicRevise(
     gate: "G1",
     targets: [{ repo: (await hubPlace(ctx)).repo, root: ctx.root, branch: epicBranch(id) }],
     what: `accept epic ${id}: ${doc.title}`,
+    details: [plannedAs(doc)],
+    ...(opts.note ? { changed: opts.note } : {}),
   });
   return { work: id, branch: gate.branch, reopened: true, gate: gate.message, warnings };
 }

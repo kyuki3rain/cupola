@@ -48,6 +48,10 @@ export interface FlowOptions {
   interval?: string | undefined;
   /** Where an epic came from (`epic new`). */
   from?: string | undefined;
+  /** A file with the person's words, verbatim, in place of `from` (`epic new`). */
+  fromFile?: string | undefined;
+  /** What changed since a refusal, in plain words (`epic revise`). */
+  note?: string | undefined;
   /** Why a person releases someone else's lock, or chooses an option. */
   reason?: string | undefined;
   why?: string | undefined;
@@ -104,9 +108,10 @@ export const FLOW_USAGE = `  append [--file <file>] [--by <person>]   An event a
                                            Tie a work to a case, or untie it
   case resolve <case> --by <person> --resolved|--not-solved|--withdrawn [--why <text>]
                                            A person's judgment (not solved and withdrawn take --why)
-  epic new <id> [--file <epic.md>] [--from <text>] [--serves <case>]...   Create an epic on its branch and open G1
-  epic revise <id> [--file <epic.md>] [--spec <spec>=keep|redo|drop,...]
-                                           Rewrite a draft epic (before G1, or after a rethink: a decision per spec)
+  epic new <id> [--file <epic.md>] [--from <text> | --from-file <words.txt>] [--serves <case>]...
+                                           Create an epic on its branch and open G1 (--from-file: the person's words verbatim, safe for quotes and backticks)
+  epic revise <id> [--file <epic.md>] [--note <what changed>] [--spec <spec>=keep|redo|drop,...]
+                                           Rewrite a draft epic (before G1, or after a rethink: a decision per spec); after a No-Go, --note says in plain words what changed (the reopened gate shows it)
   epic template                            The epic template
   adr pending                              The choices that departed from the recommendation and have no ADR yet
   adr list [--applies-to <x>[,<y>...]]     The decision records, newest first, derived from their front matter

@@ -3,7 +3,7 @@ import { openFindings } from "./catalog.js";
 import { acquireCatalog } from "./catalog-locks.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import { type About, aboutKey } from "./events.js";
-import { openGate } from "./gates.js";
+import { changedSince, openGate } from "./gates.js";
 import { fetchDefaultBranch } from "./merges.js";
 import { catalogBranch, catalogWorktreeName, epicRunResource } from "./names.js";
 import { CATALOG_PHASES, REVIEW_ROUNDS } from "./phases.js";
@@ -129,6 +129,7 @@ export async function runNextCatalog(ctx: Ctx, work: string, lock: LockOptions) 
       gate: "G2",
       targets: [{ repo: place.repo, root, branch }],
       what: `accept catalog ${work}: how ${w.component} behaves today, with its tests (merging it records it)`,
+      changed: changedSince(st.plain, mine.about, "G2"),
     });
     await release(ctx, await loadState(ctx, { ingest: false }), mine);
     return {

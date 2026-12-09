@@ -4,6 +4,7 @@ import type { Ctx } from "./ctx.js";
 import { envResource, requestsOf } from "./e2e-locks.js";
 import { type EpicDoc, hasEpicBranch } from "./epic-doc.js";
 import { type About, aboutKey } from "./events.js";
+import { inSentence, refusalReasons } from "./gates.js";
 import { catalogBranch, epicBranch, epicRunResource, runResource, specBranch } from "./names.js";
 import { type OperationView, viewOf } from "./operation.js";
 import { placeOf, placesOfEpic } from "./places.js";
@@ -275,6 +276,7 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
           m.about.kind === "work" &&
           m.about.id === w.id,
       );
+      const refused = refusalReasons(st.derived, { kind: "work", id: w.id }, "G1").at(-1);
       steps.push(
         gate
           ? {
@@ -288,7 +290,9 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
               who: "ai",
               do: w.rethinking
                 ? `Rewrite epic ${w.id} for the rethink, deciding each spec (keep, redo, drop), and open G1 again`
-                : `Open G1 of epic ${w.id} again (rewrite the epic first if a No-Go asks for it)`,
+                : refused
+                  ? `Rewrite the plan to answer the refusal: ${inSentence(refused)} (epic ${w.id}; then open G1 again, with --note saying what changed)`
+                  : `Open G1 of epic ${w.id} again (rewrite the epic first if a No-Go asks for it)`,
               skill: `cupola-epic ${w.id}`,
             },
       );
@@ -344,18 +348,23 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
       const plan = planSpec(st, w.id, s);
       switch (plan.kind) {
         case "phase":
-        case "open-gate":
+        case "open-gate": {
+          const refusedAt =
+            plan.kind === "phase" && plan.redoReason !== undefined
+              ? refusalReasons(st.derived, specAbout(w.id, s.id), "G2").at(-1)
+              : undefined;
           steps.push({
             work: w.id,
             spec: s.id,
             who: "ai",
             do:
               plan.kind === "phase"
-                ? `Run phase ${plan.phase} of ${s.id}${waitingFor(st, specAbout(w.id, s.id), plan.needs)}${s.changes_catalog ? waitingForCatalog(st, { kind: "work", id: w.id }, s.component) : ""}`
+                ? `${refusedAt !== undefined && refusedAt.trim() === plan.redoReason?.trim() ? `Redo what was refused: ${inSentence(refusedAt)}; r` : "R"}un phase ${plan.phase} of ${s.id}${waitingFor(st, specAbout(w.id, s.id), plan.needs)}${s.changes_catalog ? waitingForCatalog(st, { kind: "work", id: w.id }, s.component) : ""}`
                 : `Open G2 of ${s.id}`,
             skill: run(w.id),
           });
           break;
+        }
         case "gate": {
           // Read from the branches as last fetched: no network call to show a status.
           const moved =
@@ -442,7 +451,7 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
         steps.push({
           work: w.id,
           who: "ai",
-          do: `G3 of ${w.id} was answered No-Go${epic.reason ? ` (${epic.reason})` : ""}: redo the spec(s) it names with \`cupola run redo\``,
+          do: `Redo what was refused${epic.reason ? `: ${inSentence(epic.reason)}` : ""} (G3 of ${w.id} was answered No-Go): send the spec(s) it names back with \`cupola run redo\``,
           skill: run(w.id),
         });
         break;

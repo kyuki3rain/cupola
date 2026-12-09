@@ -219,13 +219,19 @@ describe("plain words for people (A3)", () => {
     expect(said(by, "cupola:message q1")[0]).not.toContain("asked of");
   });
 
-  it("keeps the glossary's ceremony line for the start gate only", async () => {
+  it("says a refusal is also how to ask for a change, in the same words at each gate, and has no ceremony line", async () => {
     const g1 = rig(atG1());
     await sync(g1.log, undefined, g1.run);
-    expect(g1.host.changes.get("#c1")?.body).toContain("light/full = how much ceremony");
     const g2 = rig([createEpic("w"), gate2(), openChange("ca", A, "G2")]);
     await sync(g2.log, undefined, g2.run);
-    expect(g2.host.changes.get("#ca")?.body).not.toContain("ceremony");
+    const line = (body: string | undefined) =>
+      (body ?? "").split("\n").find((l) => l.includes("/cupola reject")) ?? "";
+    const a = line(g1.host.changes.get("#c1")?.body);
+    const b = line(g2.host.changes.get("#ca")?.body);
+    expect(a).toContain("before the start");
+    expect(b).toContain("before the acceptance");
+    expect(a.replace("start", "X")).toBe(b.replace("acceptance", "X"));
+    expect(g1.host.changes.get("#c1")?.body).not.toContain("ceremony");
   });
 
   it("uses no gate or kind jargon in the words of a message", () => {

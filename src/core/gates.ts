@@ -1,6 +1,6 @@
 import { appendEvent, type Ctx } from "./ctx.js";
 import type { Derived } from "./derive.js";
-import { type About, aboutKey, type Gate, REJECT_OPTION } from "./events.js";
+import { type About, aboutKey, type Event, type Gate, REJECT_OPTION } from "./events.js";
 import { pushedBranch } from "./merges.js";
 
 /** What a gate is called in ids: the work, and the spec for a spec's gate. */
@@ -77,6 +77,13 @@ export function refusalReasons(derived: Derived, about: About, gate: Gate): stri
   return out;
 }
 
+/** A reason as part of a sentence: cut to a length that reads, and without the full stop that would double the sentence's own. */
+export function inSentence(reason: string, max = 140): string {
+  const line = reason.trim().split("\n")[0]?.trim() ?? "";
+  const cut = line.length > max ? `${line.slice(0, max - 1)}…` : line;
+  return cut.replace(/[\s.。!?！？]+$/u, "");
+}
+
 /** What a gate's message says of its being opened again: the attempt, and what the last one was refused for. */
 export function attemptNote(derived: Derived, about: About, gate: Gate, round: number): string {
   if (round <= 1) return "";
@@ -88,6 +95,36 @@ export function attemptNote(derived: Derived, about: About, gate: Gate, round: n
     return ` (the ${ordinal(round)} attempt; the work changed after the last one was opened, which nobody refused)`;
   const last = refusalReasons(derived, about, gate).at(-1);
   return ` (the ${ordinal(round)} attempt; the last was refused${last ? `: "${last}"` : ""})`;
+}
+
+/**
+ * What the work said it changed since the gate was last refused: the notes of the phases recorded
+ * after that refusal (the phases that answered it), for the
+ * spec of a G2 or every spec of an epic for G3. Empty when the gate was never refused.
+ */
+export function changedSince(plain: Event[], about: About, gate: Gate): string {
+  const prefix = `gate-${slug(about)}-${gate.toLowerCase()}-`;
+  const at = plain.findLastIndex(
+    (e) => e.kind === "choice.made" && e.message.startsWith(prefix) && e.option === REJECT_OPTION,
+  );
+  if (at < 0) return "";
+  const work = about.kind === "spec" ? about.work : about.kind === "work" ? about.id : "";
+  const notes: string[] = [];
+  for (const e of plain.slice(at + 1)) {
+    if (e.kind !== "phase.finished" || !e.note?.trim()) continue;
+    // A redo's note says what was wrong (the refusal over again), a finished phase's what it did.
+    if (e.outcome.kind !== "done") continue;
+    const mine =
+      about.kind === "spec"
+        ? aboutKey(e.about) === aboutKey(about)
+        : e.about.kind === "spec"
+          ? e.about.work === work
+          : aboutKey(e.about) === aboutKey(about);
+    const note = e.note.trim().replace(/\s+/g, " ");
+    if (mine && !notes.includes(note)) notes.push(note);
+  }
+  const joined = notes.join("; ");
+  return joined.length > 600 ? `${joined.slice(0, 599)}…` : joined;
 }
 
 const idPart = (repo: string) => repo.toLowerCase().replace(/[^a-z0-9]+/g, "-");
@@ -103,7 +140,15 @@ const idPart = (repo: string) => repo.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 export async function openGate(
   ctx: Ctx,
   derived: Derived,
-  p: { about: About; gate: Gate; what: string; targets: GateTarget[]; details?: string[] },
+  p: {
+    about: About;
+    gate: Gate;
+    what: string;
+    targets: GateTarget[];
+    details?: string[];
+    /** What changed since the refusal of the round before, in plain words; shown when the gate is opened again. */
+    changed?: string;
+  },
 ): Promise<OpenedGate> {
   if (p.targets.length === 0) throw new Error(`${p.gate} has no change to open`);
   const pushed = [];
@@ -129,6 +174,11 @@ export async function openGate(
     .map((m) => Number(m.slice(prefix.length)));
   const round = Math.max(0, earlier.length > 0 ? 1 : 0, ...rounds) + 1;
   const id = `${slug(p.about)}-${p.gate.toLowerCase()}-${round}`;
+  const changed = round > 1 && p.changed?.trim() ? p.changed.trim() : undefined;
+  const lines = [
+    ...(changed ? [`Changed since the refusal: ${changed}`] : []),
+    ...(p.details ?? []),
+  ];
   const merging = pushed
     .map(
       ({ target, found }) =>
@@ -138,7 +188,7 @@ export async function openGate(
   await appendEvent(ctx, "message.opened", p.about, {
     id: `gate-${id}`,
     messageKind: "gate",
-    text: `${p.gate}: ${p.what}${attemptNote(derived, p.about, p.gate, round)}. Accept it by merging ${merging}${pushed.length > 1 ? " (all of them)" : ""}; or answer No-Go (reject) with the reason.${p.details && p.details.length > 0 ? `\n${p.details.join("\n")}` : ""}`,
+    text: `${p.gate}: ${p.what}${attemptNote(derived, p.about, p.gate, round)}. Accept it by merging ${merging}${pushed.length > 1 ? " (all of them)" : ""}; or answer No-Go (reject) with the reason.${lines.length > 0 ? `\n${lines.join("\n")}` : ""}`,
     blocking: true,
     options: [{ key: "reject", label: "No-Go" }],
     gate: p.gate,

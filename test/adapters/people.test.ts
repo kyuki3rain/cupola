@@ -215,36 +215,47 @@ describe("saying when the work moves", () => {
       ...extra,
     ];
 
-    it("says what it was refused for and what happens next, once", async () => {
-      const r = rig(refused("the list is not sorted"));
+    it("says in one short line that it was refused, never repeating the reason, once", async () => {
+      const r = rig(refused("start again."));
       await sync(r.log, undefined, r.run);
-      const note = said(r, "Refused:");
+      const note = said(r, "Refused");
       expect(note).toHaveLength(1);
       expect(note[0]).toContain(
-        "Refused: the list is not sorted. The AI will redo it and this pull request will be ready again",
+        "Refused. The AI will redo it and this pull request will be ready again.",
       );
+      expect(note[0]).not.toContain("start again");
+      expect(note[0]).not.toContain("..");
       await sync(r.log, undefined, r.run);
-      expect(said(r, "Refused:")).toHaveLength(1);
+      expect(said(r, "Refused")).toHaveLength(1);
     });
 
-    it("says nothing when the new attempt's own text already says why", async () => {
+    it("closes the notice once the next attempt is shown, and posts none when it is already shown", async () => {
       const first = derive(refused("the list is not sorted"), { trusted: () => true });
-      const r = rig(
-        refused("the list is not sorted", [
-          ev("change.closed", A, { change: "c1" }),
-          ev("message.opened", A, {
-            id: "gate-w-a-g2-2",
-            messageKind: "gate",
-            text: `G2: accept a${attemptNote(first, A, "G2", 2)}.`,
-            blocking: true,
-            options: [{ key: "reject" }],
-            gate: "G2",
-          }),
-          openChange("c2", A, "G2"),
-        ]),
-      );
+      const next: Event[] = [
+        ev("change.closed", A, { change: "c1" }),
+        ev("message.opened", A, {
+          id: "gate-w-a-g2-2",
+          messageKind: "gate",
+          text: `G2: accept a${attemptNote(first, A, "G2", 2)}.`,
+          blocking: true,
+          options: [{ key: "reject" }],
+          gate: "G2",
+        }),
+        openChange("c2", A, "G2"),
+      ];
+      const r = rig(refused("the list is not sorted"));
       await sync(r.log, undefined, r.run);
-      expect(said(r, "Refused:")).toHaveLength(0);
+      expect(said(r, "Refused")).toHaveLength(1);
+      for (const e of next) await r.log.append(e);
+      await sync(r.log, undefined, r.run);
+      const notice = said(r, "cupola:notice refused:");
+      expect(notice).toHaveLength(1);
+      expect(notice[0]).toContain("<!-- cupola:closed -->");
+      expect(notice[0]).toContain("The AI has answered the refusal");
+
+      const direct = rig(refused("the list is not sorted", next));
+      await sync(direct.log, undefined, direct.run);
+      expect(said(direct, "Refused")).toHaveLength(0);
     });
   });
 });
@@ -348,8 +359,10 @@ describe("the words of Cupola's comments", () => {
       await sync(r.log, undefined, r.run);
       const body = r.host.changes.get("#c")?.body ?? "";
       expect(body).toContain(words);
-      // The ceremony line is for the start gate alone.
-      expect(body.includes("light/full")).toBe(gate === "G1");
+      // No gate speaks of modes; a refusal is also how to ask for a change, in the same words at each.
+      expect(body).not.toContain("light/full");
+      expect(body).toContain("or to ask for a change before the");
+      expect(body).toContain("It is not a hard stop: the AI revises and asks again.");
       expect(body).toContain("No-Go = refuse");
       expect(body).toContain("cannot be merged because of conflicts");
     }

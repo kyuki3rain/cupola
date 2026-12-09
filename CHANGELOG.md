@@ -28,6 +28,7 @@ method keeps working either.
   `cupola-talk`, `cupola-run`, `cupola-resolve`, and the `cupola-phase-*` phases.
 - A rethink can drop a spec (`spec.dropped`); the gates follow the revised epic (one spec left: its G2 is the release).
 - The GitHub adapter keeps a gate's pull request description current (a new round, a changed note), makes the pull request a draft while the AI redoes the work behind it, closes the pull request of a dropped spec, and presents pull requests of the other repositories of a workspace.
+- After a No-Go the reopened gate says what changed (`epic revise --note`; for G2 and G3 the notes of the phases since), shows the reason once, and the one-line "Refused" notice closes when the next attempt is shown. G1 says how each spec is planned in plain words, every gate says that `/cupola reject` is also how to ask for a change, `cupola status` says what to do after a refusal, and `epic new --from-file` takes the person's words verbatim.
 - The guide and README are rewritten for the new model.
 
 ### Removed

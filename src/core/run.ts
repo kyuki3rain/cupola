@@ -22,7 +22,7 @@ import {
 } from "./e2e-locks.js";
 import { type EpicDoc, type EpicSpec, goalOf, hasEpicBranch } from "./epic-doc.js";
 import { type About, aboutKey } from "./events.js";
-import { openGate } from "./gates.js";
+import { changedSince, openGate } from "./gates.js";
 import { reconcileHolder, whereIAm } from "./holders.js";
 import { fetchDefaultBranch, pushedBranch } from "./merges.js";
 import {
@@ -688,6 +688,7 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
       gate: "G2",
       targets: [{ repo: place.repo, root, branch, ...(multi ? { base: base.name } : {}) }],
       what: g2What(await pathsAt(ctx.root), st, doc, work, spec, branch),
+      changed: changedSince(st.plain, about, "G2"),
       details: [
         multi
           ? `After you merge: the spec is taken into ${base.name}; the epic is not released yet (G3 releases it once every spec has passed G2).`
@@ -858,6 +859,7 @@ export async function runGate(ctx: Ctx, work: string, lock: LockOptions) {
     gate: "G3",
     targets,
     what: `release epic ${work}: ${doc.title}`,
+    changed: changedSince(st.plain, right.about, "G3"),
     details: releaseDetails(await pathsAt(ctx.root), doc, work),
   });
   await release(ctx, await loadState(ctx, { ingest: false }), right);

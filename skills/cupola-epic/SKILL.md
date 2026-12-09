@@ -118,11 +118,19 @@ whatever language the request was written in; the person may write in any langua
 4. Save it to a file outside the repository (for example `$TMPDIR/<id>.md`).
 5. New epic: `cupola epic new <id> --file <file> --from "<the person's request, verbatim, in quotes>"
    [--serves <case>]... --json` (`--from` is the person's own words, never your summary: the summary goes
-   in the epic's text. `--serves` ties the epic to each case it meets, for example `--serves
+   in the epic's text. When the request has quotes or backticks, put the words verbatim in a file outside the
+   repository and give `--from-file <file>` instead (the two are alternatives): a shell eats backticks and
+   mangles quotes. `--serves` ties the epic to each case it meets, for example `--serves
    shoppers-cannot-reorder`; a case is optional). It writes the
    document on branch `epic/<id>`, pushes it, and opens G1. Rewrite after a No-Go:
-   `cupola epic revise <id> --file <file> --json` (the reason is `answers` in `cupola status --json`, under the
-   gate's message; after a rethink it is in the `words` of that work, and in the hold question's answer).
+   `cupola epic revise <id> --file <file> --note "<what changed, in plain words>" --json` (the reason is
+   `answers` in `cupola status --json`, under the gate's message; after a rethink it is in the `words` of that
+   work, and in the hold question's answer). **Always pass `--note` after a No-Go**: the reopened gate shows it
+   as "Changed since the refusal: ...", so the person sees what you did about their reason without comparing
+   documents. When the refusal changes what the epic delivers, update the epic's `title` and its goals (the
+   pull request's title follows the epic's title). Never rewrite a person's reason, even when it uses internal
+   ids (an epic, spec or phase id): the gate shows it verbatim as they wrote it; add a plain line to "To judge
+   at G1" saying what it means.
    **After a rethink every spec the epic had needs a decision**, given as `--spec <spec>=keep|redo|drop` (comma
    separated for several): `keep` when what the spec already did still serves the revised goals (it resumes
    after G1, where it was), `redo` when it does not (its phases start over, and the gate it had open is

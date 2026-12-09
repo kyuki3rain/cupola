@@ -78,10 +78,11 @@ export interface Texts {
   prSpecsPending: string;
   prLead(gate: Gate, name: string, label: string, base: string): string;
   prMerging: string;
-  prReject: string;
+  /** How to refuse, and that a refusal is also how to ask for a change; `noun` names the gate (start, acceptance, release). */
+  prReject(noun: string): string;
   prDraft: string;
   prOther: string;
-  /** What each gate is for, then what the words mean, then what to do about conflicts. */
+  /** What each gate is for, and what No-Go means; then what to do about conflicts. */
   prGlossary(gate: Gate): string[];
   prConflict: string;
   gateNames: Record<Gate, string>;
@@ -103,7 +104,15 @@ export interface Texts {
   needsReason(command: string, example: string): string;
   /** What a notice says of itself once its reason is over. */
   noticeClosed(
-    reason: "pause" | "accepted" | "released" | "conflict" | "question" | "updated" | "superseded",
+    reason:
+      | "pause"
+      | "accepted"
+      | "released"
+      | "conflict"
+      | "question"
+      | "updated"
+      | "superseded"
+      | "refused",
   ): string;
   /** The work is being redone (the base moved, or it was sent back): the pull request is a draft meanwhile. */
   updating: string;
@@ -111,7 +120,8 @@ export interface Texts {
   dropped: string;
   releasedWith(epic: string, title: string | undefined): string;
   releasedBranches(patterns: string[]): string;
-  refused(reason: string): string;
+  /** A No-Go was read: one short line, never the reason (the new attempt and the closed gate show it). */
+  refused: string;
   released(epic: string, title: string | undefined, gate: string, specs: string[]): string;
   releasedNext(operations: string[]): string;
   /** Warnings for people who run Cupola. */
@@ -172,14 +182,15 @@ const EN: Texts = {
   prLead: (gate, name, label, base) =>
     `**${gate} (${name})** of ${code(label)}: merge this pull request into ${code(base)} to accept it.`,
   prMerging: "- Merging answers the gate. Approving the pull request does not.",
-  prReject: "- To refuse, comment `/cupola reject <what was wrong, and where to restart>`.",
+  prReject: (noun) =>
+    `- To refuse, or to ask for a change before the ${noun}, comment \`/cupola reject <what to change>\`. It is not a hard stop: the AI revises and asks again.`,
   prDraft:
     "- It is a draft because Cupola waits for a person about something else (see the comments); it is made ready once that is answered.",
   prOther: "- Any other comment is read by the AI.",
   prGlossary: (gate) => [
     "In plain words:",
     `- ${gate}: ${{ G1: "do we start this?", G2: "is this piece good?", G3: "release everything" }[gate]}`,
-    gate === "G1" ? "- No-Go = refuse; light/full = how much ceremony." : "- No-Go = refuse.",
+    "- No-Go = refuse.",
   ],
   prConflict:
     "- If GitHub says this cannot be merged because of conflicts, say so in a comment: the AI will update the branch.",
@@ -224,13 +235,14 @@ const EN: Texts = {
       released: "**Closed.** The epic has been released.",
       conflict: "**Closed.** The conflict is gone.",
       question: "**Closed.** That question was answered.",
+      refused:
+        "**Closed.** The AI has answered the refusal: the new attempt is on this pull request.",
     })[reason],
   releasedWith: (epic, title) =>
     `**Released** with epic ${title ? `${title} (${code(epic)})` : code(epic)}.`,
   releasedBranches: (patterns) =>
     `The ${patterns.length === 1 ? "branch" : "branches"} ${patterns.map(code).join(" and ")} can be deleted on the host.`,
-  refused: (reason) =>
-    `Refused: ${reason}. The AI will redo it and this pull request will be ready again.`,
+  refused: "Refused. The AI will redo it and this pull request will be ready again.",
   released: (epic, title, gate, specs) =>
     `**Released.** ${title ? `${title} (epic ${code(epic)})` : `Epic ${code(epic)}`} is released: merging this pull request answered its last gate (${gate}).${
       specs.length > 0 ? `\n\nIt covers: ${specs.map(code).join(", ")}.` : ""
@@ -298,17 +310,15 @@ const JA: Texts = {
   prLead: (gate, name, label, base) =>
     `${code(label)} の **${gate}（${name}）**: 受け入れるには、このプルリクエストを ${code(base)} にマージしてください。`,
   prMerging: "- マージがゲートへの答えです。承認（Approve）は答えになりません。",
-  prReject:
-    "- 却下するには、`/cupola reject <何が問題か、どこからやり直すか>` とコメントしてください。",
+  prReject: (noun) =>
+    `- 却下するとき、または${noun}の前に変更を頼みたいときは、\`/cupola reject <何を変えてほしいか>\` とコメントしてください。完全な停止ではありません。AI が直して、あらためて確認を求めます。`,
   prDraft:
     "- 別の件で Cupola が人を待っているため、ドラフトです（コメントを参照）。答えが出ると ready に戻ります。",
   prOther: "- それ以外のコメントは AI が読みます。",
   prGlossary: (gate) => [
     "やさしい説明:",
     `- ${gate}: ${{ G1: "これを始めてよいか？", G2: "この部分は出来がよいか？", G3: "すべてをリリースしてよいか？" }[gate]}`,
-    gate === "G1"
-      ? "- No-Go = 却下。light/full = 手続きをどこまで丁寧にするか。"
-      : "- No-Go = 却下。",
+    "- No-Go = 却下。",
   ],
   prConflict:
     "- GitHub が「コンフリクトのためマージできない」と表示したら、コメントでそう伝えてください。AI がブランチを更新します。",
@@ -354,13 +364,13 @@ const JA: Texts = {
       released: "**クローズ。** エピックはリリースされました。",
       conflict: "**クローズ。** コンフリクトは解消されました。",
       question: "**クローズ。** その質問には答えが出ました。",
+      refused: "**クローズ。** AI が却下に答えました。新しい版がこのプルリクエストにあります。",
     })[reason],
   releasedWith: (epic, title) =>
     `エピック ${title ? `${title}（${code(epic)}）` : code(epic)} と一緒に**リリースされました**。`,
   releasedBranches: (patterns) =>
     `ブランチ ${patterns.map(code).join(" と ")} はホスト上で削除できます。`,
-  refused: (reason) =>
-    `却下されました: ${reason}。AI がやり直し、このプルリクエストは再び ready になります。`,
+  refused: "却下されました。AI がやり直し、このプルリクエストは再び ready になります。",
   released: (epic, title, gate, specs) =>
     `**リリースされました。** ${title ? `${title}（エピック ${code(epic)}）` : `エピック ${code(epic)}`} がリリースされました。このプルリクエストのマージが最後のゲート（${gate}）への答えでした。${
       specs.length > 0 ? `\n\n対象: ${specs.map(code).join("、")}。` : ""

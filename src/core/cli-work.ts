@@ -29,6 +29,10 @@ export interface WorkOptions {
   timeout?: string | undefined;
   interval?: string | undefined;
   from?: string | undefined;
+  /** A file holding the person's words, verbatim, in place of `from` (`epic new`). */
+  fromFile?: string | undefined;
+  /** What changed since a refusal, in plain words (`epic revise`). */
+  note?: string | undefined;
   reason?: string | undefined;
   why?: string | undefined;
   /** The words (`say`). */
@@ -136,7 +140,16 @@ export async function epicCommand(
   const ctx = await openCtx(io, opts.session);
   const text = await input(io, opts.file);
   if (sub === "new") {
-    const created = await epicNew(ctx, id, text, opts.from ?? "a request");
+    if (opts.from !== undefined && opts.fromFile !== undefined)
+      throw new Error("--from and --from-file are alternatives: give the words one way");
+    if (opts.note !== undefined) throw new Error("--note is for `epic revise`");
+    // The words as the person wrote them: a file keeps quotes and backticks a shell would eat.
+    const from =
+      opts.fromFile !== undefined
+        ? readFileSync(opts.fromFile, "utf8").replace(/\r?\n$/, "")
+        : (opts.from ?? "a request");
+    if (from.trim() === "") throw new Error("the person's words (--from-file) are empty");
+    const created = await epicNew(ctx, id, text, from);
     const r = withUrls(created, (await host?.reconcile())?.urls ?? {});
     for (const w of r.warnings) io.err(`warning: ${w}`);
     show(
@@ -146,7 +159,11 @@ export async function epicCommand(
       `epic ${r.work} created on ${r.branch} (${r.worktree}); G1 is open: ${r.gate}${urlSuffix(urlsOf(r))}`,
     );
   } else {
-    const revised = await epicRevise(ctx, id, text, parseDecisions(opts.spec));
+    if (opts.from !== undefined || opts.fromFile !== undefined)
+      throw new Error("--from and --from-file are for `epic new`");
+    const revised = await epicRevise(ctx, id, text, parseDecisions(opts.spec), {
+      note: opts.note,
+    });
     const r = withUrls(revised, (await host?.reconcile())?.urls ?? {});
     for (const w of r.warnings) io.err(`warning: ${w}`);
     show(

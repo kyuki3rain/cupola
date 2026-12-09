@@ -613,16 +613,25 @@ own business.
   its specs, then what comes next (the operations its release created, or "No further steps."),
   deduplicated by a marker comment. (4) *A gate that opens again after a No-Go* says it is the second (third,
   ...) attempt and quotes what the last one was refused for, in the gate message itself (built in core, so
-  `cupola status` shows it too), the change's title and its description. (5) *Plain wording.* The reason
+  `cupola status` shows it too), the change's title and its description, and says what changed since
+  ("Changed since the refusal: ..."): the note given to `epic revise --note`, or, for G2 and G3, the notes
+  of the phases recorded after the refusal. The reason appears there once, and once in the closed gate comment
+  of the earlier attempt; the one-line "Refused" notice on the pull request does not repeat it and is closed
+  when the next attempt is shown. The pull request title of G1 carries the epic's title, so it follows a
+  revision of it. After a No-Go `cupola status` says what to do about it ("Rewrite the plan to answer the
+  refusal: ..." for G1, "Redo what was refused: ..." for G2 and G3). (5) *Plain wording.* The reason
   line ("Add a reason after the option ...") appears only on a message that has a recommendation or a stop
   option; a confirmation says only "👍 to confirm, 👎 to cancel, or just write what you meant"; the hold
   question says what each option does to the pull request; a confirmation or hold question a person raised
   says what it waits for ("Waiting for you: ...") rather than a bare "The work waits for an answer"; whom a
   message is asked of is left out when it is the pull request's author or the only person who has taken part. The description of
   every gate's pull request carries, once, a short glossary (what the gate is for: "G1: do we start
-  this?", "G2: is this piece good?", "G3: release everything"; "No-Go = refuse", and "light/full = how much
-  ceremony" for the start gate only) and what to do about conflicts; it mentions being a
-  draft only when it is one. (6) *No silence.* An open change that still has no pull request after
+  this?", "G2: is this piece good?", "G3: release everything"; "No-Go = refuse") and what to do about
+  conflicts; it mentions being a draft only when it is one. It says, in the same words at all three gates
+  except the gate's noun, that `/cupola reject <what to change>` is also how to ask for a change before the
+  start, acceptance or release: it is not a hard stop, the AI revises and asks again. G1 says in plain words
+  how each spec is planned ("Planned as: api: quick path; ui: full design path"), built in core from the
+  epic's specs, never the names of the modes. (6) *No silence.* An open change that still has no pull request after
   reconcile, or whose host call failed, is a warning that names the change; "a pull request already exists
   for that branch" from the host's create call is success (the existing one is used). (7) *Language.* All of
   this is written in the configured language (English and Japanese are provided; any other falls back to
