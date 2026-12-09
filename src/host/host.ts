@@ -9,6 +9,8 @@ export interface Change {
   body?: string;
   state: "open" | "closed" | "merged";
   draft: boolean;
+  /** The branch it merges into, when the host says. */
+  base?: string;
   /** The commit at the head of the change, when the host says. */
   head?: string;
   /** Who opened it, when the host says. */
@@ -20,6 +22,25 @@ export interface Change {
   conflicting?: boolean;
 }
 
+/** A comment on a change, as the host lists it with the change. */
+export interface ListedComment {
+  id: string;
+  author: string;
+  bot: boolean;
+  body: string;
+  at: string;
+  association?: string;
+  /** How many 👀 reactions it has. */
+  eyes?: number;
+}
+
+/** A change as listed with all the others: its branch, and its comments when they came with it. */
+export interface ListedChange extends Change {
+  branch: string;
+  /** The comments, oldest first; absent when the host did not give them all (ask for them one by one). */
+  comments?: ListedComment[];
+}
+
 /**
  * The code host adapter's part of a change: finding it and opening it, and keeping it a draft
  * exactly while a person is wanted for something other than the change itself. Merges and closes
@@ -28,6 +49,13 @@ export interface Change {
 export interface CodeHost {
   /** The latest change whose head is the branch, in any state. */
   findChange(branch: string): Promise<Change | undefined>;
+  /**
+   * Every change of the repository (newest first, any state, from this repository's own
+   * branches), in as few calls as the host allows, with its comments when they come along.
+   * `complete` is false when the host stopped short, so that a change not listed may still exist.
+   * Optional: without it, `findChange` is asked once per branch.
+   */
+  listChanges?(): Promise<{ changes: ListedChange[]; complete: boolean }>;
   /** Opens a change from the branch into the base, as a draft unless told otherwise. */
   openChange(opts: {
     branch: string;
@@ -38,6 +66,8 @@ export interface CodeHost {
   }): Promise<Change>;
   /** Replaces the title and the description of an open change. */
   updateChange(number: number, opts: { title: string; body: string }): Promise<void>;
+  /** Moves an open change to another base branch. Optional: a host that cannot says nothing is done. */
+  retargetChange?(number: number, base: string): Promise<void>;
   /** Closes a change that is not going to be merged. */
   closeChange(number: number): Promise<void>;
   /** Marks a draft change ready for review: its gate. */

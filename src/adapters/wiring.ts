@@ -1,5 +1,5 @@
 import { openLog } from "../core/log.js";
-import { type AdapterRun, ingestAdapters, reconcileAdapters } from "../core/sync.js";
+import { type Adapter, type AdapterRun, ingestAdapters, reconcileAdapters } from "../core/sync.js";
 import { trustAt } from "../core/trust.js";
 import type { Io } from "../io.js";
 import { repoRoot } from "../repo.js";
@@ -15,7 +15,7 @@ export async function adapterRun(io: Io): Promise<AdapterRun | undefined> {
     const adapters = await (io.adapters ?? adaptersFor)(root);
     if (adapters.length === 0) return undefined;
     return {
-      adapters,
+      adapters: adapters.map((a) => telling(io, a)),
       trusted: await trustAt(root, io.env),
       ...(io.now ? { now: io.now } : {}),
     };
@@ -23,6 +23,28 @@ export async function adapterRun(io: Io): Promise<AdapterRun | undefined> {
     warn(io, (error as Error).message);
     return undefined;
   }
+}
+
+/** How long a host may take before people are told that the command is waiting for it. */
+const SLOW_MS = 5000;
+
+/** An adapter that says on the error stream, once, when a call to its host is taking long. */
+function telling(io: Io, adapter: Adapter): Adapter {
+  const name = adapter.name === "github" ? "GitHub" : adapter.name;
+  const slow = async <T>(call: () => Promise<T>): Promise<T> => {
+    const timer = setTimeout(() => io.err(`talking to ${name}…`), SLOW_MS);
+    try {
+      return await call();
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  return {
+    name: adapter.name,
+    declares: () => adapter.declares(),
+    ingest: (view) => slow(() => adapter.ingest(view)),
+    reconcile: (view) => slow(() => adapter.reconcile(view)),
+  };
 }
 
 /** Warnings go to the error stream, so that machine output stays what it was. */

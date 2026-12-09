@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { Change, CodeHost } from "./host.js";
+import type { Change, CodeHost, ListedChange, ListedComment } from "./host.js";
 
 const exec = promisify(execFile);
 
@@ -16,6 +16,7 @@ interface GhPr {
   isDraft: boolean;
   headRepositoryOwner?: { login: string };
   headRefOid?: string;
+  baseRefName?: string;
   author?: { login?: string } | null;
   mergeable?: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
 }
@@ -79,6 +80,7 @@ function toChange(pr: GhPr): Change {
     ...(pr.body !== undefined ? { body: pr.body } : {}),
     state: pr.state.toLowerCase() as Change["state"],
     draft: pr.isDraft,
+    ...(pr.baseRefName ? { base: pr.baseRefName } : {}),
     ...(pr.headRefOid ? { head: pr.headRefOid } : {}),
     ...(pr.author?.login ? { author: pr.author.login } : {}),
     // GitHub computes this lazily: UNKNOWN is no answer.
@@ -89,7 +91,7 @@ function toChange(pr: GhPr): Change {
 }
 
 const FIELDS =
-  "number,url,title,body,state,isDraft,headRepositoryOwner,headRefOid,author,mergeable";
+  "number,url,title,body,state,isDraft,headRepositoryOwner,headRefOid,baseRefName,author,mergeable";
 
 /** The web address of a repository from a remote URL of any form (https, ssh, scp-like), or undefined. */
 export function webUrlOf(remote: string): string | undefined {
@@ -104,6 +106,41 @@ function matches(pattern: string, name: string): boolean {
   const parts = pattern.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&"));
   return new RegExp(`^${parts.join(".*")}$`).test(name);
 }
+
+const LIST_QUERY = `query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 100, after: $after, orderBy: {field: CREATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number url title body state isDraft mergeable headRefName baseRefName headRefOid
+        headRepositoryOwner { login }
+        author { login }
+        comments(first: 100) {
+          totalCount
+          nodes { databaseId author { login __typename } body createdAt authorAssociation reactions(content: EYES) { totalCount } }
+        }
+      }
+    }
+  }
+}`;
+
+interface GqlPr extends GhPr {
+  headRefName: string;
+  comments?: {
+    totalCount: number;
+    nodes: {
+      databaseId: number;
+      author: { login: string; __typename: string } | null;
+      body: string | null;
+      createdAt: string;
+      authorAssociation?: string;
+      reactions?: { totalCount: number };
+    }[];
+  };
+}
+
+/** How many pages of a hundred changes are read before the list is called incomplete. */
+const LIST_PAGES = 3;
 
 /** GitHub through the `gh` CLI, run in the repository so that it targets its remote. */
 export function github(cwd: string): CodeHost {
@@ -127,6 +164,64 @@ export function github(cwd: string): CodeHost {
         (p) => p.headRepositoryOwner?.login.toLowerCase() === owner,
       );
       return pr ? toChange(pr) : undefined;
+    },
+    async listChanges() {
+      const owner = await originOwner(cwd);
+      const changes: ListedChange[] = [];
+      let after: string | undefined;
+      let complete = false;
+      for (let page = 0; page < LIST_PAGES; page++) {
+        const out = await gh(cwd, [
+          "api",
+          "graphql",
+          "-F",
+          "owner={owner}",
+          "-F",
+          "name={repo}",
+          ...(after ? ["-F", `after=${after}`] : []),
+          "-f",
+          `query=${LIST_QUERY}`,
+        ]);
+        const prs = (
+          JSON.parse(out) as {
+            data: {
+              repository: {
+                pullRequests: {
+                  pageInfo: { hasNextPage: boolean; endCursor: string };
+                  nodes: GqlPr[];
+                };
+              };
+            };
+          }
+        ).data.repository.pullRequests;
+        for (const pr of prs.nodes) {
+          // Another fork may have a branch of the same name; only origin's is this work's.
+          if (pr.headRepositoryOwner?.login.toLowerCase() !== owner) continue;
+          const all = pr.comments && pr.comments.nodes.length >= pr.comments.totalCount;
+          const comments: ListedComment[] | undefined = all
+            ? pr.comments?.nodes.map((c) => ({
+                id: String(c.databaseId),
+                author: c.author?.login ?? "",
+                bot: c.author?.__typename === "Bot",
+                body: c.body ?? "",
+                at: c.createdAt,
+                ...(c.authorAssociation ? { association: c.authorAssociation } : {}),
+                eyes: c.reactions?.totalCount ?? 0,
+              }))
+            : undefined;
+          changes.push({
+            ...toChange(pr),
+            branch: pr.headRefName,
+            ...(comments ? { comments } : {}),
+          });
+        }
+        if (!prs.pageInfo.hasNextPage) {
+          complete = true;
+          break;
+        }
+        after = prs.pageInfo.endCursor;
+      }
+      return { changes, complete };
     },
     async openChange({ branch, base, title, body, draft }) {
       const owner = await originOwner(cwd);
@@ -153,6 +248,9 @@ export function github(cwd: string): CodeHost {
       await withBody(body, (file) =>
         gh(cwd, ["pr", "edit", String(number), "--title", title, "--body-file", file]),
       );
+    },
+    async retargetChange(number, base) {
+      await gh(cwd, ["pr", "edit", String(number), "--base", base]);
     },
     async closeChange(number) {
       await gh(cwd, ["pr", "close", String(number)]);

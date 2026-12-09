@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,8 @@ export interface BranchStore {
   tip(): Promise<string | undefined>;
   /** A file at a commit; undefined when it is not there. */
   read(commit: string, path: string): Promise<string | undefined>;
+  /** Many files at commits in one call (`undefined` for each that is not there). Optional: `read` one by one without it. */
+  readMany?(items: { commit: string; path: string }[]): Promise<(string | undefined)[]>;
   /** The files directly under a directory at a commit. */
   list(commit: string, dir: string): Promise<string[]>;
   /**
@@ -54,13 +57,20 @@ const THREE_TRIES: RetryPolicy = { attempts: 3 };
 
 export function branchStore(root: string, branch: string, trackingRef: string): BranchStore {
   async function tip(): Promise<string | undefined> {
+    // Fetching is the one round trip a present branch needs; only a failure asks whether the
+    // branch is absent (a new project) or origin cannot be reached.
     try {
-      await git(root, ["ls-remote", "--exit-code", "--heads", "origin", `refs/heads/${branch}`]);
-    } catch (error) {
-      if ((error as { code?: number }).code === 2) return undefined;
-      throw new Error(`cannot reach origin to read ${branch}; try again when it is reachable`);
+      await git(root, ["fetch", "--quiet", "origin", `+refs/heads/${branch}:${trackingRef}`]);
+    } catch (fetchError) {
+      try {
+        await git(root, ["ls-remote", "--exit-code", "--heads", "origin", `refs/heads/${branch}`]);
+      } catch (error) {
+        if ((error as { code?: number }).code === 2) return undefined;
+        throw new Error(`cannot reach origin to read ${branch}; try again when it is reachable`);
+      }
+      // The branch is there and the fetch still failed: that is the fetch's own error.
+      throw fetchError;
     }
-    await git(root, ["fetch", "--quiet", "origin", `+refs/heads/${branch}:${trackingRef}`]);
     return git(root, ["rev-parse", trackingRef]);
   }
 
@@ -72,6 +82,34 @@ export function branchStore(root: string, branch: string, trackingRef: string): 
       } catch {
         return undefined;
       }
+    },
+    async readMany(items) {
+      if (items.length === 0) return [];
+      const out = await new Promise<Buffer>((done, fail) => {
+        const child = spawn("git", ["cat-file", "--batch"], { cwd: root });
+        const chunks: Buffer[] = [];
+        child.stdout.on("data", (d: Buffer) => chunks.push(d));
+        child.on("error", fail);
+        child.on("close", (code) =>
+          code === 0 ? done(Buffer.concat(chunks)) : fail(new Error(`git cat-file exited ${code}`)),
+        );
+        child.stdin.end(`${items.map((i) => `${i.commit}:${i.path}`).join("\n")}\n`);
+      });
+      const texts: (string | undefined)[] = [];
+      let at = 0;
+      for (let i = 0; i < items.length; i++) {
+        const end = out.indexOf(10, at);
+        const header = out.toString("utf8", at, end);
+        at = end + 1;
+        const size = /^\S+ blob (\d+)$/.exec(header)?.[1];
+        if (size === undefined) {
+          texts.push(undefined);
+          continue;
+        }
+        texts.push(out.toString("utf8", at, at + Number(size)).trim());
+        at += Number(size) + 1;
+      }
+      return texts;
     },
     async list(commit, dir) {
       return (await git(root, ["ls-tree", "--name-only", commit, `${dir}/`]))

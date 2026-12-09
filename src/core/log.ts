@@ -99,6 +99,19 @@ export function openLog(
       if (since === tip) return { events: [], tip, skipped };
       const commits = await store.history(since);
       const events: LoggedEvent[] = [];
+      // The files not yet read in this process come in one call, when the store can.
+      if (store.readMany) {
+        const missing = commits.flatMap(({ commit, files }) =>
+          files
+            .filter((f) => f.startsWith(`${EVENTS_DIR}/`) && !fileCache.has(`${commit}\0${f}`))
+            .map((path) => ({ commit, path })),
+        );
+        const texts = await store.readMany(missing).catch(() => undefined);
+        missing.forEach((m, i) => {
+          const text = texts?.[i];
+          if (text !== undefined) fileCache.set(`${m.commit}\0${m.path}`, text);
+        });
+      }
       // Files are read a few at a time; the order is the commits', whatever finishes first.
       const BATCH = 16;
       for (let i = 0; i < commits.length; i += BATCH) {
