@@ -292,7 +292,56 @@ interface Seen {
   key?: string;
 }
 
-export function githubAdapter(opts: GithubOptions): Adapter {
+export function githubAdapter(rawOpts: GithubOptions): Adapter {
+  /** What was done on the host during the current reconcile, one line each. */
+  let did: string[] = [];
+  const opts: GithubOptions = {
+    ...rawOpts,
+    repo(slug) {
+      const r = rawOpts.repo(slug);
+      if (!r) return r;
+      return {
+        ...r,
+        host: new Proxy(r.host, {
+          get(target, key, receiver) {
+            const v = Reflect.get(target, key, receiver);
+            if (typeof v !== "function") return v;
+            const label: Record<string, string> = {
+              openChange: "opened a pull request",
+              markDraft: "made a pull request a draft",
+              markReady: "made a pull request ready",
+            };
+            const say = typeof key === "string" ? label[key] : undefined;
+            return say
+              ? async (...a: unknown[]) => {
+                  const out = await v.apply(target, a);
+                  did.push(`${say} on ${slug}`);
+                  return out;
+                }
+              : v.bind(target);
+          },
+        }),
+        forum: new Proxy(r.forum, {
+          get(target, key, receiver) {
+            const v = Reflect.get(target, key, receiver);
+            if (typeof v !== "function") return v;
+            const label: Record<string, string> = {
+              post: "posted a comment",
+              edit: "updated a comment",
+            };
+            const say = typeof key === "string" ? label[key] : undefined;
+            return say
+              ? async (...a: unknown[]) => {
+                  const out = await v.apply(target, a);
+                  did.push(`${say} on ${slug}`);
+                  return out;
+                }
+              : v.bind(target);
+          },
+        }),
+      };
+    },
+  };
   const t = textsOf(opts.language);
   const limited = pool(CONCURRENCY);
   /**
@@ -661,6 +710,7 @@ export function githubAdapter(opts: GithubOptions): Adapter {
     },
 
     async reconcile(view) {
+      did = [];
       const warnings: string[] = [];
       const seen = await find(view, warnings);
       /** Changes whose pull request was made ready again by this run. */
@@ -857,7 +907,16 @@ export function githubAdapter(opts: GithubOptions): Adapter {
           warnings.push(`${c.change}: ${(error as Error).message}`);
         }
       }
-      return { warnings };
+      const changes = seen
+        .filter((s) => s.change.status === "open" && s.pr?.url)
+        .map((s) => ({ change: s.change.change, url: s.pr?.url as string }));
+      const summary = new Map<string, number>();
+      for (const d of did) summary.set(d, (summary.get(d) ?? 0) + 1);
+      return {
+        warnings,
+        changes,
+        did: [...summary].map(([d, n]) => (n > 1 ? `${d} (${n} times)` : d)),
+      };
     },
   };
 }
