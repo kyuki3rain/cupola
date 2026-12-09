@@ -278,8 +278,23 @@ describe("a release note", () => {
     await sync(r.log, undefined, run(r, { epicTitle: () => "People can share a list by email" }));
     const note = said(r, "cupola:released")[0] ?? "";
     expect(note).toContain("People can share a list by email (epic `w`) is released");
-    expect(note).toContain("It covers: `a`.");
+    expect(note).toContain("It covers:\n- `a`");
     expect(note).toContain("No further steps.");
+  });
+
+  it("lists the goals of the specs in the epic's own order, and the spec's note links the release", async () => {
+    const r = rig(done());
+    await mergedOnHost(r, "#ca");
+    await sync(
+      r.log,
+      undefined,
+      run(r, {
+        epicGoals: () => [{ id: "a", goal: "Shoppers can rename an item" }, { id: "z" }],
+      }),
+    );
+    const note = said(r, "cupola:released")[0] ?? "";
+    expect(note).toContain("It covers:\n- Shoppers can rename an item");
+    expect(note).not.toContain("`z`");
   });
 
   it("still says it when the title is not to be had", async () => {
@@ -350,20 +365,21 @@ describe("the words of Cupola's comments", () => {
 
   it("explains the gate in plain words, once, with the conflict hint, in the description", async () => {
     for (const [gate, words] of [
-      ["G1", "G1: do we start this?"],
-      ["G2", "G2: is this piece good?"],
-      ["G3", "G3: release everything"],
+      ["G1", "G1 = the start request."],
+      ["G2", ""],
+      ["G3", ""],
     ] as const) {
       const about = gate === "G2" ? spec("w", "a") : W;
       const r = rig([createEpic("w"), gateMessage("g", about, gate), openChange("c", about, gate)]);
       await sync(r.log, undefined, r.run);
       const body = r.host.changes.get("#c")?.body ?? "";
-      expect(body).toContain(words);
+      if (words) expect(body).toContain(words);
+      else expect(body).not.toContain("In plain words");
       // No gate speaks of modes; a refusal is also how to ask for a change, in the same words at each.
       expect(body).not.toContain("light/full");
       expect(body).toContain("or to ask for a change before the");
       expect(body).toContain("It is not a hard stop: the AI revises and asks again.");
-      expect(body).toContain("No-Go = refuse");
+      expect(body).not.toContain("No-Go = refuse");
       expect(body).toContain("cannot be merged because of conflicts");
     }
   });
@@ -376,7 +392,7 @@ describe("the words of Cupola's comments", () => {
     const ja = make("ja");
     await sync(ja.r.log, undefined, ja.run);
     expect(said(ja.r, "cupola:message q1")[0]).toContain("質問");
-    expect(ja.r.host.changes.get("#c1")?.body).toContain("これを始めてよいか？");
+    expect(ja.r.host.changes.get("#c1")?.body).toContain("G1 = 開始の依頼。");
     const other = make("fr");
     await sync(other.r.log, undefined, other.run);
     expect(said(other.r, "cupola:message q1")[0]).toContain("**Question**");

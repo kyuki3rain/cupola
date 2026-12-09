@@ -70,6 +70,8 @@ export interface Texts {
   otherComments: string;
   answered(option: string, by: string): string;
   notOpen: string;
+  /** A pull request's gate was answered by merging it into `base`. */
+  mergedInto(base: string): string;
   theAi: string;
   /** Pull request description. */
   howToTry: string;
@@ -92,6 +94,7 @@ export interface Texts {
   prDraft: string;
   prOther: string;
   /** What each gate is for, and what No-Go means; then what to do about conflicts. */
+  /** A word for what G1 is, only at the start gate; the others are explained by the lead and the bullets. */
   prGlossary(gate: Gate): string[];
   prConflict: string;
   gateNames: Record<Gate, string>;
@@ -112,7 +115,7 @@ export interface Texts {
   answerWith(keys: string[], confirmation: boolean): string;
   unrecognized(command: string, valid: string[]): string;
   needsReason(command: string, example: string): string;
-  /** What a notice says of itself once its reason is over. */
+  /** What a notice says of itself once its reason is over; `release` is where the release pull request is. */
   noticeClosed(
     reason:
       | "pause"
@@ -122,7 +125,9 @@ export interface Texts {
       | "question"
       | "updated"
       | "superseded"
-      | "refused",
+      | "refused"
+      | "done",
+    release?: string,
   ): string;
   /** The work is being redone (the base moved, or it was sent back): the pull request is a draft meanwhile. */
   updating: string;
@@ -140,7 +145,7 @@ export interface Texts {
   heldPending: string;
   /** The label that starts every comment of Cupola's: the account is a person's, so the comment says who speaks. */
   byAi: string;
-  releasedWith(epic: string, title: string | undefined): string;
+  releasedWith(epic: string, title: string | undefined, release?: string): string;
   releasedBranches(patterns: string[]): string;
   /** A No-Go was read: one short line, never the reason (the new attempt and the closed gate show it). */
   refused: string;
@@ -195,7 +200,8 @@ const EN: Texts = {
   gateFooter: "To accept, merge the pull request. Approving it is not an answer.",
   otherComments: "Any other comment is read by the AI.",
   answered: (option, by) => `**Resolved.** Answered ${code(option)} by @${by}.`,
-  notOpen: "**Resolved.** It is no longer open.",
+  notOpen: "**Resolved.** Done.",
+  mergedInto: (base) => `**Resolved.** Accepted: merged into ${code(base)}.`,
   theAi: "the AI",
   howToTry: "How to try",
   seeFile: "…see the file",
@@ -219,11 +225,7 @@ const EN: Texts = {
   prDraft:
     "- It is a draft because Cupola waits for a person about something else (see the comments); it is made ready once that is answered.",
   prOther: "- Any other comment is read by the AI.",
-  prGlossary: (gate) => [
-    "In plain words:",
-    `- ${gate}: ${{ G1: "do we start this?", G2: "is this piece good?", G3: "release everything" }[gate]}`,
-    "- No-Go = refuse.",
-  ],
+  prGlossary: (gate) => (gate === "G1" ? ["G1 = the start request."] : []),
   prConflict:
     "- If GitHub says this cannot be merged because of conflicts, say so in a comment: the AI will update the branch.",
   gateNames: { G1: "start", G2: "acceptance", G3: "release" },
@@ -268,27 +270,28 @@ const EN: Texts = {
   replacedRelease:
     "**Replaced.** The work behind this pull request is being redone, so it is closed. A new pull request will be opened when it is ready. Nothing to do here.",
   closedTitle: (title) => `Closed: ${title}`,
-  noticeClosed: (reason) =>
+  noticeClosed: (reason, release) =>
     ({
+      done: "**Done.**",
       updated:
         "**No longer needed:** the AI has finished updating this; it is ready for you again.",
       superseded: "**No longer needed:** this pull request is no longer being updated.",
       pause: "**No longer needed:** the pause is over.",
-      accepted: "**No longer needed:** the release step has begun; see the release pull request.",
+      accepted: `**No longer needed:** the release step has begun${release ? `; the release pull request is ${release}` : "; see the release pull request"}.`,
       released: "**No longer needed:** the epic has been released.",
       conflict: "**No longer needed:** the conflict is gone.",
       question: "**No longer needed:** that question was answered.",
       refused:
         "**No longer needed:** the AI has answered the refusal: the new attempt is on this pull request.",
     })[reason],
-  releasedWith: (epic, title) =>
-    `**Released** with epic ${title ? `${title} (${code(epic)})` : code(epic)}.`,
+  releasedWith: (epic, title, release) =>
+    `**Released** with epic ${title ? `${title} (${code(epic)})` : code(epic)}${release ? `, in ${release}` : ""}.`,
   releasedBranches: (patterns) =>
     `The ${patterns.length === 1 ? "branch" : "branches"} ${patterns.map(code).join(" and ")} can be deleted on the host.`,
   refused: "Refused. The AI will redo it and this pull request will be ready again.",
   released: (epic, title, specs, dropped) =>
     `**Released.** ${title ? `${title} (epic ${code(epic)})` : `Epic ${code(epic)}`} is released: merging this pull request was the last step.${
-      specs.length > 0 ? `\n\nIt covers: ${specs.map(code).join(", ")}.` : ""
+      specs.length > 0 ? `\n\nIt covers:\n${specs.map((x) => `- ${x}`).join("\n")}` : ""
     }${dropped.length > 0 ? `\n\nLeft out at your request: ${dropped.map(code).join(", ")}. Ask for ${dropped.length === 1 ? "it" : "them"} as a new request when you want ${dropped.length === 1 ? "it" : "them"}.` : ""}`,
   releasedNext: (operations) =>
     operations.length > 0
@@ -344,7 +347,8 @@ const JA: Texts = {
     "受け入れるには、プルリクエストをマージしてください。承認（Approve）は答えになりません。",
   otherComments: "それ以外のコメントは AI が読みます。",
   answered: (option, by) => `**解決済み。** @${by} が ${code(option)} と答えました。`,
-  notOpen: "**解決済み。** もう開いていません。",
+  notOpen: "**解決済み。** 完了しました。",
+  mergedInto: (base) => `**解決済み。** 受け入れました: ${code(base)} にマージされました。`,
   theAi: "AI",
   howToTry: "試し方",
   seeFile: "…続きはファイルを見てください",
@@ -368,11 +372,7 @@ const JA: Texts = {
   prDraft:
     "- 別の件で Cupola が人を待っているため、ドラフトです（コメントを参照）。答えが出ると ready に戻ります。",
   prOther: "- それ以外のコメントは AI が読みます。",
-  prGlossary: (gate) => [
-    "やさしい説明:",
-    `- ${gate}: ${{ G1: "これを始めてよいか？", G2: "この部分は出来がよいか？", G3: "すべてをリリースしてよいか？" }[gate]}`,
-    "- No-Go = 却下。",
-  ],
+  prGlossary: (gate) => (gate === "G1" ? ["G1 = 開始の依頼。"] : []),
   prConflict:
     "- GitHub が「コンフリクトのためマージできない」と表示したら、コメントでそう伝えてください。AI がブランチを更新します。",
   gateNames: { G1: "開始", G2: "受け入れ", G3: "リリース" },
@@ -417,26 +417,26 @@ const JA: Texts = {
   replacedRelease:
     "**差し替えました。** このプルリクエストの元の作業をやり直すので、閉じます。準備ができたら新しいプルリクエストを開きます。ここですることはありません。",
   closedTitle: (title) => `クローズ: ${title}`,
-  noticeClosed: (reason) =>
+  noticeClosed: (reason, release) =>
     ({
+      done: "**完了。**",
       updated: "**もう不要です:** AI の更新が終わりました。再びあなたの番です。",
       superseded: "**もう不要です:** このプルリクエストは、もう更新されません。",
       pause: "**もう不要です:** 一時停止は終わりました。",
-      accepted:
-        "**もう不要です:** リリースの段階に進みました。リリースのプルリクエストを見てください。",
+      accepted: `**もう不要です:** リリースの段階に進みました。${release ? `リリースのプルリクエストは ${release} です。` : "リリースのプルリクエストを見てください。"}`,
       released: "**もう不要です:** エピックはリリースされました。",
       conflict: "**もう不要です:** コンフリクトは解消されました。",
       question: "**もう不要です:** その質問には答えが出ました。",
       refused: "**もう不要です:** AI が却下に答えました。新しい版がこのプルリクエストにあります。",
     })[reason],
-  releasedWith: (epic, title) =>
-    `エピック ${title ? `${title}（${code(epic)}）` : code(epic)} と一緒に**リリースされました**。`,
+  releasedWith: (epic, title, release) =>
+    `エピック ${title ? `${title}（${code(epic)}）` : code(epic)} と一緒に**リリースされました**${release ? `（${release}）` : ""}。`,
   releasedBranches: (patterns) =>
     `ブランチ ${patterns.map(code).join(" と ")} はホスト上で削除できます。`,
   refused: "却下されました。AI がやり直し、このプルリクエストは再び ready になります。",
   released: (epic, title, specs, dropped) =>
     `**リリースされました。** ${title ? `${title}（エピック ${code(epic)}）` : `エピック ${code(epic)}`} がリリースされました。このプルリクエストのマージが最後のステップでした。${
-      specs.length > 0 ? `\n\n対象: ${specs.map(code).join("、")}。` : ""
+      specs.length > 0 ? `\n\n対象:\n${specs.map((x) => `- ${x}`).join("\n")}` : ""
     }${dropped.length > 0 ? `\n\nご依頼により外したもの: ${dropped.map(code).join("、")}。必要になったら、新しい依頼として頼んでください。` : ""}`,
   releasedNext: (operations) =>
     operations.length > 0
@@ -639,12 +639,17 @@ export function renderClosed(
   previous: string,
   answer?: { option: string; by: string },
   t: Texts = EN,
+  mergedInto?: string,
 ): string {
   const text = new RegExp(`${TEXT_START}\\n([\\s\\S]*?)\\n${TEXT_END}`).exec(previous)?.[1];
   return [
     t.byAi,
     "",
-    answer ? t.answered(answer.option, answer.by) : t.notOpen,
+    answer
+      ? t.answered(answer.option, answer.by)
+      : mergedInto
+        ? t.mergedInto(mergedInto)
+        : t.notOpen,
     ...(text === undefined ? [] : ["", `> ${leadOf(text)}`]),
     "",
     MESSAGE(id),

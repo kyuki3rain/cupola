@@ -95,6 +95,13 @@ export interface GithubOptions {
   epicPath?(work: string): Promise<string | undefined> | string | undefined;
   /** Tells people which long wait is on (a progress line on the error stream): opening a pull request takes seconds. */
   say?(line: string): void;
+  /** The epic's specs in the document's order, each with the goal it states (when it does). */
+  epicGoals?(
+    work: string,
+  ):
+    | Promise<{ id: string; goal?: string }[] | undefined>
+    | { id: string; goal?: string }[]
+    | undefined;
   epicSpecs?(work: string): Promise<string[] | undefined> | string[] | undefined;
 }
 
@@ -149,6 +156,8 @@ const releases = (c: ChangeState): boolean => c.gate === "G3" || (c.gate === "G2
 /** The notes a gate's text points to (its spec's note, or each spec's on the epic branch). */
 const NOTE_PATH = /(?:[\w.@-]+\/)+(?:note\.md|notes\/impl\.md)/g;
 
+const code = (s: string) => `\`${s}\``;
+
 /** The spec a note belongs to, as a person names it (the folder next to the note), not its path. */
 const specOfNote = (path: string): string =>
   /([^/]+)\/(?:note\.md|notes\/impl\.md)$/.exec(path)?.[1] ?? path;
@@ -181,6 +190,10 @@ export async function howToTryOf(
 ): Promise<string[]> {
   if (!gateText || !host.readFile) return [];
   const paths = [...new Set(gateText.match(NOTE_PATH) ?? [])];
+  // A release gate lists "- <spec> (<component>): <goal>. How to try it: <path> (...)": the goal names the section.
+  const goalOf = new Map<string, string>();
+  for (const m of gateText.matchAll(/^- \S+ \([^)]*\): (.*?)\. How to try it: (\S+)/gm))
+    if (m[1] && m[2]) goalOf.set(m[2], m[1]);
   const perFile = paths.length <= 1 ? 2000 : Math.max(500, Math.floor(6000 / paths.length));
   const parts: string[] = [];
   for (const path of paths) {
@@ -189,7 +202,7 @@ export async function howToTryOf(
     if (!section) continue;
     const url = await (async () => host.fileUrl?.(branch, path))().catch(() => undefined);
     parts.push(
-      ...(paths.length > 1 ? [`**${specOfNote(path)}**`, ""] : []),
+      ...(paths.length > 1 ? [`**${goalOf.get(path) ?? specOfNote(path)}**`, ""] : []),
       capped(section, perFile, t.seeFile),
       "",
       t.fullNote(path, url),
@@ -785,7 +798,11 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
   function mergeNotices(
     view: View,
     c: ChangeState,
-    ctx: { documented?: string[] | undefined; title?: string | undefined },
+    ctx: {
+      documented?: string[] | undefined;
+      title?: string | undefined;
+      where?: ((c: ChangeState) => string | undefined) | undefined;
+    },
   ): Notice[] {
     const w = view.derived.works[workOf(c)];
     if (c.status !== "merged" || !w) return [];
@@ -797,7 +814,21 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
     if (w.state === "done")
       return releasedBy(view, c)
         ? []
-        : [{ key: `released-with:${w.id}`, text: t.releasedWith(w.id, ctx.title) }];
+        : [
+            {
+              key: `released-with:${w.id}`,
+              text: t.releasedWith(
+                w.id,
+                ctx.title,
+                (() => {
+                  const releasing = Object.values(view.derived.changes).find(
+                    (x) => workOf(x) === w.id && releasedBy(view, x),
+                  );
+                  return releasing ? ctx.where?.(releasing) : undefined;
+                })(),
+              ),
+            },
+          ];
     if (w.state === "stopped") return [];
     const specs =
       ctx.documented && ctx.documented.length > 0 ? ctx.documented : liveSpecs(w).map((x) => x.id);
@@ -1248,18 +1279,28 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
           for (const comment of comments) {
             const nkey = isOwn(comment.body) ? noticeKeyOf(comment.body) : undefined;
             if (!nkey || isClosed(comment.body)) continue;
-            const why = overReason(view, c, pr, nkey);
-            if (why)
+            const why =
+              overReason(view, c, pr, nkey) ??
+              (c.status === "merged" && !/^(merged|released-with|accepted):/.test(nkey)
+                ? "done"
+                : undefined);
+            if (why) {
+              const g3 =
+                why === "accepted"
+                  ? seen.find(
+                      (y) => y.change.gate === "G3" && workOf(y.change) === workOf(c) && y.pr,
+                    )
+                  : undefined;
               await repo.forum.edit(
                 comment.id,
                 renderNoticeClosed(
                   nkey,
-                  t.noticeClosed(why),
+                  t.noticeClosed(why, g3?.pr ? linkTo(g3.pr, g3.change.repo, c.repo) : undefined),
                   t,
                   new Date().toISOString().slice(0, 10),
                 ),
               );
-            else if (MAY_END.test(nkey)) waitingToEnd = true;
+            } else if (MAY_END.test(nkey)) waitingToEnd = true;
           }
           for (const m of showing) {
             const body = renderMessage(m, t, {
@@ -1289,6 +1330,11 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
                   ? { option: a.option, by: a.by.kind === "person" ? a.by.id : t.theAi }
                   : undefined,
                 t,
+                c.status === "merged" &&
+                  id.startsWith("gate-") &&
+                  c.change.startsWith(`change-${id.slice(5)}`)
+                  ? await repo.base(c, view)
+                  : undefined,
               ),
             );
           }
@@ -1310,11 +1356,19 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
                 ? [specBranch(released.epic, "*")]
                 : []),
             ];
+            const documentedGoals = await (async () => opts.epicGoals?.(released.epic))().catch(
+              () => undefined,
+            );
+            const covers = documentedGoals
+              ? documentedGoals
+                  .filter((x) => released.specs.includes(x.id))
+                  .map((x) => x.goal ?? code(x.id))
+              : released.specs.map(code);
             await repo.forum.post(
               pr.number,
               renderReleased(released.epic, released.operations, {
                 title: releasedTitle,
-                specs: released.specs,
+                specs: covers,
                 dropped: released.dropped,
                 branches,
                 texts: t,

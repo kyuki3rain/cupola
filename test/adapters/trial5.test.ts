@@ -213,4 +213,60 @@ describe("the pull request does not send a person to a file whose steps it shows
     const logged = r.log.all.find((e) => e.kind === "message.opened");
     expect(JSON.stringify(logged)).toContain("To judge it, follow");
   });
+
+  it("titles each inlined section of the release by the spec's goal, with no path (H16)", async () => {
+    const text = [
+      'This releases epic "T", which holds 2 specs:',
+      "- a (api): Shoppers can rename an item. How to try it: docs/epics/w/a/note.md (on epic/w)",
+      "- b (api): Shoppers can sort a list. How to try it: docs/epics/w/b/notes/impl.md (on epic/w)",
+      "After you merge: the epic is released.",
+    ].join("\n");
+    const r = rig([
+      createEpic("w"),
+      ev("message.opened", W, {
+        id: "g3",
+        messageKind: "gate",
+        text,
+        blocking: true,
+        options: [{ key: "reject" }],
+        gate: "G3",
+      }),
+      openChange("c3", W, "G3"),
+    ]);
+    r.host.files.set("#c3:docs/epics/w/a/note.md", "## How to try\n\n1. Rename\n");
+    r.host.files.set("#c3:docs/epics/w/b/notes/impl.md", "## How to try\n\n1. Sort\n");
+    await sync(r.log, undefined, r.run);
+    const body = r.host.changes.get("#c3")?.body ?? "";
+    expect(body).toContain("**Shoppers can rename an item**");
+    expect(body).toContain("**Shoppers can sort a list**");
+    expect(body).not.toContain("How to try it:");
+    expect(body).not.toContain("**`docs/");
+    expect(body).toContain("- a (api): Shoppers can rename an item.");
+  });
+});
+
+describe("what a merge leaves on a pull request (H17)", () => {
+  it("says what happened to a merged gate, and collapses a notice that is still open to Done", async () => {
+    const r = rig([
+      createEpic("w"),
+      gateMessage("gate-w-g1-1", W, "G1"),
+      openChange("change-w-g1-1", W, "G1"),
+    ]);
+    await sync(r.log, undefined, r.run);
+    r.forum.comment(
+      1,
+      "cupola-account",
+      "**Cupola (the AI) says:**\n\nthis conflicts, a long explanation\n\n<!-- cupola:notice conflict:h1 -->",
+    );
+    const pr = r.host.changes.get("#change-w-g1-1");
+    if (pr) pr.state = "merged";
+    await r.log.append(merged("change-w-g1-1", W));
+    await sync(r.log, undefined, r.run);
+    const all = (r.forum.comments_.get(1) ?? []).map((c) => c.body);
+
+    expect(all.some((b) => b.includes("**Resolved.** Accepted: merged into `main`."))).toBe(true);
+    const notice = all.find((b) => b.includes("cupola:notice conflict:h1")) ?? "";
+    expect(notice).toMatch(/\*\*(Done\.|No longer needed:)/);
+    expect(notice).not.toContain("long explanation");
+  });
 });

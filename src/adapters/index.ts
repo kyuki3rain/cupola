@@ -56,6 +56,15 @@ export async function adaptersFor(root: string, say?: (line: string) => void): P
         const path = epicDocPath(await pathsAt(root), work);
         return parseEpicDoc(await git(root, ["show", `${ref}:${path}`]), path).title;
       },
+      epicGoals: async (work) => {
+        const ref = (await fetchDefaultBranch(root).catch(() => undefined))?.ref;
+        if (!ref) return undefined;
+        const path = epicDocPath(await pathsAt(root), work);
+        return parseEpicDoc(await git(root, ["show", `${ref}:${path}`]), path).specs.map((x) => ({
+          id: x.id,
+          ...(x.goal ? { goal: x.goal } : {}),
+        }));
+      },
       epicPath: async (work) => epicDocPath(await pathsAt(root), work),
       epicSpecs: async (work) => {
         const ref = (await fetchDefaultBranch(root).catch(() => undefined))?.ref;

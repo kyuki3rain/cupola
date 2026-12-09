@@ -83,8 +83,10 @@ that); the verify phase runs every step and makes it true:
    **How to try** is a section headed exactly `## How to try`: the human-facing part that the gate shows a person
    (its body is inlined in the pull request). Write it for someone who has never seen the change and will judge
    whether it is good:
-   - Short steps to copy and paste, each with **what it prints or shows** right after it. Use a throwaway
-     directory or a temporary home (`mktemp -d`, a scratch `HOME`), so that nothing of theirs is touched.
+   - House style: a numbered list. Step 1 is "Use a scratch home folder: `<one command>`" (a throwaway
+     directory or temporary home, so that nothing of theirs is touched), and every later step reads
+     "run: `<command>` -> you see: <what it prints or shows>". Commands are meant to be run from the
+     project folder; say so once, in those words, instead of repeating a `cd` in each step.
    - No internal names: no `E1`, `U1`, task numbers, phase names, or file paths of notes. Say what a person
      would say ("create a list, then rename an item").
    - No shell tricks to see a result (no redirects, no pipes to hide output): show the plain command and what

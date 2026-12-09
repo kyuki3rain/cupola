@@ -369,6 +369,8 @@ describe("what a merge answered is said (A5)", () => {
     await sync(r.log, undefined, r.run);
     const closed = said(r, "cupola:notice accepted:", 2)[0] ?? "";
     expect(closed.includes("**No longer needed:** the release step has begun")).toBe(true);
+    // It names the release pull request, with its address.
+    expect(closed).toContain("the release pull request is #");
     expect(said(r, "Merging this pull request releases it", 3)).toHaveLength(1);
     const writes = r.forum.writes.length;
     await sync(r.log, undefined, r.run);
