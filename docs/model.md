@@ -163,7 +163,11 @@ the CLI maps components to repositories and paths. Every spec has two independen
 - A full spec runs the cc-sdd route (acceptance tests written blind from the goals, design, implementation
   of the tasks), then the shared phases: mutation check, doc, review, and e2e where the project has e2e
   environments for the component (the design phase says when it has not, and the phase is skipped).
-  Review sends findings back to implementation, for a few rounds; then they go to a person.
+  Review sends findings back to implementation, for a few rounds; then they go to a person. A phase is
+  given `redoReason` whenever it runs again (the review's findings, what a later phase sent back, a No-Go's
+  reason, a base that moved), a review is given its `round` and `maxRounds`, and every phase after a base
+  was taken in at G2 is given `baseMoved`: notes that cite test counts or other figures from before are
+  refreshed.
 - Light still verifies: code by its tests, a runbook by a rehearsal in a test environment. G2 gets the
   same kind of evidence in either mode.
 - A **runbook** is a document kept in the repository: the steps, how to tell each worked, when to stop,
@@ -199,10 +203,21 @@ A gate is a point fixed in advance where a person must judge.
   change stays, and the gate opens again, as a new round, once the phases are done. `status` shows
   "the base moved" for such a spec from the branches as last fetched (`sync` fetches them); a base that
   is not ahead changes nothing.
-- **What the gate says.** A G2 that is the release (one spec) says so, and that merging it releases the
-  epic. G3 lists the epic's specs, each with its component, mode, delivery, the G2 changes merged into
-  the epic's branch, and where to read how to try it (the spec's note on the epic branch), and ends with
-  "after you merge: the epic is released".
+- **What the gate says.** Each spec of an epic has a one-line `goal` in the epic's front matter: what
+  the user gets from it, in a user's words (optional for older epics, which fall back to the epic's
+  title; `cupola check` and `epic new` warn when it is missing). A G2 says "This spec delivers: <goal>",
+  where to read "How to try" and on which branch, and, when other specs of the epic are not accepted
+  yet, that if one of them is merged first this one may show a conflict, which the AI resolves. A G2
+  that is the release (one spec) says that merging it releases the epic. G3 lists the epic's specs in
+  plain words (`<spec> (<component>): <goal>. How to try it: <note> (on the branch <epic branch>)`),
+  and ends with "after you merge: the epic is released". The mode and the delivery are not repeated at
+  G2 or G3: a person judged them at G1.
+- **What status says.** A running spec or epic says what it waits for, derived from the open gate
+  messages and the accept phase: `waiting at G2`, `waiting at G3`, `being checked as a whole before G3`
+  (the epic's accept phase: after the last G2 and before G3 opens, with nothing for a person to do),
+  `ready for G3` (the AI opens it next). Where the host adapter gives the address of the change that
+  presents a gate, `status`, `sync`, `epic new` and the runs that open a gate print it. `status` and
+  `epic new` warn when the checkout of the default branch is behind origin's.
 - **A gate that needs several merges** (its changes are in several repositories) is answered only when
   all of them are merged.
 - **The release has one fixed order.** Code is deployed first; runbooks are followed after it, in the
@@ -249,14 +264,18 @@ stateDiagram-v2
 - **Gates**: accept is the merge; No-Go sends the spec or catalog back to the phase its reason names
   (the AI asks its author when the reason does not say).
 - **Hold** is the only way a person stops a work. A person says "wait" in any words; the AI shows it
-  back as a hold, and the hold is recorded only when the person confirms. Running specs stop at their
-  next phase boundary.
+  back as a hold, and the hold is recorded only when the person confirms. Until then, and once it is
+  held, no new phase starts: a phase already running may finish and be recorded, and `run next` waits
+  (with a reason that says so). A pause is per work: words about one spec pause the whole epic, which
+  the confirmation says in plain words, together with what stops, what stays (nothing already merged is
+  undone, open pull requests stay as they are) and what each choice does.
 - **Where it goes back to.** "Go on" returns the work to the state it was held from: a draft held
   before G1 returns to before G1, not to running.
 - **The hold question.** A hold opens a blocking AI → person message to the person who held: **go on**,
   **rethink** (epics only: a revision that goes back through G1, deciding for each spec whether it is
   kept, redone, or dropped), or **stop**. Stopping a work is only ever this answer, given explicitly,
-  with a reason.
+  with a reason. The question says what stops and what stays, what each option does, and either what
+  the AI recommends or that it has no recommendation.
 - Blocked runs and decisions during a run open blocking messages too, but they never move the state;
   the work simply waits.
 

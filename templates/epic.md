@@ -6,6 +6,7 @@ title: "{{one line: who can do what once this is done}}"   # inside the quotes, 
 specs:                        # one per component the epic changes
   - id: {{spec-id}}           # kebab-case; names the spec inside this epic
     component: {{component}}
+    goal: "{{what the user gets from this spec, one line in plain words, as a user would say it}}"   # shown to the person who accepts the spec (G2) and the release (G3)
     mode: light               # light | full: the AI's recommendation, judged at G1
     delivery: deploy          # deploy | operation
     changes_catalog: false    # true when the spec changes its component's catalog: it takes the catalog for itself until the epic ends

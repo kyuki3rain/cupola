@@ -20,7 +20,7 @@ import {
   requestsOf,
   unknownNeeds,
 } from "./e2e-locks.js";
-import { type EpicDoc, type EpicSpec, hasEpicBranch } from "./epic-doc.js";
+import { type EpicDoc, type EpicSpec, goalOf, hasEpicBranch } from "./epic-doc.js";
 import { type About, aboutKey } from "./events.js";
 import { openGate } from "./gates.js";
 import { reconcileHolder, whereIAm } from "./holders.js";
@@ -284,7 +284,7 @@ export function describePlan(plan: Plan): { kind: string } & Record<string, unkn
     case "depends":
       return { kind: "waiting", reason: "depends", on: plan.on };
     case "blocked":
-      return { kind: "waiting", reason: "blocked", messages: plan.messages.map(message) };
+      return blockedResult(plan.messages);
     case "gate":
       return { kind: "waiting", reason: "gate", gate: plan.gate.gate, message: message(plan.gate) };
     case "open-gate":
@@ -299,9 +299,17 @@ function describeEpicPlan(plan: EpicPlan): { kind: string } & Record<string, unk
     case "specs":
       return { kind: "specs" };
     case "accept":
-      return { kind: "run", step: "accept" };
+      return {
+        kind: "run",
+        step: "accept",
+        why: "every spec passed G2; the epic is checked as a whole (its goals, on the epic's branch) before G3 opens. Nothing for a person yet",
+      };
     case "open-g3":
-      return { kind: "run", step: "open-g3" };
+      return {
+        kind: "run",
+        step: "open-g3",
+        why: "the epic as a whole checks out; G3, the release, opens next. Nothing for a person yet",
+      };
     case "g3":
       return { kind: "waiting", reason: "gate", gate: "G3", message: message(plan.gate) };
     case "g3-refused":
@@ -309,8 +317,29 @@ function describeEpicPlan(plan: EpicPlan): { kind: string } & Record<string, unk
     case "no-go":
       return { kind: "waiting", reason: "no-go-follow-up", message: plan.message };
     case "blocked":
-      return { kind: "waiting", reason: "blocked", messages: plan.messages.map(message) };
+      return blockedResult(plan.messages);
   }
+}
+
+/**
+ * What waiting on blocking messages says. While a pause (a hold) waits for its person to confirm,
+ * the AI may carry on a phase that is already running (it finishes and is recorded) but starts no
+ * next one: `run next` waits, and says so.
+ */
+function blockedResult(messages: OpenMessage[]): { kind: string } & Record<string, unknown> {
+  const pause = messages.find(
+    (m) => m.messageKind === "confirmation" && m.proposal?.kind === "hold",
+  );
+  return {
+    kind: "waiting",
+    reason: "blocked",
+    messages: messages.map(message),
+    ...(pause
+      ? {
+          why: `${pause.addressee ?? "A person"} was asked to confirm a pause (${pause.id}): a phase that is already running may finish and be recorded, but no next phase starts until the pause is confirmed (then the work is held) or cancelled (then it carries on)`,
+        }
+      : {}),
+  };
 }
 
 /**
@@ -337,6 +366,15 @@ export async function runNextWork(ctx: Ctx, work: string) {
       : runnable.length > 0 || (epic.kind === "run" && epic.step !== "redo")
         ? "run"
         : "waiting";
+  // A released epic may leave branches on origin: say which, so that a person can delete them on the host.
+  const tidy = w.state === "done" ? await runFinish(ctx, work, { dryRun: true }) : undefined;
+  const finish =
+    tidy && (("left" in tidy && tidy.left.length > 0) || "hint" in tidy)
+      ? {
+          ...("left" in tidy && tidy.left.length > 0 ? { left: tidy.left } : {}),
+          ...("hint" in tidy ? { hint: tidy.hint, remoteBranches: tidy.remoteBranches } : {}),
+        }
+      : undefined;
   return {
     work,
     state: w.state,
@@ -344,6 +382,7 @@ export async function runNextWork(ctx: Ctx, work: string) {
     runnable,
     specs,
     epic,
+    ...(finish ? { finish } : {}),
     ...(open.length > 0 ? { unanswered: open } : {}),
   };
 }
@@ -365,9 +404,18 @@ export interface PhaseGiven {
   feature: string;
   /** Where the phase writes its outcome (JSON), for the runner to record. */
   outcome: string;
+  /**
+   * Why the phase runs again, whenever it does (a review's findings, a mutation or doc phase that sent
+   * work back, a No-Go's reason, a base that moved). Absent on a first run.
+   */
   redoReason?: string;
-  /** For a review: which round this is, and how many a spec gets before findings go to a person. */
-  review?: { round: number; of: number };
+  /** Set when the base was taken in at the gate: refresh notes that cite test counts or other figures. */
+  baseMoved?: string;
+  /**
+   * For a review: which round this is, and how many a spec gets before findings go to a person
+   * (`of` is the same number as `maxRounds`).
+   */
+  review?: { round: number; maxRounds: number; of: number };
   /** The shared e2e environments the phase may use: it holds them until it is recorded. */
   locks?: string[];
   /** Where the e2e profile is, for a phase that may need environments. */
@@ -492,7 +540,7 @@ async function sendBackBaseMoved(
   await appendEvent(ctx, "phase.finished", specAbout(work, spec.id), {
     phase: "base",
     outcome: { kind: "redo", from: to },
-    note: `The base ${from} moved and was taken in at G2${shown ? `; what came in changed: ${shown}` : ""}. Verify the spec as it is now.`,
+    note: `The base ${from} moved and was taken in at G2${shown ? `; what came in changed: ${shown}` : ""}. Verify the spec as it is now, and refresh every note that cites test counts or other figures from before the base moved.`,
   });
   return to;
 }
@@ -639,7 +687,7 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
       about,
       gate: "G2",
       targets: [{ repo: place.repo, root, branch, ...(multi ? { base: base.name } : {}) }],
-      what: `accept spec ${specId} of epic ${work}: ${doc.title}${multi ? ` (merging it into ${base.name} takes it in; G3 releases the epic)` : " (it is the release: merging it releases the epic)"}. To judge it, read how to try it in ${specDir(await pathsAt(ctx.root), work, specId)}/${spec.mode === "light" ? "note.md" : "notes/impl.md"}`,
+      what: g2What(await pathsAt(ctx.root), st, doc, work, spec, branch),
       details: [
         multi
           ? `After you merge: the spec is taken into ${base.name}; the epic is not released yet (G3 releases it once every spec has passed G2).`
@@ -679,10 +727,11 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
     feature: `${work}-${specId}`,
     outcome: outcomePath(work, specId, plan.phase),
     ...(plan.redoReason === undefined ? {} : { redoReason: plan.redoReason }),
+    ...(plan.baseMoved === undefined ? {} : { baseMoved: plan.baseMoved }),
     ...decidedGiven(st, work),
     ...(plan.reviewRound === undefined
       ? {}
-      : { review: { round: plan.reviewRound, of: REVIEW_ROUNDS } }),
+      : { review: { round: plan.reviewRound, maxRounds: REVIEW_ROUNDS, of: REVIEW_ROUNDS } }),
     ...(e2e ? e2eGiven(e2e, granted?.environments) : {}),
   };
   return {
@@ -727,28 +776,45 @@ async function epicTreesTakenIn(ctx: Ctx, doc: EpicDoc, work: string) {
   return { trees };
 }
 
+/** Where a spec's note for people is, relative to its worktree: where "How to try" is read. */
+const noteFile = (paths: Paths, work: string, spec: EpicSpec): string =>
+  `${specDir(paths, work, spec.id)}/${spec.mode === "light" ? "note.md" : "notes/impl.md"}`;
+
 /**
- * What G3 releases, for the person who judges it: each spec of the epic with what it delivers,
- * the G2 changes already merged into the epic's branch, and where to read how to try it. Ends with
- * what the merge does.
+ * What G2 says it asks, in a person's words: what the spec delivers, where to read how to try it
+ * (and on which branch), and, when other specs of the epic are still to come, that a conflict is
+ * the AI's to resolve. The mode and the delivery are not told here: a person judged them at G1.
  */
-function releaseDetails(paths: Paths, st: State, doc: EpicDoc, work: string): string[] {
-  const out = [`This releases epic ${work}, which holds ${doc.specs.length} specs:`];
-  for (const s of doc.specs) {
-    const merged = Object.values(st.derived.changes)
-      .filter(
-        (c) =>
-          c.gate === "G2" &&
-          c.status === "merged" &&
-          c.about.kind === "spec" &&
-          c.about.work === work &&
-          c.about.spec === s.id,
-      )
-      .map((c) => `${c.ref} into ${c.base ?? "the default branch"} (${c.repo})`);
-    out.push(
-      `- ${s.id} [${s.component}, ${s.mode}, delivered by ${s.delivery}]: G2 merged: ${merged.join("; ") || "none recorded"}. How to try it: ${specDir(paths, work, s.id)}/${s.mode === "light" ? "note.md" : "notes/impl.md"} (on ${epicBranch(work)})`,
+export function g2What(
+  paths: Paths,
+  st: State,
+  doc: EpicDoc,
+  work: string,
+  spec: EpicSpec,
+  branch: string,
+) {
+  const others =
+    hasEpicBranch(doc) &&
+    doc.specs.some(
+      (s) => s.id !== spec.id && st.derived.works[work]?.specs[s.id]?.state !== "done",
     );
-  }
+  return `accept spec ${spec.id} (${spec.component}) of epic "${doc.title}". This spec delivers: ${goalOf(doc, spec)}.${hasEpicBranch(doc) ? "" : " It is the whole epic, so merging it is the release."} To judge it, follow "How to try" in ${noteFile(paths, work, spec)} (on the branch ${branch}, which the pull request shows)${
+    others
+      ? ". Other specs of this epic are not accepted yet: if one of them is merged first, this one may show a conflict, which the AI resolves"
+      : ""
+  }`;
+}
+
+/**
+ * What G3 releases, for the person who judges it: each spec of the epic in plain words (what it
+ * delivers, and where to read how to try it, on which branch). Ends with what the merge does.
+ */
+function releaseDetails(paths: Paths, doc: EpicDoc, work: string): string[] {
+  const out = [`This releases epic "${doc.title}", which holds ${doc.specs.length} specs:`];
+  for (const s of doc.specs)
+    out.push(
+      `- ${s.id} (${s.component}): ${goalOf(doc, s)}. How to try it: ${noteFile(paths, work, s)} (on the branch ${epicBranch(work)})`,
+    );
   out.push("After you merge: the epic is released.");
   return out;
 }
@@ -792,7 +858,7 @@ export async function runGate(ctx: Ctx, work: string, lock: LockOptions) {
     gate: "G3",
     targets,
     what: `release epic ${work}: ${doc.title}`,
-    details: releaseDetails(await pathsAt(ctx.root), st, doc, work),
+    details: releaseDetails(await pathsAt(ctx.root), doc, work),
   });
   await release(ctx, await loadState(ctx, { ingest: false }), right);
   return {
@@ -1345,7 +1411,27 @@ export async function runFinish(ctx: Ctx, work: string, opts: { dryRun?: boolean
       if (await treeLeft(t.main, t.branch)) left.push(t.branch);
     } else removed.push(...(await removeTree(t.main, t.branch)));
   }
-  return { work, state: w.state, removed, ...(opts.dryRun ? { left } : {}) };
+  // What the host does not delete by itself stays on origin: a person may delete it there.
+  const remote: string[] = [];
+  if (ended)
+    for (const t of targets) {
+      const found = await git(t.main, ["ls-remote", "--heads", "origin", `refs/heads/${t.branch}`])
+        .then((out) => out.trim() !== "")
+        .catch(() => false);
+      if (found && !remote.includes(t.branch)) remote.push(t.branch);
+    }
+  return {
+    work,
+    state: w.state,
+    removed,
+    ...(opts.dryRun ? { left } : {}),
+    ...(remote.length > 0
+      ? {
+          remoteBranches: remote,
+          hint: `these branches remain on origin and can be deleted on the host: ${remote.join(", ")}`,
+        }
+      : {}),
+  };
 }
 
 export { epicWorktreeName };

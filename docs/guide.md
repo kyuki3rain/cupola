@@ -160,7 +160,8 @@ People never give IDs or structure. Say what you mean, in a session or on the ho
   answer B to the question on authentication; the run resumes") and take effect only when you confirm.
   When several readings are possible, the AI offers them as options. A misreading can never move work.
 - **Hold.** "Wait" in any words is the only way to stop a work. The AI shows it back as a hold; once you
-  confirm, running specs stop at their next phase boundary.
+  confirm, no new phase starts (a phase already running may finish). A pause is per work: words about one
+  spec pause the whole epic, nothing already merged is undone, and the confirmation says so.
 - **The hold question.** Once a work is held, the AI asks whoever held it: **go on**, **rethink** (an
   epic only: it goes back through G1, and each spec is kept or redone), or **stop** (with a reason).
   Stopping is only ever this answer.

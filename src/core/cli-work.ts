@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { Io } from "../io.js";
+import { type Host, urlSuffix, urlsOf, withUrls } from "./cli-host.js";
 import { appendEvent, eventOf, openCtx } from "./ctx.js";
 import { epicNew, epicRevise, epicTemplate, parseDecisions } from "./epic.js";
 import { aboutKey } from "./events.js";
@@ -70,18 +71,25 @@ export function seconds(v: string | undefined, flag: string, fallback: number): 
   return n;
 }
 
-export async function syncCommand(io: Io, opts: WorkOptions): Promise<number> {
+export async function syncCommand(io: Io, opts: WorkOptions, host?: Host): Promise<number> {
   const ctx = await openCtx(io, opts.session);
   const st = await loadState(ctx);
+  const shown = (await host?.reconcile()) ?? { did: [], urls: {} };
+  const lines = [
+    ...st.ingested.map((e) => `${e.kind} ${"change" in e ? e.change : ""} (${aboutKey(e.about)})`),
+    ...shown.did,
+  ];
+  // Where each open change is presented, when the host said.
+  const presented = Object.values(st.derived.changes)
+    .filter((c) => c.status === "open" && shown.urls[c.change])
+    .map((c) => `${c.change} (${aboutKey(c.about)}, ${c.gate}): ${shown.urls[c.change]}`);
   show(
     io,
     opts,
-    { ingested: st.ingested },
-    st.ingested.length === 0
-      ? "nothing new in git"
-      : st.ingested
-          .map((e) => `${e.kind} ${"change" in e ? e.change : ""} (${aboutKey(e.about)})`)
-          .join("\n"),
+    { ingested: st.ingested, did: shown.did, urls: shown.urls },
+    lines.length === 0 && presented.length === 0
+      ? "nothing new in git or on the host"
+      : [...lines, ...presented.map((p) => `presented: ${p}`)].join("\n"),
   );
   return 0;
 }
@@ -117,6 +125,7 @@ export async function epicCommand(
   sub: string | undefined,
   id: string | undefined,
   opts: WorkOptions,
+  host?: Host,
 ): Promise<number> {
   if (sub === "template") {
     io.out(epicTemplate().trimEnd());
@@ -127,21 +136,25 @@ export async function epicCommand(
   const ctx = await openCtx(io, opts.session);
   const text = await input(io, opts.file);
   if (sub === "new") {
-    const r = await epicNew(ctx, id, text, opts.from ?? "a request");
+    const created = await epicNew(ctx, id, text, opts.from ?? "a request");
+    const r = withUrls(created, (await host?.reconcile())?.urls ?? {});
+    for (const w of r.warnings) io.err(`warning: ${w}`);
     show(
       io,
       opts,
       r,
-      `epic ${r.work} created on ${r.branch} (${r.worktree}); G1 is open: ${r.gate}`,
+      `epic ${r.work} created on ${r.branch} (${r.worktree}); G1 is open: ${r.gate}${urlSuffix(urlsOf(r))}`,
     );
   } else {
-    const r = await epicRevise(ctx, id, text, parseDecisions(opts.spec));
+    const revised = await epicRevise(ctx, id, text, parseDecisions(opts.spec));
+    const r = withUrls(revised, (await host?.reconcile())?.urls ?? {});
+    for (const w of r.warnings) io.err(`warning: ${w}`);
     show(
       io,
       opts,
       r,
       r.reopened
-        ? `epic ${id} revised; G1 opened again: ${r.gate}`
+        ? `epic ${id} revised; G1 opened again: ${r.gate}${urlSuffix(urlsOf(r))}`
         : `epic ${id} revised; G1 is still open`,
     );
   }
@@ -153,6 +166,7 @@ export async function runCommand(
   sub: string | undefined,
   target: string | undefined,
   opts: WorkOptions,
+  host?: Host,
 ): Promise<number> {
   if (
     !target ||
@@ -170,13 +184,21 @@ export async function runCommand(
       io,
       opts,
       r,
-      `${r.work}: ${r.kind}${r.runnable.length > 0 ? ` (${r.runnable.join(", ")})` : ""}`,
+      `${r.work}: ${r.kind}${r.runnable.length > 0 ? ` (${r.runnable.join(", ")})` : ""}${"why" in r.epic ? `; ${String(r.epic.why)}` : ""}${r.finish && "hint" in r.finish ? `\n${r.finish.hint}` : ""}`,
     );
     return 0;
   }
   if (sub === "finish") {
     const r = await runFinish(await openCtx(io, opts.session), work);
-    show(io, opts, r, r.removed.length === 0 ? "nothing to tidy up" : r.removed.join("\n"));
+    show(
+      io,
+      opts,
+      r,
+      [
+        r.removed.length === 0 ? "nothing to tidy up" : r.removed.join("\n"),
+        ...("hint" in r ? [r.hint] : []),
+      ].join("\n"),
+    );
     return 0;
   }
   // The right to run and the outcome of a phase belong to a session: it must say which.
@@ -187,15 +209,16 @@ export async function runCommand(
     );
   const ctx = await openCtx(io, session);
   if (sub === "next") {
-    const r = await runNextSpec(ctx, work, needSpec(), {
+    const next = await runNextSpec(ctx, work, needSpec(), {
       timeoutSeconds: seconds(opts.timeout, "--timeout", 0),
       intervalSeconds: seconds(opts.interval, "--interval", 5) || 5,
     });
+    const r = "opened" in next ? withUrls(next, (await host?.reconcile())?.urls ?? {}) : next;
     show(
       io,
       opts,
       r,
-      `${work}/${spec}: ${r.kind}${"phase" in r ? ` ${r.phase}` : "reason" in r ? ` (${r.reason})` : ""}`,
+      `${work}/${spec}: ${r.kind}${"phase" in r ? ` ${r.phase}` : "reason" in r ? ` (${r.reason})` : ""}${urlSuffix(urlsOf(r))}`,
     );
     return 0;
   }
@@ -218,11 +241,19 @@ export async function runCommand(
   }
   if (sub === "gate") {
     if (spec) throw new Error("gate takes <work>");
-    const r = await runGate(ctx, work, {
+    const gate = await runGate(ctx, work, {
       timeoutSeconds: seconds(opts.timeout, "--timeout", 0),
       intervalSeconds: seconds(opts.interval, "--interval", 5) || 5,
     });
-    show(io, opts, r, `${work}: ${r.kind}${"reason" in r ? ` (${r.reason})` : ""}`);
+    const r = "opened" in gate ? withUrls(gate, (await host?.reconcile())?.urls ?? {}) : gate;
+    show(
+      io,
+      opts,
+      r,
+      "opened" in r && "message" in r
+        ? `${work}: G3 opened: ${r.message}${urlSuffix(urlsOf(r))}`
+        : `${work}: ${r.kind}${"reason" in r ? ` (${r.reason})` : ""}`,
+    );
     return 0;
   }
   if (sub === "accept") {

@@ -37,6 +37,8 @@ export type Plan =
       needs?: string[];
       /** For a review: which round this is, from 1. */
       reviewRound?: number;
+      /** The base was taken in at the gate: notes citing figures from before are refreshed. */
+      baseMoved?: string;
     };
 
 export function specAbout(work: string, spec: string): Extract<About, { kind: "spec" }> {
@@ -85,6 +87,7 @@ export function planSpec(st: State, work: string, spec: EpicSpec): Plan {
     phases: PHASES[mode],
     ...(p.redoReason === undefined ? {} : { redoReason: p.redoReason }),
     ...(p.needs === undefined ? {} : { needs: p.needs }),
+    ...(p.baseMoved === undefined ? {} : { baseMoved: p.baseMoved }),
     ...(phase === "review" && mode === "full" ? { reviewRound: (p.reviewRounds ?? 0) + 1 } : {}),
   };
 }

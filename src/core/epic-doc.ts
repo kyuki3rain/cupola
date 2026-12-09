@@ -25,6 +25,12 @@ export const EpicSpec = z.strictObject({
   /** Names the spec inside its epic. */
   id: name,
   component: name,
+  /**
+   * What the user gets from this spec, one line in plain words, as a user would say it. Gate texts
+   * show it to the person who judges the spec. Optional for epics written before it existed; `cupola
+   * check` warns when it is missing.
+   */
+  goal: z.string().min(1).optional(),
   mode: z.enum(SPEC_MODES),
   delivery: z.enum(SPEC_DELIVERIES),
   /** Specs whose G2 must pass before this one starts. */
@@ -70,6 +76,14 @@ export function parseEpicDoc(text: string, file = "the epic"): EpicDoc {
     throw new Error(`${file}: the specs' dependencies go in a circle`);
   return doc;
 }
+
+/** The specs of an epic that have no `goal`: a warning for the epic's author, never a refusal. */
+export const specsWithoutGoal = (doc: EpicDoc): string[] =>
+  doc.specs.filter((s) => s.goal === undefined).map((s) => s.id);
+
+/** What a spec delivers in a person's words: its goal, or the epic's title when it has none. */
+export const goalOf = (doc: EpicDoc, spec: EpicSpec): string =>
+  (spec.goal ?? doc.title).trim().replace(/[.。]+$/, "");
 
 /**
  * The specs in an order that respects their dependencies (a spec after what it depends on), the

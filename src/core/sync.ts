@@ -72,9 +72,24 @@ export type Inbound =
     }
   | { kind: "closed"; change: string; by: string; hostId: string };
 
+/** A change as the host presents it: Cupola's id for it, and where a person finds it. */
+export interface HostChange {
+  /** The change's id in the log (`change-...`). */
+  change: string;
+  /** Where a person opens it on the host (a pull request's address). Printed only when present. */
+  url?: string;
+}
+
 export interface Report {
   /** What did not go as it should, for people: the host was unreachable, one change failed. */
   warnings: string[];
+  /**
+   * What the adapter did this time, one short line each ("posted gate message on <place>"): shown
+   * by `sync` so that it does not say "nothing new" when the host was acted on. Nothing to say: absent.
+   */
+  did?: string[];
+  /** The changes the adapter presents on the host now, with their addresses where it has them. */
+  changes?: HostChange[];
 }
 
 /**
@@ -160,7 +175,16 @@ function refused(
  * answer) before it is written: what would not count is not written.
  */
 export async function ingestAdapters(log: Log, run: AdapterRun): Promise<string[]> {
+  return (await ingestAdaptersReport(log, run)).warnings;
+}
+
+/** `ingestAdapters`, and a line for each thing it read from a host and wrote to the log. */
+export async function ingestAdaptersReport(
+  log: Log,
+  run: AdapterRun,
+): Promise<{ warnings: string[]; did: string[] }> {
   const warnings: string[] = [];
+  const did: string[] = [];
   const now = run.now ?? (() => new Date());
   for (const adapter of run.adapters) {
     let events: Event[];
@@ -230,28 +254,47 @@ export async function ingestAdapters(log: Log, run: AdapterRun): Promise<string[
       }
       events.push(event);
       seen.add(key);
+      did.push(
+        event.kind === "choice.made"
+          ? `read ${event.option} on ${event.message} (${adapter.name})`
+          : event.kind === "change.closed"
+            ? `read that ${event.change} was closed (${adapter.name})`
+            : `read words from ${item.kind === "words" ? item.author : "a person"} (${adapter.name})`,
+      );
     }
   }
-  return warnings;
+  return { warnings, did };
 }
 
 // --- reconcile --------------------------------------------------------------------------
 
 /** Makes each host show what the log derives to. A failure of one adapter does not stop the others. */
 export async function reconcileAdapters(log: Log, run: AdapterRun): Promise<string[]> {
+  return (await reconcileAdaptersReport(log, run)).warnings;
+}
+
+/** `reconcileAdapters`, and what the adapters did and the changes they present. */
+export async function reconcileAdaptersReport(
+  log: Log,
+  run: AdapterRun,
+): Promise<{ warnings: string[]; did: string[]; changes: HostChange[] }> {
   const warnings: string[] = [];
-  if (run.adapters.length === 0) return warnings;
+  const did: string[] = [];
+  const changes: HostChange[] = [];
+  if (run.adapters.length === 0) return { warnings, did, changes };
   const events = (await log.read()).events.map((e) => e.event);
   const view = viewOf(derive(events, { trusted: run.trusted }));
   for (const adapter of run.adapters) {
     try {
       const report = await adapter.reconcile(view);
       warnings.push(...report.warnings.map((w) => `${adapter.name}: ${w}`));
+      did.push(...(report.did ?? []));
+      changes.push(...(report.changes ?? []));
     } catch (error) {
       warnings.push(`${adapter.name}: ${(error as Error).message}`);
     }
   }
-  return warnings;
+  return { warnings, did, changes };
 }
 
 export async function sync(log: Log, since?: string, run?: AdapterRun): Promise<Synced> {

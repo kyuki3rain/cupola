@@ -8,6 +8,7 @@ import { trackerFor } from "../tracker/index.js";
 import type { Tracker } from "../tracker/tracker.js";
 import { caseStep, workEvidence } from "./case.js";
 import { criteriaOfText, parseCaseDoc } from "./case-doc.js";
+import type { Host } from "./cli-host.js";
 import { epicCommand, input, show, type WorkOptions } from "./cli-work.js";
 import { appendEvent, type Ctx, eventOf, openCtx } from "./ctx.js";
 import { aboutKey, type By, type Event } from "./events.js";
@@ -292,13 +293,14 @@ export async function epicNewServing(
   id: string | undefined,
   cases: string[],
   opts: CaseOptions,
+  host?: Host,
 ): Promise<number> {
   const ctx = await openCtx(io, opts.session);
   const st = await loadState(ctx, { ingest: false });
   for (const c of cases) {
     if (caseOf(st, c).state === "resolved") throw new Error(`case ${c} is resolved already`);
   }
-  const code = await epicCommand(io, "new", id, opts);
+  const code = await epicCommand(io, "new", id, opts, host);
   if (code !== 0 || !id) return code;
   for (const c of cases)
     await appendEvent(ctx, "case.linked", { kind: "case", id: c }, { work: id });

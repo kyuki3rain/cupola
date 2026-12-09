@@ -55,7 +55,7 @@ export interface CatalogGiven {
   decisions?: string;
   outcome: string;
   redoReason?: string;
-  review?: { round: number; of: number };
+  review?: { round: number; maxRounds: number; of: number };
 }
 
 /** The decisions text the catalog was created with. */
@@ -159,7 +159,7 @@ export async function runNextCatalog(ctx: Ctx, work: string, lock: LockOptions) 
     ...(plan.redoReason === undefined ? {} : { redoReason: plan.redoReason }),
     ...(plan.reviewRound === undefined
       ? {}
-      : { review: { round: plan.reviewRound, of: REVIEW_ROUNDS } }),
+      : { review: { round: plan.reviewRound, maxRounds: REVIEW_ROUNDS, of: REVIEW_ROUNDS } }),
   };
   return { work, kind: "phase", phase: plan.phase, skill: plan.skill, phases: plan.phases, given };
 }

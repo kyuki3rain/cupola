@@ -45,6 +45,64 @@ function assertExists(st: State, about: About): void {
     throw new Error(`there is no case ${about.id}`);
 }
 
+/**
+ * What a person is shown to confirm a pause, in plain words: what stops, what stays, what each
+ * choice does. A pause is per work, so words about one spec pause the whole epic, which is said.
+ */
+export function holdConfirmationText(
+  w: { id: string; kind: string },
+  spec: string | undefined,
+  understood: string,
+): string {
+  const what = w.kind === "epic" ? "epic" : w.kind;
+  return [
+    `Pause ${what} ${w.id}?`,
+    ...(spec === undefined
+      ? []
+      : [
+          `Your words were about spec ${spec}, but a pause is per work, so the whole ${what} pauses, not only that spec.`,
+        ]),
+    `If you confirm, the AI starts no new step of ${w.id}; a step that is already running may finish and be recorded. Nothing already merged is undone, and the open pull requests stay as they are.`,
+    `After that you are asked what to do with it: go on${w.kind === "epic" ? ", rethink it" : ""}, or stop it. Cancel: nothing changes and the work carries on.`,
+    `What I understood: ${understood}`,
+  ].join(" ");
+}
+
+/** The options of the hold question, each saying what it does. */
+function holdOptions(kind: string) {
+  return [
+    { key: HOLD_OPTIONS.goOn, label: "Go on: the AI picks up where it stopped" },
+    ...(kind === "epic"
+      ? [
+          {
+            key: HOLD_OPTIONS.rethink,
+            label:
+              "Rethink: the epic goes back to its start (G1) to be rewritten, and you say for each spec whether to keep, redo or drop what was done",
+          },
+        ]
+      : []),
+    {
+      key: HOLD_OPTIONS.stop,
+      label:
+        "Stop for good (say why): nothing more is built; what was already merged stays in the code",
+    },
+  ];
+}
+
+/** The hold question in plain words: what stops, what stays, what each option does, and the AI's recommendation or that it has none. */
+function holdQuestionText(
+  w: { id: string; kind: string; heldBy?: string | undefined },
+  options: { key: string; label: string }[],
+  recommendation: string | undefined,
+): string {
+  const picked = options.find((o) => o.key === recommendation);
+  return [
+    `${w.kind === "epic" ? "Epic" : w.kind === "catalog" ? "Catalog" : "Operation"} ${w.id} is paused${w.heldBy ? ` at ${w.heldBy}'s request` : ""}. The AI starts no new step of it, and nothing already merged is undone.`,
+    `What should happen? ${options.map((o) => `${o.key} - ${o.label}.`).join(" ")}`,
+    picked ? `I recommend ${picked.key}.` : "I have no recommendation.",
+  ].join(" ");
+}
+
 const newId = (prefix: string) => `${prefix}-${randomBytes(3).toString("hex")}`;
 
 // --- say ----------------------------------------------------------------------
@@ -211,6 +269,8 @@ export async function interpret(
   let about: About;
   let options: { key: string; label?: string }[];
   let extra: Record<string, unknown>;
+  let held: { id: string; kind: string } | undefined;
+  let heldSpec: string | undefined;
   let recorded:
     | { kind: "answer"; message: string; option: string }
     | { kind: "hold" }
@@ -233,6 +293,9 @@ export async function interpret(
     const work = reading.work ?? wordsWork;
     checkProposal(st, ctx, person, { kind: "hold" }, work);
     about = { kind: "work", id: work ?? "" };
+    held = work === undefined ? undefined : st.derived.works[work];
+    heldSpec =
+      reading.work === undefined && words.about.kind === "spec" ? words.about.spec : undefined;
     options = [{ key: CONFIRM_OPTIONS.confirm }, { key: CONFIRM_OPTIONS.cancel }];
     extra = { proposal: { kind: "hold" } };
     recorded = { kind: "hold" };
@@ -254,7 +317,7 @@ export async function interpret(
   await appendEvent(ctx, "message.opened", about, {
     id: message,
     messageKind: "confirmation",
-    text: reading.text,
+    text: held ? holdConfirmationText(held, heldSpec, reading.text) : reading.text,
     blocking: true,
     addressee: person,
     options,
@@ -323,20 +386,14 @@ export async function ask(
     if (w.state !== "held") throw new Error(`${w.id} is ${w.state}: only a held work is asked`);
     if (st.derived.open.some((m) => m.messageKind === "hold-question" && workOf(m.about) === w.id))
       throw new Error(`the hold question of ${w.id} is already open`);
-    const options = [
-      { key: HOLD_OPTIONS.goOn, label: "Go on, back to where it was" },
-      ...(w.kind === "epic"
-        ? [{ key: HOLD_OPTIONS.rethink, label: "Rethink: the epic goes back through G1" }]
-        : []),
-      { key: HOLD_OPTIONS.stop, label: "Stop, with a reason" },
-    ];
+    const options = holdOptions(w.kind);
     if (given.recommendation && !options.some((o) => o.key === given.recommendation))
       throw new Error(
         `${given.recommendation} is not one of ${options.map((o) => o.key).join(", ")}`,
       );
     about = { kind: "work", id: w.id };
     message = {
-      text: given.text ?? `${w.id} is held. Go on, rethink, or stop?`,
+      text: given.text ?? holdQuestionText(w, options, given.recommendation),
       blocking: true,
       // Asked of the person who held it, whoever else is trusted.
       ...(w.heldBy ? { addressee: w.heldBy } : {}),

@@ -13,7 +13,7 @@ import {
 } from "../check.js";
 import { type Config, epicPath, loadConfig, resolveComponents } from "../config.js";
 import { parseEntries } from "../core/entries.js";
-import { assertSupported, parseEpicDoc } from "../core/epic-doc.js";
+import { assertSupported, parseEpicDoc, specsWithoutGoal } from "../core/epic-doc.js";
 import { parseRunbook } from "../core/runbook-doc.js";
 import { checkProfile, E2E_PROFILE } from "../e2e.js";
 import { git, originDefaultBranch } from "../git.js";
@@ -132,10 +132,15 @@ export async function check(io: Io, opts: { json: boolean }): Promise<number> {
     ...(await checkAdrs(root, config.paths.adr)),
     ...(await checkE2eProfile(root, config)),
   ];
-  if (opts.json) io.out(JSON.stringify({ ok: problems.length === 0, problems }));
+  const errors = problems.filter((p) => p.severity !== "warning");
+  if (opts.json) io.out(JSON.stringify({ ok: errors.length === 0, problems }));
   else if (problems.length === 0) io.out("No problems found.");
-  else for (const p of problems) io.out(`${p.file}${p.line ? `:${p.line}` : ""}: ${p.message}`);
-  return problems.length === 0 ? 0 : 1;
+  else
+    for (const p of problems)
+      io.out(
+        `${p.severity === "warning" ? "warning: " : ""}${p.file}${p.line ? `:${p.line}` : ""}: ${p.message}`,
+      );
+  return errors.length === 0 ? 0 : 1;
 }
 
 /** The e2e profile, when the repository has one. */
@@ -180,6 +185,12 @@ async function checkEpics(root: string, config: Config): Promise<Problem[]> {
           });
       if (text.includes("{{"))
         problems.push({ file: path, message: "template placeholder left ({{…}})" });
+      for (const spec of specsWithoutGoal(doc))
+        problems.push({
+          file: path,
+          severity: "warning",
+          message: `spec ${spec} has no goal: say in one line what the user gets from it (gate texts show it)`,
+        });
     } catch (error) {
       problems.push({ file: path, message: (error as Error).message.replace(`${path}: `, "") });
     }

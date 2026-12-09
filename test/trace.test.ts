@@ -456,6 +456,29 @@ describe("cupola check", () => {
     );
   });
 
+  it("warns, without failing, about a spec with no goal", async () => {
+    const dir = repo();
+    writeFileSync(
+      join(dir, "services", "api", "test", "share.test.ts"),
+      '// @req sharing.owner-shares-by-email\nit("creates one share", () => {});\n',
+    );
+    await cupola(dir, "trace", "--index");
+    mkdirSync(join(dir, ".cupola/epics/shared-lists"), { recursive: true });
+    writeFileSync(
+      join(dir, ".cupola/epics/shared-lists/epic.md"),
+      '---\nkind: epic\nmethod: 1\nid: shared-lists\ntitle: "Lists can be shared"\nspecs:\n  - id: api\n    component: api\n    mode: light\n    delivery: deploy\n---\n\n# Lists\n',
+    );
+    const { code, json } = await cupola(dir, "check");
+    expect(code).toBe(0);
+    expect(json.ok).toBe(true);
+    expect(json.problems).toEqual([
+      expect.objectContaining({
+        severity: "warning",
+        message: expect.stringMatching(/spec api has no goal/),
+      }),
+    ]);
+  });
+
   it("passes a clean catalog", async () => {
     const dir = repo();
     writeFileSync(
