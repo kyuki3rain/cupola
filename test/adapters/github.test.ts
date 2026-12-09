@@ -474,12 +474,13 @@ describe("what the pull request says", () => {
     const r = rig([...atG1(), question("q1", W)]);
     await sync(r.log, undefined, r.run);
     const q = (r.forum.comments_.get(1) ?? []).find((c) => c.body.includes("message q1"));
-    expect(q?.body.startsWith("**Question**")).toBe(true);
+    expect(q?.body.startsWith("**Cupola (the AI) says:**")).toBe(true);
+    expect(q?.body).toContain("**Question**");
     expect(q?.body.trimEnd().endsWith("<!-- cupola:message q1 -->")).toBe(true);
     await r.log.append(answer("q1", "b", "alice", "because"));
     await sync(r.log, undefined, r.run);
     const closed = (r.forum.comments_.get(1) ?? []).find((c) => c.body.includes("message q1"));
-    expect(closed?.body.startsWith("**Closed.**")).toBe(true);
+    expect(closed?.body).toContain("**Closed.**");
     expect(closed?.body.trimEnd().endsWith("<!-- cupola:closed -->")).toBe(true);
     const writes = r.forum.writes.length;
     await sync(r.log, undefined, r.run);

@@ -367,7 +367,7 @@ describe("what a merge answered is said (A5)", () => {
     await r.log.append(openChange("c3", W, "G3"));
     await sync(r.log, undefined, r.run);
     const closed = said(r, "Both specs are accepted", 2)[0] ?? "";
-    expect(closed.startsWith("**Closed.** The release step has begun")).toBe(true);
+    expect(closed.includes("**Closed.** The release step has begun")).toBe(true);
     expect(closed).toContain("> Both specs are accepted");
     expect(said(r, "Merging this pull request releases it", 3)).toHaveLength(1);
     const writes = r.forum.writes.length;

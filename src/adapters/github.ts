@@ -3,7 +3,7 @@ import { type About, aboutKey, REJECT_OPTION } from "../core/events.js";
 import { ordinal, roundOfGate } from "../core/gates.js";
 import { epicBranch, specBranch } from "../core/names.js";
 import type { Adapter, Inbound, View, WorkView } from "../core/sync.js";
-import type { Change, CodeHost } from "../host/host.js";
+import type { Change, CodeHost, ListedChange } from "../host/host.js";
 import type { Forum, HostComment } from "./github-forum.js";
 import {
   capped,
@@ -12,6 +12,7 @@ import {
   isNotice,
   isOwn,
   isReleaseNote,
+  isRetiredNotice,
   messageOf,
   noticeKeyOf,
   parseCommand,
@@ -112,6 +113,7 @@ const ownGate = (c: ChangeState, m: OpenMessage) =>
  */
 export function wantDraft(work: WorkView | undefined, c: ChangeState): boolean {
   return (
+    work?.state === "held" ||
     (work?.open.some(
       (m) =>
         m.blocking &&
@@ -135,6 +137,9 @@ export function beingUpdated(work: WorkView | undefined, c: ChangeState): boolea
     !work.open.some((m) => ownGate(c, m))
   );
 }
+
+/** Whether merging the change puts the work on the default branch: the release of a spec alone, or of the epic. */
+const releases = (c: ChangeState): boolean => c.gate === "G3" || (c.gate === "G2" && !c.base);
 
 /** The notes a gate's text points to (its spec's note, or each spec's on the epic branch). */
 const NOTE_PATH = /(?:[\w.@-]+\/)+(?:note\.md|notes\/impl\.md)/g;
@@ -191,7 +196,7 @@ export function describeChange(
   gate: OpenMessage | undefined,
   draft = false,
   t: Texts = textsOf("en"),
-  extras: { howToTry?: string[]; otherSpecsPending?: boolean } = {},
+  extras: { howToTry?: string[]; otherSpecsPending?: boolean; releases?: boolean } = {},
 ) {
   const round = gate ? roundOfGate(gate.id) : undefined;
   const again = round !== undefined && round > 1 ? t.attempt(ordinal(round)) : "";
@@ -204,6 +209,8 @@ export function describeChange(
     ...(extras.howToTry && extras.howToTry.length > 0 ? ["", ...extras.howToTry] : []),
     "",
     t.prMerging,
+    ...(extras.releases ? [t.prDeployed(base)] : []),
+    t.prSync,
     t.prReject(t.gateNames[c.gate]),
     ...(draft ? [t.prDraft] : []),
     t.prOther,
@@ -222,7 +229,7 @@ export function describeChange(
 export function releasedBy(
   view: View,
   c: ChangeState,
-): { epic: string; operations: string[]; specs: string[] } | undefined {
+): { epic: string; operations: string[]; specs: string[]; dropped: string[] } | undefined {
   const w = view.derived.works[workOf(c)];
   if (c.status !== "merged" || w?.kind !== "epic" || w.state !== "done") return undefined;
   const merged = Object.values(view.derived.changes).filter(
@@ -233,7 +240,14 @@ export function releasedBy(
   const operations = Object.values(view.derived.works)
     .filter((o) => o.kind === "operation" && o.from !== undefined && epicOf(o.from) === w.id)
     .map((o) => o.id);
-  return { epic: w.id, operations, specs: liveSpecs(w).map((x) => x.id) };
+  return {
+    epic: w.id,
+    operations,
+    specs: liveSpecs(w).map((x) => x.id),
+    dropped: Object.values(w.specs)
+      .filter((x) => x.dropped)
+      .map((x) => x.id),
+  };
 }
 
 /** The reasons of the refusals (No-Go) of a gate, by round: the reason given, or what its author said to the follow-up. */
@@ -257,16 +271,21 @@ function refusalsOf(view: View, c: ChangeState): { id: string; round: number; re
 }
 
 /** The notices whose reason can end later, so that the change is looked at again. */
-const MAY_END = /^(held|draft|conflict|accepted|updating|refused):/;
+const MAY_END = /^(held|pause|draft|conflict|accepted|updating|refused):/;
 
 /** Whether two descriptions are the same text, whatever line endings and trailing space the host keeps. */
 const sameText = (a: string, b: string): boolean =>
   a.replace(/\r\n/g, "\n").trimEnd() === b.replace(/\r\n/g, "\n").trimEnd();
 
-/** The first line of a text, cut to a length that reads in a sentence. */
-const firstLine = (text: string, max = 140): string => {
+/**
+ * The first complete sentence of a text, to quote it: never cut in the middle. Empty when even
+ * that is too long to quote (the caller then does not quote).
+ */
+export const firstSentence = (text: string, max = 160): string => {
   const line = text.trim().split("\n")[0]?.trim() ?? "";
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+  const end = /[.!?。！？](?=\s|$)/u.exec(line);
+  const sentence = (end ? line.slice(0, end.index + 1) : line).replace(/[\s.。]+$/u, "");
+  return sentence.length <= max ? sentence : "";
 };
 
 /** A short comment that says the work moved, said once (its key is its marker). */
@@ -315,6 +334,16 @@ function acceptedNotice(
 /** The epic an operation's creation names: "the release of epic <id> (spec ...)" or "... of epic <id>". */
 const epicOf = (from: string): string | undefined => /\bepic (\S+?)(?: \(|$)/.exec(from)?.[1];
 
+/** How a person is pointed to a pull request: `#12` within a repository, the address across repositories. */
+const linkTo = (pr: Change, repoOfPr: string, from: string): string =>
+  repoOfPr === from ? `#${pr.number}` : pr.url;
+
+/** A title without the mark a closed pull request's title carries. */
+const unclosed = (title: string, t: Texts): string => {
+  const mark = t.closedTitle("");
+  return title.startsWith(mark) ? title.slice(mark.length) : title;
+};
+
 /** A change, its repository and its pull request (when it has one) for the length of one run. */
 interface Seen {
   change: ChangeState;
@@ -322,7 +351,12 @@ interface Seen {
   pr?: Change;
   /** `<repo>#<number>`: what host IDs are made from. */
   key?: string;
+  /** Its comments, when the host listed them with it. */
+  listed?: HostComment[];
 }
+
+/** A change of the log and the changes of the host that carry its branch, newest first, and which of them is its own. */
+const byNumberDesc = (a: Change, b: Change) => b.number - a.number;
 
 export function githubAdapter(rawOpts: GithubOptions): Adapter {
   /** What was done on the host since the last report, one line each (reads are not counted). */
@@ -343,26 +377,56 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
           : v.bind(from);
       },
     });
+  /** What was listed of each repository's changes, kept for the length of one command (see `snapshotOf`). */
+  const snapshots = new Map<
+    string,
+    Promise<{ changes: ListedChange[]; complete: boolean } | undefined>
+  >();
+  /** Anything written to a host makes what was read of it stale. */
+  const written = <T extends object>(target: T, methods: string[], slug: string): T =>
+    new Proxy(target, {
+      get(from, key, receiver) {
+        const v = Reflect.get(from, key, receiver);
+        if (typeof v !== "function") return v;
+        return typeof key === "string" && methods.includes(key)
+          ? async (...a: unknown[]) => {
+              snapshots.delete(slug);
+              return v.apply(from, a);
+            }
+          : v.bind(from);
+      },
+    });
+  const wrapped = new Map<string, GithubRepo | undefined>();
   const opts: GithubOptions = {
     ...rawOpts,
     repo(slug) {
+      if (wrapped.has(slug)) return wrapped.get(slug);
       const r = rawOpts.repo(slug);
-      if (!r) return r;
-      return {
+      const out = r && {
         ...r,
-        host: noting(
-          r.host,
-          {
-            openChange: "opened a pull request",
-            updateChange: "refreshed the description of a pull request",
-            closeChange: "closed a pull request",
-            markDraft: "made a pull request a draft",
-            markReady: "made a pull request ready",
-          },
+        host: written(
+          noting(
+            r.host,
+            {
+              openChange: "opened a pull request",
+              updateChange: "refreshed the description of a pull request",
+              closeChange: "closed a pull request",
+              markDraft: "made a pull request a draft",
+              markReady: "made a pull request ready",
+            },
+            slug,
+          ),
+          ["openChange", "updateChange", "closeChange", "markDraft", "markReady", "retargetChange"],
           slug,
         ),
-        forum: noting(r.forum, { post: "posted a comment", edit: "updated a comment" }, slug),
+        forum: written(
+          noting(r.forum, { post: "posted a comment", edit: "updated a comment" }, slug),
+          ["post", "edit", "addReaction"],
+          slug,
+        ),
       };
+      wrapped.set(slug, out);
+      return out;
     },
   };
   const t = textsOf(opts.language);
@@ -439,6 +503,61 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
   const targetedChanges = (view: View): Set<string> =>
     new Set(view.works.flatMap((w) => w.open.flatMap((m) => targetOf(view, m)?.change ?? [])));
 
+  /**
+   * Everything the host lists of a repository's changes, asked once and kept until something is
+   * written to the host or the command's reconcile is over: ingest and reconcile of one command
+   * read the host once between them. Undefined when the host cannot list (each change is then asked for).
+   */
+  function snapshotOf(slug: string, repo: GithubRepo) {
+    let p = snapshots.get(slug);
+    if (!p) {
+      p = repo.host.listChanges
+        ? repo.host.listChanges().catch(() => undefined)
+        : Promise.resolve(undefined);
+      snapshots.set(slug, p);
+    }
+    return p;
+  }
+
+  /**
+   * The pull request that is this change's own among the ones that carry its branch (newest
+   * first). A branch is shared by the attempts and the gates of a work, so each state of change
+   * has its own rule: an open change takes the newest one not merged (and not one Cupola retired:
+   * a replaced one is closed for good); a merged change takes the merged one in its place among
+   * the merged changes of that branch, never an open one (a later attempt shows there); a closed
+   * one the newest not merged.
+   */
+  function ownPr(view: View, c: ChangeState, prs: ListedChange[]): ListedChange | undefined {
+    if (c.status !== "merged") {
+      const pr = prs.find((p) => p.state !== "merged");
+      if (
+        c.status === "open" &&
+        pr?.state === "closed" &&
+        pr.comments?.some((x) => isRetiredNotice(x.body))
+      )
+        return undefined;
+      return pr;
+    }
+    const merged = prs.filter((p) => p.state === "merged");
+    const siblings = Object.values(view.derived.changes)
+      .map((x, order) => ({ x, order }))
+      .filter(({ x }) => x.repo === c.repo && x.ref === c.ref && x.status === "merged");
+    const mine = siblings.find(({ x }) => x.change === c.change);
+    const later = siblings.filter(
+      ({ x, order }) =>
+        mine !== undefined &&
+        ((x.mergedAt ?? "") > (c.mergedAt ?? "") ||
+          ((x.mergedAt ?? "") === (c.mergedAt ?? "") && order > mine.order)),
+    ).length;
+    if (merged[later]) return merged[later];
+    // Merged outside the host (a squash made by hand leaves its pull request open or closed): the
+    // pull request is the newest of the branch, unless a change still open on it claims that.
+    const claimed = Object.values(view.derived.changes).some(
+      (x) => x.status === "open" && x.repo === c.repo && x.ref === c.ref,
+    );
+    return claimed ? undefined : merged.length === 0 ? prs[0] : undefined;
+  }
+
   /** Every change that may need looking at, with its pull request found (never made). */
   async function find(view: View, warnings: string[]): Promise<Seen[]> {
     const targets = targetedChanges(view);
@@ -449,20 +568,39 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
       if (c.status !== "open" && !targets.has(c.change) && settled.has(c.change)) continue;
       wanted.push({ change: c, repo });
     }
-    // The host is asked for all of them at once (a few at a time), and answers are kept in order.
+    const slugs = [...new Set(wanted.map((w) => w.change.repo))];
+    const lists = new Map(
+      await Promise.all(
+        slugs.map(async (slug) => {
+          const repo = opts.repo(slug);
+          return [slug, repo ? await snapshotOf(slug, repo) : undefined] as const;
+        }),
+      ),
+    );
     const looked = await Promise.all(
       wanted.map(({ change: c, repo }) =>
         limited(async () => {
           try {
-            const found = await repo.host.findChange(c.ref);
-            // A change that is open now cannot be a pull request already merged: a later gate of the
-            // same work uses the same branch (G3 after G1), and its pull request is yet to be made.
-            const pr = c.status === "open" && found?.state === "merged" ? undefined : found;
+            const list = lists.get(c.repo);
+            let prs: ListedChange[] = (list?.changes ?? []).filter((p) => p.branch === c.ref);
+            // A host that cannot list, or one that stopped short, is asked for the branch itself.
+            if (!list || (prs.length === 0 && !list.complete)) {
+              const one = await repo.host.findChange(c.ref);
+              prs = one ? [{ ...one, branch: c.ref }] : [];
+            }
+            prs = prs.sort(byNumberDesc);
+            let pr = ownPr(view, c, prs);
+            // A closed pull request is retired by the notice Cupola leaves on it: the comments say so.
+            if (c.status === "open" && pr?.state === "closed" && !pr.comments) {
+              const all = await repo.forum.comments(pr.number).catch(() => []);
+              if (all.some((x) => isRetiredNotice(x.body))) pr = undefined;
+            }
             return {
               seen: {
                 change: c,
                 repo,
                 ...(pr ? { pr, key: `${c.repo}#${pr.number}` } : {}),
+                ...(pr?.comments ? { listed: pr.comments } : {}),
               } as Seen,
             };
           } catch (error) {
@@ -485,7 +623,9 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
     for (const s of list) {
       if (!s.pr || !s.key || out.has(s.key)) continue;
       const { repo, pr } = s;
-      const p = limited(() => repo.forum.comments(pr.number));
+      const p = s.listed
+        ? Promise.resolve(s.listed)
+        : limited(() => repo.forum.comments(pr.number));
       // A failure is reported where the comments are used, never as an unhandled rejection.
       p.catch(() => undefined);
       out.set(s.key, p);
@@ -573,6 +713,15 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
     const kind = key.slice(0, at);
     const id = key.slice(at + 1);
     switch (kind) {
+      case "merged":
+      case "released-with":
+        // A merge notice belongs to the merged pull request of its change, never to one of a later attempt.
+        return pr.state !== "merged" ? "superseded" : undefined;
+      case "pause": {
+        const held = view.derived.works[id]?.state === "held";
+        const asked = open(view, c).some((m) => m.messageKind === "hold-question");
+        return !held || asked ? "pause" : undefined;
+      }
       case "held":
         return view.derived.closedMessages.includes(id) ? "pause" : undefined;
       case "draft":
@@ -618,10 +767,14 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
   function noticesOf(
     view: View,
     c: ChangeState,
-    showing: OpenMessage[],
     s: { flipped: boolean; has(key: string): boolean },
     pr: Change,
-    ctx: { documented?: string[] | undefined; title?: string | undefined } = {},
+    ctx: {
+      documented?: string[] | undefined;
+      title?: string | undefined;
+      /** Where a person finds the pull request of another change (a link), when it has one. */
+      where?: ((c: ChangeState) => string | undefined) | undefined;
+    } = {},
   ): Notice[] {
     const out: Notice[] = [];
     const documented = ctx.documented;
@@ -642,7 +795,7 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
           out.push({
             key: `draft:${m.id}`,
             text: t.draftBecause(
-              firstLine(m.text),
+              firstSentence(m.text),
               t.answerWith(
                 m.options.map((o) => o.key),
                 m.messageKind === "confirmation",
@@ -658,9 +811,20 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
     // (g) The release gate opened: every spec was accepted, said where the person will look.
     if (c.gate === "G3" && view.derived.works[workOf(c)]?.kind === "epic" && pr.state === "open")
       out.push({ key: `accepted-g3:${workOf(c)}`, text: t.acceptedForRelease });
-    // (a) A hold took effect: its question is on this pull request.
-    for (const m of showing)
-      if (m.messageKind === "hold-question") out.push({ key: `held:${m.id}`, text: t.held });
+    // (a) A hold took effect: every pull request of the work says so, and where the question is.
+    const holds = (wk?.open ?? []).filter((m) => m.messageKind === "hold-question");
+    for (const m of holds) {
+      const there = targetOf(view, m);
+      out.push({
+        key: `held:${m.id}`,
+        text:
+          !there || there.change === c.change
+            ? t.held
+            : t.heldElsewhere(ctx.where?.(there) ?? label(there)),
+      });
+    }
+    if (holds.length === 0 && wk?.state === "held")
+      out.push({ key: `pause:${wk.work}`, text: t.heldPending });
     // (b) A hold was answered "go on" and the pull request is ready again.
     const w = view.derived.works[workOf(c)];
     if (
@@ -748,7 +912,7 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
             // that already has our 👀 was read before, when its message may have been open).
             const reply = comment.eyes === 0 ? replyTo(comment, input, here, t) : undefined;
             if (reply && !comments.some((x) => isNotice(x.body, `reply:${comment.id}`)))
-              await repo.forum.post(pr.number, renderNotice(`reply:${comment.id}`, reply));
+              await repo.forum.post(pr.number, renderNotice(`reply:${comment.id}`, reply, t));
             await acknowledge(repo, comment, key, c, warnings);
           }
         } catch (error) {
@@ -761,7 +925,7 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
     async reconcile(view) {
       const warnings: string[] = [];
       const seen = await find(view, warnings);
-      /** Pull requests of dropped specs closed by this run (`<repo>#<number>`), once each. */
+      /** Pull requests closed by this run (`<repo>#<number>`), once each. */
       const droppedClosed = new Set<string>();
       /** Changes whose pull request was made ready again by this run. */
       const flipped = new Set<string>();
@@ -787,6 +951,7 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
               const { title, body } = describeChange(c, base, gate, draft, t, {
                 howToTry,
                 otherSpecsPending,
+                releases: releases(c),
               });
               try {
                 s.pr = await repo.host.openChange({ branch: c.ref, base, title, body, draft });
@@ -805,6 +970,16 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
               if (s.pr.draft && !draft) flipped.add(c.change);
               s.pr = { ...s.pr, draft };
             }
+            // A pull request reused for a later round may still point at the branch of an earlier one:
+            // merging it would go to the wrong place, so it is moved to where the change goes.
+            if (!created && s.pr.state === "open" && repo.host.retargetChange) {
+              const want = await repo.base(c, view);
+              if (s.pr.base !== undefined && s.pr.base !== want) {
+                await repo.host.retargetChange(s.pr.number, want);
+                did.push(`moved a pull request's target to ${want} on ${c.repo}`);
+                s.pr = { ...s.pr, base: want };
+              }
+            }
             // The description follows the gate: a new round, or a note that changed, says so on the same pull request.
             const gate = open(view, c).find((m) => ownGate(c, m));
             if (!created && s.pr.state === "open" && s.pr.body !== undefined && gate) {
@@ -812,7 +987,11 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
               const howToTry =
                 c.gate === "G1" ? [] : await howToTryOf(repo.host, c.ref, gate.text, t);
               const otherSpecsPending = await othersPending(view, c);
-              const want = describeChange(c, base, gate, draft, t, { howToTry, otherSpecsPending });
+              const want = describeChange(c, base, gate, draft, t, {
+                howToTry,
+                otherSpecsPending,
+                releases: releases(c),
+              });
               if (
                 !sameText(s.pr.body, want.body) ||
                 (s.pr.title !== undefined && s.pr.title !== want.title)
@@ -865,19 +1044,48 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
             if (id && !ours.has(id)) ours.set(id, comment);
           }
           let waitingToEnd = false;
-          // 1b. The pull request of a spec a rethink dropped is closed, with a plain note on it.
+          // 1b. The pull request of a change the AI closed (a spec a rethink dropped, a plan rethought,
+          // a spec redone) is closed too, with a plain note, and a one-line title and description in
+          // place of the old gate text. A change closed by a person is theirs; a pull request an open
+          // change of the log still uses (a later round on the same branch) stays.
           if (
             c.status === "closed" &&
-            c.about.kind === "spec" &&
-            view.derived.works[workOf(c)]?.specs[c.about.spec]?.dropped &&
+            c.byHand === undefined &&
             pr.state === "open" &&
             s.key &&
-            !droppedClosed.has(s.key)
+            !droppedClosed.has(s.key) &&
+            !Object.values(view.derived.changes).some(
+              (x) => x.status === "open" && x.repo === c.repo && x.ref === c.ref,
+            )
           ) {
             droppedClosed.add(s.key);
-            const key = `dropped:${c.about.spec}`;
+            const dropped =
+              c.about.kind === "spec" &&
+              view.derived.works[workOf(c)]?.specs[c.about.spec]?.dropped === true;
+            const key =
+              dropped && c.about.kind === "spec"
+                ? `dropped:${c.about.spec}`
+                : `replaced:${c.change}`;
+            const startAt = seen.find(
+              (x) =>
+                x.change.status === "open" &&
+                x.change.gate === "G1" &&
+                workOf(x.change) === workOf(c) &&
+                x.pr,
+            );
+            const text = dropped
+              ? t.dropped
+              : c.gate === "G3"
+                ? t.replacedRelease
+                : t.replaced(
+                    startAt?.pr ? linkTo(startAt.pr, startAt.change.repo, c.repo) : undefined,
+                  );
             if (!comments.some((x) => isNotice(x.body, key)))
-              await repo.forum.post(pr.number, renderNotice(key, t.dropped));
+              await repo.forum.post(pr.number, renderNotice(key, text, t));
+            await repo.host.updateChange(pr.number, {
+              title: t.closedTitle(unclosed(pr.title ?? label(c), t)),
+              body: text,
+            });
             await repo.host.closeChange(pr.number);
           }
           // 2a. What happened to the work, said before the messages it leads to.
@@ -894,18 +1102,24 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
           for (const n of noticesOf(
             view,
             c,
-            showing,
             {
               flipped: flipped.has(c.change),
               has: (key) => comments.some((x) => isNotice(x.body, key)),
             },
             pr,
-            { documented, title },
+            {
+              documented,
+              title,
+              where: (other) => {
+                const x = seen.find((y) => y.change.change === other.change);
+                return x?.pr ? linkTo(x.pr, other.repo, c.repo) : undefined;
+              },
+            },
           )) {
             // A pull request that was closed or merged is told nothing of what is yet to come.
             if (c.status === "open" && pr.state !== "open") continue;
             if (comments.some((x) => isNotice(x.body, n.key))) continue;
-            await repo.forum.post(pr.number, renderNotice(n.key, n.text));
+            await repo.forum.post(pr.number, renderNotice(n.key, n.text, t));
             if (MAY_END.test(n.key)) waitingToEnd = true;
           }
           // A notice whose reason is over says so; one that may still end keeps the change in view.
@@ -916,7 +1130,13 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
             if (why)
               await repo.forum.edit(
                 comment.id,
-                renderNoticeClosed(nkey, comment.body, t.noticeClosed(why)),
+                renderNoticeClosed(
+                  nkey,
+                  comment.body,
+                  t.noticeClosed(why),
+                  t,
+                  new Date().toISOString().slice(0, 10),
+                ),
               );
             else if (MAY_END.test(nkey)) waitingToEnd = true;
           }
@@ -971,17 +1191,13 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
             ];
             await repo.forum.post(
               pr.number,
-              renderReleased(
-                released.epic,
-                `${c.gate} ${t.gateNames[c.gate]}`,
-                released.operations,
-                {
-                  title: releasedTitle,
-                  specs: released.specs,
-                  branches,
-                  texts: t,
-                },
-              ),
+              renderReleased(released.epic, released.operations, {
+                title: releasedTitle,
+                specs: released.specs,
+                dropped: released.dropped,
+                branches,
+                texts: t,
+              }),
             );
           }
           if (c.status !== "open" && showing.length === 0 && !left && !waitingToEnd)
@@ -990,6 +1206,8 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
           warnings.push(`${c.change}: ${(error as Error).message}`);
         }
       }
+      // The command is over: the next one reads the host afresh.
+      snapshots.clear();
       const changes = seen
         .filter((s) => s.change.status === "open" && s.pr?.url)
         .map((s) => ({ change: s.change.change, url: s.pr?.url as string }));

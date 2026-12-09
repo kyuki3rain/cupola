@@ -73,6 +73,8 @@ export async function adaptersFor(root: string): Promise<Adapter[]> {
           // A spec of an epic with several specs integrates on the epic's branch (the release gate
           // merges that into the default branch); anything else goes to the default branch.
           base: async (c, view) => {
+            // What the change was opened against is what the gate's text says too (one source).
+            if (c.base) return c.base;
             if (c.about.kind === "spec") {
               const w = view.derived.works[c.about.work];
               if (w && liveSpecs(w).length > 1) return epicBranch(c.about.work);

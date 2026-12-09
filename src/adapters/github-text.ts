@@ -78,6 +78,10 @@ export interface Texts {
   prSpecsPending: string;
   prLead(gate: Gate, name: string, label: string, base: string): string;
   prMerging: string;
+  /** Merging this puts the work on the default branch: what runs for users. */
+  prDeployed(base: string): string;
+  /** There is no server: Cupola answers when the AI next runs. */
+  prSync: string;
   /** How to refuse, and that a refusal is also how to ask for a change; `noun` names the gate (start, acceptance, release). */
   prReject(noun: string): string;
   prDraft: string;
@@ -118,11 +122,23 @@ export interface Texts {
   updating: string;
   /** A spec was dropped by a rethink: its pull request is closed with this. */
   dropped: string;
+  /** A pull request is closed because the work behind it was replaced (a rethought plan); `startAt` points to the new start request, if there is one. */
+  replaced(startAt: string | undefined): string;
+  /** The same, for the release pull request of a spec that is redone. */
+  replacedRelease: string;
+  /** The title a closed pull request gets: the old title, marked. */
+  closedTitle(title: string): string;
+  /** Another pull request of a paused work: where the question is. */
+  heldElsewhere(where: string): string;
+  /** A work is paused and the question about it is not asked yet. */
+  heldPending: string;
+  /** The label that starts every comment of Cupola's: the account is a person's, so the comment says who speaks. */
+  byAi: string;
   releasedWith(epic: string, title: string | undefined): string;
   releasedBranches(patterns: string[]): string;
   /** A No-Go was read: one short line, never the reason (the new attempt and the closed gate show it). */
   refused: string;
-  released(epic: string, title: string | undefined, gate: string, specs: string[]): string;
+  released(epic: string, title: string | undefined, specs: string[], dropped: string[]): string;
   releasedNext(operations: string[]): string;
   /** Warnings for people who run Cupola. */
   noPullRequest(change: string, branch: string): string;
@@ -183,6 +199,9 @@ const EN: Texts = {
   prLead: (gate, name, label, base) =>
     `**${gate} (${name})** of ${code(label)}: merge this pull request into ${code(base)} to accept it.`,
   prMerging: "- Merging answers the gate. Approving the pull request does not.",
+  prDeployed: (base) => `- ${code(base)} is what runs for users: merging this puts the work there.`,
+  prSync:
+    "- Cupola reacts here the next time the AI runs (usually within minutes of your action; you can ask the AI to sync).",
   prReject: (noun) =>
     `- To refuse, or to ask for a change before the ${noun}, comment \`/cupola reject <what to change>\`. It is not a hard stop: the AI revises and asks again.`,
   prDraft:
@@ -198,6 +217,11 @@ const EN: Texts = {
   gateNames: { G1: "start", G2: "acceptance", G3: "release" },
   attempt: (ordinal) => ` (${ordinal} attempt)`,
   held: "Paused at your request; the pull request is a draft until you answer below.",
+  heldElsewhere: (where) =>
+    `Paused at your request: the question is on ${where}. This pull request is a draft until it is answered.`,
+  heldPending:
+    "Paused at your request; the AI will ask what to do next. This pull request is a draft until that is answered.",
+  byAi: "**Cupola (the AI) says:**",
   resumed: "Resumed: this pull request is open for you to review and merge.",
   accepted: (n) =>
     `${n === 2 ? "Both specs are" : `All ${n} specs are`} accepted. Next the AI checks the epic as a whole and then opens the release pull request. Nothing for you to do yet.`,
@@ -210,7 +234,7 @@ const EN: Texts = {
   conflict:
     "This pull request now conflicts with the branch it merges into: the base moved, for example because another part of this epic was merged first. Nothing for you to do: the AI takes the base in the next time it runs, and then it can be merged again.",
   draftBecause: (question, how) =>
-    `This pull request is a draft for now: the AI is waiting for your answer to “${question}”. ${how} It is ready again once that is answered.`,
+    `This pull request is a draft for now: the AI is waiting for your answer to ${question ? `“${question}”` : "a question on this work (see the comments)"}. ${how} It is ready again once that is answered.`,
   answerWith: (keys, confirmation) =>
     confirmation
       ? "React with 👍 on its comment to confirm, or 👎 to cancel."
@@ -226,7 +250,12 @@ const EN: Texts = {
   updating:
     "The AI is updating this (the base moved / the work was sent back); it becomes ready again with a new note when it is ready for you. Nothing to do now.",
   dropped:
-    "**Dropped.** The epic was rethought and this spec is no longer part of it, so this pull request is closed. Nothing to do here.",
+    "**Dropped.** The epic was rethought and this spec is no longer part of it, so it is not part of the release and this pull request is closed. Ask for it as a new request when you want it. Nothing to do here.",
+  replaced: (startAt) =>
+    `**Replaced.** The plan was rethought, so this pull request is closed. ${startAt ? `Wait for the new start request (${startAt}); a new pull request will be opened here when it is ready.` : "A new pull request will be opened when it is ready."} Nothing to do here.`,
+  replacedRelease:
+    "**Replaced.** The work behind this pull request is being redone, so it is closed. A new pull request will be opened when it is ready. Nothing to do here.",
+  closedTitle: (title) => `Closed: ${title}`,
   noticeClosed: (reason) =>
     ({
       updated: "**Closed.** The AI has finished updating this; it is ready for you again.",
@@ -244,10 +273,10 @@ const EN: Texts = {
   releasedBranches: (patterns) =>
     `The ${patterns.length === 1 ? "branch" : "branches"} ${patterns.map(code).join(" and ")} can be deleted on the host.`,
   refused: "Refused. The AI will redo it and this pull request will be ready again.",
-  released: (epic, title, gate, specs) =>
-    `**Released.** ${title ? `${title} (epic ${code(epic)})` : `Epic ${code(epic)}`} is released: merging this pull request answered its last gate (${gate}).${
+  released: (epic, title, specs, dropped) =>
+    `**Released.** ${title ? `${title} (epic ${code(epic)})` : `Epic ${code(epic)}`} is released: merging this pull request was the last step.${
       specs.length > 0 ? `\n\nIt covers: ${specs.map(code).join(", ")}.` : ""
-    }`,
+    }${dropped.length > 0 ? `\n\nLeft out at your request: ${dropped.map(code).join(", ")}. Ask for ${dropped.length === 1 ? "it" : "them"} as a new request when you want ${dropped.length === 1 ? "it" : "them"}.` : ""}`,
   releasedNext: (operations) =>
     operations.length > 0
       ? `Next: its operations are ready to be started, in this order: ${operations.map(code).join(", ")}. Each is followed by a person (${code("cupola status")} shows where they stand).`
@@ -312,6 +341,10 @@ const JA: Texts = {
   prLead: (gate, name, label, base) =>
     `${code(label)} の **${gate}（${name}）**: 受け入れるには、このプルリクエストを ${code(base)} にマージしてください。`,
   prMerging: "- マージがゲートへの答えです。承認（Approve）は答えになりません。",
+  prDeployed: (base) =>
+    `- ${code(base)} がユーザーに届く（動いている）ブランチです。これをマージすると、作業がそこに入ります。`,
+  prSync:
+    "- Cupola がここで反応するのは、次に AI が動くときです（操作から通常は数分以内。AI に同期を頼むこともできます）。",
   prReject: (noun) =>
     `- 却下するとき、または${noun}の前に変更を頼みたいときは、\`/cupola reject <何を変えてほしいか>\` とコメントしてください。完全な停止ではありません。AI が直して、あらためて確認を求めます。`,
   prDraft:
@@ -327,6 +360,11 @@ const JA: Texts = {
   gateNames: { G1: "開始", G2: "受け入れ", G3: "リリース" },
   attempt: (ordinal) => `（${ordinal}回目）`,
   held: "ご依頼により一時停止しました。下の質問に答えるまで、このプルリクエストはドラフトです。",
+  heldElsewhere: (where) =>
+    `ご依頼により一時停止しました。質問は ${where} にあります。答えが出るまで、このプルリクエストはドラフトです。`,
+  heldPending:
+    "ご依頼により一時停止しました。この後どうするかを AI が尋ねます。答えが出るまで、このプルリクエストはドラフトです。",
+  byAi: "**Cupola（AI）より：**",
   resumed: "再開しました。このプルリクエストはレビューとマージができる状態です。",
   accepted: (n) =>
     `${n === 2 ? "2つの" : `${n}つの`}スペックがすべて受け入れられました。次に AI がエピック全体を確認し、リリースのプルリクエストを開きます。今は何もする必要はありません。`,
@@ -339,7 +377,7 @@ const JA: Texts = {
   conflict:
     "このプルリクエストは、マージ先のブランチとコンフリクトしています。マージ先が進んだためです（たとえば、このエピックの別の部分が先にマージされたなど）。あなたがすることはありません。AI が次に動くときにマージ先を取り込み、再びマージできる状態になります。",
   draftBecause: (question, how) =>
-    `このプルリクエストはいまドラフトです: AI が「${question}」への答えを待っています。${how} 答えが出ると ready に戻ります。`,
+    `このプルリクエストはいまドラフトです: AI が${question ? `「${question}」` : "この作業への質問（コメントを見てください）"}への答えを待っています。${how} 答えが出ると ready に戻ります。`,
   answerWith: (keys, confirmation) =>
     confirmation
       ? "コメントに 👍 で確認、👎 で取り消しができます。"
@@ -355,7 +393,12 @@ const JA: Texts = {
   updating:
     "AI がこれを更新しています（マージ先が動いた／作業が差し戻された）。準備ができたら新しいメモとともに再び ready になります。今は何もする必要はありません。",
   dropped:
-    "**外しました。** エピックの考え直しで、このスペックは対象から外れたので、このプルリクエストは閉じます。ここですることはありません。",
+    "**外しました。** エピックの考え直しで、このスペックは対象から外れました。リリースには含まれず、このプルリクエストは閉じます。必要になったら新しい依頼として頼んでください。ここですることはありません。",
+  replaced: (startAt) =>
+    `**差し替えました。** 計画を考え直したので、このプルリクエストは閉じます。${startAt ? `新しい開始の依頼（${startAt}）をお待ちください。準備ができたら新しいプルリクエストを開きます。` : "準備ができたら新しいプルリクエストを開きます。"}ここですることはありません。`,
+  replacedRelease:
+    "**差し替えました。** このプルリクエストの元の作業をやり直すので、閉じます。準備ができたら新しいプルリクエストを開きます。ここですることはありません。",
+  closedTitle: (title) => `クローズ: ${title}`,
   noticeClosed: (reason) =>
     ({
       updated: "**クローズ。** AI の更新が終わりました。再びあなたの番です。",
@@ -373,10 +416,10 @@ const JA: Texts = {
   releasedBranches: (patterns) =>
     `ブランチ ${patterns.map(code).join(" と ")} はホスト上で削除できます。`,
   refused: "却下されました。AI がやり直し、このプルリクエストは再び ready になります。",
-  released: (epic, title, gate, specs) =>
-    `**リリースされました。** ${title ? `${title}（エピック ${code(epic)}）` : `エピック ${code(epic)}`} がリリースされました。このプルリクエストのマージが最後のゲート（${gate}）への答えでした。${
+  released: (epic, title, specs, dropped) =>
+    `**リリースされました。** ${title ? `${title}（エピック ${code(epic)}）` : `エピック ${code(epic)}`} がリリースされました。このプルリクエストのマージが最後のステップでした。${
       specs.length > 0 ? `\n\n対象: ${specs.map(code).join("、")}。` : ""
-    }`,
+    }${dropped.length > 0 ? `\n\nご依頼により外したもの: ${dropped.map(code).join("、")}。必要になったら、新しい依頼として頼んでください。` : ""}`,
   releasedNext: (operations) =>
     operations.length > 0
       ? `次: オペレーションを始められます。順番は ${operations.map(code).join("、")}。それぞれ人が見届けます（${code("cupola status")} で状況が分かります）。`
@@ -393,17 +436,40 @@ const NOTICE = (key: string) => `<!-- cupola:notice ${key} -->`;
 
 export const isNotice = (body: string, key: string): boolean => body.includes(NOTICE(key));
 
+/** Whether a comment is the notice Cupola leaves when it closes a pull request for good (replaced or dropped). */
+export const isRetiredNotice = (body: string): boolean =>
+  body.includes("<!-- cupola:notice replaced:") || body.includes("<!-- cupola:notice dropped:");
+
 /** A short comment that says the work moved. */
-export const renderNotice = (key: string, text: string): string => `${text}\n\n${NOTICE(key)}`;
+export const renderNotice = (key: string, text: string, t: Texts = EN): string =>
+  `${t.byAi}\n\n${text}\n\n${NOTICE(key)}`;
+
+/** A comment's text without the label that says who speaks. */
+const unlabeled = (body: string): string => body.replace(/^\*\*Cupola[^\n]*\n\n/, "");
 
 /** The key of a notice comment, if it is one. */
 export const noticeKeyOf = (body: string): string | undefined =>
   /<!-- cupola:notice (\S+) -->/.exec(body)?.[1];
 
 /** A notice whose reason is over: what it says now, and what it said. */
-export function renderNoticeClosed(key: string, previous: string, why: string): string {
-  const said = previous.split("\n\n<!-- cupola:notice")[0]?.trim() ?? "";
-  return [why, "", `> ${said.split("\n").join("\n> ")}`, "", NOTICE(key), CLOSED].join("\n");
+export function renderNoticeClosed(
+  key: string,
+  previous: string,
+  why: string,
+  t: Texts = EN,
+  date?: string,
+): string {
+  const said = unlabeled(previous.split("\n\n<!-- cupola:notice")[0]?.trim() ?? "");
+  return [
+    t.byAi,
+    "",
+    date ? `${why} (${date})` : why,
+    "",
+    `> ${said.split("\n").join("\n> ")}`,
+    "",
+    NOTICE(key),
+    CLOSED,
+  ].join("\n");
 }
 
 /** The text of a section of a markdown document, by its heading (outside code fences), or undefined. */
@@ -445,11 +511,12 @@ export const isReleaseNote = (body: string, epic: string): boolean => body.inclu
 /** What a person sees on the change whose merge released an epic, and what happens next. */
 export function renderReleased(
   epic: string,
-  gate: string,
   operations: string[],
   opts: {
     title?: string | undefined;
     specs?: string[];
+    /** The specs the person asked to leave out. */
+    dropped?: string[];
     /** The branches (patterns) that still exist on the host and can be deleted. */
     branches?: string[];
     texts?: Texts;
@@ -457,7 +524,9 @@ export function renderReleased(
 ): string {
   const t = opts.texts ?? EN;
   return [
-    t.released(epic, opts.title, gate, opts.specs ?? []),
+    t.byAi,
+    "",
+    t.released(epic, opts.title, opts.specs ?? [], opts.dropped ?? []),
     "",
     t.releasedNext(operations),
     ...(opts.branches && opts.branches.length > 0 ? ["", t.releasedBranches(opts.branches)] : []),
@@ -506,8 +575,10 @@ export function renderMessage(
   } = {},
 ): string {
   if (m.messageKind === "gate" && opts.ownGate && m.gate)
-    return [t.gateWaiting(m.gate), "", MESSAGE(m.id)].join("\n");
+    return [t.byAi, "", t.gateWaiting(m.gate), "", MESSAGE(m.id)].join("\n");
   const lines = [
+    t.byAi,
+    "",
     t.line(
       t.labels[m.messageKind],
       aboutText(m, t),
@@ -546,6 +617,8 @@ export function renderClosed(
 ): string {
   const text = new RegExp(`${TEXT_START}\\n([\\s\\S]*?)\\n${TEXT_END}`).exec(previous)?.[1];
   return [
+    t.byAi,
+    "",
     answer ? t.answered(answer.option, answer.by) : t.notOpen,
     ...(text === undefined ? [] : ["", `> ${text.split("\n").join("\n> ")}`]),
     "",

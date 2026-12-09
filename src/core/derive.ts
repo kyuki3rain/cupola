@@ -102,6 +102,8 @@ export interface ChangeState {
   status: "open" | "merged" | "closed";
   /** When it was merged (the first `change.merged` for it): what tells which of several merged last. */
   mergedAt?: string;
+  /** Who closed it by hand (a person closing the pull request): the AI never closes a change that way. */
+  byHand?: string;
 }
 
 export interface WorkState {
@@ -677,6 +679,7 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         const known = changes[event.change];
         if (known) {
           known.status = event.kind === "change.merged" ? "merged" : "closed";
+          if (byHand !== undefined) known.byHand = byHand;
           if (event.kind === "change.merged") known.mergedAt ??= event.at;
         }
         if (byHand !== undefined && wasOpen && !round.passed) {

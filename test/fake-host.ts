@@ -9,6 +9,8 @@ export interface FakeHost extends CodeHost {
   files: Map<string, string>;
   /** The numbers of the changes whose title and description were replaced, in order. */
   updates: number[];
+  /** The retargets made, as `<number>:<base>`. */
+  retargets: string[];
   /** The branches that exist on the remote. */
   remote: Set<string>;
 }
@@ -26,6 +28,7 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
     changes,
     files: new Map(),
     updates: [],
+    retargets: [],
     remote: new Set(),
     async findChange(branch) {
       const c = changes.get(branch) ?? changes.get("*");
@@ -35,6 +38,7 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
             url: c.url,
             state: c.state,
             draft: c.draft,
+            base: c.base,
             title: c.title,
             body: c.body,
             ...(c.head ? { head: c.head } : {}),
@@ -73,6 +77,10 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
       c.title = title;
       c.body = body;
       host.updates.push(number);
+    },
+    async retargetChange(number, base) {
+      byNumber(number).base = base;
+      host.retargets.push(`${number}:${base}`);
     },
     async closeChange(number) {
       byNumber(number).state = "closed";
