@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { forgetRemotes, git } from "../src/git.js";
+import { fetchBranches, forgetRemotes, git } from "../src/git.js";
 
 /** A repository whose origin is reached over an ssh that never answers. */
 function stalledRepo(): string {
@@ -120,5 +120,43 @@ describe("questions to origin within one command", () => {
     await expect(
       git(dir, ["ls-remote", "--exit-code", "--heads", "origin", "refs/heads/new"]),
     ).resolves.toMatch(/refs\/heads\/new$/);
+  });
+
+  it("fetches many branches in one network call, and each branch once", async () => {
+    forgetRemotes();
+    const { dir } = withOrigin();
+    // A git on the PATH that counts how often a command talks to origin.
+    const bin = mkdtempSync(join(tmpdir(), "cupola-bin-"));
+    const count = join(bin, "count.log");
+    const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\ncase "$1" in fetch|ls-remote|push) echo "$1" >> ${count};; esac\nexec ${real} "$@"\n`,
+    );
+    chmodSync(join(bin, "git"), 0o755);
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}:${saved}`;
+    try {
+      writeFileSync(count, "");
+      const got = await fetchBranches(dir, [
+        "main",
+        "cupola/a-one",
+        "cupola/a-two",
+        "epic/a",
+        "nope",
+      ]);
+      expect([...got].sort()).toEqual(["cupola/a-one", "cupola/a-two", "epic/a", "main"]);
+      // Asking again, one branch at a time, costs origin nothing more.
+      await fetchBranches(dir, ["epic/a"]);
+      await fetchBranches(dir, ["nope"]);
+      const calls = readFileSync(count, "utf8").trim().split("\n");
+      expect(calls.filter((c) => c === "ls-remote")).toHaveLength(1);
+      expect(calls.filter((c) => c === "fetch")).toHaveLength(1);
+      await expect(git(dir, ["rev-parse", "refs/remotes/origin/epic/a"])).resolves.toMatch(
+        /^[0-9a-f]{40}$/,
+      );
+    } finally {
+      process.env.PATH = saved;
+    }
   });
 });

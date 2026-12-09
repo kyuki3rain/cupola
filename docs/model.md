@@ -328,7 +328,7 @@ in the wrong place.
   becomes moot (resuming opens a new round). Cupola's own closing of a round is not a hold. Plain git
   cannot tell a change was closed, so this needs an adapter or `cupola change closed`.
 - **Rethink** keeps `rethinking` until G1 passes again; the AI then decides, per spec, keep (its phases
-  stay), redo (its phases restart with the reason) or drop. A rethought epic's branch takes in the
+  stay), redo (its phases restart with the reason) or drop (not built yet: the CLI refuses it, because a spec has no way to end on its own; keep or redo it). A rethought epic's branch takes in the
   default branch first, so its revision can be merged again after a squash merge.
 - **What people decided travels with the work.** A phase is given the answers people made to the epic's
   questions (and whether each departed from the recommendation, with the reason) and the reasons of the

@@ -1,4 +1,4 @@
-import { git, pushBranch } from "../git.js";
+import { fetchBranches, git, pushBranch } from "../git.js";
 import { fetchDefaultBranch } from "./merges.js";
 import { epicBranch } from "./names.js";
 
@@ -14,12 +14,7 @@ const remoteRef = (branch: string) => `refs/remotes/origin/${branch}`;
 
 /** Fetches a branch of origin; false when origin does not have it. */
 async function fetchBranch(main: string, branch: string): Promise<boolean> {
-  try {
-    await git(main, ["fetch", "--quiet", "origin", `+refs/heads/${branch}:${remoteRef(branch)}`]);
-    return true;
-  } catch {
-    return false;
-  }
+  return (await fetchBranches(main, [branch])).has(branch);
 }
 
 /**

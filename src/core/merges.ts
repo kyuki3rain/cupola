@@ -1,4 +1,4 @@
-import { git, originDefaultBranch } from "../git.js";
+import { fetchBranches, git, originDefaultBranch } from "../git.js";
 
 /**
  * Merges are read from git (docs/model.md, "Events"), so that the gates work
@@ -96,12 +96,7 @@ async function fetchBranch(
   name: string,
 ): Promise<{ name: string; ref: string } | undefined> {
   const ref = `refs/remotes/origin/${name}`;
-  try {
-    await git(root, ["fetch", "--quiet", "origin", `+refs/heads/${name}:${ref}`]);
-    return { name, ref };
-  } catch {
-    return undefined;
-  }
+  return (await fetchBranches(root, [name])).has(name) ? { name, ref } : undefined;
 }
 
 /**
@@ -110,6 +105,12 @@ async function fetchBranch(
  */
 export async function findMerged(root: string, candidates: Candidate[]): Promise<Merged[]> {
   if (candidates.length === 0) return [];
+  const defaultName = await originDefaultBranch(root);
+  // Every branch the rule reads is fetched together: one round trip, not one per branch.
+  await fetchBranches(root, [
+    ...(defaultName ? [defaultName] : []),
+    ...candidates.flatMap((c) => (c.base ? [c.base, c.ref] : [c.ref])),
+  ]);
   const defaultBase = await fetchDefaultBranch(root);
   const merged: Merged[] = [];
   for (const c of candidates) {
@@ -119,7 +120,7 @@ export async function findMerged(root: string, candidates: Candidate[]): Promise
     let tip: string | undefined;
     const tracking = `refs/remotes/origin/${c.ref}`;
     try {
-      await git(root, ["fetch", "--quiet", "origin", `+refs/heads/${c.ref}:${tracking}`]);
+      if (!(await fetchBranches(root, [c.ref])).has(c.ref)) throw new Error("gone");
       tip = await git(root, ["rev-parse", tracking]);
     } catch {
       // The branch is gone (deleted once merged, usually): the tip it had when opened stands for it.
@@ -173,11 +174,7 @@ export async function pushedBranch(
   if (!base)
     throw new Error(`${against} is not on origin: the change has nothing to be made against`);
   const tracking = `refs/remotes/origin/${branch}`;
-  try {
-    await git(root, ["fetch", "--quiet", "origin", `+refs/heads/${branch}:${tracking}`]);
-  } catch {
-    return undefined;
-  }
+  if (!(await fetchBranches(root, [branch])).has(branch)) return undefined;
   const head = await git(root, ["rev-parse", tracking]);
   const ahead = !(await succeeds(root, ["merge-base", "--is-ancestor", head, base.ref]));
   return { head, ahead, base: base.name };
