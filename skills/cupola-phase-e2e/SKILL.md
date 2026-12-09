@@ -29,6 +29,9 @@ environment does both at once.
 
 ## Part 1: the plan (when `given.locks` is absent)
 
+0. When the path `given.e2e.profile` names does not exist, there is no profile: skip the phase, say in the
+   outcome note that e2e was skipped because the profile is missing, and never invent a profile or an
+   environment (`done`, or `blocked` when a goal's `verify` is end to end and cannot run).
 1. Read the profile (`given.e2e.profile`, here and on origin's default branch, and the others). An
    environment there whose `covers` names this component runs its code too. When the default branch has
    environments for the component that this branch lacks, merge `origin/<given.base>` in and push (on a

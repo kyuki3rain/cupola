@@ -107,3 +107,12 @@ End with *where things stand* (the status in one or two lines) and *what comes n
 the skill or the person's action). Nothing after that. For an epic that was just released, say in plain
 words what follows it: nothing; the operations ready to start (`cupola-operate <operation>`); or the case it
 served that now waits to be judged (`cupola-resolve <case>`).
+
+**Waiting and feedback.** Cupola has no server: whatever a person does on the host (a comment, a reaction, a
+merge) is answered, and shown there, only the next time the AI runs. Whenever a person has just acted, or the
+next step is theirs, say so in the report ("you will see my answer the next time I run").
+
+**Texts shown to people** (a message, a question, an option, a confirmation, the gate's text) use plain
+words: no gate IDs (`G1`, `G2`, `G3`), phase names, `light`/`full`, spec or epic IDs, or option keys that are
+identifiers. Name a gate by what it asks ("start this?", "is this piece good?", "release it?"). Mode words
+(`light`, `full`) appear only at the start gate, where a person judges them.

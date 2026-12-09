@@ -13,7 +13,7 @@ Operations profile. Project-owned: Cupola creates it at `init` and never overwri
   treated conservatively (safe side for irreversible operations; add nothing not required otherwise).
 - `init` replaces every placeholder below: with what the interview established, or with the fixed phrase
   `Not known yet.` (in the configured language) and `status: unset`. No placeholder remains after `init`.
-- Decision-card answers about operational properties are added here as new entries or as changed values,
+- A person's answers (to a question of the AI) about operational properties are added here as new entries or as changed values,
   with `- source: case <case>`; answers in the `cupola-init steering` dialogue with `- source: steering <YYYY-MM-DD>`.
 - A spec overrides an item only in its requirements.md ("Operations overrides"), naming the item key.
 -->
@@ -101,7 +101,7 @@ Operations profile. Project-owned: Cupola creates it at `init` and never overwri
 ## Unacceptable failures
 
 <!-- One entry per failure that must never happen. ID: `unacceptable.<name>`. Never fixed or provisionally
-     fixed without a decision card. -->
+     fixed without a person's decision. -->
 
 ### unacceptable.{{name}}
 {{The failure, as users or the business would experience it.}}

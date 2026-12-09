@@ -175,6 +175,17 @@ the CLI maps components to repositories and paths. Every spec has two independen
   code is in the test environment); the run takes them in dependency order.
 - How many changes (pull requests) an epic produces, and who merges them, follows from where the
   components' code and documents live, not from the model.
+- **A goal line.** Each spec in the epic's front matter may carry `goal:`, one line saying what the user
+  gets from the spec in plain words, as a user would say it. Gate texts show it to the people who judge,
+  so it holds no ID, mode or phase.
+- **How to try.** A spec's human-facing note (light: the design note; full: the implementation note)
+  has a section `## How to try`: short steps to copy, each followed by what it prints, in a throwaway
+  directory or home, with no internal IDs and no shell tricks to see a result (an exit code is said in
+  words), covering the feature as a whole including how it combines with what exists. The gate inlines
+  the section (capped) with a link to the file on the code host. The review phase checks that it exists
+  and a stranger can run it, and sends the spec back otherwise.
+- **Texts shown to people use plain words.** No gate IDs, phase names, spec or epic IDs, or light/full
+  outside the start gate, where a person judges the mode. A gate is named by what it asks.
 
 ## Gates
 
@@ -285,6 +296,14 @@ otherwise it starts a new one), and whether it is a hold or an answer.
   never move the work.
 - Wanting something changed after G1 is a hold, and the hold question recommends rethink. Before G1 the
   epic is still a draft, and the AI simply rewrites it.
+- Plain words are read as a hold in any wording ("not yet", "let me look first"), and the person is
+  never asked to say "hold".
+- **A hold is per work, not per spec**: the specs of an epic share its goals and depend on each other, so
+  stopping one while the rest runs would leave a half-changed whole. The confirmation says so.
+- The hold question recommends rethink when something was to change, go on when the person wanted only
+  time, and **nothing when the person is undecided**, with a clause saying why.
+- While a hold or its question is pending, phases already running finish and are recorded, the next one
+  does not start, and the AI never answers the question for the person.
 
 AI → person messages are non-blocking by default: the AI takes its recommendation and shows it at the
 next gate, or, where no gate follows (an operation), in the status and the log. They block only when a
@@ -462,7 +481,10 @@ Every event has the same envelope: its place in the order (one file, ordered by 
   same validating path as any choice.
 - **Merge detection** needs only git: a change counts as merged when its tip is in the default branch,
   or when the files it changed match its tip there (squash, rebase). The recorded head stands in for a
-  deleted branch.
+  deleted branch. A merge commit is the plainest for gate changes; a squash of a change whose files also
+  changed on the default branch meanwhile and were merged with a mix of both is not recognized until
+  someone looks. The remote branches `epic/<id>` and `spec/<id>/*` may be deleted on the host once
+  released (or by its auto-delete setting).
 - **A gate's changes are opened together**, so that its answer is not complete early.
 - **Words keep their text**: they are evidence when a case is judged, and can be read again.
 - **No ingest cursor**: host input is deduplicated by its host ID, and where to read from is derived.
@@ -512,7 +534,16 @@ two phases never wait on each other, and gives the phase again once all are held
 when the phase is recorded, whatever its outcome. A run that waits longer than it was told to withdraws its
 requests, so that a runner that went away holds nobody up; a holder that is gone is freed as above.
 
+The status shows the waiting states too: a spec waiting at its gate, for the specs it depends on, for
+an environment or the catalog (and for whom), for a hold's answer, and the epic's own accept phase
+once every spec is accepted, so that a person is never left guessing what is going on.
+
 ### Adapters
+
+There is no server, so a code host shows only what the CLI last synced. A person's comment, reaction or
+merge is read, and answered on the host, at the AI's next run, which always runs `cupola sync`; the
+skills' reports say so after any person's action. On GitHub a person answers with a comment `/cupola
+<option> [reason]`, or 👍/👎 on a confirmation.
 
 Cupola depends on git and cc-sdd, and on nothing else. Cupola keeps the events; adapters connect them
 to the code host and the tracker. The coupling is loose: Cupola speaks only in abstract terms, and how a host shows and captures them is the adapter's

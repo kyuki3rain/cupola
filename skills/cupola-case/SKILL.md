@@ -53,5 +53,6 @@ Write what humans read (the title, the need, the criteria) in the language set i
 
 - *Done*: the case's id, its title, where it lives in the tracker, and its criteria in a line each.
 - *Where things stand*: the case is open and no work serves it; nothing is waiting on it.
-- *Next*: "`cupola-epic <case>` when you want it worked on; or, if it needs no work, `cupola-resolve
+- *Next*: "`cupola-epic <case>` when you want it worked on (the epic is created with `--serves <case>`, so
+  that the case is judged once it ends); or, if it needs no work, `cupola-resolve
   <case>` to judge it." A solution the person offered goes here for that epic.

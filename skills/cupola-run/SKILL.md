@@ -15,7 +15,8 @@ operation id is refused: operations are not run, a person walks through them (`c
 
 Write what humans read — your report — in the language set in `.cupola/config.json` (`language`); notes
 and outcomes, which only agents read, in English. IDs and keys stay English. Anything you word for people
-(a message, a question) is in the configured `language`, whatever language they wrote in.
+(a message, a question) is in the configured `language`, whatever language they wrote in, and in plain
+words: no gate IDs, phase names, `light`/`full` (except at the start gate), or internal IDs.
 
 ## Rules
 
@@ -60,9 +61,18 @@ for the epic.
 
 ## Steps
 
-1. Run from the repository's main checkout. Choose a session name once for this whole run:
-   `cupola-<epic>-<unix seconds>`. The epic's own commands (`run gate`, `run sync <epic>`) take it as
-   `--session <name>`; a spec runner takes `<name>-<spec>`, so that each spec's right to run is its own.
+1. Run from the repository's main checkout, up to date: `git fetch origin`, then `git pull --ff-only` on the
+   default branch (the CLI warns when it is behind). With local changes in the way, never discard them:
+   carry on and say so in the report.
+   Choose the session name **once for this epic run**: `cupola-<epic>-<unix seconds>`, and write it in the
+   first line of your report. When you resume (after a gate, a pause, a hold, a block), **reuse the name
+   from the earlier report** (or from the `holder` of `cupola status`) instead of choosing a new one: a new
+   name is a different session, and the old one keeps the right to run until a person releases it. The
+   epic's own commands (`run gate`, `run sync <epic>`) take it as `--session <name>`; a spec runner takes
+   `<name>-<spec>`, so that each spec's right to run is its own. A `waiting` with `reason: "lock"` whose
+   `holder` is a session of an earlier run of yours is a stale id: list it with `cupola status <epic>`,
+   say so, and let a person run `cupola run release <epic>/<spec> --reason "<why>"`; then start again
+   with the same name.
 2. `cupola sync --json` (reads merges from git), then `cupola run next <epic> --json`:
    - `kind: "done"`: go to step 6.
    - `kind: "run"`: `runnable` lists the specs to run now (independent specs, and those whose dependencies
@@ -89,6 +99,12 @@ for the epic.
         > phase outcome as JSON to `<given.outcome>` as the skill says, and reply with one line saying what
         > you did.
 
+        `given` also carries `round` and `maxRounds` (the attempt this phase is on, and how many it gets)
+        and, on a redo, `redoReason`; pass them on unchanged, they are inside `given`.
+        Always write the outcome to the exact path `given.outcome`, never to another one. If `given.e2e`
+        names an e2e profile whose file does not exist, the phase skips e2e and says so in its outcome
+        note; it never invents the profile.
+
         Then `cupola run record <epic>/<spec> --session <name>-<spec> --file <given.outcome> --json`.
         If the record is refused because the outcome is invalid, ask the same agent once to correct the
         file and record again; if it is refused again, stop (step 7). Read `next` of the result: a `phase`
@@ -108,6 +124,9 @@ for the epic.
         (another spec's G2 was merged into the epic's branch), so a conflict can be answered there, resolved
         and finished with `run sync` as above. A base taken in at the gate sends the spec back to verify
         (a `phase` with `redoReason`), and G2 opens again once the phases are done.
+      - While a **hold or a hold question is pending** (`status` shows the work held, or a confirmation of a
+        hold awaits the person): phases already running may finish and are recorded; do not start the next
+        one, and never answer the confirmation or the hold question yourself, not even to move on.
       - `kind: "waiting"` with `reason: "gate"`: the spec is at its gate; step 4.
       - `kind: "waiting"` with `reason: "lock"`: another session runs this spec (`holder`, `since`). Do not
         take over. Report it; step 7.
@@ -172,14 +191,26 @@ for the epic.
    What the people involved are told: after a release, the code host's adapter adds a comment on each merged
    change saying the epic is released and what follows (the operations ready, the case to judge); you do not
    write it, and you do not message anyone about the release yourself. Tell them in your report (step 7).
+   The remote branches `epic/<id>` and `spec/<id>/*` are the host's: tell the person they may be deleted on
+   the host once released, or removed automatically by the host's own setting ("delete head branches
+   after merge"); Cupola does not need them any more. Recommend **merge commits** for the gate changes: it
+   is the plainest for the CLI. Squash and rebase merges also work, because the CLI reads a merge from git
+   either by the branch's tip being in the default branch or by its files being on the default branch as
+   the change has them; the one case it cannot tell is a squash of a change whose files also changed on the
+   default branch meanwhile and were merged with a mix of both, which reads as not merged until someone
+   looks. Say this in a line, not more.
    Also tidy what other skills left: when an ADR change (`cupola-adr`) was merged, remove its worktree
    and local branch with `cupola worktree adr-<first id> --remove`, the same way as the epic's.
-7. **Report**: `cupola status <epic>` and say:
+7. **Report**: `cupola sync --json` first (always: the host shows only what the CLI last synced), then
+   `cupola status <epic>` and say:
+   - *The session name* of this run, so that the next run reuses it.
    - *Done in this run*: the phases completed, one line each per spec, and any gate opened.
    - *Where things stand*: the epic's and each spec's states (running, waiting for what, at a gate,
      blocked, held, stopped, released), and whose turn it is. When held: by whom, and that the hold question
      is theirs. When non-blocking questions are unanswered (`unanswered` in the `run next` results), list
      them with the recommendation taken, so that a person can still depart from it at the gate.
+   - *What to expect*: whatever a person does on the host (a comment, a reaction, a merge) is seen and
+     answered only the next time the AI runs; say so, and that you ran `cupola sync` now.
    - *Who does what next*: say it plainly, for the person and for the AI: what the person does now
      (merge which branch to accept which gate, answer which message), or that they have nothing to do yet
      and what you do next (for instance: "the accept phase runs, then G3 opens; you do nothing until then").

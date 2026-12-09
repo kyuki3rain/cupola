@@ -94,3 +94,21 @@ describe("the new model's skills", () => {
     }
   });
 });
+
+describe("the trial findings", () => {
+  const text = (name: string) => skills.find((s) => s.name === name)?.text ?? "";
+
+  it("make the spec phases and the review write and check a runnable `## How to try`", () => {
+    for (const name of ["cupola-phase-light", "cupola-phase-spec", "cupola-phase-review"])
+      expect(text(name), name).toContain("## How to try");
+  });
+
+  it("tell the epic skill to write a goal line per spec and to bring the checkout up to date", () => {
+    expect(text("cupola-epic")).toContain("`goal`");
+    expect(text("cupola-epic")).toContain("git pull --ff-only");
+  });
+
+  it("make the run keep one session name and report it", () => {
+    expect(text("cupola-run")).toContain("**once for this epic run**");
+  });
+});
