@@ -204,30 +204,31 @@ describe("a comment that is gone is not a warning (H8)", () => {
 });
 
 describe("the pull request does not send a person to a file whose steps it shows (H11)", () => {
-  const G2 = (_path: string) =>
-    it("replaces the pointer with the inline section and keeps the logged text", async () => {
-      const r = rig([
-        createEpic("w"),
-        ev("message.opened", A, {
-          id: "g2-a",
-          messageKind: "gate",
-          text: G2("docs/epics/w/a/note.md"),
-          blocking: true,
-          options: [{ key: "reject" }],
-          gate: "G2",
-        }),
-        openChange("ca", A, "G2"),
-      ]);
-      r.host.files.set("#ca:docs/epics/w/a/note.md", "## How to try\n\n1. Run it\n");
-      await sync(r.log, undefined, r.run);
-      const body = r.host.changes.get("#ca")?.body ?? "";
-      expect(body).toContain("1. Run it");
-      expect(body).not.toContain("To judge it, follow");
-      expect(body).not.toContain("on the branch spec/w/a");
-      expect(body).toContain("Full note: [read it in full]");
-      const logged = r.log.all.find((e) => e.kind === "message.opened");
-      expect(JSON.stringify(logged)).toContain("To judge it, follow");
-    });
+  const G2 = (path: string) =>
+    `accept spec a (api) of epic "T". This spec delivers: x. To judge it, follow "How to try" in ${path} (on the branch spec/w/a, which the pull request shows). Other specs of this epic are not accepted yet: it may conflict`;
+  it("replaces the pointer with the inline section and keeps the logged text", async () => {
+    const r = rig([
+      createEpic("w"),
+      ev("message.opened", A, {
+        id: "g2-a",
+        messageKind: "gate",
+        text: G2("docs/epics/w/a/note.md"),
+        blocking: true,
+        options: [{ key: "reject" }],
+        gate: "G2",
+      }),
+      openChange("ca", A, "G2"),
+    ]);
+    r.host.files.set("#ca:docs/epics/w/a/note.md", "## How to try\n\n1. Run it\n");
+    await sync(r.log, undefined, r.run);
+    const body = r.host.changes.get("#ca")?.body ?? "";
+    expect(body).toContain("1. Run it");
+    expect(body).not.toContain("To judge it, follow");
+    expect(body).not.toContain("on the branch spec/w/a");
+    expect(body).toContain("Full note: [read it in full]");
+    const logged = r.log.all.find((e) => e.kind === "message.opened");
+    expect(JSON.stringify(logged)).toContain("To judge it, follow");
+  });
 
   it("titles each inlined section of the release by the spec's goal, with no path (H16)", async () => {
     const text = [
