@@ -48,6 +48,28 @@ import {
 
 export const GITHUB = "github";
 
+/** How many calls to the host run at once: enough to be quick, few enough not to trip its rate limits. */
+const CONCURRENCY = 6;
+
+/** A limit on calls running at once, shared by everything one adapter does. */
+function pool(size: number): <T>(f: () => Promise<T>) => Promise<T> {
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  const release = () => {
+    running -= 1;
+    waiting.shift()?.();
+  };
+  return async (f) => {
+    if (running >= size) await new Promise<void>((go) => waiting.push(go));
+    running += 1;
+    try {
+      return await f();
+    } finally {
+      release();
+    }
+  };
+}
+
 /** The host of one repository, and where its changes go. */
 export interface GithubRepo {
   host: CodeHost;
@@ -272,6 +294,7 @@ interface Seen {
 
 export function githubAdapter(opts: GithubOptions): Adapter {
   const t = textsOf(opts.language);
+  const limited = pool(CONCURRENCY);
   /**
    * Finished changes whose pull requests carried nothing left to close: not looked at again by
    * this process. Only a saving; a new process looks once more, and finds nothing to do.
@@ -320,6 +343,18 @@ export function githubAdapter(opts: GithubOptions): Adapter {
     }
   }
 
+  const associations = new Map<string, Promise<string | undefined>>();
+  /** What a login is to the repository, asked of the host once for the length of the process. */
+  function associationOf(repo: GithubRepo, login: string): Promise<string | undefined> {
+    const k = login.toLowerCase();
+    let a = associations.get(k);
+    if (!a) {
+      a = Promise.resolve(repo.forum.association?.(login)).catch(() => undefined);
+      associations.set(k, a);
+    }
+    return a;
+  }
+
   /** Where a message is shown: its spec's change, or the work's latest, preferring one still open. */
   function targetOf(view: View, m: OpenMessage): ChangeState | undefined {
     const work = view.works.find((w) => w.open.some((o) => o.id === m.id));
@@ -335,24 +370,53 @@ export function githubAdapter(opts: GithubOptions): Adapter {
   /** Every change that may need looking at, with its pull request found (never made). */
   async function find(view: View, warnings: string[]): Promise<Seen[]> {
     const targets = targetedChanges(view);
-    const out: Seen[] = [];
+    const wanted: { change: ChangeState; repo: GithubRepo }[] = [];
     for (const c of Object.values(view.derived.changes)) {
       const repo = opts.repo(c.repo);
       if (!repo) continue;
       if (c.status !== "open" && !targets.has(c.change) && settled.has(c.change)) continue;
-      try {
-        const found = await repo.host.findChange(c.ref);
-        // A change that is open now cannot be a pull request already merged: a later gate of the
-        // same work uses the same branch (G3 after G1), and its pull request is yet to be made.
-        const pr = c.status === "open" && found?.state === "merged" ? undefined : found;
-        out.push({
-          change: c,
-          repo,
-          ...(pr ? { pr, key: `${c.repo}#${pr.number}` } : {}),
-        });
-      } catch (error) {
-        warnings.push(`${c.change}: ${(error as Error).message}`);
-      }
+      wanted.push({ change: c, repo });
+    }
+    // The host is asked for all of them at once (a few at a time), and answers are kept in order.
+    const looked = await Promise.all(
+      wanted.map(({ change: c, repo }) =>
+        limited(async () => {
+          try {
+            const found = await repo.host.findChange(c.ref);
+            // A change that is open now cannot be a pull request already merged: a later gate of the
+            // same work uses the same branch (G3 after G1), and its pull request is yet to be made.
+            const pr = c.status === "open" && found?.state === "merged" ? undefined : found;
+            return {
+              seen: {
+                change: c,
+                repo,
+                ...(pr ? { pr, key: `${c.repo}#${pr.number}` } : {}),
+              } as Seen,
+            };
+          } catch (error) {
+            return { warning: `${c.change}: ${(error as Error).message}` };
+          }
+        }),
+      ),
+    );
+    const out: Seen[] = [];
+    for (const l of looked) {
+      if (l.seen) out.push(l.seen);
+      else if (l.warning) warnings.push(l.warning);
+    }
+    return out;
+  }
+
+  /** Starts reading the comments of each pull request at once (a few at a time); the reads are awaited where they are used. */
+  function prefetchComments(list: Seen[]): Map<string, Promise<HostComment[]>> {
+    const out = new Map<string, Promise<HostComment[]>>();
+    for (const s of list) {
+      if (!s.pr || !s.key || out.has(s.key)) continue;
+      const { repo, pr } = s;
+      const p = limited(() => repo.forum.comments(pr.number));
+      // A failure is reported where the comments are used, never as an unhandled rejection.
+      p.catch(() => undefined);
+      out.set(s.key, p);
     }
     return out;
   }
@@ -538,7 +602,11 @@ export function githubAdapter(opts: GithubOptions): Adapter {
       const warnings: string[] = [];
       const inbound: Inbound[] = [];
       const targeted = targetedChanges(view);
-      for (const s of await find(view, warnings)) {
+      const found = await find(view, warnings);
+      const fetched = prefetchComments(
+        found.filter((s) => s.change.status === "open" || targeted.has(s.change.change)),
+      );
+      for (const s of found) {
         const { change: c, repo, pr, key } = s;
         if (!pr || !key) continue;
         if (c.status !== "open" && !targeted.has(c.change)) continue;
@@ -546,9 +614,18 @@ export function githubAdapter(opts: GithubOptions): Adapter {
           // A pull request closed without a merge. A merge is git's to tell (the CLI reads it).
           if (c.status === "open" && pr.state === "closed") {
             const by = await repo.forum.closedBy(pr.number);
-            if (by) inbound.push({ kind: "closed", change: c.change, by, hostId: `${key}/closed` });
+            if (by) {
+              const association = await associationOf(repo, by);
+              inbound.push({
+                kind: "closed",
+                change: c.change,
+                by,
+                ...(association ? { association } : {}),
+                hostId: `${key}/closed`,
+              });
+            }
           }
-          const comments = await repo.forum.comments(pr.number);
+          const comments = await (fetched.get(key) ?? repo.forum.comments(pr.number));
           // The messages whose comments are on this pull request, which commands may answer.
           const here = open(view, c).filter((m) => {
             const t = targetOf(view, m);
@@ -561,7 +638,7 @@ export function githubAdapter(opts: GithubOptions): Adapter {
               if (m && !isClosed(comment.body)) {
                 // A 👍 or 👎 is read: the comment it is on says so with a 👀.
                 const before = inbound.length;
-                await reactionsOn(repo, comment, m, key, inbound);
+                await reactionsOn(repo, comment, m, key, inbound, associationOf);
                 if (inbound.length > before) await acknowledge(repo, comment, key, c, warnings);
               }
               continue;
@@ -647,13 +724,23 @@ export function githubAdapter(opts: GithubOptions): Adapter {
           const target = targetOf(view, m);
           if (target) targeted.set(target.change, [...(targeted.get(target.change) ?? []), m]);
         }
+      const fetched = prefetchComments(
+        seen.filter(
+          (s) =>
+            s.change.status === "open" ||
+            (targeted.get(s.change.change) ?? []).length > 0 ||
+            !settled.has(s.change.change),
+        ),
+      );
       for (const s of seen) {
         const { change: c, repo, pr } = s;
         if (!pr) continue;
         const showing = targeted.get(c.change) ?? [];
         if (c.status !== "open" && showing.length === 0 && settled.has(c.change)) continue;
         try {
-          const comments = await repo.forum.comments(pr.number);
+          const comments =
+            (await (s.key ? fetched.get(s.key) : undefined)) ??
+            (await repo.forum.comments(pr.number));
           const ours = new Map<string, HostComment>();
           for (const comment of comments) {
             const id = isOwn(comment.body) ? messageOf(comment.body) : undefined;
@@ -782,16 +869,19 @@ async function reactionsOn(
   m: OpenMessage,
   key: string,
   out: Inbound[],
+  associationOf: (repo: GithubRepo, login: string) => Promise<string | undefined>,
 ): Promise<void> {
   for (const r of await repo.forum.reactions(comment.id)) {
     if (r.bot) continue;
     const option = r.content === THUMBS_UP ? "confirm" : r.content === THUMBS_DOWN ? "cancel" : "";
     if (option === "" || !m.options.some((o) => o.key === option)) continue;
+    const association = await associationOf(repo, r.author);
     out.push({
       kind: "choice",
       message: m.id,
       option,
       author: r.author,
+      ...(association ? { association } : {}),
       hostId: `${key}/comment/${comment.id}/reaction/${r.id}`,
     });
   }
@@ -812,6 +902,7 @@ function commentInput(
     kind: "words",
     about: c.about,
     author: comment.author,
+    ...(comment.association ? { association: comment.association } : {}),
     text: comment.body,
     hostId,
   };
@@ -828,6 +919,7 @@ function commentInput(
     message: message.id,
     option,
     author: comment.author,
+    ...(comment.association ? { association: comment.association } : {}),
     hostId,
     ...(reason ? { why: reason } : {}),
     asWords: comment.body,

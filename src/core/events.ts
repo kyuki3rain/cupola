@@ -32,7 +32,12 @@ export type About = z.infer<typeof About>;
 
 /** Who wrote the event: a person, or an AI session and the CLI version it ran. */
 export const By = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("person"), id }),
+  z.strictObject({
+    kind: z.literal("person"),
+    id,
+    /** What the host says the person is to the repository (`OWNER`, `MEMBER`, ...), when an adapter read it. */
+    association: z.string().optional(),
+  }),
   z.strictObject({ kind: z.literal("ai"), session: id, cli: id }),
 ]);
 export type By = z.infer<typeof By>;

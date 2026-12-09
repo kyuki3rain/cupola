@@ -56,12 +56,21 @@ export interface Declares {
 
 /** A host's input in the abstract: the host's own ID makes ingesting it once. */
 export type Inbound =
-  | { kind: "words"; about: About; author: string; text: string; hostId: string }
+  | {
+      kind: "words";
+      about: About;
+      author: string;
+      /** What the host says the author is to the repository, when it does (see `trust.associations`). */
+      association?: string;
+      text: string;
+      hostId: string;
+    }
   | {
       kind: "choice";
       message: string;
       option: string;
       author: string;
+      association?: string;
       hostId: string;
       why?: string;
       /**
@@ -70,7 +79,7 @@ export type Inbound =
        */
       asWords?: string;
     }
-  | { kind: "closed"; change: string; by: string; hostId: string };
+  | { kind: "closed"; change: string; by: string; association?: string; hostId: string };
 
 export interface Report {
   /** What did not go as it should, for people: the host was unreachable, one change failed. */
@@ -177,16 +186,20 @@ export async function ingestAdapters(log: Log, run: AdapterRun): Promise<string[
     for (const item of report.inbound) {
       const key = `${adapter.name}:${item.hostId}`;
       if (seen.has(key)) continue;
-      const envelope = (about: About, by: string) => ({
+      const envelope = (about: About, by: string, association?: string) => ({
         at: now().toISOString(),
-        by: { kind: "person" as const, id: by },
+        by: {
+          kind: "person" as const,
+          id: by,
+          ...(association === undefined ? {} : { association }),
+        },
         via: { kind: "adapter" as const, adapter: adapter.name, hostId: item.hostId },
         about,
         method: METHOD,
       });
-      const words = (about: About, author: string, text: string) =>
+      const words = (about: About, author: string, text: string, association?: string) =>
         parseEvent({
-          ...envelope(about, author),
+          ...envelope(about, author, association),
           kind: "words.received",
           id: `words-${randomBytes(3).toString("hex")}`,
           text,
@@ -194,25 +207,26 @@ export async function ingestAdapters(log: Log, run: AdapterRun): Promise<string[
       let event: Event | undefined;
       const current = derive(events, { trusted: run.trusted });
       if (item.kind === "words") {
-        event = words(item.about, item.author, item.text);
+        event = words(item.about, item.author, item.text, item.association);
       } else if (item.kind === "choice") {
         const open = current.open.find((m) => m.id === item.message);
         if (open) {
           const choice = parseEvent({
-            ...envelope(open.about, item.author),
+            ...envelope(open.about, item.author, item.association),
             kind: "choice.made",
             message: item.message,
             option: item.option,
             ...(item.why ? { why: item.why } : {}),
           });
           if (!refused(events, choice, run.trusted)) event = choice;
-          else if (item.asWords !== undefined) event = words(open.about, item.author, item.asWords);
+          else if (item.asWords !== undefined)
+            event = words(open.about, item.author, item.asWords, item.association);
         }
       } else {
         const change = current.changes[item.change];
         if (change?.status === "open") {
           const closed = parseEvent({
-            ...envelope(change.about, item.by),
+            ...envelope(change.about, item.by, item.association),
             kind: "change.closed",
             change: item.change,
           });

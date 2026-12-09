@@ -14,6 +14,8 @@ export interface HostComment {
   bot: boolean;
   body: string;
   at: string;
+  /** What the host says the author is to the repository (`OWNER`, `MEMBER`, `NONE`, ...), when it does. */
+  association?: string;
   /** How many 👀 reactions it has, when the host says (so that nobody is asked for them needlessly). */
   eyes?: number;
 }
@@ -41,6 +43,11 @@ export interface Forum {
   reactions(commentId: string): Promise<HostReaction[]>;
   /** Who closed the pull request last, when the host says. */
   closedBy(number: number): Promise<string | undefined>;
+  /**
+   * What a person is to the repository, for the ones whose association the host does not put on
+   * what they did (reactions, closing): undefined when the host cannot say.
+   */
+  association?(login: string): Promise<string | undefined>;
 }
 
 /** `gh api --jq` prints one compact JSON value per line. */
@@ -54,6 +61,7 @@ interface RawComment {
   type: string | null;
   body: string | null;
   at: string;
+  association: string | null;
   eyes: number | null;
 }
 
@@ -77,13 +85,14 @@ export function ghForum(dir: string): Forum {
         "--paginate",
         `repos/{owner}/{repo}/issues/${number}/comments`,
         "--jq",
-        ".[] | {id, login: .user.login, type: .user.type, body, at: .created_at, eyes: .reactions.eyes}",
+        ".[] | {id, login: .user.login, type: .user.type, body, at: .created_at, association: .author_association, eyes: .reactions.eyes}",
       ]);
       return lines<RawComment>(out).map((c) => ({
         id: String(c.id),
         ...who(c),
         body: c.body ?? "",
         at: c.at,
+        ...(c.association ? { association: c.association } : {}),
         ...(c.eyes === null || c.eyes === undefined ? {} : { eyes: c.eyes }),
       }));
     },
@@ -148,6 +157,20 @@ export function ghForum(dir: string): Forum {
         '.[] | select(.event == "closed") | .actor.login',
       ]);
       return out.split("\n").filter(Boolean).at(-1);
+    },
+    async association(login) {
+      // Reactions carry no association: what the login may do on the repository stands for it.
+      try {
+        const permission = await gh(dir, [
+          "api",
+          `repos/{owner}/{repo}/collaborators/${encodeURIComponent(login)}/permission`,
+          "--jq",
+          ".permission",
+        ]);
+        return ["admin", "maintain", "write"].includes(permission) ? "COLLABORATOR" : "NONE";
+      } catch {
+        return undefined;
+      }
     },
   };
 }

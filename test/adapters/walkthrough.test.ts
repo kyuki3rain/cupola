@@ -9,6 +9,7 @@ import {
 } from "../../src/adapters/github-text.js";
 import type { Event } from "../../src/core/events.js";
 import { sync } from "../../src/core/sync.js";
+import { trustFrom } from "../../src/core/trust.js";
 import { webUrlOf } from "../../src/host/github.js";
 import {
   createEpic,
@@ -581,5 +582,153 @@ describe("the web address of a file on the host", () => {
     expect(webUrlOf("https://github.com/o/r.git")).toBe("https://github.com/o/r");
     expect(webUrlOf("git@github.com:o/r.git")).toBe("https://github.com/o/r");
     expect(webUrlOf("ssh://git@host.example/o/r")).toBe("https://host.example/o/r");
+  });
+});
+
+describe("talking to the host quickly (A9)", () => {
+  const many = (n: number): Event[] => [
+    createEpic("w"),
+    ...Array.from({ length: n }, (_, i) => openChange(`c${i}`, spec("w", `s${i}`), "G2")),
+  ];
+  const slow = (r: Rig) => {
+    const live = { now: 0, max: 0, commentsMax: 0, commentsNow: 0 };
+    const tick = () => new Promise((go) => setTimeout(go, 5));
+    const find = r.host.findChange.bind(r.host);
+    r.host.findChange = async (b) => {
+      live.now += 1;
+      live.max = Math.max(live.max, live.now);
+      await tick();
+      live.now -= 1;
+      return find(b);
+    };
+    const comments = r.forum.comments.bind(r.forum);
+    r.forum.comments = async (n) => {
+      live.commentsNow += 1;
+      live.commentsMax = Math.max(live.commentsMax, live.commentsNow);
+      await tick();
+      live.commentsNow -= 1;
+      return comments(n);
+    };
+    return live;
+  };
+
+  it("asks the host about many changes at once, within a limit, and still says the same things", async () => {
+    const r = rig(many(14));
+    await sync(r.log, undefined, r.run);
+    const live = slow(r);
+    const synced = await sync(r.log, undefined, r.run);
+    expect(synced.warnings).toEqual([]);
+    expect(live.max).toBeGreaterThan(1);
+    expect(live.max).toBeLessThanOrEqual(6);
+    expect(live.commentsMax).toBeGreaterThan(1);
+    expect(live.commentsMax).toBeLessThanOrEqual(6);
+  });
+
+  it("keeps warnings in the order of the changes, however the answers arrive", async () => {
+    const r = rig(many(8));
+    await sync(r.log, undefined, r.run);
+    const find = r.host.findChange.bind(r.host);
+    r.host.findChange = async (b) => {
+      // The earlier ones answer last.
+      await new Promise((go) => setTimeout(go, b === "#c1" ? 30 : b === "#c5" ? 1 : 10));
+      if (b === "#c1" || b === "#c5") throw new Error(`down ${b}`);
+      return find(b);
+    };
+    const { warnings } = await sync(r.log, undefined, r.run);
+    const down = warnings.filter((w) => w.includes("down"));
+    expect(down.map((w) => w.match(/#c\d/)?.[0])).toEqual(["#c1", "#c5", "#c1", "#c5"]);
+  });
+
+  it("reports a failed read of comments as a warning, never an unhandled rejection", async () => {
+    const r = rig(many(3));
+    await sync(r.log, undefined, r.run);
+    r.forum.failing = true;
+    const { warnings } = await sync(r.log, undefined, r.run);
+    expect(warnings.join("\n")).toContain("rate limit");
+  });
+});
+
+describe("trust by association (A10)", () => {
+  const configured = (r: Rig, trusted: (p: string, a?: string) => boolean) => ({
+    ...r.run,
+    trusted,
+  });
+  const only = (login: string, associations: string[]) => (p: string, a?: string) =>
+    p === login || (a !== undefined && associations.includes(a));
+
+  it("counts a command from someone whose association is trusted, though not listed", async () => {
+    const r = rig([...atG1(), question("q1", W, { recommendation: "a" })]);
+    const run = configured(r, only("alice", ["MEMBER"]));
+    await sync(r.log, undefined, run);
+    r.forum.comment(1, "newcomer", "/cupola b prefers b", false, "MEMBER");
+    r.forum.comment(1, "stranger", "/cupola a", false, "NONE");
+    await sync(r.log, undefined, run);
+    const choices = r.log.all.filter((e) => e.kind === "choice.made");
+    expect(choices).toHaveLength(1);
+    expect(choices[0]).toMatchObject({
+      by: { kind: "person", id: "newcomer", association: "MEMBER" },
+      option: "b",
+    });
+  });
+
+  it("does not count an association that is not trusted, and keeps listed logins working", async () => {
+    const r = rig([...atG1(), question("q1", W, { recommendation: "a" })]);
+    const run = configured(r, only("alice", ["OWNER"]));
+    await sync(r.log, undefined, run);
+    r.forum.comment(1, "mallory", "/cupola b because", false, "CONTRIBUTOR");
+    r.forum.comment(1, "alice", "/cupola b because", false, "NONE");
+    await sync(r.log, undefined, run);
+    const choices = r.log.all.filter((e) => e.kind === "choice.made");
+    expect(choices.map((c) => (c.by.kind === "person" ? c.by.id : ""))).toEqual(["alice"]);
+  });
+
+  it("asks the host what a reactor or closer is, since those carry no association", async () => {
+    const r = rig([
+      createEpic("w"),
+      ev("message.opened", W, {
+        id: "c1",
+        messageKind: "confirmation",
+        text: "ok?",
+        blocking: true,
+        options: [{ key: "confirm" }, { key: "cancel" }],
+      }),
+      gateMessage("g1", W, "G1"),
+      openChange("ch", W, "G1"),
+    ]);
+    const run = configured(r, only("nobody", ["COLLABORATOR"]));
+    await sync(r.log, undefined, run);
+    const id = (r.forum.comments_.get(1) ?? []).find((c) => c.body.includes("message c1"))?.id;
+    r.forum.react(id ?? "", "bob", "+1");
+    r.forum.react(id ?? "", "eve", "-1");
+    r.forum.associations.set("bob", "COLLABORATOR");
+    r.forum.associations.set("eve", "NONE");
+    await sync(r.log, undefined, run);
+    const choice = r.log.all.find((e) => e.kind === "choice.made");
+    expect(choice).toMatchObject({ by: { id: "bob", association: "COLLABORATOR" } });
+    expect(r.log.all.filter((e) => e.kind === "choice.made")).toHaveLength(1);
+    // A closed pull request is judged the same way.
+    const pr = r.host.changes.get("#ch");
+    if (pr) pr.state = "closed";
+    r.forum.closers.set(1, "eve");
+    await sync(r.log, undefined, run);
+    expect(r.log.all.some((e) => e.kind === "change.closed")).toBe(false);
+    r.forum.closers.set(1, "bob");
+    await sync(r.log, undefined, run);
+    expect(r.log.all.some((e) => e.kind === "change.closed")).toBe(true);
+  });
+});
+
+describe("the trust function with associations", () => {
+  it("counts a listed login or a trusted association, and the environment overrides both", () => {
+    const t = trustFrom(undefined, ["alice"], ["OWNER", "MEMBER"]);
+    expect(t("alice")).toBe(true);
+    expect(t("bob", "MEMBER")).toBe(true);
+    expect(t("bob", "NONE")).toBe(false);
+    expect(t("bob")).toBe(false);
+    const env = trustFrom({ CUPOLA_TRUSTED: "carol" }, ["alice"], ["OWNER"]);
+    expect(env("bob", "OWNER")).toBe(false);
+    expect(env("carol")).toBe(true);
+    // With no login listed, everyone counts (a local session).
+    expect(trustFrom(undefined, [], ["OWNER"])("anyone")).toBe(true);
   });
 });

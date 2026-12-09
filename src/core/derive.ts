@@ -27,7 +27,7 @@ export type State = "before-g1" | "running" | "held" | "stopped" | "done";
 
 export interface DeriveInput {
   /** Whose choices and words count. Decided here, so changing trust needs no re-ingesting. */
-  trusted: (person: string) => boolean;
+  trusted: (person: string, association?: string) => boolean;
   /**
    * The specs of an epic: the model reads them from the epic's document as
    * merged at G1, which the log does not hold. When this does not know (or
@@ -320,7 +320,7 @@ export function derive(events: Event[], input: DeriveInput): Derived {
     if (!m)
       return gone.has(messageId) ? "the message is no longer open" : "there is no such message";
     if (by.kind !== "person") return "only a person can choose";
-    if (!input.trusted(by.id)) return "the author is not trusted";
+    if (!input.trusted(by.id, by.association)) return "the author is not trusted";
     if (!m.options.some((o) => o.key === option)) return `${option} is not one of its options`;
     // Only a departure needs a reason; taking the recommendation, or having none, needs none.
     if (
@@ -443,7 +443,7 @@ export function derive(events: Event[], input: DeriveInput): Derived {
           break;
         }
         // A person judges whether the need is met (docs/model.md, "Case"): never the AI.
-        if (event.by.kind !== "person" || !input.trusted(event.by.id)) {
+        if (event.by.kind !== "person" || !input.trusted(event.by.id, event.by.association)) {
           reject(seq, event, "only a trusted person resolves a case");
           break;
         }
@@ -533,7 +533,8 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         break;
       }
       case "words.received": {
-        const trusted = event.by.kind === "person" && input.trusted(event.by.id);
+        const trusted =
+          event.by.kind === "person" && input.trusted(event.by.id, event.by.association);
         words.set(event.id, {
           id: event.id,
           seq,
@@ -632,7 +633,10 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         // A person closing a change by hand holds the work: only a trusted person's counts.
         const byHand =
           event.kind === "change.closed" && event.by.kind === "person" ? event.by.id : undefined;
-        if (byHand !== undefined && !input.trusted(byHand)) {
+        if (
+          byHand !== undefined &&
+          !input.trusted(byHand, event.by.kind === "person" ? event.by.association : undefined)
+        ) {
           reject(seq, event, "the author is not trusted");
           break;
         }

@@ -240,7 +240,7 @@ Cupola はコンポーネント単位で動くので、1 つのリポジトリ�
 | `verification` | `test_reports`: テスト実行が書く JUnit XML の glob。`cupola trace` が使います。 |
 
 知らないキーは拒まれます。以前の進め方の設定（`review`、`run`、`models`、`board`、`engine`）からは、それらを
-消す必要があります。`trust.associations` が効くのは GitHub の issue（`github-issues` の tracker）で case の文を書いてよい人だけです。ゲートやメッセージの判断は `trust.logins` だけで行います（セッションには、リポジトリとの関係を調べる手段がないためです）。
+消す必要があります。`trust.associations` は、ホストが伝える人の関係に対して効きます。GitHub の issue（`github-issues` の tracker）で case の文を書いてよい人、そして GitHub adapter が読むコメント・リアクション・クローズです（adapter は関係を人と一緒に記録します）。マージは git から読むので、誰がマージしたかでは判断しません。セッションの人には調べられる関係がないので、そこでは `trust.logins` だけが効きます。
 
 ## コマンド
 

@@ -29,13 +29,21 @@ export interface FakeForum extends Forum {
   comments_: Map<number, HostComment[]>;
   reactions_: Map<string, HostReaction[]>;
   closers: Map<number, string>;
+  /** What each login is to the repository, for the reactions and closes that carry none. */
+  associations: Map<string, string>;
   writes: string[];
   failing: boolean;
   /** The reactions the account made, as `<comment>:<content>`; and whether reacting fails. */
   reacted: string[];
   reactFails: boolean;
   /** A person comments on a pull request. */
-  comment(number: number, author: string, body: string, bot?: boolean): string;
+  comment(
+    number: number,
+    author: string,
+    body: string,
+    bot?: boolean,
+    association?: string,
+  ): string;
   react(commentId: string, author: string, content: string): void;
 }
 
@@ -45,11 +53,12 @@ export function fakeForum(): FakeForum {
     comments_: new Map(),
     reactions_: new Map(),
     closers: new Map(),
+    associations: new Map(),
     writes: [],
     failing: false,
     reacted: [],
     reactFails: false,
-    comment(number, author, body, bot = false) {
+    comment(number, author, body, bot = false, association) {
       const id = String(++n);
       const list = forum.comments_.get(number) ?? [];
       list.push({
@@ -57,6 +66,7 @@ export function fakeForum(): FakeForum {
         author,
         bot,
         body,
+        ...(association ? { association } : {}),
         at: `2026-12-07T00:00:${String(n % 60).padStart(2, "0")}Z`,
       });
       forum.comments_.set(number, list);
@@ -97,6 +107,9 @@ export function fakeForum(): FakeForum {
     },
     async closedBy(number) {
       return forum.closers.get(number);
+    },
+    async association(login) {
+      return forum.associations.get(login);
     },
   };
   return forum;
