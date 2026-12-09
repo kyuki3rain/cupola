@@ -377,7 +377,7 @@ describe("the words of Cupola's comments", () => {
       else expect(body).not.toContain("In plain words");
       // No gate speaks of modes; a refusal is also how to ask for a change, in the same words at each.
       expect(body).not.toContain("light/full");
-      expect(body).toContain("or to ask for a change before the");
+      expect(body).toContain("= no, or change this first");
       expect(body).toContain("It is not a hard stop: the AI revises and asks again.");
       expect(body).not.toContain("No-Go = refuse");
       expect(body).toContain("cannot be merged because of conflicts");

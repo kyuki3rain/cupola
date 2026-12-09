@@ -149,7 +149,7 @@ ${line(f.observed)} Expected instead: ${line(f.expected)}
 
 ## To judge at G1
 
-- Whether this is wrong at all — adopted: it looks wrong because ${line(f.observed)} (answer No-Go to have it rewritten, or hold it and stop if the behavior is right)
+- Whether this is wrong at all — adopted: we treat it as wrong, because ${line(f.observed)}. If the behavior is right, say so in a comment and stop the work; to have this rewritten instead, comment \`/cupola reject <what to change>\`
 
 <!-- precise layer -->
 

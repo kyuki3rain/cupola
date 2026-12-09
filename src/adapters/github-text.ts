@@ -83,19 +83,41 @@ export interface Texts {
   /** What "quick path" and "full design path" mean, said once, in the start gate's description. */
   pathsDefined: string;
   prSpecsPending: string;
-  prLead(gate: Gate, name: string, label: string, base: string): string;
+  /** The first sentence of every gate's description: what merging does, in the work's own words (no branch, no id). */
+  prLead(gate: Gate, subject: string): string;
+  /** The heading above what the person judges at the acceptance and release gates. */
+  deliversSpec: string;
+  deliversRelease: string;
+  /** The start gate's choices the AI already made: the lead line, and one line for each. */
+  choicesHeading: string;
+  choicesLead: string;
+  wentWith(choice: string): string;
+  /** What each spec is planned as, in goals: `items` are `[goal, "quick" | "full"]`. */
+  plannedAs(items: [string, "quick" | "full"][]): string;
+  /** Where "How to try" is when the pull request cannot show it. */
+  followNote(path: string): string;
+  /** The block of how to answer, and its first lines. */
+  howToAnswer: string;
+  /** The title and first sentence of a pull request that is the whole epic's release. */
+  releaseTitle: string;
+  prReleaseLead(epic: string, base: string): string;
+  /** Where to try what the steps describe. */
+  tryBranch(branch: string): string;
   prMerging: string;
   /** Merging this puts the work on the default branch: what runs for users. */
   prDeployed(base: string): string;
   /** There is no server: Cupola answers when the AI next runs. */
   prSync: string;
   /** How to refuse, and that a refusal is also how to ask for a change; `noun` names the gate (start, acceptance, release). */
-  prReject(noun: string): string;
+  prReject(noun?: string): string;
   prDraft: string;
   prOther: string;
   /** What each gate is for, and what No-Go means; then what to do about conflicts. */
   /** A word for what G1 is, only at the start gate; the others are explained by the lead and the bullets. */
   prGlossary(gate: Gate): string[];
+  /** The small footer for those who want the internals: the summary line, and what it says. */
+  detailsSummary: string;
+  prDetails(gate: Gate, name: string, label: string, base: string): string;
   prConflict: string;
   gateNames: Record<Gate, string>;
   attempt(ordinal: string): string;
@@ -182,7 +204,7 @@ const EN: Texts = {
   },
   noWait: "Nothing is waiting for this; if nobody answers, the recommendation is taken.",
   gateWaiting: (gate) =>
-    `Waiting for your answer: merge to ${{ G1: "start", G2: "accept", G3: "release" }[gate]}, or comment ${code("/cupola reject <what was wrong, and where to restart>")}.`,
+    `Waiting for you: merge this pull request to ${{ G1: "start", G2: "accept", G3: "release" }[gate]}, or comment ${code("/cupola reject <what to change>")}.`,
   options: "Options:",
   recommended: "recommended",
   reactUp: "react with 👍 to this comment",
@@ -214,18 +236,36 @@ const EN: Texts = {
     "Quick path = a short check by the AI before you see it; full design path = requirements, design and tests first, then build.",
   prSpecsPending:
     "- If another part of this epic is merged first, this pull request may show a conflict; the AI resolves it, you do not need to.",
-  prLead: (gate, name, label, base) =>
-    `**${gate} (${name})** of ${code(label)}: merge this pull request into ${code(base)} to accept it.`,
-  prMerging: "- Merging answers the gate. Approving the pull request does not.",
+  prLead: (gate, subject) =>
+    `**Merge this to ${{ G1: "start", G2: "accept", G3: "release" }[gate]} ${subject}.**`,
+  deliversSpec: "This spec delivers",
+  deliversRelease: "This release delivers",
+  choicesHeading: "Choices already made",
+  choicesLead: "Nothing to decide unless you disagree with these:",
+  wentWith: (choice) => `We went with: ${choice}. Say so if you disagree.`,
+  plannedAs: (items) =>
+    `Planned as: ${items.map(([goal, path]) => `${goal}: ${path === "full" ? "full design path" : "quick path"}`).join("; ")}.`,
+  followNote: (path) =>
+    `To judge it, follow "How to try" in ${code(path)} (on this pull request's branch).`,
+  howToAnswer: "How to answer",
+  releaseTitle: "Release",
+  prReleaseLead: (epic, base) =>
+    `**Merging this releases ${epic} to ${code(base)} (what runs for users).**`,
+  tryBranch: (branch) =>
+    `To try it, use the branch ${code(branch)} (check it out, or ask the AI to set it up).`,
+  prMerging: "- Merge = yes. Approving the pull request is not an answer.",
   prDeployed: (base) => `- ${code(base)} is what runs for users: merging this puts the work there.`,
   prSync:
     "- Cupola reacts here the next time the AI runs (usually within minutes of your action; you can ask the AI to sync).",
-  prReject: (noun) =>
-    `- To refuse, or to ask for a change before the ${noun}, comment \`/cupola reject <what to change>\`. It is not a hard stop: the AI revises and asks again.`,
+  prReject: () =>
+    "- `/cupola reject <what to change>` = no, or change this first. It is not a hard stop: the AI revises and asks again.",
   prDraft:
     "- It is a draft because Cupola waits for a person about something else (see the comments); it is made ready once that is answered.",
   prOther: "- Any other comment is read by the AI.",
   prGlossary: (gate) => (gate === "G1" ? ["G1 = the start request."] : []),
+  detailsSummary: "Details",
+  prDetails: (gate, name, label, base) =>
+    `${gate} (${name}) of ${code(label)}; merging puts it into ${code(base)}.`,
   prConflict:
     "- If GitHub says this cannot be merged because of conflicts, say so in a comment: the AI will update the branch.",
   gateNames: { G1: "start", G2: "acceptance", G3: "release" },
@@ -328,7 +368,7 @@ const JA: Texts = {
   },
   noWait: "待っている作業はありません。誰も答えなければ推奨が採用されます。",
   gateWaiting: (gate) =>
-    `答えを待っています: ${{ G1: "開始", G2: "受け入れ", G3: "リリース" }[gate]}するならマージ、却下するなら ${code("/cupola reject <何が問題か、どこからやり直すか>")} とコメントしてください。`,
+    `あなたを待っています: このプルリクエストをマージして${{ G1: "開始", G2: "受け入れ", G3: "リリース" }[gate]}するか、${code("/cupola reject <何を変えてほしいか>")} とコメントしてください。`,
   options: "選択肢:",
   recommended: "推奨",
   reactUp: "このコメントに 👍 でリアクション",
@@ -360,19 +400,37 @@ const JA: Texts = {
     "クイックパス = 見ていただく前に AI が行う短い確認。フルデザインパス = 要件・設計・テストを先に作り、そのあとで実装します。",
   prSpecsPending:
     "- このエピックの別の部分が先にマージされると、このプルリクエストにコンフリクトが表示されることがあります。AI が解消するので、あなたは何もしなくて大丈夫です。",
-  prLead: (gate, name, label, base) =>
-    `${code(label)} の **${gate}（${name}）**: 受け入れるには、このプルリクエストを ${code(base)} にマージしてください。`,
-  prMerging: "- マージがゲートへの答えです。承認（Approve）は答えになりません。",
+  prLead: (gate, subject) =>
+    `**マージすると、${subject}を${{ G1: "開始", G2: "受け入れ", G3: "リリース" }[gate]}します。**`,
+  deliversSpec: "このスペックで得られるもの",
+  deliversRelease: "このリリースで得られるもの",
+  choicesHeading: "すでに決めたこと",
+  choicesLead: "次の点は、ご異論がなければ決めていただくことはありません。",
+  wentWith: (choice) => `こう進めます: ${choice}。ご異論があればお知らせください。`,
+  plannedAs: (items) =>
+    `進め方: ${items.map(([goal, path]) => `${goal}: ${path === "full" ? "フルデザインパス" : "クイックパス"}`).join("; ")}。`,
+  followNote: (path) =>
+    `確認するには、このプルリクエストのブランチにある ${code(path)} の「試し方」に従ってください。`,
+  howToAnswer: "答え方",
+  releaseTitle: "リリース",
+  prReleaseLead: (epic, base) =>
+    `**マージすると、${epic}が ${code(base)}（ユーザーに届くブランチ）にリリースされます。**`,
+  tryBranch: (branch) =>
+    `試すには、ブランチ ${code(branch)} を使ってください（チェックアウトするか、AI に用意を頼んでください）。`,
+  prMerging: "- マージ = はい。承認（Approve）は答えになりません。",
   prDeployed: (base) =>
     `- ${code(base)} がユーザーに届く（動いている）ブランチです。これをマージすると、作業がそこに入ります。`,
   prSync:
     "- Cupola がここで反応するのは、次に AI が動くときです（操作から通常は数分以内。AI に同期を頼むこともできます）。",
-  prReject: (noun) =>
-    `- 却下するとき、または${noun}の前に変更を頼みたいときは、\`/cupola reject <何を変えてほしいか>\` とコメントしてください。完全な停止ではありません。AI が直して、あらためて確認を求めます。`,
+  prReject: () =>
+    "- `/cupola reject <何を変えてほしいか>` = いいえ、または先に変更してほしい。完全な停止ではありません。AI が直して、あらためて確認を求めます。",
   prDraft:
     "- 別の件で Cupola が人を待っているため、ドラフトです（コメントを参照）。答えが出ると ready に戻ります。",
   prOther: "- それ以外のコメントは AI が読みます。",
   prGlossary: (gate) => (gate === "G1" ? ["G1 = 開始の依頼。"] : []),
+  detailsSummary: "詳細",
+  prDetails: (gate, name, label, base) =>
+    `${code(label)} の ${gate}（${name}）。マージすると ${code(base)} に入ります。`,
   prConflict:
     "- GitHub が「コンフリクトのためマージできない」と表示したら、コメントでそう伝えてください。AI がブランチを更新します。",
   gateNames: { G1: "開始", G2: "受け入れ", G3: "リリース" },

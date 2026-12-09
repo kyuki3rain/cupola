@@ -1,5 +1,5 @@
 import { type ChangeState, liveSpecs, type OpenMessage } from "../core/derive.js";
-import { type About, aboutKey, REJECT_OPTION } from "../core/events.js";
+import { type About, aboutKey, type Gate, REJECT_OPTION } from "../core/events.js";
 import { ordinal, roundOfGate } from "../core/gates.js";
 import { epicBranch, specBranch } from "../core/names.js";
 import type { Adapter, Inbound, View, WorkView } from "../core/sync.js";
@@ -174,6 +174,7 @@ export function visibleGateText(gateText: string, shown: string): string {
     .replace(G2_POINTER, (whole, path: string, rest?: string) =>
       shown.includes(path) ? (rest ? ` ${rest}` : "") : whole,
     )
+    .replace(/\.\.(?=\s)/g, ".")
     .replace(G3_POINTER, (whole, path: string) => (shown.includes(path) ? "" : whole));
 }
 
@@ -212,6 +213,39 @@ export async function howToTryOf(
   return parts.length === 0 ? [] : [`## ${t.howToTry}`, "", ...parts];
 }
 
+/**
+ * The epic's "To judge" section as a person reads it: each point the AI settled ("<point> — adopted:
+ * <what>") says what was gone with, and that a person can say otherwise. Anything else is left as written.
+ */
+export function choicesOf(layer: string, t: Texts): string {
+  const out: string[] = [];
+  let inSection = false;
+  let led = false;
+  for (const line of layer.split("\n")) {
+    const heading = /^(#{2,6})\s+(.*?)\s*$/.exec(line);
+    if (heading) {
+      inSection = /^To judge(?: at (?:G1|the start))?$/i.test(heading[2] ?? "");
+      led = false;
+      out.push(inSection ? `${heading[1]} ${t.choicesHeading}` : line);
+      continue;
+    }
+    const point = inSection
+      ? /^([-*]) (.*?) [\u2014\u2013] (?!decided by)(?:adopted:?\s*)?(.+)$/.exec(line)
+      : null;
+    if (point) {
+      if (!led) {
+        out.push(t.choicesLead, "");
+        led = true;
+      }
+      const choice = (point[3] ?? "").trim().replace(/[\s.\u3002]+$/u, "");
+      out.push(`${point[1]} ${point[2]} \u2014 ${t.wentWith(choice)}`);
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join("\n").trim();
+}
+
 /** How much of the epic's own words the start gate's description carries before it points to the file. */
 const EPIC_LAYER_MAX = 3500;
 
@@ -228,7 +262,7 @@ export async function epicLayerOf(
 ): Promise<string[]> {
   if (!path || !host.readFile) return [];
   const text = await host.readFile(branch, path).catch(() => undefined);
-  const layer = text === undefined ? "" : humanLayerOf(text);
+  const layer = text === undefined ? "" : choicesOf(humanLayerOf(text), t);
   if (layer === "") return [];
   const url = await (async () => host.fileUrl?.(branch, path))().catch(() => undefined);
   return [
@@ -253,6 +287,66 @@ export function epicTitleOfGate(gateText: string | undefined): string | undefine
   return m?.[1]?.trim() || undefined;
 }
 
+/** What a gate's text says, in the pieces a person reads (the text itself is for the log and the AI). */
+export interface GateParts {
+  /** What merging starts, accepts or releases, as a person names it. */
+  subject?: string | undefined;
+  /** What changed since the last attempt, or the note of a rethink. */
+  changed: string;
+  /** The goals this gate delivers (one at the acceptance of a spec, one for each spec at the release). */
+  delivers: string[];
+  /** Merging this spec is the whole epic's release. */
+  whole: boolean;
+  /** The epic's title, where the gate says it. */
+  epic?: string | undefined;
+  /** How each spec is planned (start gate), by goal. */
+  plannedAs: [string, "quick" | "full"][];
+}
+
+/** The sentence every gate's text starts with: its pull-request-specific part is the branch to merge. */
+const GATE_HEAD = /^[\s\S]*?; or answer No-Go \(reject\) with the reason\.\s*/;
+
+export function partsOfGate(gate: Gate, text: string | undefined): GateParts {
+  const parts: GateParts = { changed: "", delivers: [], whole: false, plannedAs: [] };
+  if (!text) return parts;
+  const headed = GATE_HEAD.test(text);
+  let rest = text.replace(GATE_HEAD, "").trim();
+  if (gate === "G1") {
+    parts.subject = epicTitleOfGate(text);
+    const planned = /\s*Planned as: (.*)$/s.exec(rest);
+    if (planned) {
+      for (const m of (planned[1] ?? "").matchAll(
+        /(.*?): (quick|full design) path(?:; |\.?\s*$)/gs,
+      ))
+        if (m[1]) parts.plannedAs.push([m[1].trim(), m[2] === "quick" ? "quick" : "full"]);
+      rest = rest.slice(0, planned.index);
+    }
+    rest = rest.replace(/(?:^|\s)Plan: .*$/s, "");
+    parts.changed = rest.trim();
+  } else if (gate === "G2") {
+    const epic = /of epic "(.+?)"\. This spec delivers/s.exec(text)?.[1];
+    const goal = /This spec delivers: (.+?)\.(?= It is the whole epic| To judge it)/s.exec(
+      text,
+    )?.[1];
+    const catalog = /^G2: accept catalog \S+: (.*?) \(merging it records it\)/s.exec(text)?.[1];
+    parts.subject = goal ?? catalog ?? epic;
+    parts.epic = epic;
+    if (goal) parts.delivers.push(goal);
+    parts.whole = text.includes("It is the whole epic");
+    parts.changed = headed ? rest : "";
+  } else {
+    parts.subject =
+      /^G3: release epic [^:\n]+: (.+?)(?: \(the \w+ attempt;[^\n]*?\))?\. Accept it by merging/s.exec(
+        text,
+      )?.[1];
+    const at = rest.indexOf("This releases epic");
+    parts.changed = (at < 0 ? rest : rest.slice(0, at)).trim();
+    for (const m of rest.matchAll(/^- \S+ \([^)]*\): (.*?)\. How to try it: /gm))
+      if (m[1]) parts.delivers.push(m[1]);
+  }
+  return parts;
+}
+
 /** Title and description of a pull request, made from the gate and the work, never from a template. */
 export function describeChange(
   c: ChangeState,
@@ -272,23 +366,62 @@ export function describeChange(
   const again = round !== undefined && round > 1 ? t.attempt(ordinal(round)) : "";
   const gateText = gate?.text;
   const epicTitle = c.gate === "G1" ? epicTitleOfGate(gateText) : undefined;
-  const title = `${c.gate} ${t.gateNames[c.gate]}: ${label(c)}${epicTitle ? ` (${epicTitle})` : ""}${again}`;
+  const parts = partsOfGate(c.gate, gateText);
+  const wholeEpic = c.gate === "G2" && parts.whole;
+  const title = wholeEpic
+    ? `${t.releaseTitle}: ${parts.epic ?? label(c)}${again}`
+    : `${c.gate} ${t.gateNames[c.gate]}: ${label(c)}${epicTitle ? ` (${epicTitle})` : ""}${again}`;
+  const shown = extras.howToTry ?? [];
+  const paths = [...new Set(gateText?.match(NOTE_PATH) ?? [])];
+  const judged: string[] = [];
+  if (c.gate === "G1") {
+    if (extras.epicLayer && extras.epicLayer.length > 0) judged.push("", ...extras.epicLayer);
+    if (parts.plannedAs.length > 0)
+      judged.push("", t.pathsDefined, "", t.plannedAs(parts.plannedAs));
+  } else {
+    if (parts.delivers.length > 0)
+      judged.push(
+        "",
+        `## ${c.gate === "G3" ? t.deliversRelease : t.deliversSpec}`,
+        "",
+        ...(parts.delivers.length === 1
+          ? [`${parts.delivers[0]}`]
+          : parts.delivers.map((d) => `- ${d}`)),
+      );
+    if (shown.length > 0) judged.push("", ...shown);
+    else if (paths.length > 0 && c.gate === "G2") judged.push("", t.followNote(paths[0] ?? ""));
+    judged.push("", t.tryBranch(c.ref));
+  }
+  // The release of a single spec says the little a person needs; how Cupola reacts goes to the footer.
+  const process = wholeEpic || (c.gate === "G2" && extras.releases === true);
+  const processLines = [t.prSync, extras.otherSpecsPending ? t.prSpecsPending : t.prConflict];
   const body = [
-    t.prLead(c.gate, t.gateNames[c.gate], label(c), base),
-    ...(gateText ? ["", visibleGateText(gateText, (extras.howToTry ?? []).join("\n"))] : []),
-    ...(c.gate === "G1" ? ["", t.pathsDefined] : []),
-    ...(extras.epicLayer && extras.epicLayer.length > 0 ? ["", ...extras.epicLayer] : []),
-    ...(extras.howToTry && extras.howToTry.length > 0 ? ["", ...extras.howToTry] : []),
+    wholeEpic
+      ? t.prReleaseLead(parts.epic ?? label(c), base)
+      : t.prLead(c.gate, parts.subject ?? label(c)),
+    ...(parts.changed ? ["", parts.changed] : []),
+    ...(gateText && parts.subject === undefined && c.gate !== "G1" && parts.delivers.length === 0
+      ? ["", visibleGateText(gateText, shown.join("\n"))]
+      : []),
+    ...judged,
+    "",
+    `## ${t.howToAnswer}`,
     "",
     t.prMerging,
     ...(extras.releases ? [t.prDeployed(base)] : []),
-    t.prSync,
-    t.prReject(t.gateNames[c.gate]),
-    ...(draft ? [t.prDraft] : []),
+    t.prReject(),
     t.prOther,
-    extras.otherSpecsPending ? t.prSpecsPending : t.prConflict,
+    ...(draft ? [t.prDraft] : []),
+    ...(process ? [] : processLines),
     "",
-    ...t.prGlossary(c.gate),
+    "<details>",
+    `<summary>${t.detailsSummary}</summary>`,
+    "",
+    t.prDetails(c.gate, t.gateNames[c.gate], label(c), base),
+    ...(process ? processLines.map((l) => `\n${l}`) : []),
+    ...t.prGlossary(c.gate).map((g) => `\n${g}`),
+    "",
+    "</details>",
   ].join("\n");
   return { title, body };
 }

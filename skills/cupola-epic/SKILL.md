@@ -96,7 +96,9 @@ whatever language the request was written in; the person may write in any langua
      can rename an item, keeping its place on the list"`). The gate texts show it to the people who judge,
      so it never carries an ID, a mode or a phase;
    - the human layer: two or three sentences as if it already shipped, one use case, and the points to
-     judge at G1;
+     judge at G1, each written "<point> — adopted: <choice>" (the pull request shows it as "We went with:
+     <choice>. Say so if you disagree."). For a command or script, say what is typed and what is seen, and
+     say a failure in plain words: "exits with an error status (non-zero)", never "exit code 2";
    - the precise layer: the goals, `E1`, `E2`, … with `covers` and `verify`.
    Keep it small. Delete the FORMAT NOTES comment of the template, and every other template comment you
    leave unused. Nothing else in the template needs guidance beyond this skill.

@@ -46,6 +46,9 @@ unusable one is a finding to fix (`redo` from `impl`).
      first. Do not redo for matters of taste. Read `given.redoReason` and the earlier rounds in `review.md`
      first: a finding already fixed is not raised again.
    - Findings to fix in the last round: `blocked`, listing them: a person decides.
+   - The full test suite cannot finish here (too slow, an environment limit): `blocked`, saying what could not
+     run, unless the verify phase already ran it green on this same base, in which case cite that run in the
+     note and go on.
 
 ## For a catalog
 

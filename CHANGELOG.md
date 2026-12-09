@@ -12,6 +12,8 @@ method keeps working either.
 
 ### New
 
+- A gate's pull request starts with one plain sentence ("Merge this to start / accept / release ..."), then what the person judges, then a short "How to answer"; gate names, branch names and internal ids stay in a collapsed "Details" footer. A spec that is the whole epic is titled and led as a release, and names the branch to try.
+- `cupola status` takes a bare work id, or `<work>/<spec>`, when it is unambiguous.
 - Three kinds of work: epics, catalogs, and operations, and cases (a need and how to tell it is met) as
   the optional layer above them.
 - Specs with a mode (full or light) and a delivery (deploy, or operation, which writes a runbook);

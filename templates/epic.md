@@ -29,13 +29,17 @@ FORMAT NOTES (for agents; delete nothing above the first heading)
 
 ### U1 {{use case, as an action: "Share a list by email"}}
 
-{{One short paragraph: who does it, how, and what they get. Main path, plus the failures a user would notice.}}
+{{One short paragraph: who does it, how, and what they get. Main path, plus the failures a user would notice.
+For a command or script, say what is typed and what is seen, and write failures in plain words: "exits with an
+error status (non-zero)", never "exit code 2" or "exits 1".}}
 
 ## To judge at G1
 
-<!-- Points a human might settle differently, one line each: what it is and what was adopted.
+<!-- Points a human might settle differently, one line each: what it is and what was adopted. Write each as
+     "<point> — adopted: <choice>": the pull request shows it as "<point> — We went with: <choice>. Say so if you
+     disagree." under "Nothing to decide unless you disagree with these:".
      A point the AI could not settle here is a non-blocking message with a recommendation. -->
-- {{point}} — {{what was adopted}}
+- {{point}} — adopted: {{what was adopted}}
 <!-- After a person decides a point otherwise, the line is amended to say so: "decided by <person>: <choice>". -->
 
 <!-- precise layer -->

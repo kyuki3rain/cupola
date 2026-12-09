@@ -265,7 +265,7 @@ decide how to show it.
 
 There is no server, so GitHub shows only what the AI last synced. A comment, a reaction or a merge of
 yours is read, and answered on GitHub, the next time the AI runs (it always runs `cupola sync`); the AI's
-reports say so; every pull request says it, and the AI's comments start with a bold label ("Cupola (the AI) says:") because they come from the same account as yours. `cupola status` and `cupola sync` print "talking to GitHub..." when the host is slow (they read it in one call). Texts shown to people use plain words: no gate IDs, phase names or internal IDs. You can
+reports say so; every pull request says it, and the AI's comments start with a bold label ("Cupola (the AI) says:") because they come from the same account as yours. `cupola status` and `cupola sync` print "talking to GitHub..." when the host is slow (they read it in one call). Texts shown to people use plain words: no gate IDs, phase names or internal IDs outside a small collapsed "Details" footer. A gate's pull request starts with one sentence ("Merge this to start / accept / release <title>"), then what you judge (the epic's own words, or what the spec or release delivers with how to try it), and ends with a short "How to answer" block: merge is yes; `/cupola reject <what to change>` is no or change this first; any other comment is read by the AI. You can
 delete the branches `epic/<id>` and `spec/<id>/*` on the host once an epic is released, or let the host
 delete them. Merge commits are the plainest way to merge a gate; squash and rebase are read too, except a
 squash of a change whose files also changed on the default branch meanwhile and were merged with a mix of

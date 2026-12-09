@@ -251,22 +251,36 @@ async function append(io: Io, log: Log, opts: FlowOptions): Promise<number> {
   return 0;
 }
 
+/**
+ * What `status` is asked about: a full about (`work:<id>`), or, when it is unambiguous, a bare work
+ * id (`<epic>`) or a spec as `<work>/<spec>`.
+ */
+export function checkAbout(about: string): void {
+  if (!parseAboutKey(about) && !/^[\w.@/-]+$/.test(about))
+    throw new Error(`${about} is not an about (project, case:<id>, work:<id>, spec:<work>/<spec>)`);
+}
+
+export function readScope(about: string, d: Derived): About {
+  const full = parseAboutKey(about);
+  if (full) return full;
+  const [work, spec] = about.split("/");
+  if (work && spec !== undefined && d.works[work]?.specs[spec]) return { kind: "spec", work, spec };
+  if (!about.includes("/") && d.works[about]) return { kind: "work", id: about };
+  throw new Error(
+    `${about} is not an about (project, case:<id>, work:<id>, spec:<work>/<spec>), and no work or spec has that name`,
+  );
+}
+
 async function status(
   io: Io,
   about: string | undefined,
   opts: FlowOptions,
   host: Host,
 ): Promise<number> {
-  let scope: About | undefined;
-  if (about !== undefined) {
-    scope = parseAboutKey(about);
-    if (!scope)
-      throw new Error(
-        `${about} is not an about (project, case:<id>, work:<id>, spec:<work>/<spec>)`,
-      );
-  }
+  if (about !== undefined) checkAbout(about);
   const ctx = await openCtx(io, opts.session);
   const st = await loadState(ctx);
+  const scope = about === undefined ? undefined : readScope(about, st.derived);
   const d = st.derived;
   const turn = whoseTurn(d, scope, opts.by);
   const steps = (await stepsOf(ctx, st)).filter(

@@ -96,7 +96,7 @@ describe("a No-Go at G1", () => {
     const w = world();
     await cupola(w, ["epic", "new", "csv-export", "--file", w.epicFile]);
     const first = await gateText(w, "G1");
-    expect(first).toContain("Planned as: api: quick path.");
+    expect(first).toContain("Planned as: A user can export a list as CSV: quick path.");
     expect(first).not.toMatch(/light|full(?! design)/);
     expect(first).not.toContain("Changed since the refusal");
 
@@ -137,7 +137,9 @@ describe("a No-Go at G1", () => {
     expect(revised.json).toMatchObject({ reopened: true });
     const text = await gateText(w, "G1");
     expect(text).toContain("(the second attempt; the last was refused:");
-    expect(text).toContain("Planned as: api: full design path.");
+    expect(text).toContain(
+      "Planned as: A user can export a list as CSV or JSON: full design path.",
+    );
     expect(text).toContain("Changed since the refusal: now a full design, and JSON too");
     expect(text).toContain("accept epic csv-export: A user can export a list as CSV or JSON");
   }, 60_000);

@@ -579,3 +579,15 @@ describe("a dropped spec", () => {
     expect(none.rejected.map((r) => r.reason)).toEqual(["there is no such spec"]);
   });
 });
+
+describe("what status is asked about", () => {
+  it("takes a full about, a bare work id and a spec as <work>/<spec>, and refuses what names nothing", async () => {
+    const { readScope } = await import("../../src/core/cli.js");
+    const d = run(started(), { e1: ["s1"] });
+    expect(readScope("work:e1", d)).toEqual({ kind: "work", id: "e1" });
+    expect(readScope("e1", d)).toEqual({ kind: "work", id: "e1" });
+    expect(readScope("project", d)).toEqual({ kind: "project" });
+    expect(() => readScope("nope", d)).toThrow(/no work or spec has that name/);
+    expect(() => readScope("e1/nope", d)).toThrow(/no work or spec/);
+  });
+});

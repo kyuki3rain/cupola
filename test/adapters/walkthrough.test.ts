@@ -111,18 +111,18 @@ describe("how to try, in the description of a gate's pull request (A1)", () => {
   it("says nothing extra when the file, the section or the host's answer is missing", async () => {
     const r = rig([createEpic("w"), gate2(), openChange("ca", A, "G2")]);
     await sync(r.log, undefined, r.run);
-    expect(r.host.changes.get("#ca")?.body).not.toContain("How to try");
+    expect(r.host.changes.get("#ca")?.body).not.toContain("## How to try");
     const noSection = rig([createEpic("w"), gate2(), openChange("ca", A, "G2")]);
     noSection.host.files.set("#ca:docs/epics/w/a/note.md", "# Note\n\nno steps");
     await sync(noSection.log, undefined, noSection.run);
-    expect(noSection.host.changes.get("#ca")?.body).not.toContain("How to try");
+    expect(noSection.host.changes.get("#ca")?.body).not.toContain("## How to try");
     const failing = rig([createEpic("w"), gate2(), openChange("ca", A, "G2")]);
     failing.host.readFile = async () => {
       throw new Error("git: boom");
     };
     const { warnings } = await sync(failing.log, undefined, failing.run);
     expect(warnings).toEqual([]);
-    expect(failing.host.changes.get("#ca")?.body).not.toContain("How to try");
+    expect(failing.host.changes.get("#ca")?.body).not.toContain("## How to try");
   });
 
   it("reads every note a release gate lists, from the epic's branch (full and light)", async () => {
@@ -167,7 +167,7 @@ describe("a gate is not said twice (A2)", () => {
     expect(r.host.changes.get("#ca")?.body).toContain("accept spec a of epic w");
     const comment = bodies(r).find((b) => b.includes("cupola:message g2-a")) ?? "";
     expect(comment).toContain(
-      "Waiting for your answer: merge to accept, or comment `/cupola reject <what was wrong, and where to restart>`",
+      "Waiting for you: merge this pull request to accept, or comment `/cupola reject <what to change>`.",
     );
     expect(comment).not.toContain("accept spec a of epic w");
     expect(comment.length).toBeLessThan(250);
@@ -184,7 +184,9 @@ describe("a gate is not said twice (A2)", () => {
       options: [{ key: "reject" }],
       gate: "G3" as const,
     };
-    expect(renderMessage(m, textsOf("ja"), { ownGate: true })).toContain("リリースするならマージ");
+    expect(renderMessage(m, textsOf("ja"), { ownGate: true })).toContain(
+      "マージしてリリースするか",
+    );
     expect(renderMessage(m, textsOf("en"))).toContain("the whole text");
   });
 });
@@ -228,9 +230,8 @@ describe("plain words for people (A3)", () => {
       (body ?? "").split("\n").find((l) => l.includes("/cupola reject")) ?? "";
     const a = line(g1.host.changes.get("#c1")?.body);
     const b = line(g2.host.changes.get("#ca")?.body);
-    expect(a).toContain("before the start");
-    expect(b).toContain("before the acceptance");
-    expect(a.replace("start", "X")).toBe(b.replace("acceptance", "X"));
+    expect(a).toContain("= no, or change this first");
+    expect(a).toBe(b);
     expect(g1.host.changes.get("#c1")?.body).not.toContain("ceremony");
   });
 

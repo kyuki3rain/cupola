@@ -43,9 +43,14 @@ describe("the pull request of a change", () => {
     expect(pr?.draft).toBe(false);
     expect(pr?.base).toBe("main");
     expect(pr?.title).toBe("G1 start: w");
-    expect(pr?.body).toContain("merge this pull request into `main`");
-    expect(pr?.body).toContain("gate G1");
-    expect(pr?.body).toContain("/cupola reject");
+    expect(pr?.body?.startsWith("**Merge this to start w.**")).toBe(true);
+    expect(pr?.body).toContain("## How to answer");
+    expect(pr?.body).toContain("/cupola reject <what to change>");
+    // The mechanics come last, and the gate's name only in the footer.
+    expect(pr?.body?.indexOf("gate G1")).toBeLessThan(pr?.body?.indexOf("## How to answer") ?? 0);
+    expect(pr?.body?.indexOf("<details>")).toBeGreaterThan(
+      pr?.body?.indexOf("## How to answer") ?? 0,
+    );
   });
 
   it("is made new for a later gate on a branch whose earlier pull request was merged", async () => {
@@ -123,7 +128,7 @@ describe("presentations", () => {
     expect(q).toContain("Waiting for you: your answer");
     const g = bodies.find((b) => b.includes("cupola:message g1")) ?? "";
     expect(g).toContain(
-      "Waiting for your answer: merge to start, or comment `/cupola reject <what was wrong, and where to restart>`",
+      "Waiting for you: merge this pull request to start, or comment `/cupola reject <what to change>`.",
     );
     // The description carries the whole gate; the comment does not repeat it.
     expect(g).not.toContain("gate G1");

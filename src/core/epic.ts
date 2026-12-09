@@ -7,7 +7,7 @@ import { checkoutBehind } from "./behind.js";
 import { takeInMessage } from "./branches.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import { liveSpecs } from "./derive.js";
-import { assertSupported, parseEpicDoc, specsWithoutGoal } from "./epic-doc.js";
+import { assertSupported, goalOf, parseEpicDoc, specsWithoutGoal } from "./epic-doc.js";
 import { aboutKey, type Event } from "./events.js";
 import { openGate } from "./gates.js";
 import { fetchDefaultBranch } from "./merges.js";
@@ -140,7 +140,7 @@ export async function epicNew(
  * kind of work each spec will get, not the names of the modes.
  */
 export function plannedAs(doc: ReturnType<typeof parseEpicDoc>): string {
-  return `Planned as: ${doc.specs.map((s) => `${s.id}: ${s.mode === "full" ? "full design path" : "quick path"}`).join("; ")}.`;
+  return `Planned as: ${doc.specs.map((s) => `${goalOf(doc, s)}: ${s.mode === "full" ? "full design path" : "quick path"}`).join("; ")}.`;
 }
 
 /** The plan in one plain line: the title, and each spec with what the user gets from it. */
