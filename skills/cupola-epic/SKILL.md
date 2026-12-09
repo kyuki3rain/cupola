@@ -126,7 +126,9 @@ whatever language the request was written in; the person may write in any langua
    `cupola epic revise <id> --file <file> --note "<what changed, in plain words>" --json` (the reason is
    `answers` in `cupola status --json`, under the gate's message; after a rethink it is in the `words` of that
    work, and in the hold question's answer). **Always pass `--note` after a No-Go**: the reopened gate shows it
-   as "Changed since the refusal: ...", so the person sees what you did about their reason without comparing
+   as "Changed since the refusal: ..."; **after a rethink pass it too** (what was rewritten, and what was dropped): the
+   reopened start gate then says "This replaces the earlier plan after your pause: <note>" and states the plan, and never
+   calls the earlier plan refused. (`--from-file` is for `epic new` only: the person's words, verbatim.) so the person sees what you did about their reason without comparing
    documents. When the refusal changes what the epic delivers, update the epic's `title` and its goals (the
    pull request's title follows the epic's title). Never rewrite a person's reason, even when it uses internal
    ids (an epic, spec or phase id): the gate shows it verbatim as they wrote it; add a plain line to "To judge

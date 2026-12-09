@@ -55,7 +55,10 @@ write in any language: you read it, and answer in the configured one.
    - **A hold**: the words say wait, let me think, stop for now, I want to change this, or any plain
      phrase that means the same ("hold on", "not yet", "let me look at it first", "I need to check
      something"): read it as a hold, in any wording and language; a person never has to say "hold". Show it
-     back as a hold, and say in the confirmation text why it is for the **whole work**, not one spec:
+     back as a hold, and when the words ask to remove, add or change something of a running epic (for
+     example "take out export"), say in the confirmation text already that you would then suggest a
+     rethink and what it would do ("then I would suggest rethink: the plan is rewritten without export, you
+     are asked to start it again, and the export pull request is closed"). Say in the confirmation text why it is for the **whole work**, not one spec:
      specs of an epic depend on each other and share its goals, so stopping one piece while the rest
      runs would leave a half-changed whole (say it in a clause, in plain words). Show it back as: `{"reading":"hold","text":"<recorded as a hold on <work>; the run stops at the next phase
      boundary and you decide what follows>","work":"<id>"}`. Only a running epic or a draft before G1 can be

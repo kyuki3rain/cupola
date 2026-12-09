@@ -168,7 +168,7 @@ People never give IDs or structure. Say what you mean, in a session or on the ho
   runs would leave a half-changed whole. Words about one spec pause the whole epic, nothing already merged
   is undone, and the confirmation says so.
 - **The hold question.** Once a work is held, the AI asks whoever held it: **go on**, **rethink** (an
-  epic only: it goes back through G1, and each spec is kept, redone or dropped; with one spec left, its G2 is the release), or **stop** (with a reason).
+  epic only: the plan is rewritten and you are asked to start it again (G1); anything you asked to remove is dropped and its pull request closed, and each spec is kept, redone or dropped; with one spec left, its G2 is the release), or **stop** (with a reason).
   Stopping is only ever this answer.
 - **Wanting a change.** Before G1 the epic is a draft, and the AI simply rewrites it. After G1 it is a
   hold, and the hold question recommends rethink.
@@ -265,7 +265,7 @@ decide how to show it.
 
 There is no server, so GitHub shows only what the AI last synced. A comment, a reaction or a merge of
 yours is read, and answered on GitHub, the next time the AI runs (it always runs `cupola sync`); the AI's
-reports say so. Texts shown to people use plain words: no gate IDs, phase names or internal IDs. You can
+reports say so; every pull request says it, and the AI's comments start with a bold label ("Cupola (the AI) says:") because they come from the same account as yours. `cupola status` and `cupola sync` print "talking to GitHub..." when the host is slow (they read it in one call). Texts shown to people use plain words: no gate IDs, phase names or internal IDs. You can
 delete the branches `epic/<id>` and `spec/<id>/*` on the host once an epic is released, or let the host
 delete them. Merge commits are the plainest way to merge a gate; squash and rebase are read too, except a
 squash of a change whose files also changed on the default branch meanwhile and were merged with a mix of

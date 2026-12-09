@@ -379,6 +379,17 @@ in the wrong place.
   several), a kept spec that was waiting at G2 has its change closed and goes back to verify, so that
   its change is opened again against the right base; a kept spec that was already accepted into the
   epic's branch cannot be left alone there (no G3 would release it), so it must be redone.
+- **A rethought G1 is not a refusal.** The G1 that opens after a rethink says "This replaces the earlier
+  plan after your pause" with the `--note` of `epic revise`, states the plan in one line (title and each
+  spec's goal), and never claims an earlier attempt was refused unless the round right before it was.
+- **What the host shows after a rethink or a redo.** The adapter closes the pull request of any change the
+  AI closed (a dropped spec, a kept spec sent back, a spec redone after a refused release) when no open
+  change of the log still uses its branch, with a plain "Replaced" note that points to the new start
+  request, and gives it a one-line title and description in place of the old gate text. A change a person
+  closed is theirs: it holds the work and nothing is closed for them. A pull request kept for a later
+  round on the same branch is moved to the base its change goes to, so that merging it cannot land
+  elsewhere. While a work is held, every open pull request of it is a draft with the pause notice and a
+  pointer to where the question is.
 - **What people decided travels with the work.** A phase is given the answers people made to the epic's
   questions (and whether each departed from the recommendation, with the reason) and the reasons of the
   No-Gos the work was sent back with. They override the epic's "adopted" lines and stand through redos;

@@ -111,7 +111,7 @@ export const FLOW_USAGE = `  append [--file <file>] [--by <person>]   An event a
   epic new <id> [--file <epic.md>] [--from <text> | --from-file <words.txt>] [--serves <case>]...
                                            Create an epic on its branch and open G1 (--from-file: the person's words verbatim, safe for quotes and backticks)
   epic revise <id> [--file <epic.md>] [--note <what changed>] [--spec <spec>=keep|redo|drop,...]
-                                           Rewrite a draft epic (before G1, or after a rethink: a decision per spec); after a No-Go, --note says in plain words what changed (the reopened gate shows it)
+                                           Rewrite a draft epic (before G1, or after a rethink: a decision per spec); after a No-Go or a rethink, --note says in plain words what changed (the reopened gate shows it)
   epic template                            The epic template
   adr pending                              The choices that departed from the recommendation and have no ADR yet
   adr list [--applies-to <x>[,<y>...]]     The decision records, newest first, derived from their front matter
