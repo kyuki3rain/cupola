@@ -37,6 +37,25 @@ import { cloneUrl } from "./workspace.js";
  * repositories still to be set up are listed as pending.
  */
 
+/** The oldest git whose behavior Cupola relies on (`rev-parse --path-format`, worktrees, `merge-base --is-ancestor`). */
+const MIN_GIT = [2, 31] as const;
+
+/** Whether the installed git is one Cupola can work with. */
+export async function gitWarnings(root: string): Promise<string[]> {
+  let text: string;
+  try {
+    text = await git(root, ["--version"]);
+  } catch {
+    return ["git cannot be run: Cupola needs git on the PATH"];
+  }
+  const m = /(\d+)\.(\d+)/.exec(text);
+  if (!m) return [];
+  const [major, minor] = [Number(m[1]), Number(m[2])];
+  if (major < MIN_GIT[0] || (major === MIN_GIT[0] && minor < MIN_GIT[1]))
+    return [`${text}: Cupola needs git ${MIN_GIT.join(".")} or newer; upgrade git`];
+  return [];
+}
+
 /** Cupola's own files that the repository's ignore rules would keep out of commits. */
 async function ignoredFiles(root: string, config: Config): Promise<string[]> {
   const out: string[] = [];
@@ -87,6 +106,7 @@ export async function doctor(io: Io, json: boolean, host = false): Promise<numbe
             'verification.test_reports is empty: `cupola trace` finds tagged tests but shows no results; list where the test run writes JUnit XML (`node --test --test-reporter=junit --test-reporter-destination=reports/junit.xml`, vitest\'s `--reporter=junit`), e.g. ["reports/*.xml"]',
           ]
         : [];
+    warnings.push(...(await gitWarnings(root)));
     warnings.push(...(await engineWarnings(inTree(root), ENGINE_LANGUAGE)));
     if (!existsSync(join(root, ".kiro", "steering", "operations.md"))) {
       warnings.push(

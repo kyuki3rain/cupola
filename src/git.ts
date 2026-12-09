@@ -43,16 +43,8 @@ export async function git(
   }
   const heads = headsQuery(args);
   if (heads) return answerHeads(cwd, heads, limits);
-  const once = fetchOnce(args);
-  if (once) {
-    const key = `${await repoKey(cwd)}\0${args.join("\0")}`;
-    const done = remoteCache.get(key);
-    if (done) return done;
-    const pending = network(cwd, args, limits);
-    remoteCache.set(key, pending);
-    pending.catch(() => remoteCache.delete(key));
-    return pending;
-  }
+  const specs = fetchSpecs(args);
+  if (specs) return fetchEach(cwd, args, specs, limits);
   return network(cwd, args, limits);
 }
 
@@ -233,14 +225,82 @@ async function answerHeads(
 }
 
 /**
- * A fetch into tracking refs (every refspec names its destination) is made once
- * per command. A fetch read through FETCH_HEAD is always made: the next fetch
- * would overwrite what it read.
+ * The refspecs of a fetch into tracking refs (every refspec names its destination), which is
+ * made once per command. A fetch read through FETCH_HEAD is always made: the next fetch would
+ * overwrite what it read.
  */
-function fetchOnce(args: string[]): boolean {
-  if (args[0] !== "fetch") return false;
+function fetchSpecs(args: string[]): string[] | undefined {
+  if (args[0] !== "fetch") return undefined;
   const refspecs = args.slice(1).filter((a) => !a.startsWith("-") && a !== "origin");
-  return refspecs.length > 0 && refspecs.every((r) => r.includes(":"));
+  return refspecs.length > 0 && refspecs.every((r) => r.includes(":")) ? refspecs : undefined;
+}
+
+/**
+ * Fetches each refspec once per command: those not yet asked for go to origin in one call (one
+ * round trip however many branches), the others wait for the call that has them.
+ */
+async function fetchEach(
+  cwd: string,
+  args: string[],
+  specs: string[],
+  limits: NetworkLimits,
+): Promise<string> {
+  const repo = await repoKey(cwd);
+  const key = (spec: string) => `${repo}\0fetch\0${spec}`;
+  const fresh = specs.filter((spec) => !remoteCache.has(key(spec)));
+  if (fresh.length > 0) {
+    const flags = args.slice(1).filter((a) => a.startsWith("-"));
+    const pending = network(cwd, ["fetch", ...flags, "origin", ...fresh], limits);
+    for (const spec of fresh) {
+      remoteCache.set(key(spec), pending);
+      pending.catch(() => remoteCache.delete(key(spec)));
+    }
+  }
+  const answers = await Promise.all(specs.map((spec) => remoteCache.get(key(spec))));
+  return answers[0] ?? "";
+}
+
+/**
+ * Fetches branches of origin into tracking refs (`refs/remotes/origin/<name>`) together: the ones
+ * origin has are fetched in one call, and returned. Asking origin which exist is shared with every
+ * other such question of the command.
+ */
+export async function fetchBranches(
+  cwd: string,
+  names: string[],
+  limits: NetworkLimits = {},
+): Promise<Set<string>> {
+  const there = new Set<string>();
+  await Promise.all(
+    [...new Set(names)].map(async (name) => {
+      try {
+        if (await git(cwd, ["ls-remote", "--heads", "origin", `refs/heads/${name}`], limits))
+          there.add(name);
+      } catch {
+        // cannot tell: the fetch below tries it alone
+        there.add(name);
+      }
+    }),
+  );
+  const wanted = [...there];
+  if (wanted.length === 0) return there;
+  const spec = (name: string) => `+refs/heads/${name}:refs/remotes/origin/${name}`;
+  try {
+    await git(cwd, ["fetch", "--quiet", "origin", ...wanted.map(spec)], limits);
+    return there;
+  } catch {
+    // one that vanished (or a failure) is told apart by asking for each alone
+    const got = new Set<string>();
+    for (const name of wanted) {
+      try {
+        await git(cwd, ["fetch", "--quiet", "origin", spec(name)], limits);
+        got.add(name);
+      } catch {
+        // not there
+      }
+    }
+    return got;
+  }
 }
 
 /**

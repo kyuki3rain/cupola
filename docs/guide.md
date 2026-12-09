@@ -357,7 +357,7 @@ and a gate is answered only when all are merged.
 | `verification` | `test_reports`: globs of JUnit XML your test run writes, for `cupola trace`. |
 
 Unknown keys are rejected, so a configuration from the earlier method (`review`, `run`, `models`,
-`board`, `engine`) must drop them. `trust.associations` is accepted, but nothing applies it yet.
+`board`, `engine`) must drop them. `trust.associations` applies only to who may write case text on GitHub issues (the `github-issues` tracker); a gate or a message is judged by `trust.logins` alone, since a session has no association with the repository to look up.
 
 ## Commands
 
