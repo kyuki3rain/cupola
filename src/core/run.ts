@@ -371,7 +371,12 @@ export async function runNextWork(ctx: Ctx, work: string) {
   const finish =
     tidy && (("left" in tidy && tidy.left.length > 0) || "hint" in tidy)
       ? {
-          ...("left" in tidy && tidy.left.length > 0 ? { left: tidy.left } : {}),
+          ...("left" in tidy && tidy.left.length > 0
+            ? {
+                left: tidy.left,
+                todo: `not tidied yet: run \`cupola run finish ${work}\` to remove these worktrees and local branches`,
+              }
+            : {}),
           ...("hint" in tidy ? { hint: tidy.hint, remoteBranches: tidy.remoteBranches } : {}),
         }
       : undefined;

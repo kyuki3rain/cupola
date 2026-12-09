@@ -204,7 +204,7 @@ describe("a comment that is gone is not a warning (H8)", () => {
 });
 
 describe("the pull request does not send a person to a file whose steps it shows (H11)", () => {
-  const G2 = (path: string) =>
+  const G2 = (_path: string) =>
     it("replaces the pointer with the inline section and keeps the logged text", async () => {
       const r = rig([
         createEpic("w"),
