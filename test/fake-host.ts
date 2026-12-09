@@ -7,6 +7,8 @@ export interface FakeHost extends CodeHost {
   openFails?: string;
   /** Files by `<branch>:<path>`, for `readFile`. */
   files: Map<string, string>;
+  /** The numbers of the changes whose title and description were replaced, in order. */
+  updates: number[];
   /** The branches that exist on the remote. */
   remote: Set<string>;
 }
@@ -23,6 +25,7 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
   const host: FakeHost = {
     changes,
     files: new Map(),
+    updates: [],
     remote: new Set(),
     async findChange(branch) {
       const c = changes.get(branch) ?? changes.get("*");
@@ -32,6 +35,8 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
             url: c.url,
             state: c.state,
             draft: c.draft,
+            title: c.title,
+            body: c.body,
             ...(c.head ? { head: c.head } : {}),
             ...(c.author ? { author: c.author } : {}),
             ...(c.conflicting === undefined ? {} : { conflicting: c.conflicting }),
@@ -62,6 +67,15 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
       };
       changes.set(branch, c);
       return { number, url: c.url, state: c.state, draft };
+    },
+    async updateChange(number, { title, body }) {
+      const c = byNumber(number);
+      c.title = title;
+      c.body = body;
+      host.updates.push(number);
+    },
+    async closeChange(number) {
+      byNumber(number).state = "closed";
     },
     async markReady(number) {
       byNumber(number).draft = false;

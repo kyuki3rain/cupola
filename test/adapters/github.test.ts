@@ -279,7 +279,7 @@ describe("what people say on the host", () => {
 
   it("any other comment is words about the work or spec of the change, with its author", async () => {
     const A = spec("w", "a");
-    const r = rig([createEpic("w"), openChange("ca", A, "G2")]);
+    const r = rig([createEpic("w"), gateMessage("ga", A, "G2"), openChange("ca", A, "G2")]);
     await sync(r.log, undefined, r.run);
     sayOnPr(r, "alice", "please also cover the empty list");
     await sync(r.log, undefined, r.run);
@@ -289,7 +289,7 @@ describe("what people say on the host", () => {
       about: A,
       by: { kind: "person", id: "alice" },
       text: "please also cover the empty list",
-      via: { kind: "adapter", adapter: "github", hostId: "r#1/comment/101" },
+      via: { kind: "adapter", adapter: "github", hostId: "r#1/comment/102" },
     });
   });
 

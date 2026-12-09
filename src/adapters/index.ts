@@ -1,4 +1,5 @@
 import { ConfigError, hostKindOf, loadConfig, pathsAt } from "../config.js";
+import { liveSpecs } from "../core/derive.js";
 import { parseEpicDoc } from "../core/epic-doc.js";
 import { fetchDefaultBranch } from "../core/merges.js";
 import { epicBranch, epicDocPath } from "../core/names.js";
@@ -60,7 +61,7 @@ export async function adaptersFor(root: string): Promise<Adapter[]> {
           base: async (c, view) => {
             if (c.about.kind === "spec") {
               const w = view.derived.works[c.about.work];
-              if (w && Object.keys(w.specs).length > 1) return epicBranch(c.about.work);
+              if (w && liveSpecs(w).length > 1) return epicBranch(c.about.work);
             }
             defaultBranch ??= fetchDefaultBranch(root).then((b) => b.name);
             return defaultBranch;

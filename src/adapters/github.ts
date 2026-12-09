@@ -1,4 +1,4 @@
-import type { ChangeState, OpenMessage } from "../core/derive.js";
+import { type ChangeState, liveSpecs, type OpenMessage } from "../core/derive.js";
 import { type About, aboutKey, REJECT_OPTION } from "../core/events.js";
 import { ordinal, roundOfGate } from "../core/gates.js";
 import { epicBranch, specBranch } from "../core/names.js";
@@ -112,12 +112,27 @@ const ownGate = (c: ChangeState, m: OpenMessage) =>
  */
 export function wantDraft(work: WorkView | undefined, c: ChangeState): boolean {
   return (
-    work?.open.some(
+    (work?.open.some(
       (m) =>
         m.blocking &&
         m.messageKind !== "gate" &&
         (m.about.kind === "work" || aboutKey(m.about) === aboutKey(c.about)),
-    ) ?? false
+    ) ??
+      false) ||
+    beingUpdated(work, c)
+  );
+}
+
+/**
+ * Whether the AI is redoing the work behind an open change: its own gate's message is closed (the
+ * base moved, or a No-Go sent it back) and no new one is open yet. The pull request is a draft
+ * meanwhile, and ready again when the gate opens again.
+ */
+export function beingUpdated(work: WorkView | undefined, c: ChangeState): boolean {
+  return (
+    c.status === "open" &&
+    (work?.state === "running" || work?.state === "before-g1") &&
+    !work.open.some((m) => ownGate(c, m))
   );
 }
 
@@ -205,7 +220,7 @@ export function releasedBy(
   const operations = Object.values(view.derived.works)
     .filter((o) => o.kind === "operation" && o.from !== undefined && epicOf(o.from) === w.id)
     .map((o) => o.id);
-  return { epic: w.id, operations, specs: Object.keys(w.specs) };
+  return { epic: w.id, operations, specs: liveSpecs(w).map((x) => x.id) };
 }
 
 /** The reasons of the refusals (No-Go) of a gate, by round: the reason given, or what its author said to the follow-up. */
@@ -229,7 +244,11 @@ function refusalsOf(view: View, c: ChangeState): { id: string; round: number; re
 }
 
 /** The notices whose reason can end later, so that the change is looked at again. */
-const MAY_END = /^(held|draft|conflict|accepted):/;
+const MAY_END = /^(held|draft|conflict|accepted|updating):/;
+
+/** Whether two descriptions are the same text, whatever line endings and trailing space the host keeps. */
+const sameText = (a: string, b: string): boolean =>
+  a.replace(/\r\n/g, "\n").trimEnd() === b.replace(/\r\n/g, "\n").trimEnd();
 
 /** The first line of a text, cut to a length that reads in a sentence. */
 const firstLine = (text: string, max = 140): string => {
@@ -257,7 +276,7 @@ function acceptedNotice(
   if (c.status !== "merged" || c.gate !== "G2" || c.about.kind !== "spec" || w?.kind !== "epic")
     return undefined;
   if (w.state === "done" || w.state === "stopped") return undefined;
-  const specs = documented && documented.length > 0 ? documented : Object.keys(w.specs);
+  const specs = documented && documented.length > 0 ? documented : liveSpecs(w).map((x) => x.id);
   if (specs.length < 2) return undefined;
   const changes = Object.values(view.derived.changes).filter((x) => workOf(x) === w.id);
   if (changes.some((x) => x.gate === "G3")) return undefined;
@@ -308,6 +327,8 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
             if (typeof v !== "function") return v;
             const label: Record<string, string> = {
               openChange: "opened a pull request",
+              updateChange: "refreshed the description of a pull request",
+              closeChange: "closed a pull request",
               markDraft: "made a pull request a draft",
               markReady: "made a pull request ready",
             };
@@ -479,7 +500,7 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
     const w = view.derived.works[c.about.work];
     if (w?.kind !== "epic") return false;
     const documented = await (async () => opts.epicSpecs?.(w.id))().catch(() => undefined);
-    const specs = documented && documented.length > 0 ? documented : Object.keys(w.specs);
+    const specs = documented && documented.length > 0 ? documented : liveSpecs(w).map((x) => x.id);
     const merged = new Set(
       Object.values(view.derived.changes)
         .filter((x) => workOf(x) === w.id && x.gate === "G2" && x.status === "merged")
@@ -520,7 +541,7 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
         : [{ key: `released-with:${w.id}`, text: t.releasedWith(w.id, ctx.title) }];
     if (w.state === "stopped") return [];
     const specs =
-      ctx.documented && ctx.documented.length > 0 ? ctx.documented : Object.keys(w.specs);
+      ctx.documented && ctx.documented.length > 0 ? ctx.documented : liveSpecs(w).map((x) => x.id);
     if (specs.length < 2) return [];
     const done = new Set(
       Object.values(view.derived.changes)
@@ -558,6 +579,19 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
         return c.status !== "open" || pr.state !== "open" || pr.conflicting === false
           ? "conflict"
           : undefined;
+      case "updating": {
+        // Ready again once a change of the same gate shows its gate (this one, or the round that replaced it).
+        const of = view.derived.changes[id];
+        if (!of || pr.state !== "open") return "superseded";
+        const shown = Object.values(view.derived.changes).some(
+          (x) =>
+            x.status === "open" &&
+            x.gate === of.gate &&
+            aboutKey(x.about) === aboutKey(of.about) &&
+            open(view, x).some((m) => ownGate(x, m)),
+        );
+        return shown ? "updated" : of.status === "open" ? undefined : "superseded";
+      }
       case "accepted":
         if (view.derived.works[id]?.state === "done") return "released";
         return Object.values(view.derived.changes).some((x) => workOf(x) === id && x.gate === "G3")
@@ -603,6 +637,9 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
               ),
             ),
           });
+    // (e2) The work behind the pull request is being redone: the pull request is a draft meanwhile.
+    if (pr.state === "open" && beingUpdated(wk, c))
+      out.push({ key: `updating:${c.change}`, text: t.updating });
     // (f) The base moved under a gate's pull request.
     if ((c.gate === "G2" || c.gate === "G3") && pr.state === "open" && pr.conflicting === true)
       out.push({ key: `conflict:${pr.head ?? "base"}`, text: t.conflict });
@@ -713,6 +750,8 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
       did = [];
       const warnings: string[] = [];
       const seen = await find(view, warnings);
+      /** Pull requests of dropped specs closed by this run (`<repo>#<number>`), once each. */
+      const droppedClosed = new Set<string>();
       /** Changes whose pull request was made ready again by this run. */
       const flipped = new Set<string>();
       /** Open changes that already have a warning of their own. */
@@ -726,7 +765,9 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
           // 1. Every open change has a pull request, a draft exactly while a person is wanted.
           if (c.status === "open") {
             const draft = wantDraft(work, c);
+            let created = false;
             if (!s.pr) {
+              created = true;
               const base = await repo.base(c, view);
               const gate = open(view, c).find((m) => ownGate(c, m));
               const howToTry =
@@ -752,6 +793,22 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
               await (draft ? repo.host.markDraft(s.pr.number) : repo.host.markReady(s.pr.number));
               if (s.pr.draft && !draft) flipped.add(c.change);
               s.pr = { ...s.pr, draft };
+            }
+            // The description follows the gate: a new round, or a note that changed, says so on the same pull request.
+            const gate = open(view, c).find((m) => ownGate(c, m));
+            if (!created && s.pr.state === "open" && s.pr.body !== undefined && gate) {
+              const base = await repo.base(c, view);
+              const howToTry =
+                c.gate === "G1" ? [] : await howToTryOf(repo.host, c.ref, gate.text, t);
+              const otherSpecsPending = await othersPending(view, c);
+              const want = describeChange(c, base, gate, draft, t, { howToTry, otherSpecsPending });
+              if (
+                !sameText(s.pr.body, want.body) ||
+                (s.pr.title !== undefined && s.pr.title !== want.title)
+              ) {
+                await repo.host.updateChange(s.pr.number, want);
+                s.pr = { ...s.pr, title: want.title, body: want.body };
+              }
             }
           }
         } catch (error) {
@@ -797,6 +854,21 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
             if (id && !ours.has(id)) ours.set(id, comment);
           }
           let waitingToEnd = false;
+          // 1b. The pull request of a spec a rethink dropped is closed, with a plain note on it.
+          if (
+            c.status === "closed" &&
+            c.about.kind === "spec" &&
+            view.derived.works[workOf(c)]?.specs[c.about.spec]?.dropped &&
+            pr.state === "open" &&
+            s.key &&
+            !droppedClosed.has(s.key)
+          ) {
+            droppedClosed.add(s.key);
+            const key = `dropped:${c.about.spec}`;
+            if (!comments.some((x) => isNotice(x.body, key)))
+              await repo.forum.post(pr.number, renderNotice(key, t.dropped));
+            await repo.host.closeChange(pr.number);
+          }
           // 2a. What happened to the work, said before the messages it leads to.
           const documented =
             c.status === "merged" && c.about.kind === "spec"

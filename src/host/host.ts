@@ -5,6 +5,8 @@ export interface Change {
   url: string;
   /** Its title. */
   title?: string;
+  /** Its description, when the host says. */
+  body?: string;
   state: "open" | "closed" | "merged";
   draft: boolean;
   /** The commit at the head of the change, when the host says. */
@@ -34,6 +36,10 @@ export interface CodeHost {
     body: string;
     draft: boolean;
   }): Promise<Change>;
+  /** Replaces the title and the description of an open change. */
+  updateChange(number: number, opts: { title: string; body: string }): Promise<void>;
+  /** Closes a change that is not going to be merged. */
+  closeChange(number: number): Promise<void>;
   /** Marks a draft change ready for review: its gate. */
   markReady(number: number): Promise<void>;
   /** Turns a change back into a draft. */

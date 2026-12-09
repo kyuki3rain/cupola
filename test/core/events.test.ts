@@ -18,6 +18,7 @@ const SAMPLES = [
     params: { tenant: "t1" },
   }),
   ev("spec.mode-raised", spec("e1", "s1"), { reason: "harder than thought" }),
+  ev("spec.dropped", spec("e1", "s1"), { reason: "the epic was rethought" }),
   ev("phase.started", spec("e1", "s1"), { phase: "design", session: "s1" }),
   ev("phase.finished", spec("e1", "s1"), {
     phase: "review",
@@ -50,7 +51,7 @@ const SAMPLES = [
 describe("event schema", () => {
   it("accepts one event of every kind, and the samples cover all kinds", () => {
     expect(SAMPLES.map((e) => e.kind).sort()).toEqual([...EVENT_KINDS].sort());
-    expect(EVENT_KINDS).toHaveLength(20);
+    expect(EVENT_KINDS).toHaveLength(21);
     for (const e of SAMPLES) expect(parseEvent(JSON.parse(JSON.stringify(e)))).toEqual(e);
   });
 

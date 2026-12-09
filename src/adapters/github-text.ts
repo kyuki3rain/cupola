@@ -102,7 +102,13 @@ export interface Texts {
   unrecognized(command: string, valid: string[]): string;
   needsReason(command: string, example: string): string;
   /** What a notice says of itself once its reason is over. */
-  noticeClosed(reason: "pause" | "accepted" | "released" | "conflict" | "question"): string;
+  noticeClosed(
+    reason: "pause" | "accepted" | "released" | "conflict" | "question" | "updated" | "superseded",
+  ): string;
+  /** The work is being redone (the base moved, or it was sent back): the pull request is a draft meanwhile. */
+  updating: string;
+  /** A spec was dropped by a rethink: its pull request is closed with this. */
+  dropped: string;
   releasedWith(epic: string, title: string | undefined): string;
   releasedBranches(patterns: string[]): string;
   refused(reason: string): string;
@@ -205,8 +211,14 @@ const EN: Texts = {
     }`,
   needsReason: (command, example) =>
     `${code(command)} was not counted: choosing anything but the recommendation takes a reason. Comment again as ${code(example)}.`,
+  updating:
+    "The AI is updating this (the base moved / the work was sent back); it becomes ready again with a new note when it is ready for you. Nothing to do now.",
+  dropped:
+    "**Dropped.** The epic was rethought and this spec is no longer part of it, so this pull request is closed. Nothing to do here.",
   noticeClosed: (reason) =>
     ({
+      updated: "**Closed.** The AI has finished updating this; it is ready for you again.",
+      superseded: "**Closed.** This pull request is no longer being updated.",
       pause: "**Closed.** The pause is over.",
       accepted: "**Closed.** The release step has begun; see the release pull request.",
       released: "**Closed.** The epic has been released.",
@@ -328,8 +340,14 @@ const JA: Texts = {
     }`,
   needsReason: (command, example) =>
     `${code(command)} は数えられませんでした。推奨以外を選ぶには理由が必要です。${code(example)} の形でもう一度コメントしてください。`,
+  updating:
+    "AI がこれを更新しています（マージ先が動いた／作業が差し戻された）。準備ができたら新しいメモとともに再び ready になります。今は何もする必要はありません。",
+  dropped:
+    "**外しました。** エピックの考え直しで、このスペックは対象から外れたので、このプルリクエストは閉じます。ここですることはありません。",
   noticeClosed: (reason) =>
     ({
+      updated: "**クローズ。** AI の更新が終わりました。再びあなたの番です。",
+      superseded: "**クローズ。** このプルリクエストは、もう更新されません。",
       pause: "**クローズ。** 一時停止は終わりました。",
       accepted:
         "**クローズ。** リリースの段階に進みました。リリースのプルリクエストを見てください。",

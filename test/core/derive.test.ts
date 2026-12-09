@@ -522,3 +522,60 @@ describe("things outside", () => {
     expect(run([made, ev("outside.cleaned", work("e1"), { outside: "o1" })]).outside).toEqual({});
   });
 });
+
+describe("a dropped spec", () => {
+  const two = { e1: ["s1", "s2"] };
+  const atGate = (): Event[] => [
+    ...started(),
+    ev("phase.started", spec("e1", "s2"), { phase: "note", session: "x" }),
+    gateMessage("g2", spec("e1", "s2"), "G2"),
+    openChange("p2", spec("e1", "s2"), "G2"),
+  ];
+
+  it("ends: its gate and change are moot, and it is no longer one of the epic's specs", () => {
+    const d = run([...atGate(), ev("spec.dropped", spec("e1", "s2"), { reason: "r" })], two);
+    expect(d.works.e1?.specs.s2).toMatchObject({ state: "dropped", dropped: true });
+    expect(d.open.map((m) => m.id)).toEqual([]);
+    expect(d.changes.p2?.status).toBe("closed");
+    expect(d.running["spec:e1/s2"]).toBeUndefined();
+    // The document that no longer lists it is what the epic's specs are; the dropped one never comes back.
+    const one = run([...atGate(), ev("spec.dropped", spec("e1", "s2"), { reason: "r" })], {
+      e1: ["s1"],
+    });
+    expect(Object.values(one.works.e1?.specs ?? {}).map((s) => [s.id, s.state])).toEqual([
+      ["s2", "dropped"],
+      ["s1", "running"],
+    ]);
+  });
+
+  it("leaves the other spec as the epic's only one: its G2 is the release", () => {
+    const d = run(
+      [
+        ...atGate(),
+        ev("spec.dropped", spec("e1", "s2"), { reason: "r" }),
+        gateMessage("g2b", spec("e1", "s1"), "G2"),
+        openChange("p1", spec("e1", "s1"), "G2"),
+        merged("p1", spec("e1", "s1")),
+      ],
+      { e1: ["s1"] },
+    );
+    expect(d.works.e1?.state).toBe("done");
+  });
+
+  it("cannot be an accepted spec, nor one that does not exist", () => {
+    const accepted = run(
+      [
+        ...started(),
+        gateMessage("g2", spec("e1", "s2"), "G2"),
+        openChange("p2", spec("e1", "s2"), "G2"),
+        merged("p2", spec("e1", "s2")),
+        ev("spec.dropped", spec("e1", "s2"), { reason: "r" }),
+      ],
+      two,
+    );
+    expect(accepted.rejected.map((r) => r.kind)).toEqual(["spec.dropped"]);
+    expect(accepted.works.e1?.specs.s2?.state).toBe("done");
+    const none = run([ev("spec.dropped", spec("nope", "s"), { reason: "r" })]);
+    expect(none.rejected.map((r) => r.reason)).toEqual(["there is no such spec"]);
+  });
+});

@@ -147,6 +147,8 @@ export const EventSchema = z.discriminatedUnion("kind", [
     decisions: z.string().optional(),
   }),
   event("spec.mode-raised", { reason: text }),
+  /** A rethink ended the spec: what it did is not wanted, and the revised epic no longer lists it. */
+  event("spec.dropped", { reason: text }),
   // Progress
   event("phase.started", { phase: id, session: id }),
   event("phase.finished", { phase: id, outcome: Outcome, note: text.optional() }),

@@ -11,6 +11,7 @@ interface GhPr {
   number: number;
   url: string;
   title?: string;
+  body?: string;
   state: "OPEN" | "CLOSED" | "MERGED";
   isDraft: boolean;
   headRepositoryOwner?: { login: string };
@@ -75,6 +76,7 @@ function toChange(pr: GhPr): Change {
     number: pr.number,
     url: pr.url,
     ...(pr.title !== undefined ? { title: pr.title } : {}),
+    ...(pr.body !== undefined ? { body: pr.body } : {}),
     state: pr.state.toLowerCase() as Change["state"],
     draft: pr.isDraft,
     ...(pr.headRefOid ? { head: pr.headRefOid } : {}),
@@ -86,7 +88,8 @@ function toChange(pr: GhPr): Change {
   };
 }
 
-const FIELDS = "number,url,title,state,isDraft,headRepositoryOwner,headRefOid,author,mergeable";
+const FIELDS =
+  "number,url,title,body,state,isDraft,headRepositoryOwner,headRefOid,author,mergeable";
 
 /** The web address of a repository from a remote URL of any form (https, ssh, scp-like), or undefined. */
 export function webUrlOf(remote: string): string | undefined {
@@ -145,6 +148,14 @@ export function github(cwd: string): CodeHost {
       });
       const created = url.split("\n").at(-1) ?? url;
       return toChange(JSON.parse(await gh(cwd, ["pr", "view", created, "--json", FIELDS])) as GhPr);
+    },
+    async updateChange(number, { title, body }) {
+      await withBody(body, (file) =>
+        gh(cwd, ["pr", "edit", String(number), "--title", title, "--body-file", file]),
+      );
+    },
+    async closeChange(number) {
+      await gh(cwd, ["pr", "close", String(number)]);
     },
     async markReady(number) {
       await gh(cwd, ["pr", "ready", String(number)]);

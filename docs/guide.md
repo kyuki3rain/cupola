@@ -168,7 +168,7 @@ People never give IDs or structure. Say what you mean, in a session or on the ho
   runs would leave a half-changed whole. Words about one spec pause the whole epic, nothing already merged
   is undone, and the confirmation says so.
 - **The hold question.** Once a work is held, the AI asks whoever held it: **go on**, **rethink** (an
-  epic only: it goes back through G1, and each spec is kept or redone), or **stop** (with a reason).
+  epic only: it goes back through G1, and each spec is kept, redone or dropped; with one spec left, its G2 is the release), or **stop** (with a reason).
   Stopping is only ever this answer.
 - **Wanting a change.** Before G1 the epic is a draft, and the AI simply rewrites it. After G1 it is a
   hold, and the hold question recommends rethink.

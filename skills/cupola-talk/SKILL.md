@@ -88,7 +88,7 @@ write in any language: you read it, and answer in the configured one.
    the log now says, and only once):
    - **go on**: nothing to do but say so. The person runs `cupola-run <work>`.
    - **rethink**: the epic is back before G1 and rethinking. Call `cupola-epic <work>`: it rewrites the epic
-     and decides each spec (keep, redo; drop is not built).
+     and decides each spec (keep, redo, or drop).
    - **stop**: the work has ended. Tidy up: `cupola run finish <work> --json` removes its worktrees and
      local branches and releases the right to run its specs. The remote branches are the host's.
 7. **How people answer on the code host, and when it shows.** A person answers a message there with a comment

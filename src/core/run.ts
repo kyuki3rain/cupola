@@ -1367,10 +1367,16 @@ export async function runFinish(ctx: Ctx, work: string, opts: { dryRun?: boolean
     if ((w.state !== "before-g1" || stopped) && !epicKept)
       for (const p of places) targets.push({ main: p.main, branch: epicBranch(work) });
     for (const s of Object.values(w.specs)) {
-      if (s.state !== "done" && !stopped) continue;
+      // A dropped spec's branch and worktree go whenever the work is tidied.
+      if (s.state !== "done" && !s.dropped && !stopped) continue;
       const spec = doc?.specs.find((x) => x.id === s.id);
-      const main = spec ? (await placeOf(ctx, spec.component)).main : ctx.main;
-      targets.push({ main, branch: specBranch(work, s.id) });
+      // The revised epic no longer says where a dropped spec worked: every repository of the epic is looked in.
+      if (s.dropped && !spec)
+        for (const p of places) targets.push({ main: p.main, branch: specBranch(work, s.id) });
+      else {
+        const main = spec ? (await placeOf(ctx, spec.component)).main : ctx.main;
+        targets.push({ main, branch: specBranch(work, s.id) });
+      }
     }
   }
   if (stopped && !opts.dryRun) {

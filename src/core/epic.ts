@@ -5,13 +5,15 @@ import { commitPaths, git } from "../git.js";
 import { templateFile } from "../templates.js";
 import { checkoutBehind } from "./behind.js";
 import { appendEvent, type Ctx } from "./ctx.js";
+import { liveSpecs } from "./derive.js";
 import { assertSupported, parseEpicDoc, specsWithoutGoal } from "./epic-doc.js";
 import { aboutKey } from "./events.js";
 import { openGate } from "./gates.js";
 import { fetchDefaultBranch } from "./merges.js";
 import { epicBranch, epicDocPath, epicWorktreeName } from "./names.js";
-import { LIGHT_PHASES } from "./phases.js";
+import { BASE_MOVED_RESTART, LIGHT_PHASES, modeOf } from "./phases.js";
 import { hubPlace } from "./places.js";
+import { specAbout } from "./plan.js";
 import { loadState } from "./state.js";
 import { ensureWorktree, worktreePath } from "./trees.js";
 
@@ -164,9 +166,14 @@ export function parseDecisions(text: string | undefined): Record<string, SpecDec
  *
  * After a rethink the epic has been through G1 before, so each spec it had
  * gets a decision. `keep`: what it did stays, and it resumes once G1 is passed
- * again. `redo`: its phases start over, and the gate it had open is moot. `drop`
- * is refused: with one spec it would leave the epic empty, and the first version
- * has no way to end a spec on its own.
+ * again. `redo`: its phases start over, and the gate it had open is moot. `drop`:
+ * the spec ends (`spec.dropped`): its open change is closed, its gate is moot, and the
+ * revised epic must not list it. A spec already accepted cannot be dropped (its work is
+ * in the epic's branch): redo it instead. The gates follow the revised document: with one
+ * spec its G2 is the release, with several G3 is. When the revision changes which of the two
+ * applies, a kept spec at its gate is sent back to verify so that its change is opened again
+ * against the right base; an accepted spec that would be left on the epic's branch with no
+ * G3 cannot be kept (docs/model.md, "Rethink").
  */
 export async function epicRevise(
   ctx: Ctx,
@@ -192,46 +199,110 @@ export async function epicRevise(
   if (w.state !== "before-g1")
     throw new Error(`epic ${id} is ${w.state}: only a draft before G1 is rewritten here`);
   const redo: string[] = [];
+  const drop: string[] = [];
+  const reopen: string[] = [];
   if (w.rethinking) {
-    const had = Object.keys(w.specs);
+    const had = liveSpecs(w).map((x) => x.id);
     for (const spec of Object.keys(decisions))
       if (!had.includes(spec)) throw new Error(`epic ${id} had no spec ${spec}`);
+    for (const s of doc.specs)
+      if (w.specs[s.id]?.dropped)
+        throw new Error(`spec ${s.id} was dropped: a new spec takes another id`);
+    const running = (spec: string, what: string) => {
+      if (st.derived.running[`spec:${id}/${spec}`])
+        throw new Error(
+          `a phase of spec ${spec} is still running: record its outcome (\`run record\`) before ${what} the spec`,
+        );
+    };
     for (const spec of had) {
       const decision = decisions[spec];
       if (!decision)
         throw new Error(
           `epic ${id} was rethought: say what happens to spec ${spec} (--spec ${spec}=${SPEC_DECISIONS.join("|")})`,
         );
-      if (decision === "drop")
-        throw new Error(`dropping spec ${spec} is not built yet: keep or redo it`);
-      if (!doc.specs.some((s) => s.id === spec))
+      const listed = doc.specs.some((s) => s.id === spec);
+      if (decision === "drop") {
+        if (w.specs[spec]?.state === "done")
+          throw new Error(
+            `spec ${spec} is accepted and its work is in the epic's branch: keep it, or redo it (a redo replaces what it did)`,
+          );
+        if (listed)
+          throw new Error(`spec ${spec} is dropped but still in the revised epic: remove it`);
+        running(spec, "dropping");
+        drop.push(spec);
+        continue;
+      }
+      if (!listed)
         throw new Error(
           `spec ${spec} is ${decision === "keep" ? "kept" : "redone"} but not in the revised epic`,
         );
       if (decision === "redo") {
-        if (st.derived.running[`spec:${id}/${spec}`])
-          throw new Error(
-            `a phase of spec ${spec} is still running: record its outcome (\`run record\`) before redoing the spec`,
-          );
+        running(spec, "redoing");
         redo.push(spec);
+      }
+    }
+    // The gates follow the revised document: one spec is its own release (G2), several have G3.
+    if (doc.specs.length > 1 !== had.length > 1) {
+      for (const spec of had) {
+        if (decisions[spec] !== "keep") continue;
+        if (w.specs[spec]?.state === "done")
+          throw new Error(
+            `spec ${spec} is accepted into the epic's branch, and the revised epic has ${doc.specs.length === 1 ? "one spec, so no G3 to release that branch" : "several specs, so its work must go through the epic's branch"}: redo it`,
+          );
+        reopen.push(spec);
       }
     }
   } else if (Object.keys(decisions).length > 0)
     throw new Error(`epic ${id} was not rethought: there is nothing to decide for its specs`);
   await commitDoc(ctx, id, text, `epic ${id}: revised`, { catchUp: w.rethinking === true });
-  for (const spec of redo) {
-    const about = { kind: "spec" as const, work: id, spec };
-    // The round of G2 it had is moot: its change is closed, and the next G2 is a new round.
+  const closeChanges = async (about: ReturnType<typeof specAbout>) => {
     for (const c of Object.values(st.derived.changes))
       if (aboutKey(c.about) === aboutKey(about) && c.status === "open")
         await appendEvent(ctx, "change.closed", about, { change: c.change });
+  };
+  for (const spec of redo) {
+    const about = specAbout(id, spec);
+    // The round of G2 it had is moot: its change is closed, and the next G2 is a new round.
+    await closeChanges(about);
     await appendEvent(ctx, "phase.finished", about, {
       phase: "rethink",
       outcome: { kind: "redo", from: LIGHT_PHASES[0] },
       note: "the epic was rethought: this spec starts over",
     });
   }
-  const fresh = redo.length > 0 ? await loadState(ctx, { ingest: false }) : st;
+  for (const spec of reopen) {
+    const about = specAbout(id, spec);
+    const atGate = Object.values(st.derived.changes).some(
+      (c) => aboutKey(c.about) === aboutKey(about) && c.status === "open",
+    );
+    if (!atGate) continue;
+    const mode = modeOf(
+      doc.specs.find((s) => s.id === spec) ?? { mode: "light" },
+      w.specs[spec]?.raisedToFull,
+    );
+    // Its change was made against the other base: it is closed, and verified and opened again against the right one.
+    await closeChanges(about);
+    await appendEvent(ctx, "phase.finished", about, {
+      phase: "rethink",
+      outcome: { kind: "redo", from: BASE_MOVED_RESTART[mode] },
+      note: `the epic was rethought and now has ${doc.specs.length === 1 ? "one spec: its G2 is the release, into the default branch" : "several specs: G2 merges into the epic's branch"}; verify the spec as it is, then it is presented again`,
+    });
+  }
+  for (const spec of drop) {
+    const about = specAbout(id, spec);
+    await closeChanges(about);
+    for (const r of Object.values(st.derived.requests))
+      if (!r.released && aboutKey(r.about) === aboutKey(about))
+        await appendEvent(ctx, "lock.released", about, {
+          request: r.id,
+          reason: "the spec was dropped",
+        });
+    await appendEvent(ctx, "spec.dropped", about, {
+      reason: "the epic was rethought: this spec is no longer part of it",
+    });
+  }
+  const fresh =
+    redo.length + reopen.length + drop.length > 0 ? await loadState(ctx, { ingest: false }) : st;
   const open = fresh.derived.open.find(
     (m) =>
       m.messageKind === "gate" && m.gate === "G1" && m.about.kind === "work" && m.about.id === id,

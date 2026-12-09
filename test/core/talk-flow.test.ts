@@ -102,7 +102,7 @@ describe("hold, the hold question, and what follows", () => {
     expect(st.json.works["csv-export"]).toMatchObject({ state: "before-g1", rethinking: true });
     expect(st.json.steps[0]).toMatchObject({ who: "ai", skill: "cupola-epic csv-export" });
 
-    // The AI rewrites the epic, deciding the spec: every spec needs a decision, and a drop is refused here.
+    // The AI rewrites the epic, deciding the spec: every spec needs a decision, and a drop needs the spec out of the document.
     writeFileSync(w.epicFile, REVISED(EPIC));
     const missing = await cupola(w, ["epic", "revise", "csv-export", "--file", w.epicFile]);
     expect(missing.out + missing.err).toMatch(/what happens to spec api/);
@@ -115,7 +115,7 @@ describe("hold, the hold question, and what follows", () => {
       "--spec",
       "api=drop",
     ]);
-    expect(dropped.out + dropped.err).toMatch(/dropping spec api is not built/);
+    expect(dropped.out + dropped.err).toMatch(/spec api is dropped but still in the revised epic/);
     git(w.hub, "pull", "-q", "origin", "main");
     const revised = await cupola(w, [
       "epic",

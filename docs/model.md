@@ -366,8 +366,19 @@ in the wrong place.
   becomes moot (resuming opens a new round). Cupola's own closing of a round is not a hold. Plain git
   cannot tell a change was closed, so this needs an adapter or `cupola change closed`.
 - **Rethink** keeps `rethinking` until G1 passes again; the AI then decides, per spec, keep (its phases
-  stay), redo (its phases restart with the reason) or drop (not built yet: the CLI refuses it, because a spec has no way to end on its own; keep or redo it). A rethought epic's branch takes in the
+  stay), redo (its phases restart with the reason) or drop (`spec.dropped`: the spec ends, and the revised epic must not list it). A rethought epic's branch takes in the
   default branch first, so its revision can be merged again after a squash merge.
+- **What a drop does, and which gate applies after it.** A dropped spec is derived as `dropped`: it is no
+  longer one of the epic's specs (not in the counts of accepted specs, the steps, G3's list or the notes
+  the adapter writes), its open gate message is moot, its change is closed (the adapter closes the pull
+  request with a plain note), its run lock is released, and `run finish` removes its worktree and local
+  branch. Only a spec that is not yet accepted can be dropped: an accepted spec's work is already in the
+  epic's branch, so it is kept or redone. A dropped id is not reused. **The gates follow the revised
+  document**: if one spec is left, its G2 is the release (into the default branch, no G3); if several
+  are left, G3 applies. When a revision changes which of the two applies (two specs to one, or one to
+  several), a kept spec that was waiting at G2 has its change closed and goes back to verify, so that
+  its change is opened again against the right base; a kept spec that was already accepted into the
+  epic's branch cannot be left alone there (no G3 would release it), so it must be redone.
 - **What people decided travels with the work.** A phase is given the answers people made to the epic's
   questions (and whether each departed from the recommendation, with the reason) and the reasons of the
   No-Gos the work was sent back with. They override the epic's "adopted" lines and stand through redos;
@@ -470,6 +481,7 @@ Every event has the same envelope: its place in the order (one file, ordered by 
 | | `case.resolved` | Met, not met, or withdrawn, with the reason. |
 | | `work.created` | Kind, component, where it came from, its cases; for an operation, its runbook and parameters. Operations the release creates are this event too. |
 | | `spec.mode-raised` | A spec moved from light to full, with the reason. |
+| | `spec.dropped` | A rethink ended a spec that was not yet accepted, with the reason. |
 | Progress | `phase.started` | The work or spec, the phase, the session running it. |
 | | `phase.finished` | The outcome (done, redo from a named phase, blocked, needs a resource, later phases skipped) and a note. |
 | | `outside.created`, `outside.cleaned` | Something made outside the repositories (a cloud resource, say), and its cleanup. |
@@ -578,7 +590,12 @@ own business.
 - **Inside the adapter**: everything host-specific. For example, the GitHub adapter shows a `confirm`
   option as a comment asking for a 👍, turns a 👍 on it into the choice `confirm`, and keeps a change a
   draft exactly while a blocking message is open (the change's own gate message, which waits for the
-  merge, does not count). It reconciles the host to the current state instead
+  merge, does not count) or while the AI is redoing the work behind it (its gate message is closed, the
+  base moved or a No-Go sent it back, and no new one is open yet: the pull request says "The AI is
+  updating this ... Nothing to do now", and is ready again with a note when the gate opens again). It
+  keeps the description of an open gate's pull request equal to what a new pull request would get: a new
+  round, or a changed "How to try" note, rewrites the title and description, once (only when the text
+  differs). The pull request of a dropped spec is closed with a plain note. It reconciles the host to the current state instead
   of reacting to single events, so a missed or repeated run corrects itself.
 - **For a person who only sees GitHub.** From derived state alone (and the host), the GitHub adapter also
   shows, so that nobody is left guessing:

@@ -55,6 +55,10 @@ export interface OpenMessage {
   releases?: string;
 }
 
+/** The specs of an epic that are still part of it: every one the log has seen, but the dropped. */
+export const liveSpecs = (w: WorkState): SpecState[] =>
+  Object.values(w.specs).filter((s) => !s.dropped);
+
 /** A No-Go that said nothing of what was wrong: its author is asked, before the work goes on. */
 export interface Unexplained {
   /** The gate message that was answered. */
@@ -127,8 +131,10 @@ export interface WorkState {
 
 export interface SpecState {
   id: string;
-  /** Done once its G2 is merged; until then it follows its epic. */
-  state: State;
+  /** Done once its G2 is merged; until then it follows its epic; `dropped` once a rethink ended it. */
+  state: State | "dropped";
+  /** A rethink dropped it: it counts for nothing any more (no gate, no step, not in any list). */
+  dropped?: true;
   /** Raised from light to full (the initial mode is in the epic's document). */
   raisedToFull: boolean;
 }
@@ -251,7 +257,8 @@ export function derive(events: Event[], input: DeriveInput): Derived {
     (w.specs[id] ??= { id, state: "before-g1", raisedToFull: false });
 
   /** The specs an epic has: its document's when known, else the ones the log has seen. */
-  const specsOf = (w: WorkState): string[] => input.specs?.(w.id) ?? Object.keys(w.specs);
+  const specsOf = (w: WorkState): string[] =>
+    (input.specs?.(w.id) ?? Object.keys(w.specs)).filter((id) => !w.specs[id]?.dropped);
 
   /** What is open about a work stops mattering when it ends: nobody can answer for it any more. */
   function end(w: WorkState, state: "done" | "stopped"): void {
@@ -272,6 +279,7 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         close(id);
     if (!w) return;
     if (about.kind === "spec") {
+      if (spec(w, about.spec).dropped) return;
       spec(w, about.spec).state = "done";
       // An epic with one spec is that spec: its G2 is the release. With two or more, G3 is.
       const all = specsOf(w);
@@ -489,6 +497,30 @@ export function derive(events: Event[], input: DeriveInput): Derived {
           break;
         }
         spec(w, event.about.spec).raisedToFull = true;
+        break;
+      }
+      case "spec.dropped": {
+        const w = works[workIdOf(event.about) ?? ""];
+        const s = w && event.about.kind === "spec" ? spec(w, event.about.spec) : undefined;
+        if (w?.kind !== "epic" || event.about.kind !== "spec" || !s) {
+          reject(seq, event, "there is no such spec");
+          break;
+        }
+        if (s.state === "done") {
+          reject(seq, event, "the spec is accepted: its work is in the epic's branch");
+          break;
+        }
+        s.dropped = true;
+        s.state = "dropped";
+        delete running[aboutKey(event.about)];
+        // Nothing of it is open any more: its gate is moot, and so is whatever it asked.
+        for (const [id, m] of messages) if (aboutKey(m.about) === aboutKey(event.about)) close(id);
+        for (const c of Object.values(changes))
+          if (aboutKey(c.about) === aboutKey(event.about) && c.status === "open") {
+            c.status = "closed";
+            const round = gates.get(changeGate.get(c.change) ?? "");
+            round?.changes.set(c.change, "closed");
+          }
         break;
       }
       case "phase.started":
@@ -714,7 +746,7 @@ export function derive(events: Event[], input: DeriveInput): Derived {
   // Specs follow their epic until their own G2 is merged.
   for (const w of Object.values(works)) {
     for (const id of specsOf(w)) spec(w, id);
-    for (const s of Object.values(w.specs)) if (s.state !== "done") s.state = w.state;
+    for (const s of Object.values(w.specs)) if (s.state !== "done" && !s.dropped) s.state = w.state;
   }
 
   const locks: Derived["locks"] = {};

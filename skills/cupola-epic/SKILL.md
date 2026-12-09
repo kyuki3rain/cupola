@@ -123,10 +123,13 @@ whatever language the request was written in; the person may write in any langua
    document on branch `epic/<id>`, pushes it, and opens G1. Rewrite after a No-Go:
    `cupola epic revise <id> --file <file> --json` (the reason is `answers` in `cupola status --json`, under the
    gate's message; after a rethink it is in the `words` of that work, and in the hold question's answer).
-   **After a rethink every spec the epic had needs a decision**, given as `--spec <spec>=keep|redo` (comma
+   **After a rethink every spec the epic had needs a decision**, given as `--spec <spec>=keep|redo|drop` (comma
    separated for several): `keep` when what the spec already did still serves the revised goals (it resumes
    after G1, where it was), `redo` when it does not (its phases start over, and the gate it had open is
-   dropped). `drop` is not built in this version.
+   dropped), `drop` when the spec is no longer wanted (take it out of the revised document: the CLI refuses a
+   dropped spec that is still listed, an accepted spec, and a dropped id used again). The gates follow the
+   revised document: with one spec left its G2 is the release and there is no G3; a kept spec that waited at
+   G2 is verified again and presented again against the right base. An accepted spec left alone must be redone.
    If the CLI refuses the document, correct it and run again; if it refuses twice, stop and say why.
 6. For each point you could not settle: it is already in "To judge at G1" from step 3 as adopted with
    your recommendation; open a non-blocking message so that it stays visible after G1 (its option keys in

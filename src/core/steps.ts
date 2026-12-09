@@ -40,8 +40,11 @@ async function treesLeft(
   for (const p of places) if (await treeLeft(p.main, epicBranch(id))) return true;
   for (const s of Object.keys(w.specs)) {
     const spec = doc?.specs.find((x) => x.id === s);
-    const main = spec ? (await placeOf(ctx, spec.component)).main : ctx.main;
-    if (await treeLeft(main, specBranch(id, s))) return true;
+    // A dropped spec is no longer in the document: it may have worked in any repository of the epic.
+    const mains = spec
+      ? [(await placeOf(ctx, spec.component)).main]
+      : [ctx.main, ...places.map((p) => p.main)];
+    for (const main of mains) if (await treeLeft(main, specBranch(id, s))) return true;
   }
   return false;
 }
