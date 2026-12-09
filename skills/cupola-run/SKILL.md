@@ -104,6 +104,8 @@ for the epic.
         Always write the outcome to the exact path `given.outcome`, never to another one. If `given.e2e`
         names an e2e profile whose file does not exist, the phase skips e2e and says so in its outcome
         note; it never invents the profile.
+        In the outcome of a phase that finishes (`done`) after a refusal or a redo, `note` says in one plain
+        sentence what changed for the person; it becomes "Changed since the refusal" on the new gate.
 
         Then `cupola run record <epic>/<spec> --session <name>-<spec> --file <given.outcome> --json`.
         If the record is refused because the outcome is invalid, ask the same agent once to correct the
