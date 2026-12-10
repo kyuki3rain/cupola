@@ -143,6 +143,39 @@ describe("waitUntil", () => {
     expect(clock.t).toBe(3500);
   });
 
+  it("waits longer between readings that find nothing, up to a limit, and starts over on news", async () => {
+    const { log } = drip([question("q", project)]);
+    const clock = { t: 0 };
+    const gaps: number[] = [];
+    const r = await waitUntil(log, parseCondition("closed:q"), {
+      ...waits(clock),
+      intervalMs: 1000,
+      maxIntervalMs: 3000,
+      timeoutMs: 12000,
+      sleep: async (ms: number) => {
+        gaps.push(ms);
+        clock.t += ms;
+      },
+    });
+    expect(r.held).toBe(false);
+    // the first reading brought the question in (news): 1000; then nothing: 1500, 2250, 3000, 3000...
+    expect(gaps.slice(0, 5)).toEqual([1000, 1500, 2250, 3000, 3000]);
+  });
+
+  it("bears failed readings for the given time before it gives up", async () => {
+    const clock = { t: 0 };
+    const log: Log = {
+      append: async () => ({ commit: "x" }),
+      read: async () => {
+        throw new Error("network");
+      },
+    };
+    await expect(
+      waitUntil(log, parseCondition("closed:q"), { ...waits(clock), bearFailuresMs: 60000 }),
+    ).rejects.toThrow("network");
+    expect(clock.t).toBeGreaterThanOrEqual(60000);
+  });
+
   it("holds at once when it already does", async () => {
     const { log, reads } = drip([]);
     const r = await waitUntil(log, parseCondition("free:e2e"), waits({ t: 0 }));

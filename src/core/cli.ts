@@ -84,7 +84,11 @@ export interface FlowOptions {
 
 /** Exit code of a wait that timed out. */
 export const EXIT_TIMEOUT = 2;
-const INTERVAL_S = 5;
+const INTERVAL_S = 10;
+/** A wait that finds nothing new slows down to this between readings. */
+const MAX_INTERVAL_S = 300;
+/** Readings that fail are borne this long (the network may be gone for a while) before a wait gives up. */
+const BEAR_FAILURES_S = 600;
 
 export const FLOW_USAGE = `  append [--file <file>] [--by <person>]   An event as JSON on stdin or in the file
   status [<about>] [--by <person>]         Whose turn it is, the next step, words to read, open messages (--by: that person's turn)
@@ -438,6 +442,8 @@ async function wait(io: Io, log: Log, opts: FlowOptions): Promise<number> {
     trusted: await trustAt(await logRoot(io), io.env),
     ...(timeout === undefined ? {} : { timeoutMs: timeout * 1000 }),
     intervalMs: interval * 1000,
+    maxIntervalMs: Math.max(interval, MAX_INTERVAL_S) * 1000,
+    bearFailuresMs: BEAR_FAILURES_S * 1000,
     ...(io.sleep ? { sleep: io.sleep } : {}),
     ...(io.now ? { now: () => (io.now as () => Date)().getTime() } : {}),
   });

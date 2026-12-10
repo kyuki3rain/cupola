@@ -171,9 +171,12 @@ whatever language the request was written in; the person may write in any langua
   messages opened, and a second epic that should follow this one, if there is one.
 - *Where things stand*: G1 is open; it is the person's turn. Anything a person does on the host (a
   comment, a merge, a reaction) is answered by the AI only when it runs. To answer at once, do not end the
-  turn: run `cupola wait --until no-open-blocking:work:<id> --timeout 3600 --json` (no model runs while it
-  waits; each reading takes the merges, comments and reactions in and answers them on the host), then
-  `cupola-run <id>` carries on. Where you cannot wait, say so, so that no one waits for a reply that comes
-  by itself.
+  turn: start `cupola wait --until no-open-blocking:work:<id> --timeout 28800 --json` as a background
+  command (no model runs while it waits; each reading takes the merges, comments and reactions in and
+  answers them on the host; it looks every 10 s at first and less often as nothing happens, down to every
+  5 minutes), and when it ends `cupola-run <id>` carries on. If it ends with `held: false` (timed out), say
+  so and start it again when asked: nothing is lost, the log has it all, and the next run catches up.
+  Tell the person that the session has to stay open for this. Where you cannot wait, say so, so that no
+  one waits for a reply that comes by itself.
 - *Next*: "Review `<branch>` and merge it into the default branch to accept G1 (to refuse, `cupola
   choose <gate message> reject --by <you> --why "<reason>"`). Then `cupola-run <epic>`."

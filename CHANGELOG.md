@@ -4,7 +4,7 @@ Cupola follows [Semantic Versioning](https://semver.org/). Before 1.0, a minor v
 behavior; a patch version only fixes. Documents Cupola writes record their format as `method`; a migration moves
 them forward when a second method exists.
 
-## Unreleased
+## 0.3.0-beta.1
 
 This is a rebuild, and a breaking change: the model in [docs/model.md](docs/model.md) replaces the earlier
 method outright. Nothing needs migrating, because no work was in flight, but nothing from the earlier
@@ -12,7 +12,7 @@ method keeps working either.
 
 ### New
 
-- Git calls to an ssh remote share one connection for a run (about half the time of `status`, `epic new` and the other commands; `CUPOLA_NO_SSH_SHARING=1` turns it off, and an ssh command of your own is left alone); `cupola-epic` waits at its gate with `cupola wait` so that a merge or a comment is answered at once while the session is open.
+- Git calls to an ssh remote share one connection for a run (about half the time of `status`, `epic new` and the other commands; `CUPOLA_NO_SSH_SHARING=1` turns it off, and an ssh command of your own is left alone); `cupola-epic` waits at its gate with `cupola wait` (in the background, up to 8 hours) so that a merge or a comment is answered while the session is open. `wait` looks every 10 s at first and, while nothing happens, less and less often (every 5 minutes at most); it bears a lost network for 10 minutes.
 - A gate's pull request starts with one plain sentence ("Merge this to start / accept / release ..."), then what the person judges, then a short "How to answer"; gate names, branch names and internal ids stay in a collapsed "Details" footer. A spec that is the whole epic is titled and led as a release, and names the branch to try.
 - `cupola status` takes a bare work id, or `<work>/<spec>`, when it is unambiguous.
 - Three kinds of work: epics, catalogs, and operations, and cases (a need and how to tell it is met) as

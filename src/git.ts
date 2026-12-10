@@ -1,6 +1,7 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { chmodSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
@@ -338,8 +339,11 @@ function sharedSsh(): { GIT_SSH_COMMAND?: string } {
   const own = spawnSync("git", ["config", "--get", "core.sshCommand"], { encoding: "utf8" });
   if (own.status === 0 && own.stdout.trim()) return sshShare;
   try {
-    const dir = `/tmp/cupola-ssh-${process.getuid?.() ?? "u"}`;
+    // Under the user's own home, never in a shared directory: whoever can make the socket
+    // can speak for this connection. (A short path: a socket's path is limited to about 100.)
+    const dir = join(homedir(), ".cache", "cupola", "ssh");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
     sshShare = {
       GIT_SSH_COMMAND: `ssh -o ControlMaster=auto -o ControlPath=${dir}/%C -o ControlPersist=120`,
     };

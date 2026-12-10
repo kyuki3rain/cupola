@@ -10,6 +10,14 @@ export interface WaitOptions extends DeriveInput {
   timeoutMs?: number;
   /** Milliseconds between two readings. */
   intervalMs: number;
+  /**
+   * When given, the time between readings grows by half after each reading that found nothing new,
+   * up to this, and starts over from `intervalMs` when something new came in: a wait for a person
+   * is quick to notice the first minutes and gentle on the host after that.
+   */
+  maxIntervalMs?: number;
+  /** Failed readings in a row are borne at least this long before the wait gives up (none: by count alone). */
+  bearFailuresMs?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /** Adapters to ingest from and reconcile at each reading, so that a wait sees the host too. */
@@ -41,17 +49,22 @@ export async function waitUntil(
   const events: LoggedEvent[] = [];
   let cursor: string | undefined;
   let failures = 0;
+  let failingSince = now();
+  let pause = opts.intervalMs;
   for (;;) {
+    let fresh = false;
     try {
       forgetRemotes();
       const synced = await sync(log, cursor, opts.adapters);
       for (const w of synced.warnings) opts.onWarning?.(w);
       events.push(...synced.events);
       cursor = synced.cursor;
+      fresh = synced.events.length > 0;
       failures = 0;
     } catch (error) {
+      if (failures === 0) failingSince = now();
       failures += 1;
-      if (failures >= FAILURES) throw error;
+      if (failures >= FAILURES && now() - failingSince >= (opts.bearFailuresMs ?? 0)) throw error;
     }
     const derived = derive(
       events.map((e) => e.event),
@@ -60,6 +73,10 @@ export async function waitUntil(
     if (holds(condition, derived)) return { held: true, derived, events };
     if (now() >= deadline) return { held: false, derived, events };
     if (opts.whileWaiting && (await opts.whileWaiting(derived, events))) continue;
-    await sleep(Math.min(opts.intervalMs, Math.max(0, deadline - now())));
+    pause =
+      fresh || failures > 0
+        ? opts.intervalMs
+        : Math.min(opts.maxIntervalMs ?? opts.intervalMs, pause * 1.5);
+    await sleep(Math.min(pause, Math.max(0, deadline - now())));
   }
 }

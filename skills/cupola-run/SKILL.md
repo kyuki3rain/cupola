@@ -165,7 +165,8 @@ for the epic.
    (`epic/<epic>`) when it has several; G3 and G1 are merged into the default branch. A gate whose changes
    are in several repositories is accepted only when every one is merged. If this session stays open, wait
    without a model running:
-   `cupola wait --until no-open-blocking:work:<epic> --timeout 3600 --json` (it also reads merges),
+   `cupola wait --until no-open-blocking:work:<epic> --timeout 28800 --json` as a background command (it also reads merges; it
+   looks often at first and every 5 minutes after a while; when it times out, say so and run it again if asked: the log has everything),
    then go to step 2 and carry on from what the log now says: a spec that passed G2 lets its dependents
    start. After a No-Go the CLI sends the spec back to the phase that the reason names (build by
    default): loop step 3 again.
