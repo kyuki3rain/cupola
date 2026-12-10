@@ -62,11 +62,34 @@ export function branchStore(root: string, branch: string, trackingRef: string): 
    * between, the push is refused as a lost race and the write goes on top of origin's tip.
    */
   let pushed: string | undefined;
-  async function tip(): Promise<string | undefined> {
+  /**
+   * Two fetches into the same tracking ref at once make git refuse one of them ("cannot lock ref
+   * ... but expected"): the fetches of a store go one after the other, and one that still meets
+   * another process's fetch is made again.
+   */
+  let fetching: Promise<unknown> = Promise.resolve();
+  function tip(): Promise<string | undefined> {
+    const mine = fetching.then(
+      () => fetchTip(),
+      () => fetchTip(),
+    );
+    fetching = mine.catch(() => undefined);
+    return mine;
+  }
+  async function fetchTip(): Promise<string | undefined> {
     // Fetching is the one round trip a present branch needs; only a failure asks whether the
     // branch is absent (a new project) or origin cannot be reached.
     try {
-      await git(root, ["fetch", "--quiet", "origin", `+refs/heads/${branch}:${trackingRef}`]);
+      for (let again = 0; ; again++) {
+        try {
+          await git(root, ["fetch", "--quiet", "origin", `+refs/heads/${branch}:${trackingRef}`]);
+          break;
+        } catch (error) {
+          const stderr = (error as { stderr?: string }).stderr ?? "";
+          if (again >= 4 || !/cannot lock ref/.test(stderr)) throw error;
+          await new Promise((r) => setTimeout(r, 50 * (again + 1)));
+        }
+      }
     } catch (fetchError) {
       try {
         await git(root, ["ls-remote", "--exit-code", "--heads", "origin", `refs/heads/${branch}`]);
