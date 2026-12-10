@@ -53,6 +53,9 @@ async function readEpicDoc(
 
 export async function loadState(ctx: Ctx, opts: { ingest?: boolean } = {}): Promise<State> {
   const trusted = ctx.trusted;
+  // The branches origin has are asked for while the log is fetched: both are one round trip each,
+  // and the second would otherwise wait for the first. The answer is kept for the later questions.
+  git(ctx.root, ["ls-remote", "--heads", "origin", "refs/heads/cupola/log"]).catch(() => undefined);
   let { events } = await ctx.log.read();
   let ingested: Event[] = [];
   if (opts.ingest !== false) {

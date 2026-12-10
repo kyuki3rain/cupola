@@ -31,9 +31,17 @@ async function checkoutFor(io: Io, component: string | undefined): Promise<strin
   return ws.checkout(ws.repoOf(component)).main;
 }
 
+const prunedAt = new Map<string, Promise<void>>();
+
 export async function existingWorktree(cwd: string, branch: string): Promise<string | undefined> {
   // Forget worktrees whose directories were deleted, so a missing path is never returned.
-  await git(cwd, ["worktree", "prune"]);
+  // Once per checkout in a run: every lookup of every work asked it, and it is not a thing that changes in between.
+  let pruned = prunedAt.get(cwd);
+  if (!pruned) {
+    pruned = git(cwd, ["worktree", "prune"]).then(() => undefined);
+    prunedAt.set(cwd, pruned);
+  }
+  await pruned;
   const list = await git(cwd, ["worktree", "list", "--porcelain"]);
   let path: string | undefined;
   for (const line of list.split("\n")) {

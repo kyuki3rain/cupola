@@ -1,4 +1,5 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 
@@ -180,8 +181,17 @@ export function forgetRemotes(): void {
   remoteCache.clear();
 }
 
-async function repoKey(cwd: string): Promise<string> {
-  return resolve(cwd, await git(cwd, ["rev-parse", "--git-common-dir"]));
+const repoKeys = new Map<string, Promise<string>>();
+
+/** Where a checkout's repository lives never changes in a run, and the answer was asked for dozens of times. */
+function repoKey(cwd: string): Promise<string> {
+  let key = repoKeys.get(cwd);
+  if (!key) {
+    key = git(cwd, ["rev-parse", "--git-common-dir"]).then((dir) => resolve(cwd, dir));
+    key.catch(() => repoKeys.delete(cwd));
+    repoKeys.set(cwd, key);
+  }
+  return key;
 }
 
 /** `ls-remote [--exit-code] --heads origin <refs/heads/…>`: answered from one listing of origin's branches. */
@@ -309,7 +319,34 @@ export async function fetchBranches(
  * the user's ssh setup (`core.sshCommand`, an agent) and stopped by the timeout.
  */
 function noPrompts(): NodeJS.ProcessEnv {
-  return { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  return { ...process.env, GIT_TERMINAL_PROMPT: "0", ...sharedSsh() };
+}
+
+let sshShare: { GIT_SSH_COMMAND?: string } | undefined;
+
+/**
+ * Each git call to an ssh remote opens its own connection, and the handshake is most of the
+ * time a call takes (about 2 s of 2.5). Ssh calls of one run share one connection kept for a
+ * short while, unless the user has chosen their own ssh command (`GIT_SSH`, `GIT_SSH_COMMAND`,
+ * `core.sshCommand`) or set `CUPOLA_NO_SSH_SHARING`. Windows' ssh has no connection sharing.
+ */
+function sharedSsh(): { GIT_SSH_COMMAND?: string } {
+  if (sshShare) return sshShare;
+  sshShare = {};
+  if (process.platform === "win32" || process.env.CUPOLA_NO_SSH_SHARING) return sshShare;
+  if (process.env.GIT_SSH || process.env.GIT_SSH_COMMAND) return sshShare;
+  const own = spawnSync("git", ["config", "--get", "core.sshCommand"], { encoding: "utf8" });
+  if (own.status === 0 && own.stdout.trim()) return sshShare;
+  try {
+    const dir = `/tmp/cupola-ssh-${process.getuid?.() ?? "u"}`;
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    sshShare = {
+      GIT_SSH_COMMAND: `ssh -o ControlMaster=auto -o ControlPath=${dir}/%C -o ControlPersist=120`,
+    };
+  } catch {
+    // No place for the socket: connect as before.
+  }
+  return sshShare;
 }
 
 /** Like `git`, but keeps the output exactly, leading and trailing blank lines included. */
@@ -326,11 +363,23 @@ async function hasRemote(cwd: string, name: string): Promise<boolean> {
   return (await git(cwd, ["remote"])).split("\n").includes(name);
 }
 
+const defaultBranches = new Map<string, Promise<string | undefined>>();
+
 /** origin's default branch, or undefined when it cannot be told. */
-export async function originDefaultBranch(
+export function originDefaultBranch(
   cwd: string,
   limits: NetworkLimits = {},
 ): Promise<string | undefined> {
+  // Asked once per work and per spec, and the answer does not change within a run.
+  let known = defaultBranches.get(cwd);
+  if (!known) {
+    known = askDefaultBranch(cwd, limits);
+    defaultBranches.set(cwd, known);
+  }
+  return known;
+}
+
+async function askDefaultBranch(cwd: string, limits: NetworkLimits): Promise<string | undefined> {
   try {
     return (await git(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])).replace(
       /^origin\//,
