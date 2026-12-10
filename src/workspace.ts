@@ -9,13 +9,10 @@ import {
   loadConfig,
   resolveComponents,
 } from "./config.js";
-import { git, originDefaultBranch } from "./git.js";
+import { git } from "./git.js";
 import { repoOf } from "./host/github.js";
-import type { CodeHost } from "./host/host.js";
-import { hostFor } from "./host/index.js";
 import type { Io } from "./io.js";
 import { repoRoot } from "./repo.js";
-import { specDocPath } from "./work.js";
 
 /**
  * Where a project's repositories are checked out. The hub's main
@@ -59,8 +56,6 @@ export interface Workspace {
   codeRepoOf(component: string): string;
   /** Where the code of a component kept by the hub is mounted; undefined when it is in the repository that keeps it. */
   codeOf(component: string): CodePlace | undefined;
-  /** The code host of a repository, through its main checkout. */
-  host(io: Io, slug: string): CodeHost;
 }
 
 /** The main checkout of the repository containing `cwd`, whichever worktree it is in. */
@@ -189,7 +184,12 @@ export async function workspaceOfHub(io: Io): Promise<Workspace> {
 }
 
 export async function workspace(io: Io, assumeHub = false): Promise<Workspace> {
-  const root = await repoRoot(io.cwd);
+  return workspaceAt(io.cwd, assumeHub);
+}
+
+/** The workspace of the checkout at a directory (see `workspace`). */
+export async function workspaceAt(cwd: string, assumeHub = false): Promise<Workspace> {
+  const root = await repoRoot(cwd);
   const config = await loadConfig(root);
   const slugs = slugsOf(config);
   const repos = reposOf(config);
@@ -249,131 +249,7 @@ export async function workspace(io: Io, assumeHub = false): Promise<Workspace> {
       return canonical(repos, repo) ?? repo;
     },
     codeOf: (name) => component(name).code,
-    host: (io2, s) => {
-      const main = checkout(s).main;
-      return io2.host ? io2.host(main) : hostFor(config, main, canonical(repos, s) ?? s);
-    },
   };
-}
-
-async function hasBranch(main: string, branch: string): Promise<boolean> {
-  try {
-    await git(main, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function onOrigin(main: string, branch: string): Promise<boolean> {
-  try {
-    await git(main, ["ls-remote", "--exit-code", "--heads", "origin", `refs/heads/${branch}`]);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** The epics of the hub, by the folders of its epics directory on origin's default branch (or here). */
-async function hubEpicIds(ws: Workspace): Promise<string[]> {
-  const base = await originDefaultBranch(ws.hub.main);
-  const list = await git(ws.hub.main, [
-    "ls-tree",
-    "-d",
-    "--name-only",
-    base ? `refs/remotes/origin/${base}` : "HEAD",
-    `${ws.config.paths.epics}/`,
-  ]).catch(() => "");
-  return list
-    .split("\n")
-    .filter((f) => f !== "")
-    .map((f) => f.slice(ws.config.paths.epics.length + 1));
-}
-
-/**
- * The component a work id names by the method's naming: a spec
- * of an epic `<epic>-<component>`, a follow-up `-<n>`, a fix spec `-fix-<n>`,
- * and the e2e setup `e2e-<component>`.
- */
-async function componentByName(ws: Workspace, id: string): Promise<string | undefined> {
-  const names = resolveComponents(ws.config).map((c) => c.name);
-  const e2e = /^e2e-(.+)$/.exec(id)?.[1];
-  if (e2e && names.includes(e2e)) return e2e;
-  for (const epic of await hubEpicIds(ws)) {
-    if (!id.startsWith(`${epic}-`)) continue;
-    const rest = id.slice(epic.length + 1);
-    const c = names.find((n) => rest === n || new RegExp(`^${n}-(\\d+|fix-\\d+)$`).test(rest));
-    if (c) return c;
-  }
-  return undefined;
-}
-
-/**
- * The repository a work item lives in: a component it is given; the
- * repository where its branch already is, locally or on origin; the component
- * its id names; otherwise the hub (cases' epics, ADRs, steering).
- */
-export async function locateWork(
-  ws: Workspace,
-  id: string,
-  opts: { component?: string | undefined; branch: string },
-): Promise<RepoCheckout> {
-  if (ws.slugs.length === 1) return ws.hub;
-  if (opts.component) return ws.checkout(ws.repoOf(opts.component));
-  const cloned = ws.slugs.flatMap((s) => {
-    try {
-      return [ws.checkout(s)];
-    } catch {
-      return [];
-    }
-  });
-  for (const c of cloned) if (await hasBranch(c.main, opts.branch)) return c;
-  const named = await componentByName(ws, id);
-  if (named) return ws.checkout(ws.repoOf(named));
-  for (const c of cloned) if (await onOrigin(c.main, opts.branch)) return c;
-  // Merged and its branch gone: its document is on the default branch of its repository.
-  for (const c of cloned) if (await hasDocument(c, id)) return c;
-  return ws.hub;
-}
-
-/** Whether a repository's default branch (or its checkout) has the work's document. */
-async function hasDocument(repo: RepoCheckout, id: string): Promise<boolean> {
-  const base = await originDefaultBranch(repo.main);
-  if (base) {
-    // Clones are never pulled: what was merged since is on origin, not in the tracking ref.
-    await git(repo.main, [
-      "fetch",
-      "--quiet",
-      "origin",
-      `+refs/heads/${base}:refs/remotes/origin/${base}`,
-    ]).catch(() => "");
-  }
-  const refs = [...(base ? [`refs/remotes/origin/${base}`] : []), "HEAD"];
-  const paths = [`.kiro/specs/${id}/spec.json`, specDocPath(id)];
-  for (const ref of refs) {
-    for (const path of paths) {
-      try {
-        await git(repo.main, ["cat-file", "-e", `${ref}:${path}`]);
-        return true;
-      } catch {
-        // not there
-      }
-    }
-  }
-  return false;
-}
-
-/**
- * The repositories an epic touches: the hub, which holds the
- * epic's own record and acceptance-check scripts, then each repository of its
- * specs' components' code, in the configuration's order. Each is checked out:
- * its main checkout, or the checkout the command runs in when it is that one.
- */
-export function epicRepos(ws: Workspace, components: string[]): RepoCheckout[] {
-  const wanted = new Set(components.map((c) => ws.codeRepoOf(c)));
-  return ws.repos
-    .filter((s) => s === ws.hub.slug || wanted.has(s))
-    .map((s) => (s === ws.here.slug ? { ...ws.here, main: ws.root } : ws.checkout(s)));
 }
 
 /**

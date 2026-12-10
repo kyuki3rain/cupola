@@ -1,0 +1,224 @@
+import { pathsAt } from "../config.js";
+import { openFindings } from "./catalog.js";
+import { acquireCatalog } from "./catalog-locks.js";
+import { appendEvent, type Ctx } from "./ctx.js";
+import { type About, aboutKey } from "./events.js";
+import { changedSince, openGate } from "./gates.js";
+import { fetchDefaultBranch } from "./merges.js";
+import { catalogBranch, catalogWorktreeName, epicRunResource } from "./names.js";
+import { CATALOG_PHASES, REVIEW_ROUNDS } from "./phases.js";
+import { placeOf, rootOfPlace } from "./places.js";
+import { planCatalog } from "./plan.js";
+import {
+  acquire,
+  describePlan,
+  type LockOptions,
+  openBlocked,
+  outcomePath,
+  parseOutcome,
+  type Right,
+  release,
+  unanswered,
+  who,
+} from "./run.js";
+import { loadState, type State } from "./state.js";
+import { ensureWorktree } from "./trees.js";
+
+/**
+ * The run of a catalog (docs/model.md, "catalog"): one runner, no spec, one gate (G2). It takes the
+ * right to run the work and the exclusive use of its component's catalog, then gives the next
+ * phase to a fresh agent, or opens G2. Like a spec's, it keeps no state: the log has it all.
+ */
+
+const right = (work: string): Right => ({
+  about: { kind: "work", id: work },
+  resource: epicRunResource(work),
+});
+
+function catalogOf(st: State, work: string) {
+  const w = st.derived.works[work];
+  if (w?.kind !== "catalog") throw new Error(`there is no catalog ${work}`);
+  return w;
+}
+
+/** What the phase agent is given: the catalog, where it works, and what was decided beforehand. */
+export interface CatalogGiven {
+  catalog: { id: string; component: string; folder: string };
+  /** The repository the catalog is recorded in, the branch it is made against, and its own. */
+  repo: string;
+  base: string;
+  branch: string;
+  worktree: string;
+  /** Where a phase leaves notes for the next (relative to the worktree). */
+  notes: string;
+  /** What was decided beforehand: the decisions file as written, or none. The run never asks. */
+  decisions?: string;
+  outcome: string;
+  redoReason?: string;
+  review?: { round: number; maxRounds: number; of: number };
+}
+
+/** The decisions text the catalog was created with. */
+function decisionsOf(st: State, work: string): string | undefined {
+  for (const e of st.plain) if (e.kind === "work.created" && e.work === work) return e.decisions;
+  return undefined;
+}
+
+export async function runNextCatalog(ctx: Ctx, work: string, lock: LockOptions) {
+  let st = await loadState(ctx);
+  let w = catalogOf(st, work);
+  const mine = right(work);
+  let plan = planCatalog(st, work);
+  if (plan.kind !== "phase" && plan.kind !== "open-gate") {
+    await release(ctx, st, mine);
+    return {
+      work,
+      ...describePlan(plan),
+      ...(plan.kind === "gate" ? { unanswered: unanswered(st, work) } : {}),
+    };
+  }
+  const taken = await acquire(ctx, st, mine, lock);
+  if (!taken.held)
+    return {
+      work,
+      kind: "waiting",
+      reason: "lock",
+      ...(taken.holder ? { holder: who(taken.holder), since: taken.holder.at } : {}),
+    };
+  // The component's catalog is this work's alone until it ends; others wait their turn in the log.
+  st = await loadState(ctx);
+  w = catalogOf(st, work);
+  plan = planCatalog(st, work);
+  if (plan.kind === "phase") {
+    const phase = plan.phase;
+    const got = await acquireCatalog(ctx, st, mine.about, w.component, lock);
+    if (!got.held) {
+      await release(ctx, await loadState(ctx, { ingest: false }), mine);
+      return {
+        work,
+        kind: "waiting",
+        reason: "catalog",
+        resource: got.resource,
+        ...(got.holder ? { holder: who(got.holder), since: got.holder.at } : {}),
+      };
+    }
+    // What was waited for may have moved the work (a hold, a No-Go): decide again.
+    st = await loadState(ctx);
+    plan = planCatalog(st, work);
+    if (plan.kind !== "phase" || plan.phase !== phase) {
+      await release(ctx, st, mine);
+      return { work, ...describePlan(plan) };
+    }
+  }
+  if (plan.kind !== "phase" && plan.kind !== "open-gate") {
+    await release(ctx, st, mine);
+    return { work, ...describePlan(plan) };
+  }
+
+  const place = await placeOf(ctx, w.component);
+  const root = rootOfPlace(ctx, place);
+  const base = await fetchDefaultBranch(root);
+  const branch = catalogBranch(work);
+  const worktree = await ensureWorktree(place.main, branch, catalogWorktreeName(work), {
+    from: base.ref,
+  });
+
+  if (plan.kind === "open-gate") {
+    const opened = await openGate(ctx, st.derived, {
+      about: mine.about,
+      gate: "G2",
+      targets: [{ repo: place.repo, root, branch }],
+      what: `accept catalog ${work}: how ${w.component} behaves today, with its tests (merging it records it)`,
+      changed: changedSince(st.plain, mine.about, "G2"),
+    });
+    await release(ctx, await loadState(ctx, { ingest: false }), mine);
+    return {
+      work,
+      kind: "waiting",
+      reason: "gate",
+      gate: "G2",
+      opened: true,
+      message: opened.message,
+      change: opened.change,
+      branch: opened.branch,
+      unanswered: unanswered(st, work),
+    };
+  }
+
+  await appendEvent(ctx, "phase.started", mine.about, { phase: plan.phase, session: ctx.session });
+  const paths = await pathsAt(ctx.root);
+  const decisions = decisionsOf(st, work);
+  const given: CatalogGiven = {
+    catalog: { id: work, component: w.component, folder: `${paths.behavior}/${w.component}` },
+    repo: place.repo,
+    base: base.name,
+    branch,
+    worktree,
+    notes: `${paths.epics}/${work}/notes`,
+    ...(decisions === undefined ? {} : { decisions }),
+    outcome: outcomePath(work, "catalog", plan.phase),
+    ...(plan.redoReason === undefined ? {} : { redoReason: plan.redoReason }),
+    ...(plan.reviewRound === undefined
+      ? {}
+      : { review: { round: plan.reviewRound, maxRounds: REVIEW_ROUNDS, of: REVIEW_ROUNDS } }),
+  };
+  return { work, kind: "phase", phase: plan.phase, skill: plan.skill, phases: plan.phases, given };
+}
+
+/**
+ * `run record <catalog>`: the outcome of a phase. Behavior the phase met that was not decided and
+ * looks wrong (`findings`) was left out of the catalog; an epic is opened for each before the
+ * phase is recorded, and stops at G1.
+ */
+export async function runRecordCatalog(ctx: Ctx, work: string, raw: unknown) {
+  const o = parseOutcome(raw);
+  const st = await loadState(ctx, { ingest: false });
+  const w = catalogOf(st, work);
+  const about: About = { kind: "work", id: work };
+  const running = st.derived.running[aboutKey(about)];
+  if (!running) throw new Error(`no phase of ${work} is running: ask \`run next\` first`);
+  if (running.session !== ctx.session)
+    throw new Error(`the running phase belongs to session ${running.session}, not ${ctx.session}`);
+  const phase = running.phase;
+  const at = CATALOG_PHASES.indexOf(phase as (typeof CATALOG_PHASES)[number]);
+  if (o.outcome === "redo") {
+    const from = o.from === undefined ? -1 : CATALOG_PHASES.indexOf(o.from as never);
+    if (from < 0 || from > at)
+      throw new Error(
+        `a redo goes back to ${CATALOG_PHASES.slice(0, at + 1).join(", ")}, not ${o.from ?? "nothing"}`,
+      );
+  }
+  if (o.outcome === "blocked" && !o.note?.trim())
+    throw new Error("a blocked phase says what blocks it (note)");
+  if (o.outcome === "needs-resource")
+    throw new Error("a catalog phase takes no shared environment");
+  if (o.skip) throw new Error("a catalog skips no phase");
+  if (o.findings && o.outcome !== "done" && o.outcome !== "redo")
+    throw new Error("findings come with a finished phase (done or redo)");
+  const opened = o.findings ? await openFindings(ctx, work, w.component, w.cases, o.findings) : [];
+  const outcome = o.outcome === "redo" ? { kind: "redo", from: o.from } : { kind: o.outcome };
+  await appendEvent(ctx, "phase.finished", about, {
+    phase,
+    outcome,
+    ...(o.note ? { note: o.note } : {}),
+  });
+  let message: string | undefined;
+  if (o.outcome === "blocked")
+    message = await openBlocked(
+      ctx,
+      about,
+      `${work}-${phase}`,
+      `Phase ${phase} of catalog ${work} is blocked: ${o.note}`,
+    );
+  const after = await loadState(ctx, { ingest: false });
+  if (o.outcome === "blocked") await release(ctx, after, right(work), "blocked");
+  const next = planCatalog(after, work);
+  return {
+    work,
+    phase,
+    outcome: outcome.kind,
+    ...(opened.length > 0 ? { epics: opened } : {}),
+    ...(message ? { message } : {}),
+    next: next.kind === "phase" ? { kind: "phase", phase: next.phase } : describePlan(next),
+  };
+}

@@ -68,11 +68,6 @@ export function assertInsideRepository(root: string, path: string): string {
   return target;
 }
 
-/** Creates a directory inside the repository, with its parents, refusing to follow links out of it. */
-export async function mkdirInside(root: string, path: string): Promise<void> {
-  await mkdir(assertInsideRepository(root, path), { recursive: true });
-}
-
 /** Writes a file inside the repository, creating its directory, refusing to follow links out of it. */
 export async function writeInside(root: string, path: string, text: string): Promise<void> {
   const target = assertInsideRepository(root, path);

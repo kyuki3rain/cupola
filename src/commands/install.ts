@@ -19,7 +19,6 @@ export interface InstallOptions {
   components?: string[];
   language?: string | undefined;
   tracker?: string | undefined;
-  reviewer?: string | undefined;
   /** `init --config-file <file>`: the whole configuration, written beforehand (a scripted setup). */
   configFile?: string | undefined;
 }
@@ -29,6 +28,10 @@ async function isHub(root: string, config: Config): Promise<boolean> {
   const slug = await identifyRepo(root, config).catch(() => undefined);
   return !slug || slug.toLowerCase() === config.hub.toLowerCase();
 }
+
+/** What to do with the files just written: the skills and the manifest are part of the project. */
+const COMMIT_THESE =
+  "Commit these (the skills under .claude/skills and .cupola/manifest.json) so everyone has the same skills.";
 
 /** After init: the dialogue decides the components and fills the rest. */
 const INIT_NEXT =
@@ -44,6 +47,7 @@ function report(
   else {
     if (r.written.length) io.out(`wrote: ${r.written.join(", ")}`);
     if (r.kept.length) io.out(`kept: ${r.kept.join(", ")}`);
+    if (r.written.length) io.out(COMMIT_THESE);
     for (const c of r.conflicts) {
       io.out(
         `conflict: ${c} was edited here and changed in Cupola; rerun with --keep ${c} or --take-new ${c}`,
@@ -80,7 +84,7 @@ export async function updateCommand(io: Io, opts: InstallOptions): Promise<numbe
 
 /**
  * `cupola init [--hub owner/repo] [--component name[:path[:role]]]… [--language en]
- * [--tracker files|github-issues] [--reviewer copilot|subagent]`: writes
+ * [--tracker files|github-issues]`: writes
  * `.cupola/config.json` and installs Cupola. The hub defaults to origin's
  * repository, and a single component to the whole repository.
  */
@@ -92,9 +96,9 @@ export async function initCommand(io: Io, opts: InstallOptions): Promise<number>
     );
   }
   if (opts.configFile) {
-    if (opts.hub || opts.components?.length || opts.language || opts.tracker || opts.reviewer)
+    if (opts.hub || opts.components?.length || opts.language || opts.tracker)
       throw new Error(
-        "--config-file holds the whole configuration; give --hub, --component, --language, --tracker, and --reviewer in it instead",
+        "--config-file holds the whole configuration; give --hub, --component, --language, and --tracker in it instead",
       );
     const text = await readFile(resolve(io.cwd, opts.configFile), "utf8");
     const config = parseConfig(text); // refuse to write what Cupola would not read
@@ -142,8 +146,6 @@ export async function initCommand(io: Io, opts: InstallOptions): Promise<number>
     components,
     host: { kind: "github" },
     tracker: { kind: opts.tracker ?? "github-issues" },
-    engine: { kind: "cc-sdd" },
-    review: { reviewer: opts.reviewer ?? "copilot", max_rounds: 5, confirm_mode: false },
   };
   const text = `${JSON.stringify(config, null, 2)}\n`;
   parseConfig(text); // refuse to write what Cupola would not read

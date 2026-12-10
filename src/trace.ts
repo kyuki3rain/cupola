@@ -63,9 +63,6 @@ export async function findMarkers(
       ...(at ? [at] : []),
       "--",
       ":!*.md",
-      // Cupola's own records; the acceptance checks under `.cupola/` carry markers too.
-      ":!.cupola/runs/",
-      ":!.cupola/work/",
       ":!.cupola/*.json",
       ...exclude.map((d) => `:!${d}/`),
     ]);
@@ -284,19 +281,10 @@ export interface Trace {
   epicRefs: Marker[];
 }
 
-/**
- * For each epic, the examples each requirement or contract line rests on:
- * `E1` → `[X1, X2]`. Tests written before the catalog entries
- * exist carry the epic's IDs; an entry that came from the epic takes them.
- */
-export type EpicExamples = Map<string, Map<string, string[]>>;
-
-/** The epic references a catalog entry answers to, through its `origin: epic <id> <ref>`. */
-function epicRefsOf(origin: string | undefined, epics: EpicExamples): string[] {
+/** The epic reference a catalog entry answers to, through its `origin: epic <id> <ref>`. */
+function epicRefsOf(origin: string | undefined): string[] {
   const m = /^epic\s+(\S+)\s+(\S+)$/.exec(origin?.trim() ?? "");
-  if (!m) return [];
-  const [, epic = "", ref = ""] = m;
-  return [ref, ...(epics.get(epic)?.get(ref) ?? [])].map((r) => `${epic}#${r}`);
+  return m ? [`${m[1]}#${m[2]}`] : [];
 }
 
 export function buildTrace(
@@ -304,12 +292,11 @@ export function buildTrace(
   markers: Marker[],
   results: TestResult[],
   warnings: string[] = [],
-  epics: EpicExamples = new Map(),
 ): Trace {
   const ids = new Set(areas.flatMap((a) => a.entries.map((e) => e.id)));
   const entries: TracedEntry[] = areas.flatMap((a) =>
     a.entries.map((e) => {
-      const refs = new Set([e.id, ...epicRefsOf(e.origin, epics)]);
+      const refs = new Set([e.id, ...epicRefsOf(e.origin)]);
       const tests = markers
         .filter((m) => refs.has(m.ref))
         .map((m) => {

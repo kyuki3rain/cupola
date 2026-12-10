@@ -4,6 +4,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_PATHS } from "./config.js";
+import { METHOD } from "./core/events.js";
 import {
   applyPatch,
   CC_SDD_VERSION,
@@ -12,7 +13,6 @@ import {
   Patches,
   runCcSdd,
 } from "./engine/cc-sdd.js";
-import { METHOD } from "./method/v1.js";
 import { writeInside } from "./safe-write.js";
 import { version } from "./version.js";
 
@@ -35,7 +35,6 @@ export interface Manifest {
   manifest: 1;
   package: string;
   method: number;
-  migrations: string[];
   /** The spec engine as installed. */
   engine?: { kind: "cc-sdd"; version: string; language: string };
   files: Record<string, Installed>;
@@ -152,11 +151,10 @@ export async function update(
   /** The hub's directory of decision records; the ADR template goes only there (none: not the hub). */
   adr: string | null = DEFAULT_PATHS.adr,
 ): Promise<UpdateResult> {
-  const manifest = (await readManifest(root)) ?? {
+  const manifest: Manifest = (await readManifest(root)) ?? {
     manifest: 1,
     package: version(),
     method: METHOD,
-    migrations: [],
     files: {},
   };
   const result: UpdateResult = { written: [], kept: [], conflicts: [] };

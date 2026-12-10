@@ -141,12 +141,11 @@ export function claudeDeny(defaultBranch?: string): string[] {
 export const CLAUDE_DENY = claudeDeny();
 
 /**
- * The CLI's operations that only a human decides, prompted each time: closing a case (resolution), and
- * merging a change on a git host (acceptance, release). Only
- * what no execution skill runs: `cupola change close` (a dropped spec, in `cupola-epic-run`) and
- * `cupola epic abort` (`cupola-abort`, on a human's instruction) run without a prompt.
+ * The CLI's operations that only a human decides, prompted each time: closing a case (resolution).
+ * Merging a change on a git host (acceptance, release) is the person's own act on the host, and
+ * never a command of the AI's.
  */
-export const CLAUDE_ASK = ["work close", "change merge"].flatMap((c) => [
+export const CLAUDE_ASK = ["case resolve"].flatMap((c) => [
   `Bash(cupola ${c}*)`,
   `Bash(npx @kyuki3rain/cupola ${c}*)`,
 ]);
@@ -360,7 +359,7 @@ async function host(root: string, apply: boolean): Promise<SetupItem[]> {
     items.push({
       id: `squash merge ${slug}`,
       state: "ok",
-      detail: "a git host: people merge with `cupola change merge`, one commit per change",
+      detail: "a git host: people merge changes, one commit per change",
     });
     items.push({
       id: `pull requests required ${slug}`,

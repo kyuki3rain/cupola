@@ -1,54 +1,40 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { METHOD } from "./method/v1.js";
 
-/** Templates a run writes from, served from the package per method. */
-const RUN_TEMPLATES = [
-  "card",
-  "no-go",
-  "reaction",
-  "case-draft",
-  "cupola-issue-draft",
-  "phase-outcome",
-  "changes/catalog",
-  "changes/fix",
-  "changes/spec",
-  "changes/release",
-] as const;
+const root = fileURLToPath(new URL("../templates/", import.meta.url));
 
-function methodDir(method: number): string {
-  return fileURLToPath(new URL(`../templates/method-${method}/`, import.meta.url));
+/**
+ * The file of a template of the package (`case`, `epic`, `changes/doc`, …), read by the commands
+ * that print it and by the ones that start a document from it.
+ */
+export function templateFile(name: string): string {
+  return join(root, `${name}.md`);
 }
 
-/** Every template a method serves, by kind: `card`, `changes/catalog`, … */
-export function templateKinds(method = METHOD): Map<string, string> {
-  const dir = methodDir(method);
+/** Every template the package serves by kind: `case`, `report`, `changes/doc`, `steering/e2e`, … */
+export function templateKinds(): Map<string, string> {
   const kinds = new Map<string, string>();
-  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
+  for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
     const full = join(entry.parentPath, entry.name);
-    const rel = full.slice(dir.length).replaceAll("\\", "/");
-    kinds.set(rel.replace(/\.(md|json)$/, ""), full);
+    const rel = full.slice(root.length).replaceAll("\\", "/");
+    // `install/` holds what `cupola update` writes into a project, not templates to print.
+    if (rel.startsWith("install/")) continue;
+    kinds.set(rel.replace(/\.md$/, ""), full);
   }
-  // The steering a project owns, for the dialogue that writes or grows it (cupola-steering).
-  const steering = fileURLToPath(new URL("../templates/install/.kiro/steering/", import.meta.url));
+  // The steering a project owns, for the dialogue that writes or grows it (cupola-init).
   for (const name of ["operations", "principles", "e2e"]) {
-    kinds.set(`steering/${name}`, join(steering, `${name}.md`));
+    kinds.set(`steering/${name}`, join(root, "install", ".kiro", "steering", `${name}.md`));
   }
   return kinds;
 }
 
-export function templatePath(kind: string, method = METHOD): string {
-  const kinds = templateKinds(method);
-  const path = kinds.get(kind);
+export function templatePath(kind: string): string {
+  const path = templateKinds().get(kind);
   if (!path) {
-    const known = [...kinds.keys()].sort().join(", ");
-    throw new Error(`no template ${kind} in method ${method}; known: ${known}`);
+    const known = [...templateKinds().keys()].sort().join(", ");
+    throw new Error(`no template ${kind}; known: ${known}`);
   }
   return path;
-}
-
-export function runTemplates(method = METHOD): Record<string, string> {
-  return Object.fromEntries(RUN_TEMPLATES.map((t) => [t, templatePath(t, method)]));
 }

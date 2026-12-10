@@ -3,16 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type {
-  Answer,
-  Author,
-  Change,
-  Check,
-  CodeHost,
-  Feedback,
-  Reaction,
-  ReactionKind,
-} from "./host.js";
+import type { Change, CodeHost, ListedChange, ListedComment } from "./host.js";
 
 const exec = promisify(execFile);
 
@@ -20,10 +11,14 @@ interface GhPr {
   number: number;
   url: string;
   title?: string;
+  body?: string;
   state: "OPEN" | "CLOSED" | "MERGED";
   isDraft: boolean;
   headRepositoryOwner?: { login: string };
   headRefOid?: string;
+  baseRefName?: string;
+  author?: { login?: string } | null;
+  mergeable?: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
 }
 
 /** Exits that are answers, not failures: (exit code, stderr) → accepted. */
@@ -77,285 +72,78 @@ async function originOwner(cwd: string): Promise<string> {
   return owner;
 }
 
-/** Hidden in every answer Cupola writes, so that it can tell its answers from anyone else's. */
-const ANSWER = "<!-- cupola:answer -->";
-/** Hidden in the comment that settles a review's remark, which GitHub cannot resolve itself. */
-const settledMark = (id: string) => `<!-- cupola:settled ${id} -->`;
-/** Hidden in the comment that answers a review's remark. */
-const onMark = (id: string) => `<!-- cupola:on ${id} -->`;
-
-interface GqlAuthor {
-  login: string;
-  __typename?: string;
-}
-
-interface GqlRemark {
-  author: GqlAuthor | null;
-  authorAssociation: string;
-  body: string;
-}
-
-const FEEDBACK_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
-  repository(owner: $owner, name: $repo) {
-    pullRequest(number: $number) {
-      reviews(first: 100) {
-        nodes { id state author { login __typename } authorAssociation body submittedAt }
-        pageInfo { hasNextPage }
-      }
-      reviewThreads(first: 100) {
-        nodes {
-          id isResolved path line originalLine
-          comments(first: 100) {
-            nodes { author { login __typename } authorAssociation body createdAt }
-            pageInfo { hasNextPage }
-          }
-        }
-        pageInfo { hasNextPage }
-      }
-      comments(first: 100) {
-        nodes { id author { login __typename } authorAssociation body createdAt }
-        pageInfo { hasNextPage }
-      }
-    }
-  }
-}`;
-
-function who(r: GqlRemark) {
-  return {
-    author: r.author?.login ?? "",
-    association: r.authorAssociation || "NONE",
-    bot: r.author?.__typename === "Bot",
-  };
-}
-
-type Page = { pageInfo?: { hasNextPage: boolean } };
-
-/**
- * The review states whose remark asks for something. An approval's remark
- * ("LGTM") sends nothing back; a dismissed or pending review says nothing yet.
- */
-const ASKING = new Set(["COMMENTED", "CHANGES_REQUESTED"]);
-
-/** A pull request's reviews, review threads, and comments, as the query reads them. */
-export interface GqlPr {
-  reviews: {
-    nodes: (GqlRemark & { id: string; state: string; submittedAt: string | null })[];
-  } & Page;
-  reviewThreads: {
-    nodes: {
-      id: string;
-      isResolved: boolean;
-      path: string;
-      line: number | null;
-      originalLine?: number | null;
-      comments: { nodes: (GqlRemark & { createdAt: string })[] } & Page;
-    }[];
-  } & Page;
-  comments: { nodes: (GqlRemark & { id?: string; createdAt?: string })[] } & Page;
-}
-
-function allRead(pr: GqlPr): void {
-  const pages = [
-    pr.reviews,
-    pr.reviewThreads,
-    pr.comments,
-    ...pr.reviewThreads.nodes.map((t) => t.comments),
-  ];
-  if (pages.some((p) => p.pageInfo?.hasNextPage)) {
-    throw new Error(
-      "the change has more than 100 reviews, threads, or comments; Cupola cannot read them all yet",
-    );
-  }
-}
-
-/**
- * GitHub's review threads and review bodies as feedback for the review phase
- * (see `Feedback`). A mark settles or answers only when someone `trusted`
- * wrote it.
- */
-export function feedbackOf(
-  pr: GqlPr,
-  trusted: (a: Author) => boolean = () => true,
-): { feedback: Feedback[]; answers: Answer[] } {
-  allRead(pr);
-  const said = pr.comments.nodes.filter((c) => trusted(who(c))).map((c) => c.body);
-  const has = (mark: string) => said.some((b) => b.includes(mark));
-  const threads: Feedback[] = pr.reviewThreads.nodes.flatMap((t) => {
-    const [first, ...rest] = t.comments.nodes;
-    if (!first) return [];
-    // The latest remark that counts: an outsider's reply neither answers nor reopens it.
-    const last = [first, ...rest].filter((c) => trusted(who(c))).at(-1);
-    return [
-      {
-        id: `thread:${t.id}`,
-        ...who(first),
-        body: first.body,
-        at: first.createdAt,
-        place: { path: t.path, line: t.line ?? t.originalLine ?? null },
-        replies: rest.map((c) => ({ ...who(c), body: c.body, at: c.createdAt })),
-        open: !t.isResolved,
-        answered: last?.body.includes(ANSWER) ?? false,
-      },
-    ];
-  });
-  // A review's own remark is on the whole change; GitHub keeps no thread for it.
-  // An approval still answers a request (below), but its remark is not feedback.
-  const bodies: Feedback[] = pr.reviews.nodes
-    .filter((r) => ASKING.has(r.state) && r.body.trim() !== "" && r.submittedAt)
-    .map((r) => {
-      const id = `review:${r.id}`;
-      return {
-        id,
-        ...who(r),
-        body: r.body,
-        at: r.submittedAt ?? "",
-        place: null,
-        replies: [],
-        open: !has(settledMark(id)),
-        answered: has(onMark(id)),
-      };
-    });
-  const answers = pr.reviews.nodes
-    .filter((r) => r.submittedAt)
-    .map((r) => ({ ...who(r), at: r.submittedAt ?? "" }));
-  return { feedback: [...threads, ...bodies].sort((a, b) => a.at.localeCompare(b.at)), answers };
-}
-
-/** A remark that asks for a try: `/cupola try` at its start. */
-const TRY = /^\s*\/cupola\s+try\b/i;
-
-const kindOf = (body: string): ReactionKind => (TRY.test(body) ? "try" : "comment");
-
-/**
- * GitHub's reviews, review threads, and comments as reactions: a review that
- * requests changes is a No-Go (with or without words); a comment, a review
- * thread, or a review that comments is a comment — a try when it starts with
- * `/cupola try`; an approval is none (merging is going on). Cupola's own
- * answers are none either. A reply answers one only when someone `trusted`
- * wrote it.
- */
-export function reactionsOf(pr: GqlPr, trusted: (a: Author) => boolean = () => true): Reaction[] {
-  allRead(pr);
-  const said = pr.comments.nodes.filter((c) => trusted(who(c))).map((c) => c.body);
-  const has = (mark: string) => said.some((b) => b.includes(mark));
-  const threads: Reaction[] = pr.reviewThreads.nodes.flatMap((t) => {
-    const [first, ...rest] = t.comments.nodes;
-    if (!first || first.body.includes(ANSWER)) return [];
-    const last = [first, ...rest].filter((c) => trusted(who(c))).at(-1);
-    return [
-      {
-        id: `thread:${t.id}`,
-        ...who(first),
-        at: first.createdAt,
-        kind: kindOf(first.body),
-        body: first.body,
-        place: { path: t.path, line: t.line ?? t.originalLine ?? null },
-        // A thread someone resolved waits for nothing either.
-        answered: t.isResolved || (last?.body.includes(ANSWER) ?? false),
-      },
-    ];
-  });
-  const reviews: Reaction[] = pr.reviews.nodes.flatMap((r) => {
-    if (!r.submittedAt) return [];
-    const noGo = r.state === "CHANGES_REQUESTED";
-    if (!noGo && (r.state !== "COMMENTED" || r.body.trim() === "")) return [];
-    const id = `review:${r.id}`;
-    return [
-      {
-        id,
-        ...who(r),
-        at: r.submittedAt,
-        kind: noGo ? ("no-go" as const) : kindOf(r.body),
-        body: r.body,
-        place: null,
-        answered: has(onMark(id)),
-      },
-    ];
-  });
-  const comments: Reaction[] = pr.comments.nodes.flatMap((c) => {
-    if (!c.id || c.body.includes(ANSWER)) return [];
-    const id = `comment:${c.id}`;
-    return [
-      {
-        id,
-        ...who(c),
-        at: c.createdAt ?? "",
-        kind: kindOf(c.body),
-        body: c.body,
-        place: null,
-        answered: has(onMark(id)),
-      },
-    ];
-  });
-  return [...threads, ...reviews, ...comments].sort((a, b) => a.at.localeCompare(b.at));
-}
-
 function toChange(pr: GhPr): Change {
   return {
     number: pr.number,
     url: pr.url,
     ...(pr.title !== undefined ? { title: pr.title } : {}),
+    ...(pr.body !== undefined ? { body: pr.body } : {}),
     state: pr.state.toLowerCase() as Change["state"],
     draft: pr.isDraft,
+    ...(pr.baseRefName ? { base: pr.baseRefName } : {}),
     ...(pr.headRefOid ? { head: pr.headRefOid } : {}),
+    ...(pr.author?.login ? { author: pr.author.login } : {}),
+    // GitHub computes this lazily: UNKNOWN is no answer.
+    ...(pr.mergeable === "CONFLICTING" || pr.mergeable === "MERGEABLE"
+      ? { conflicting: pr.mergeable === "CONFLICTING" }
+      : {}),
   };
 }
 
-const FIELDS = "number,url,title,state,isDraft,headRepositoryOwner,headRefOid";
+const FIELDS =
+  "number,url,title,body,state,isDraft,headRepositoryOwner,headRefOid,baseRefName,author,mergeable";
+
+/** The web address of a repository from a remote URL of any form (https, ssh, scp-like), or undefined. */
+export function webUrlOf(remote: string): string | undefined {
+  const m = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^@/]+@)?([^/:]+)[:/](.+?)(?:\.git)?\/?$/i.exec(
+    remote.trim(),
+  );
+  return m ? `https://${m[1]}/${m[2]}` : undefined;
+}
+
+/** Whether a branch name matches a pattern whose `*` stands for anything. */
+function matches(pattern: string, name: string): boolean {
+  const parts = pattern.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp(`^${parts.join(".*")}$`).test(name);
+}
+
+const LIST_QUERY = `query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 100, after: $after, orderBy: {field: CREATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number url title body state isDraft mergeable headRefName baseRefName headRefOid
+        headRepositoryOwner { login }
+        author { login }
+        comments(first: 100) {
+          totalCount
+          nodes { databaseId author { login __typename } body createdAt authorAssociation reactions(content: EYES) { totalCount } }
+        }
+      }
+    }
+  }
+}`;
+
+interface GqlPr extends GhPr {
+  headRefName: string;
+  comments?: {
+    totalCount: number;
+    nodes: {
+      databaseId: number;
+      author: { login: string; __typename: string } | null;
+      body: string | null;
+      createdAt: string;
+      authorAssociation?: string;
+      reactions?: { totalCount: number };
+    }[];
+  };
+}
+
+/** How many pages of a hundred changes are read before the list is called incomplete. */
+const LIST_PAGES = 3;
 
 /** GitHub through the `gh` CLI, run in the repository so that it targets its remote. */
 export function github(cwd: string): CodeHost {
-  async function pullRequest(number: number): Promise<GqlPr> {
-    const out = JSON.parse(
-      await gh(cwd, [
-        "api",
-        "graphql",
-        "-f",
-        `query=${FEEDBACK_QUERY}`,
-        "-F",
-        "owner={owner}",
-        "-F",
-        "repo={repo}",
-        "-F",
-        `number=${number}`,
-      ]),
-    ) as { data: { repository: { pullRequest: GqlPr } } };
-    return out.data.repository.pullRequest;
-  }
-
-  /** Answers in a thread; anything else (a review, a comment) with a comment that names it. */
-  async function answer(number: number, id: string, body: string, settle: boolean): Promise<void> {
-    const [kind, node] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
-    if (kind === "thread") {
-      await gh(cwd, [
-        "api",
-        "graphql",
-        "-f",
-        "query=mutation($id: ID!, $body: String!) { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $id, body: $body}) { comment { id } } }",
-        "-f",
-        `id=${node}`,
-        "-f",
-        `body=${body}\n\n${ANSWER}`,
-      ]);
-      if (settle) {
-        await gh(cwd, [
-          "api",
-          "graphql",
-          "-f",
-          "query=mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }",
-          "-f",
-          `id=${node}`,
-        ]);
-      }
-      return;
-    }
-    if (kind !== "review" && kind !== "comment") throw new Error(`no feedback ${id} on GitHub`);
-    const marks = `${ANSWER} ${onMark(id)}${settle ? ` ${settledMark(id)}` : ""}`;
-    await withBody(`${body}\n\n${marks}`, (file) =>
-      gh(cwd, ["pr", "comment", String(number), "--body-file", file]),
-    );
-  }
-
   return {
     async findChange(branch) {
       const owner = await originOwner(cwd);
@@ -376,6 +164,64 @@ export function github(cwd: string): CodeHost {
         (p) => p.headRepositoryOwner?.login.toLowerCase() === owner,
       );
       return pr ? toChange(pr) : undefined;
+    },
+    async listChanges() {
+      const owner = await originOwner(cwd);
+      const changes: ListedChange[] = [];
+      let after: string | undefined;
+      let complete = false;
+      for (let page = 0; page < LIST_PAGES; page++) {
+        const out = await gh(cwd, [
+          "api",
+          "graphql",
+          "-F",
+          "owner={owner}",
+          "-F",
+          "name={repo}",
+          ...(after ? ["-F", `after=${after}`] : []),
+          "-f",
+          `query=${LIST_QUERY}`,
+        ]);
+        const prs = (
+          JSON.parse(out) as {
+            data: {
+              repository: {
+                pullRequests: {
+                  pageInfo: { hasNextPage: boolean; endCursor: string };
+                  nodes: GqlPr[];
+                };
+              };
+            };
+          }
+        ).data.repository.pullRequests;
+        for (const pr of prs.nodes) {
+          // Another fork may have a branch of the same name; only origin's is this work's.
+          if (pr.headRepositoryOwner?.login.toLowerCase() !== owner) continue;
+          const all = pr.comments && pr.comments.nodes.length >= pr.comments.totalCount;
+          const comments: ListedComment[] | undefined = all
+            ? pr.comments?.nodes.map((c) => ({
+                id: String(c.databaseId),
+                author: c.author?.login ?? "",
+                bot: c.author?.__typename === "Bot",
+                body: c.body ?? "",
+                at: c.createdAt,
+                ...(c.authorAssociation ? { association: c.authorAssociation } : {}),
+                eyes: c.reactions?.totalCount ?? 0,
+              }))
+            : undefined;
+          changes.push({
+            ...toChange(pr),
+            branch: pr.headRefName,
+            ...(comments ? { comments } : {}),
+          });
+        }
+        if (!prs.pageInfo.hasNextPage) {
+          complete = true;
+          break;
+        }
+        after = prs.pageInfo.endCursor;
+      }
+      return { changes, complete };
     },
     async openChange({ branch, base, title, body, draft }) {
       const owner = await originOwner(cwd);
@@ -398,15 +244,16 @@ export function github(cwd: string): CodeHost {
       const created = url.split("\n").at(-1) ?? url;
       return toChange(JSON.parse(await gh(cwd, ["pr", "view", created, "--json", FIELDS])) as GhPr);
     },
-    async body(number) {
-      return JSON.parse(await gh(cwd, ["pr", "view", String(number), "--json", "body"]))
-        .body as string;
+    async updateChange(number, { title, body }) {
+      await withBody(body, (file) =>
+        gh(cwd, ["pr", "edit", String(number), "--title", title, "--body-file", file]),
+      );
     },
-    async reach(change) {
-      return { read: change.url, merge: "merge it", reactions: true };
+    async retargetChange(number, base) {
+      await gh(cwd, ["pr", "edit", String(number), "--base", base]);
     },
-    async setBody(number, body) {
-      await withBody(body, (file) => gh(cwd, ["pr", "edit", String(number), "--body-file", file]));
+    async closeChange(number) {
+      await gh(cwd, ["pr", "close", String(number)]);
     },
     async markReady(number) {
       await gh(cwd, ["pr", "ready", String(number)]);
@@ -414,53 +261,45 @@ export function github(cwd: string): CodeHost {
     async markDraft(number) {
       await gh(cwd, ["pr", "ready", String(number), "--undo"]);
     },
-    async closeChange(number, comment) {
-      // One call, so that a retry after a failure does not post the comment twice.
-      await gh(cwd, ["pr", "close", String(number), "--comment", comment]);
+    async readFile(branch, path) {
+      // The remote's branch is what a reviewer sees; the local one is only a fallback.
+      for (const ref of [`origin/${branch}`, branch]) {
+        try {
+          const { stdout } = await exec("git", ["show", `${ref}:${path}`], {
+            cwd,
+            maxBuffer: 16 * 1024 * 1024,
+          });
+          return stdout;
+        } catch {
+          // try the next
+        }
+      }
+      return undefined;
     },
-    async requestReview(number, reviewer) {
-      const who = reviewer === "copilot" ? "@copilot" : reviewer;
-      await gh(cwd, ["pr", "edit", String(number), "--add-reviewer", who]);
+    async fileUrl(branch, path) {
+      try {
+        const { stdout } = await exec("git", ["remote", "get-url", "origin"], { cwd });
+        const base = webUrlOf(stdout);
+        return base ? `${base}/blob/${branch}/${path}` : undefined;
+      } catch {
+        return undefined;
+      }
     },
-    async feedback(number, trusted) {
-      return feedbackOf(await pullRequest(number), trusted);
-    },
-    async reactions(number, trusted) {
-      return reactionsOf(await pullRequest(number), trusted);
-    },
-    async reply(number, id, body) {
-      await answer(number, id, body, false);
-    },
-    async answer(number, id, body, settle) {
-      await answer(number, id, body, settle);
-    },
-    async hasCi() {
-      // GitHub also lists workflows it runs itself (e.g. the Copilot reviewer, under
-      // `dynamic/`); only files in .github/workflows/ are the repository's CI.
-      const out = await gh(cwd, [
-        "api",
-        "--paginate",
-        "repos/{owner}/{repo}/actions/workflows",
-        "--jq",
-        '.workflows[] | select(.state == "active") | .path',
-      ]);
-      return out.split("\n").some((path) => path.startsWith(".github/workflows/"));
-    },
-    async checks(number) {
-      // gh exits 8 while checks are pending, and 1 when one failed or when there are none;
-      // any other exit 1 (authentication, network) is a failure, not "no checks".
-      const out = await gh(
-        cwd,
-        ["pr", "checks", String(number), "--json", "name,bucket"],
-        (code, stderr) =>
-          code === 8 ||
-          (code === 1 && (/no checks reported/i.test(stderr) || stderr.trim() === "")),
-      );
-      if (out === "") return [];
-      return (JSON.parse(out) as { name: string; bucket: Check["state"] }[]).map((c) => ({
-        name: c.name,
-        state: c.bucket,
-      }));
+    async remoteBranches(patterns) {
+      if (patterns.length === 0) return [];
+      try {
+        const { stdout } = await exec(
+          "git",
+          ["ls-remote", "--heads", "origin", ...patterns.map((p) => `refs/heads/${p}`)],
+          { cwd },
+        );
+        return stdout
+          .split("\n")
+          .map((l) => /\trefs\/heads\/(.+)$/.exec(l)?.[1])
+          .filter((n): n is string => n !== undefined && patterns.some((p) => matches(p, n)));
+      } catch {
+        return [];
+      }
     },
   };
 }

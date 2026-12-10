@@ -1,8 +1,46 @@
 # Changelog
 
 Cupola follows [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may change
-behavior; a patch version only fixes. Documents Cupola writes record their format as `method`: work in
-flight keeps its method until done, and `cupola update` moves the rest forward.
+behavior; a patch version only fixes. Documents Cupola writes record their format as `method`; a migration moves
+them forward when a second method exists.
+
+## 0.3.0-beta.1
+
+This is a rebuild, and a breaking change: the model in [docs/model.md](docs/model.md) replaces the earlier
+method outright. Nothing needs migrating, because no work was in flight, but nothing from the earlier
+method keeps working either.
+
+### New
+
+- Git calls to an ssh remote share one connection for a run (about half the time of `status`, `epic new` and the other commands; `CUPOLA_NO_SSH_SHARING=1` turns it off, and an ssh command of your own is left alone); `cupola-epic` waits at its gate with `cupola wait` (in the background, up to 8 hours) so that a merge or a comment is answered while the session is open. `wait` looks every 10 s at first and, while nothing happens, less and less often (every 5 minutes at most); it bears a lost network for 10 minutes.
+- A gate's pull request starts with one plain sentence ("Merge this to start / accept / release ..."), then what the person judges, then a short "How to answer"; gate names, branch names and internal ids stay in a collapsed "Details" footer. A spec that is the whole epic is titled and led as a release, and names the branch to try.
+- `cupola status` takes a bare work id, or `<work>/<spec>`, when it is unambiguous.
+- Three kinds of work: epics, catalogs, and operations, and cases (a need and how to tell it is met) as
+  the optional layer above them.
+- Specs with a mode (full or light) and a delivery (deploy, or operation, which writes a runbook);
+  dependencies between specs, run in parallel when independent.
+- Three gates by name: G1 (start, every epic), G2 (acceptance, each spec and catalog), G3 (release, an
+  epic with two or more specs). The release has one fixed order, deploy then runbooks.
+- Messages as the one way people and the AI talk: free words, confirmations, hold and the hold question
+  (go on, rethink, stop), non-blocking questions by default.
+- One append-only event log on the hub branch `cupola/log` is the only state; statuses are derived.
+  Exclusive use of shared e2e environments and of a component's catalog is requests in that log.
+- Adapters: GitHub (draft exactly while a blocking question is open, a thumbs-up to confirm, `/cupola
+  <option>` comments) and plain git, where `cupola status` is the window.
+- Skills: `cupola` as the front door, `cupola-case`, `cupola-epic`, `cupola-catalog`, `cupola-operate`,
+  `cupola-talk`, `cupola-run`, `cupola-resolve`, and the `cupola-phase-*` phases.
+- A rethink can drop a spec (`spec.dropped`); the gates follow the revised epic (one spec left: its G2 is the release).
+- The GitHub adapter keeps a gate's pull request description current (a new round, a changed note), makes the pull request a draft while the AI redoes the work behind it, closes the pull request of a dropped spec, and presents pull requests of the other repositories of a workspace.
+- After a rethink: the new start gate says it replaces the plan after the pause (not a refusal) and states the plan; pull requests of changes the AI closed are closed with a plain note, a reused pull request is moved to the right base, and a paused work shows the pause on every open pull request. Cupola's comments start with a bold label (it is the same account as yours), pull requests say when Cupola reacts, and `status`/`sync` read GitHub in one call (about half as long, down from many).
+- After a No-Go the reopened gate says what changed (`epic revise --note`; for G2 and G3 the notes of the phases since), shows the reason once, and the one-line "Refused" notice closes when the next attempt is shown. G1 says how each spec is planned in plain words, every gate says that `/cupola reject` is also how to ask for a change, `cupola status` says what to do after a refusal, and `epic new --from-file` takes the person's words verbatim.
+- The guide and README are rewritten for the new model.
+
+### Removed
+
+- The earlier method's skills (intake, decide, respond, fix, try, abort, complete, and the epic, spec,
+  and doc skills it had), spec modes spec, fix and catalog, decision cards, executions, per-work
+  progress records, and board display.
+- Hotfixes are out of scope; urgent fixes are done outside Cupola.
 
 ## 0.2.0
 

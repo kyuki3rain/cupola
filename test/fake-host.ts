@@ -1,17 +1,18 @@
-import type { Answer, Change, Check, CodeHost, Feedback, Reaction } from "../src/host/host.js";
+import type { Change, CodeHost } from "../src/host/host.js";
 
 /** An in-memory code host: changes keyed by branch. */
 export interface FakeHost extends CodeHost {
   changes: Map<string, Change & { base: string; title: string; body: string }>;
-  requested: { number: number; reviewer: string }[];
-  given: { feedback: Feedback[]; answers: Answer[] };
-  answered: { number: number; id: string; body: string; settle: boolean }[];
-  /** People's reactions on the changes; a reply answers one. */
-  people: Reaction[];
-  replied: { number: number; id: string; body: string }[];
-  ci: Check[];
-  ciConfigured: boolean;
-  closed: { number: number; comment: string }[];
+  /** When set, opening a change fails with this message (and makes no change). */
+  openFails?: string;
+  /** Files by `<branch>:<path>`, for `readFile`. */
+  files: Map<string, string>;
+  /** The numbers of the changes whose title and description were replaced, in order. */
+  updates: number[];
+  /** The retargets made, as `<number>:<base>`. */
+  retargets: string[];
+  /** The branches that exist on the remote. */
+  remote: Set<string>;
 }
 
 export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
@@ -25,14 +26,10 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
   };
   const host: FakeHost = {
     changes,
-    requested: [],
-    given: { feedback: [], answers: [] },
-    answered: [],
-    people: [],
-    replied: [],
-    ci: [],
-    ciConfigured: false,
-    closed: [],
+    files: new Map(),
+    updates: [],
+    retargets: [],
+    remote: new Set(),
     async findChange(branch) {
       const c = changes.get(branch) ?? changes.get("*");
       return c
@@ -41,11 +38,27 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
             url: c.url,
             state: c.state,
             draft: c.draft,
+            base: c.base,
+            title: c.title,
+            body: c.body,
             ...(c.head ? { head: c.head } : {}),
+            ...(c.author ? { author: c.author } : {}),
+            ...(c.conflicting === undefined ? {} : { conflicting: c.conflicting }),
           }
         : undefined;
     },
+    async readFile(branch, path) {
+      return host.files.get(`${branch}:${path}`);
+    },
+    async fileUrl(branch, path) {
+      return `https://example.test/blob/${branch}/${path}`;
+    },
+    async remoteBranches(patterns) {
+      const res = patterns.map((p) => new RegExp(`^${p.split("*").join(".*")}$`));
+      return [...host.remote].filter((b) => res.some((r) => r.test(b)));
+    },
     async openChange({ branch, base, title, body, draft }) {
+      if (host.openFails) throw new Error(host.openFails);
       const number = changes.size + 1;
       const c = {
         number,
@@ -59,53 +72,24 @@ export function fakeHost(initial?: Change & { branch?: string }): FakeHost {
       changes.set(branch, c);
       return { number, url: c.url, state: c.state, draft };
     },
-    async body(number) {
-      return byNumber(number).body;
+    async updateChange(number, { title, body }) {
+      const c = byNumber(number);
+      c.title = title;
+      c.body = body;
+      host.updates.push(number);
     },
-    async reach(change) {
-      return { read: change.url, merge: "merge it", reactions: true };
+    async retargetChange(number, base) {
+      byNumber(number).base = base;
+      host.retargets.push(`${number}:${base}`);
     },
-    async setBody(number, body) {
-      byNumber(number).body = body;
+    async closeChange(number) {
+      byNumber(number).state = "closed";
     },
     async markReady(number) {
       byNumber(number).draft = false;
     },
-    async closeChange(number, comment) {
-      byNumber(number).state = "closed";
-      host.closed.push({ number, comment });
-    },
     async markDraft(number) {
       byNumber(number).draft = true;
-    },
-    async requestReview(number, reviewer) {
-      host.requested.push({ number, reviewer });
-    },
-    async feedback() {
-      return host.given;
-    },
-    async answer(number, id, body, settle) {
-      host.answered.push({ number, id, body, settle });
-      const f = host.given.feedback.find((x) => x.id === id);
-      if (f) {
-        f.answered = true;
-        if (settle) f.open = false;
-      }
-    },
-    async reactions() {
-      return host.people.map((r) => ({ ...r }));
-    },
-    async reply(number, id, body) {
-      host.replied.push({ number, id, body });
-      const r = host.people.find((x) => x.id === id);
-      if (!r) throw new Error(`no reaction ${id}`);
-      r.answered = true;
-    },
-    async hasCi() {
-      return host.ciConfigured;
-    },
-    async checks() {
-      return host.ci;
     },
   };
   return host;

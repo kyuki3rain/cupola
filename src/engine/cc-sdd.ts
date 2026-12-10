@@ -184,9 +184,3 @@ export function applyPatch(content: string, patch: Patch): string {
     }
   }
 }
-
-/** Where a spec's engine documents live (`cupola spec path`), with `/` separators. */
-export function specPath(spec: string): string {
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(spec)) throw new Error(`not a spec name: ${spec}`);
-  return `.kiro/specs/${spec}`;
-}

@@ -5,7 +5,7 @@ components: [{{component}}]       # components of this repository that have entr
 ---
 
 <!--
-E2E profile of this repository. Built and kept by `cupola-e2e-setup` (dialogue); read by `cupola-e2e-test`
+E2E profile of this repository. Built and kept by `cupola-e2e-setup` (dialogue); read by the e2e phase
 and by the CLI, which manages locks for shared environments. Project-owned.
 - HUMAN layer: one line per component — how it is verified, on which environments, what stays manual.
 - PRECISE layer (after `<!-- precise layer -->`): one ENTRY per environment, ID `<component>.<environment>`.

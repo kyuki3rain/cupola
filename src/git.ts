@@ -1,5 +1,7 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
-import { resolve } from "node:path";
+import { chmodSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
@@ -43,16 +45,8 @@ export async function git(
   }
   const heads = headsQuery(args);
   if (heads) return answerHeads(cwd, heads, limits);
-  const once = fetchOnce(args);
-  if (once) {
-    const key = `${await repoKey(cwd)}\0${args.join("\0")}`;
-    const done = remoteCache.get(key);
-    if (done) return done;
-    const pending = network(cwd, args, limits);
-    remoteCache.set(key, pending);
-    pending.catch(() => remoteCache.delete(key));
-    return pending;
-  }
+  const specs = fetchSpecs(args);
+  if (specs) return fetchEach(cwd, args, specs, limits);
   return network(cwd, args, limits);
 }
 
@@ -188,8 +182,17 @@ export function forgetRemotes(): void {
   remoteCache.clear();
 }
 
-async function repoKey(cwd: string): Promise<string> {
-  return resolve(cwd, await git(cwd, ["rev-parse", "--git-common-dir"]));
+const repoKeys = new Map<string, Promise<string>>();
+
+/** Where a checkout's repository lives never changes in a run, and the answer was asked for dozens of times. */
+function repoKey(cwd: string): Promise<string> {
+  let key = repoKeys.get(cwd);
+  if (!key) {
+    key = git(cwd, ["rev-parse", "--git-common-dir"]).then((dir) => resolve(cwd, dir));
+    key.catch(() => repoKeys.delete(cwd));
+    repoKeys.set(cwd, key);
+  }
+  return key;
 }
 
 /** `ls-remote [--exit-code] --heads origin <refs/heads/…>`: answered from one listing of origin's branches. */
@@ -233,14 +236,82 @@ async function answerHeads(
 }
 
 /**
- * A fetch into tracking refs (every refspec names its destination) is made once
- * per command. A fetch read through FETCH_HEAD is always made: the next fetch
- * would overwrite what it read.
+ * The refspecs of a fetch into tracking refs (every refspec names its destination), which is
+ * made once per command. A fetch read through FETCH_HEAD is always made: the next fetch would
+ * overwrite what it read.
  */
-function fetchOnce(args: string[]): boolean {
-  if (args[0] !== "fetch") return false;
+function fetchSpecs(args: string[]): string[] | undefined {
+  if (args[0] !== "fetch") return undefined;
   const refspecs = args.slice(1).filter((a) => !a.startsWith("-") && a !== "origin");
-  return refspecs.length > 0 && refspecs.every((r) => r.includes(":"));
+  return refspecs.length > 0 && refspecs.every((r) => r.includes(":")) ? refspecs : undefined;
+}
+
+/**
+ * Fetches each refspec once per command: those not yet asked for go to origin in one call (one
+ * round trip however many branches), the others wait for the call that has them.
+ */
+async function fetchEach(
+  cwd: string,
+  args: string[],
+  specs: string[],
+  limits: NetworkLimits,
+): Promise<string> {
+  const repo = await repoKey(cwd);
+  const key = (spec: string) => `${repo}\0fetch\0${spec}`;
+  const fresh = specs.filter((spec) => !remoteCache.has(key(spec)));
+  if (fresh.length > 0) {
+    const flags = args.slice(1).filter((a) => a.startsWith("-"));
+    const pending = network(cwd, ["fetch", ...flags, "origin", ...fresh], limits);
+    for (const spec of fresh) {
+      remoteCache.set(key(spec), pending);
+      pending.catch(() => remoteCache.delete(key(spec)));
+    }
+  }
+  const answers = await Promise.all(specs.map((spec) => remoteCache.get(key(spec))));
+  return answers[0] ?? "";
+}
+
+/**
+ * Fetches branches of origin into tracking refs (`refs/remotes/origin/<name>`) together: the ones
+ * origin has are fetched in one call, and returned. Asking origin which exist is shared with every
+ * other such question of the command.
+ */
+export async function fetchBranches(
+  cwd: string,
+  names: string[],
+  limits: NetworkLimits = {},
+): Promise<Set<string>> {
+  const there = new Set<string>();
+  await Promise.all(
+    [...new Set(names)].map(async (name) => {
+      try {
+        if (await git(cwd, ["ls-remote", "--heads", "origin", `refs/heads/${name}`], limits))
+          there.add(name);
+      } catch {
+        // cannot tell: the fetch below tries it alone
+        there.add(name);
+      }
+    }),
+  );
+  const wanted = [...there];
+  if (wanted.length === 0) return there;
+  const spec = (name: string) => `+refs/heads/${name}:refs/remotes/origin/${name}`;
+  try {
+    await git(cwd, ["fetch", "--quiet", "origin", ...wanted.map(spec)], limits);
+    return there;
+  } catch {
+    // one that vanished (or a failure) is told apart by asking for each alone
+    const got = new Set<string>();
+    for (const name of wanted) {
+      try {
+        await git(cwd, ["fetch", "--quiet", "origin", spec(name)], limits);
+        got.add(name);
+      } catch {
+        // not there
+      }
+    }
+    return got;
+  }
 }
 
 /**
@@ -249,21 +320,43 @@ function fetchOnce(args: string[]): boolean {
  * the user's ssh setup (`core.sshCommand`, an agent) and stopped by the timeout.
  */
 function noPrompts(): NodeJS.ProcessEnv {
-  return { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  return { ...process.env, GIT_TERMINAL_PROMPT: "0", ...sharedSsh() };
+}
+
+let sshShare: { GIT_SSH_COMMAND?: string } | undefined;
+
+/**
+ * Each git call to an ssh remote opens its own connection, and the handshake is most of the
+ * time a call takes (about 2 s of 2.5). Ssh calls of one run share one connection kept for a
+ * short while, unless the user has chosen their own ssh command (`GIT_SSH`, `GIT_SSH_COMMAND`,
+ * `core.sshCommand`) or set `CUPOLA_NO_SSH_SHARING`. Windows' ssh has no connection sharing.
+ */
+function sharedSsh(): { GIT_SSH_COMMAND?: string } {
+  if (sshShare) return sshShare;
+  sshShare = {};
+  if (process.platform === "win32" || process.env.CUPOLA_NO_SSH_SHARING) return sshShare;
+  if (process.env.GIT_SSH || process.env.GIT_SSH_COMMAND) return sshShare;
+  const own = spawnSync("git", ["config", "--get", "core.sshCommand"], { encoding: "utf8" });
+  if (own.status === 0 && own.stdout.trim()) return sshShare;
+  try {
+    // Under the user's own home, never in a shared directory: whoever can make the socket
+    // can speak for this connection. (A short path: a socket's path is limited to about 100.)
+    const dir = join(homedir(), ".cache", "cupola", "ssh");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+    sshShare = {
+      GIT_SSH_COMMAND: `ssh -o ControlMaster=auto -o ControlPath=${dir}/%C -o ControlPersist=120`,
+    };
+  } catch {
+    // No place for the socket: connect as before.
+  }
+  return sshShare;
 }
 
 /** Like `git`, but keeps the output exactly, leading and trailing blank lines included. */
 export async function gitRaw(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await exec("git", args, { cwd, maxBuffer: 256 * 1024 * 1024 });
   return stdout;
-}
-
-export async function gitUserEmail(cwd: string): Promise<string> {
-  try {
-    return await git(cwd, ["config", "user.email"]);
-  } catch {
-    return "unknown";
-  }
 }
 
 export async function head(cwd: string): Promise<string> {
@@ -274,32 +367,23 @@ async function hasRemote(cwd: string, name: string): Promise<boolean> {
   return (await git(cwd, ["remote"])).split("\n").includes(name);
 }
 
-/**
- * The branch the work runs on. A run never writes on a detached HEAD or on the
- * default branch: the record must not reach `main`.
- */
-export async function workBranch(cwd: string): Promise<string> {
-  let branch: string;
-  try {
-    branch = await git(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
-  } catch {
-    throw new Error("HEAD is detached; run in the work's worktree, on its branch");
-  }
-  const defaultBranch = await originDefaultBranch(cwd);
-  if (
-    branch === defaultBranch ||
-    (defaultBranch === undefined && (branch === "main" || branch === "master"))
-  ) {
-    throw new Error(`${branch} is the default branch; run in the work's worktree, on its branch`);
-  }
-  return branch;
-}
+const defaultBranches = new Map<string, Promise<string | undefined>>();
 
 /** origin's default branch, or undefined when it cannot be told. */
-export async function originDefaultBranch(
+export function originDefaultBranch(
   cwd: string,
   limits: NetworkLimits = {},
 ): Promise<string | undefined> {
+  // Asked once per work and per spec, and the answer does not change within a run.
+  let known = defaultBranches.get(cwd);
+  if (!known) {
+    known = askDefaultBranch(cwd, limits);
+    defaultBranches.set(cwd, known);
+  }
+  return known;
+}
+
+async function askDefaultBranch(cwd: string, limits: NetworkLimits): Promise<string | undefined> {
   try {
     return (await git(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])).replace(
       /^origin\//,
@@ -313,28 +397,6 @@ export async function originDefaultBranch(
     } catch {
       return undefined;
     }
-  }
-}
-
-/**
- * Whether origin's copy of the branch holds commits this checkout does not
- * have. False when there is no origin or the branch is not on it yet.
- */
-export async function behindOrigin(cwd: string, branch: string): Promise<boolean> {
-  if (!(await hasRemote(cwd, "origin"))) return false;
-  try {
-    await git(cwd, ["ls-remote", "--exit-code", "--heads", "origin", `refs/heads/${branch}`]);
-  } catch (error) {
-    // Exit code 2: origin is reachable and the branch is not on it yet.
-    if ((error as { code?: number }).code === 2) return false;
-    throw new Error(`cannot reach origin to check ${branch}; try again when it is reachable`);
-  }
-  await git(cwd, ["fetch", "--quiet", "origin", `refs/heads/${branch}`]);
-  try {
-    await git(cwd, ["merge-base", "--is-ancestor", "FETCH_HEAD", "HEAD"]);
-    return false;
-  } catch {
-    return true;
   }
 }
 

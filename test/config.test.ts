@@ -11,8 +11,6 @@ const base = {
   ],
   host: { kind: "github" },
   tracker: { kind: "github-issues" },
-  engine: { kind: "cc-sdd" },
-  review: { reviewer: "copilot" },
 };
 
 const parse = (value: unknown) => parseConfig(JSON.stringify(value));
@@ -30,10 +28,26 @@ function problems(value: unknown): string[] {
 describe("parseConfig", () => {
   it("accepts a full example and fills documented defaults", () => {
     const config = parse(base);
-    expect(config.run.max_parallel).toBe(5);
-    expect(config.review.max_rounds).toBe(5);
-    expect(config.review.confirm_mode).toBe(false);
     expect(config.verification.test_reports).toEqual([]);
+    expect(config.trust.logins).toEqual([]);
+    expect(config.documents).toBe("repositories");
+    expect(config.paths.behavior).toBe(".cupola/behavior");
+  });
+
+  it("rejects the keys of the method it replaced, saying which", () => {
+    const old = problems({
+      ...base,
+      engine: { kind: "cc-sdd" },
+      review: { reviewer: "copilot" },
+      run: { max_parallel: 3 },
+      models: {},
+      board: { kind: "github-projects" },
+    });
+    for (const key of ["engine", "review", "run", "models", "board"])
+      expect(
+        old.some((p) => p.includes(`"${key}"`)),
+        key,
+      ).toBe(true);
   });
 
   it("accepts components in several repositories", () => {
