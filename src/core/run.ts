@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { z } from "zod";
 import { type Paths, pathsAt } from "../config.js";
 import { E2E_PROFILE } from "../e2e.js";
-import { git } from "../git.js";
+import { fetchBranches, git } from "../git.js";
 import { abortTakeIn, baseAhead, ensureEpicBranch, type TakeIn, takeIn } from "./branches.js";
-import { acquireCatalog, catalogsLeft, releaseCatalogs } from "./catalog-locks.js";
+import { catalogsLeft, releaseCatalogs } from "./catalog-locks.js";
+import { type CatalogOverlap, catalogOverlap, overlapNote } from "./catalog-overlap.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import type { OpenMessage, Request } from "./derive.js";
 import {
@@ -27,6 +28,7 @@ import { reconcileHolder, whereIAm } from "./holders.js";
 import { fetchDefaultBranch, pushedBranch } from "./merges.js";
 import {
   catalogBranch,
+  catalogWorktreeName,
   epicBranch,
   epicDocPath,
   epicRunResource,
@@ -40,6 +42,7 @@ import {
 import {
   ACCEPT_PHASE,
   ACCEPT_SKILL,
+  acceptProgress,
   BASE_MOVED_RESTART,
   LOCKING_PHASES,
   modeOf,
@@ -49,7 +52,7 @@ import {
   SKIPPABLE,
 } from "./phases.js";
 import { type Place, placeOf, placesOfEpic, rootOfPlace } from "./places.js";
-import { type EpicPlan, type Plan, planEpic, planSpec, specAbout } from "./plan.js";
+import { type EpicPlan, type Plan, planCatalog, planEpic, planSpec, specAbout } from "./plan.js";
 import { loadState, type State } from "./state.js";
 import { ensureWorktree, removeTree, treeLeft } from "./trees.js";
 import { waitUntil } from "./wait.js";
@@ -491,7 +494,7 @@ export function outcomePath(work: string, spec: string, phase: string): string {
 }
 
 /** What a branch that had to take in its base says when it could not: where, and what to do. */
-function conflictResult(
+export function conflictResult(
   work: string,
   spec: string | undefined,
   at: { repo: string; branch: string; worktree: string; from: string },
@@ -523,20 +526,21 @@ async function baseOfSpec(
 }
 
 /**
- * A spec at its gate whose base was taken in goes back to the phase that runs its tests again, as
- * a redo (the way a No-Go reopens a round): the gate's message is closed with it, the fresh phases
- * verify what will actually be merged, and `run next` opens the gate again once they are done.
+ * A spec (or a catalog, or an epic) whose base was taken in goes back to the phase that runs its
+ * tests again, as a redo (the way a No-Go reopens a round): the gate's message, if one was open, is
+ * closed with it, the fresh phases verify what will actually be merged, and `run next` opens the
+ * gate again once they are done. With `overlap`, the redo also lists the catalog entries each side
+ * changed, whose tests are run again (docs/model.md, "A catalog entry is checked again before it is
+ * merged").
  */
-async function sendBackBaseMoved(
+export async function sendBackBaseMoved(
   ctx: Ctx,
-  st: State,
-  work: string,
-  spec: EpicSpec,
+  about: About,
+  to: string,
   worktree: string,
   from: string,
+  opts: { overlap?: CatalogOverlap | undefined; where?: string } = {},
 ): Promise<string> {
-  const mode = modeOf(spec, st.derived.works[work]?.specs[spec.id]?.raisedToFull);
-  const to = BASE_MOVED_RESTART[mode];
   const came = (await git(worktree, ["diff", "--name-only", "HEAD^1", "HEAD"]).catch(() => ""))
     .split("\n")
     .filter((f) => f !== "");
@@ -553,12 +557,54 @@ async function sendBackBaseMoved(
       : subjects.length > 5
         ? `the base moved: ${subjects.length} commits taken in, among them ${subjects.slice(0, 5).join("; ")}`
         : subjects.join("; ");
-  await appendEvent(ctx, "phase.finished", specAbout(work, spec.id), {
+  const what = about.kind === "spec" ? "the spec" : about.kind === "work" ? "the work" : "it";
+  await appendEvent(ctx, "phase.finished", about, {
     phase: "base",
     outcome: { kind: "redo", from: to },
-    note: `The base ${from} moved and was taken in at G2${shown ? `; what came in changed: ${shown}` : ""}${CAME_IN}${cameIn}${CAME_IN_END}. Verify the spec as it is now, and refresh every note that cites test counts or other figures from before the base moved.`,
+    note: `The base ${from} moved and was taken in ${opts.where ?? "at G2"}${shown ? `; what came in changed: ${shown}` : ""}${CAME_IN}${cameIn}${CAME_IN_END}. Verify ${what} as it is now, and refresh every note that cites test counts or other figures from before the base moved.${opts.overlap ? ` ${overlapNote(opts.overlap)}` : ""}`,
   });
   return to;
+}
+
+/** Whether a phase comes after the one a base taken in sends back to: the tests already ran. */
+export function pastTests(plan: Plan, to: string): boolean {
+  return (
+    plan.kind === "open-gate" ||
+    (plan.kind === "phase" && plan.phases.indexOf(plan.phase) > plan.phases.indexOf(to))
+  );
+}
+
+/**
+ * The catalog entries a branch must check again before it takes in `base` (a ref of origin): when
+ * `base` moved and either side changed an entry. Read in `cwd`, a worktree of the branch.
+ */
+export async function overlapWith(
+  ctx: Ctx,
+  cwd: string,
+  head: string,
+  base: string,
+): Promise<CatalogOverlap | undefined> {
+  return catalogOverlap(cwd, (await pathsAt(ctx.root)).behavior, head, base);
+}
+
+/**
+ * Whether a spec waiting at its G2 has a base to take in: the epic's branch moved, or (one spec)
+ * the default branch moved and either side changed catalog entries. Fetches both.
+ */
+async function gateBaseMoved(ctx: Ctx, doc: EpicDoc, work: string, spec: EpicSpec) {
+  const root = rootOfPlace(ctx, await placeOf(ctx, spec.component));
+  const branch = specBranch(work, spec.id);
+  if (hasEpicBranch(doc)) return baseAhead(root, branch, epicBranch(work), { fetch: true });
+  const base = await fetchDefaultBranch(root);
+  await fetchBranches(root, [branch]);
+  return (
+    (await overlapWith(
+      ctx,
+      root,
+      `refs/remotes/origin/${branch}`,
+      `refs/remotes/origin/${base.name}`,
+    )) !== undefined
+  );
 }
 
 /** The spec level: takes the right to run, then starts the next phase or opens the gate. */
@@ -568,17 +614,10 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
   const right = specRight(work, specId);
   const about = right.about as ReturnType<typeof specAbout>;
   let plan = planSpec(st, work, spec);
-  // A spec waiting at its G2 into the epic's branch checks whether that branch moved: when it did,
-  // the run takes it in (and the spec verifies again) instead of waiting for a person.
-  const moved =
-    plan.kind === "gate" &&
-    hasEpicBranch(doc) &&
-    (await baseAhead(
-      rootOfPlace(ctx, await placeOf(ctx, spec.component)),
-      specBranch(work, specId),
-      epicBranch(work),
-      { fetch: true },
-    ));
+  // A spec waiting at its G2 checks whether its base moved: the epic's branch, or the default
+  // branch when that moved in a way that touches the catalog. When it did, the run takes it in (and
+  // the spec verifies again) instead of waiting for a person.
+  const moved = plan.kind === "gate" && (await gateBaseMoved(ctx, doc, work, spec));
   const runs = (p: Plan) =>
     p.kind === "phase" || p.kind === "open-gate" || (moved && p.kind === "gate");
   if (!runs(plan)) {
@@ -613,33 +652,6 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
     };
   }
 
-  // A spec that changes its component's catalog takes the catalog's exclusive use, held until its
-  // epic ends: a catalog run (or another epic) never records behavior over what it changes.
-  if (spec.changes_catalog && plan.kind === "phase") {
-    const own: About = { kind: "work", id: work };
-    const got = await acquireCatalog(ctx, st, own, spec.component, lock);
-    if (!got.held) {
-      await release(ctx, await loadState(ctx, { ingest: false }), right);
-      return {
-        work,
-        spec: specId,
-        kind: "waiting",
-        reason: "catalog",
-        resource: got.resource,
-        ...(got.holder ? { holder: who(got.holder), since: got.holder.at } : {}),
-      };
-    }
-    // What was waited for may have moved the spec (a hold, a No-Go): decide again.
-    const phase = plan.phase;
-    st = await loadState(ctx);
-    ({ doc, spec } = specOf(st, work, specId));
-    plan = planSpec(st, work, spec);
-    if (plan.kind !== "phase" || plan.phase !== phase) {
-      await release(ctx, st, right);
-      return { work, spec: specId, ...describePlan(plan) };
-    }
-  }
-
   // The spec works in its component's repository, on a branch cut from its base; a base that moved
   // is taken in before the phase or the gate, so that what is reviewed is what will be merged.
   const place = await placeOf(ctx, spec.component);
@@ -649,7 +661,10 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
   const worktree = await ensureWorktree(place.main, branch, specWorktreeName(work, specId), {
     from: base.ref,
   });
-  if (hasEpicBranch(doc)) {
+  // The epic's branch is always taken in; the default branch only when it moved in a way that
+  // touches the catalog, whose entries are then checked again before the merge.
+  const overlap = await overlapWith(ctx, worktree, "HEAD", base.ref);
+  if (hasEpicBranch(doc) || overlap) {
     const merged = await takeIn(worktree, branch, base);
     if (merged.kind === "conflict")
       return conflictResult(
@@ -658,17 +673,25 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
         { repo: place.repo, branch, worktree, from: base.name },
         merged.files,
       );
+    const to =
+      BASE_MOVED_RESTART[modeOf(spec, st.derived.works[work]?.specs[specId]?.raisedToFull)];
     if (plan.kind === "gate") {
       // At the gate nothing was left to take in after all: it waits as it did.
       if (merged.kind === "current") {
         await release(ctx, st, right);
         return { work, spec: specId, ...describePlan(plan), unanswered: unanswered(st, work) };
       }
-      await sendBackBaseMoved(ctx, st, work, spec, worktree, base.name);
-      st = await loadState(ctx);
-      ({ doc, spec } = specOf(st, work, specId));
-      plan = planSpec(st, work, spec);
+      await sendBackBaseMoved(ctx, about, to, worktree, base.name, { overlap });
+    } else if (merged.kind === "merged" && overlap && pastTests(plan, to)) {
+      // Its tests already ran on what it had: they run again on what will be merged.
+      await sendBackBaseMoved(ctx, about, to, worktree, base.name, {
+        overlap,
+        where: "before a phase",
+      });
     }
+    st = await loadState(ctx);
+    ({ doc, spec } = specOf(st, work, specId));
+    plan = planSpec(st, work, spec);
   }
   if (plan.kind !== "phase" && plan.kind !== "open-gate") {
     await release(ctx, st, right);
@@ -771,14 +794,34 @@ const epicTrees = (ctx: Ctx, doc: EpicDoc) => placesOfEpic(ctx, doc.specs);
  * what is checked and released is what will be merged. A conflict stops it, with its files left
  * in the epic's worktree to resolve (`run sync`).
  */
-async function epicTreesTakenIn(ctx: Ctx, doc: EpicDoc, work: string) {
-  const trees: { place: Place; root: string; branch: string; worktree: string }[] = [];
+async function epicTreesTakenIn(
+  ctx: Ctx,
+  doc: EpicDoc,
+  work: string,
+  opts: { onlyForCatalog?: boolean } = {},
+) {
+  const trees: {
+    place: Place;
+    root: string;
+    branch: string;
+    worktree: string;
+    merged: boolean;
+    overlap?: CatalogOverlap | undefined;
+  }[] = [];
   const base = await fetchDefaultBranch(ctx.root);
   for (const place of await epicTrees(ctx, doc)) {
     const branch = epicBranch(work);
-    await ensureEpicBranch(place.main, work);
+    const own = await ensureEpicBranch(place.main, work);
     const worktree = await ensureWorktree(place.main, branch, epicWorktreeName(work));
-    const merged = await takeIn(worktree, branch, { ref: `refs/remotes/origin/${base.name}` });
+    const from = `refs/remotes/origin/${base.name}`;
+    // What each side changed in the catalog since the epic's branch parted from the default branch.
+    const overlap = await overlapWith(ctx, worktree, own, from);
+    const root = rootOfPlace(ctx, place);
+    if (opts.onlyForCatalog && !overlap) {
+      trees.push({ place, root, branch, worktree, merged: false });
+      continue;
+    }
+    const merged = await takeIn(worktree, branch, { ref: from });
     if (merged.kind === "conflict")
       return {
         conflict: conflictResult(
@@ -788,9 +831,9 @@ async function epicTreesTakenIn(ctx: Ctx, doc: EpicDoc, work: string) {
           merged.files,
         ),
       };
-    trees.push({ place, root: rootOfPlace(ctx, place), branch, worktree });
+    trees.push({ place, root, branch, worktree, merged: merged.kind === "merged", overlap });
   }
-  return { trees };
+  return { trees, base: base.name };
 }
 
 /** Where a spec's note for people is, relative to its worktree: where "How to try" is read. */
@@ -848,7 +891,10 @@ export async function runGate(ctx: Ctx, work: string, lock: LockOptions) {
   if (!st.derived.works[work] || !doc) throw new Error(`there is no epic ${work}`);
   const right = epicRight(work);
   let plan = planEpic(st, work, doc);
-  if (plan.kind !== "open-g3") return { work, ...describeEpicPlan(plan) };
+  // G3 is opened here, and while it waits, the default branch is looked at again: one that brought
+  // catalog changes is taken in and the epic is checked as a whole again before the release.
+  const acts = (p: EpicPlan) => p.kind === "open-g3" || p.kind === "g3";
+  if (!acts(plan)) return { work, ...describeEpicPlan(plan) };
   const taken = await acquire(ctx, st, right, lock);
   if (!taken.held)
     return {
@@ -859,12 +905,30 @@ export async function runGate(ctx: Ctx, work: string, lock: LockOptions) {
     };
   st = await loadState(ctx);
   plan = planEpic(st, work, doc);
-  if (plan.kind !== "open-g3") {
+  if (!acts(plan)) {
     await release(ctx, st, right);
     return { work, ...describeEpicPlan(plan) };
   }
-  const taken_in = await epicTreesTakenIn(ctx, doc, work);
+  const taken_in = await epicTreesTakenIn(ctx, doc, work, { onlyForCatalog: plan.kind === "g3" });
   if ("conflict" in taken_in) return taken_in.conflict;
+  const touched = taken_in.trees.find((t) => t.merged && t.overlap);
+  if (touched) {
+    await sendBackBaseMoved(ctx, right.about, ACCEPT_PHASE, touched.worktree, taken_in.base, {
+      overlap: touched.overlap,
+      where: "before G3",
+    });
+    const after = await loadState(ctx, { ingest: false });
+    await release(ctx, after, right);
+    return {
+      work,
+      ...describeEpicPlan(planEpic(after, work, doc)),
+      why: "the default branch brought catalog changes: the epic is checked as a whole again before G3",
+    };
+  }
+  if (plan.kind === "g3") {
+    await release(ctx, st, right);
+    return { work, ...describeEpicPlan(plan) };
+  }
   const targets = [];
   // The hub's branch carries the document G1 merged: nothing to accept there once it is in.
   for (const t of taken_in.trees)
@@ -920,6 +984,11 @@ export async function runAccept(ctx: Ctx, work: string, lock: LockOptions) {
   }
   const prepared = await epicTreesTakenIn(ctx, doc, work);
   if ("conflict" in prepared) return prepared.conflict;
+  // Why it runs again, and the catalog entries each side changed when the default branch brought some.
+  const again = acceptProgress(st.plain, work).redoReason;
+  const reverify = prepared.trees
+    .filter((t) => t.merged && t.overlap)
+    .map((t) => `${t.place.repo}: ${overlapNote(t.overlap as CatalogOverlap)}`);
   const first = prepared.trees[0]?.worktree ?? ctx.root;
   let granted: { environments: string[]; profile: EnvironmentProfile } | undefined;
   if (plan.needs) {
@@ -943,6 +1012,9 @@ export async function runAccept(ctx: Ctx, work: string, lock: LockOptions) {
     /** One worktree of the epic's branch per repository: the components are built and run from there. */
     trees: prepared.trees.map((t) => ({ repo: t.place.repo, worktree: t.worktree })),
     outcome: outcomePath(work, "epic", ACCEPT_PHASE),
+    ...(again === undefined && reverify.length === 0
+      ? {}
+      : { redoReason: [again, ...reverify].filter((x) => x !== undefined).join(" ") }),
     ...e2eGiven(profile, granted?.environments),
   };
   return {
@@ -1050,7 +1122,10 @@ export async function runSync(
 ) {
   const st = await loadState(ctx, { ingest: false });
   const doc = st.docs.get(work);
-  if (!st.derived.works[work] || !doc) throw new Error(`there is no epic ${work}`);
+  const w = st.derived.works[work];
+  const catalog = w?.kind === "catalog";
+  if (!w || (!doc && !catalog)) throw new Error(`there is no epic or catalog ${work}`);
+  if (catalog && specId) throw new Error(`a catalog has no spec: \`run sync ${work}\``);
   const about: About = specId ? specAbout(work, specId) : { kind: "work", id: work };
   const right = specId ? specRight(work, specId) : epicRight(work);
   const trees: {
@@ -1059,7 +1134,16 @@ export async function runSync(
     name: string;
     from: { name: string; ref: string };
   }[] = [];
-  if (specId) {
+  if (catalog || !doc) {
+    const place = await placeOf(ctx, w.component);
+    const base = await fetchDefaultBranch(rootOfPlace(ctx, place));
+    trees.push({
+      place,
+      branch: catalogBranch(work),
+      name: catalogWorktreeName(work),
+      from: { name: base.name, ref: base.ref },
+    });
+  } else if (specId) {
     const { spec } = specOf(st, work, specId);
     const place = await placeOf(ctx, spec.component);
     trees.push({
@@ -1078,18 +1162,32 @@ export async function runSync(
         from: { name: base.name, ref: `refs/remotes/origin/${base.name}` },
       });
   }
-  const results: { repo: string; result: TakeIn; worktree: string; from: string }[] = [];
+  const results: {
+    repo: string;
+    result: TakeIn;
+    worktree: string;
+    from: string;
+    overlap?: CatalogOverlap | undefined;
+  }[] = [];
   for (const t of trees) {
     const worktree = await ensureWorktree(t.place.main, t.branch, t.name);
     if (opts.blocked) {
       await abortTakeIn(worktree);
       continue;
     }
+    // What each side changed in the catalog, read while the merge is still open (or before it).
+    const theirs = (await git(worktree, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).catch(
+      () => "",
+    ))
+      ? "MERGE_HEAD"
+      : t.from.ref;
+    const overlap = await overlapWith(ctx, worktree, "HEAD", theirs);
     results.push({
       repo: t.place.repo,
       result: await takeIn(worktree, t.branch, t.from),
       worktree,
       from: t.from.name,
+      overlap,
     });
   }
   if (opts.blocked !== undefined) {
@@ -1118,20 +1216,52 @@ export async function runSync(
       },
       conflict.result.files,
     );
-  // A spec at its gate whose base is now taken in goes back to verify, like a base taken in by `run next`.
+  // A spec or a catalog at its gate whose base is now taken in goes back to verify, like a base
+  // taken in by `run next`; so does one past its tests when the catalog is involved, and an epic
+  // whose default branch brought catalog changes goes back to its accept phase.
   let redo: string | undefined;
+  let why = "the base moved while it waited at G2";
   const first = results[0];
+  const touched = results.find((r) => r.result.kind === "merged" && r.overlap);
   if (specId && first?.result.kind === "merged") {
     const { spec } = specOf(st, work, specId);
-    if (planSpec(st, work, spec).kind === "gate")
-      redo = await sendBackBaseMoved(ctx, st, work, spec, first.worktree, first.from);
+    const plan = planSpec(st, work, spec);
+    const to = BASE_MOVED_RESTART[modeOf(spec, w.specs[specId]?.raisedToFull)];
+    if (plan.kind === "gate")
+      redo = await sendBackBaseMoved(ctx, about, to, first.worktree, first.from, {
+        overlap: first.overlap,
+      });
+    else if (first.overlap && pastTests(plan, to)) {
+      redo = await sendBackBaseMoved(ctx, about, to, first.worktree, first.from, {
+        overlap: first.overlap,
+        where: "before a phase",
+      });
+      why = "the base brought catalog changes after the spec's tests ran";
+    }
+  } else if (catalog && first?.result.kind === "merged") {
+    const plan = planCatalog(st, work);
+    const to = BASE_MOVED_RESTART.catalog;
+    if (plan.kind === "gate" || (first.overlap && pastTests(plan, to)))
+      redo = await sendBackBaseMoved(ctx, about, to, first.worktree, first.from, {
+        overlap: first.overlap,
+        ...(plan.kind === "gate" ? {} : { where: "before a phase" }),
+      });
+  } else if (!specId && doc && touched) {
+    const plan = planEpic(st, work, doc);
+    if (plan.kind === "g3" || plan.kind === "open-g3") {
+      redo = await sendBackBaseMoved(ctx, about, ACCEPT_PHASE, touched.worktree, touched.from, {
+        overlap: touched.overlap,
+        where: "before G3",
+      });
+      why = "the default branch brought catalog changes before the release";
+    }
   }
   return {
     work,
     ...(specId ? { spec: specId } : {}),
     kind: "synced",
     taken: results.filter((r) => r.result.kind === "merged").map((r) => r.repo),
-    ...(redo === undefined ? {} : { redo, why: "the base moved while the spec waited at G2" }),
+    ...(redo === undefined ? {} : { redo, why }),
   };
 }
 

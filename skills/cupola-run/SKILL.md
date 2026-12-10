@@ -45,10 +45,10 @@ for the epic.
   and `pin` (skill `cupola-phase-catalog`), `mutation` (`cupola-phase-mutation`), `review`
   (`cupola-phase-review`); the prompt is the one of 3.1, and `given` carries `catalog` (id, component, folder),
   `decisions`, `notes`, `worktree`, `branch` instead of an epic and a spec.
-- `kind: "waiting"` with `reason: "catalog"`: the component's catalog is used by another work, a catalog or an
-  epic with a spec that changes it (`resource`, `holder`, `since`); nothing stays requested. Do not take over.
-  Report it; step 7. The right to run and the catalog are separate: the catalog is held from the first phase
-  until the work ends, through G2.
+- The catalog is not locked: a catalog runs alongside epics that change the same component. When the default
+  branch moved and either side changed catalog entries, `run next` takes it in (before a phase, and at G2)
+  and sends the catalog back to its mutation check with a `redoReason` that lists the entries; a
+  `kind: "conflict"` is resolved as in 3.1 and finished with `cupola run sync <catalog> --session <name>`.
 - A phase's outcome may carry `findings`: behavior it met that was not decided beforehand and looks wrong. It is
   left out of the catalog, and `run record` opens an epic for each (`epics` in its result); the epic stops at G1,
   where a person decides. Report each epic with its G1 (step 7). Never ask about it.
@@ -131,8 +131,9 @@ for the epic.
         you run `cupola run sync <epic>/<spec> --session <name>-<spec> --blocked "<what conflicts,
         and the choice a person has to make>"`, which gives the merge up and opens a blocking message; step 7.
         The same happens at the gate: `run next` on a spec waiting at G2 takes in its base when it moved
-        (another spec's G2 was merged into the epic's branch), so a conflict can be answered there, resolved
-        and finished with `run sync` as above. A base taken in at the gate sends the spec back to verify
+        (another spec's G2 was merged into the epic's branch; with one spec, the default branch when it brought
+        or meets catalog changes), so a conflict can be answered there, resolved and finished with `run sync`
+        as above. A base taken in at the gate sends the spec back to verify
         (a `phase` with `redoReason`), and G2 opens again once the phases are done.
       - While a **hold or a hold question is pending** (`status` shows the work held, or a confirmation of a
         hold awaits the person): phases already running may finish and are recorded; do not start the next
@@ -146,10 +147,11 @@ for the epic.
         is recorded like any other: the next `run next` takes the environments (waiting for them, in the
         log, up to the timeout), and gives the phase again with `given.locks`; recording that phase's
         outcome releases them.
-      - `kind: "waiting"` with `reason: "catalog"`: the spec changes its component's catalog
-        (`changes_catalog` in the epic), which a catalog run or another epic uses (`resource`
-        `catalog:<component>`, `holder`, `since`); nothing stays requested. Do not take over. Report it; step 7.
-        Once it has the catalog, the epic keeps it until it ends (released or stopped), then `run finish` frees it.
+      - The catalog is not locked, so nothing waits for it. Instead, a spec merged into the default branch
+        (one spec) takes the default branch in, before a phase and at G2, when it moved and either side
+        changed catalog entries; a spec past its tests goes back to them with a `redoReason` listing the
+        entries, which the phase checks again. A default branch that moved without touching any entry is
+        left alone.
       - `kind: "waiting"` with `reason: "blocked"`: a person must fix or answer something (`messages`: a
         block, a question, a confirmation of a reading); step 7.
       - `kind: "waiting"` with `reason: "depends"`: it starts once the specs in `on` pass G2; step 4.
@@ -185,6 +187,11 @@ for the epic.
      repository that has something to release, opened together. A `kind: "conflict"` is handled as in 3.1:
      resolve (textual) and `cupola run sync <epic> --session <name>`, or give it up with `--blocked`;
      then `run gate` again. Then step 4 (the release is the merge of every change of G3).
+   - `epic.reason: "gate"` with `gate: "G3"`: G3 waits for a person. Each time you come back to the epic (step
+     2), run `cupola run gate <epic> --session <name> --json` before waiting: when the default branch brought
+     catalog changes (or either side changed entries and it moved), it takes it in, closes G3, and answers
+     `step: "accept"`: run the accept phase again (its `given.redoReason` lists the entries), then open G3
+     again. Otherwise it answers that G3 still waits.
    - **After the last G2 of a multi-spec epic merges, go straight on**: run the accept phase and open G3
      in the same run, without waiting for anyone. The human has nothing to do until G3 is open; do not
      report "waiting" between the last G2 and G3. G3's message lists each spec, its merged G2 changes and where
@@ -195,8 +202,8 @@ for the epic.
      and do nothing else; it is `cupola-talk`'s. Then step 2.
 6. **After the release** (`done`) **or a stop** (`stopped`): `cupola sync --json`, then `cupola
    run finish <epic> --json` removes the worktrees and local branches of the work in every repository it
-   worked in (all of a stopped work's), releases the right to run its specs, and frees the catalog of a
-   component that a spec of the epic changed (`changes_catalog`). The remote branches are the
+   worked in (all of a stopped work's), releases the right to run its specs, and frees any catalog request an
+   earlier version of Cupola left for it. The remote branches are the
    host's. The release also created the operations the epic declared, ready for a person to start: they are
    in the status (`operation ready: ...`); running them is not yours: a person walks through each with `cupola-operate <operation>`.
    What the people involved are told: after a release, the code host's adapter adds a comment on each merged

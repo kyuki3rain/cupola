@@ -129,7 +129,8 @@ export function changedSince(plain: Event[], about: About, gate: Gate): string {
       const same =
         about.kind === "spec"
           ? aboutKey(e.about) === aboutKey(about)
-          : e.about.kind === "spec" && e.about.work === work;
+          : (e.about.kind === "spec" && e.about.work === work) ||
+            (e.about.kind === "work" && e.about.id === work);
       if (came && same && !notes.includes(came)) notes.push(came);
       continue;
     }
