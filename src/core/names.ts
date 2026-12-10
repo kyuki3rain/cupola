@@ -28,8 +28,8 @@ export const runResource = (work: string, spec: string) => `run:${work}/${spec}`
 export const catalogBranch = (work: string) => `catalog/${work}`;
 
 /**
- * The exclusive use of a component's catalog (docs/model.md, "Waiting and exclusive use"): a catalog
- * run and a spec that changes the same component's catalog never run at once.
+ * A request for a component's catalog, as an earlier version made one to lock it while a work ran.
+ * Nothing requests one now (the catalog is not locked); one left in a log is still freed.
  */
 export const catalogResource = (component: string) => `catalog:${component}`;
 export const isCatalogResource = (resource: string) => resource.startsWith("catalog:");

@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { catalogId, findingEpic, parseDecisions } from "../../src/core/catalog.js";
-import {
-  catalogRequestsOf,
-  catalogsLeft,
-  waitingForCatalog,
-} from "../../src/core/catalog-locks.js";
+import { catalogRequestsOf, catalogsLeft } from "../../src/core/catalog-locks.js";
 import { derive } from "../../src/core/derive.js";
 import { type EpicDoc, parseEpicDoc } from "../../src/core/epic-doc.js";
 import { type Event, METHOD } from "../../src/core/events.js";
@@ -110,7 +106,7 @@ describe("the phases of a catalog", () => {
   });
 });
 
-describe("the exclusive use of a component's catalog", () => {
+describe("catalog requests left in a log by an earlier version", () => {
   const request = (id: string, about = work("api-catalog"), component = "api") =>
     ev("lock.requested", about, { id, resource: `catalog:${component}` });
 
@@ -143,18 +139,14 @@ describe("the exclusive use of a component's catalog", () => {
     expect(d.locks["catalog:web"]?.holder.id).toBe("r2");
   });
 
-  it("is kept until the work ends, and says who holds it while another waits", () => {
+  it("are left to tidy up until the work ends", () => {
     const events = [create(), request("r1"), createEpic("e1")];
     const d = derive(events, { trusted: () => true });
     expect(catalogsLeft(d, "api-catalog")).toBe(true);
     expect(catalogRequestsOf(d, work("api-catalog"))).toHaveLength(1);
-    expect(waitingForCatalog(state(events), work("e1"), "api")).toMatch(
-      /waits for the catalog of api: held by s1 \(work:api-catalog\)/,
-    );
-    expect(waitingForCatalog(state(events), work("api-catalog"), "api")).toBe("");
   });
 
-  it("is in the status of a spec that waits for it", async () => {
+  it("hold no spec back: a spec that changes the catalog runs while another work holds one", async () => {
     const d = parseEpicDoc(`---
 kind: epic
 method: ${METHOD}
@@ -178,7 +170,9 @@ specs:
       merged("c-g1", work("e1")),
     ];
     const steps = await stepsOf({} as never, state(events, [d]));
-    expect(steps.find((x) => x.spec === "api")?.do).toMatch(/waits for the catalog of api/);
+    const step = steps.find((x) => x.spec === "api");
+    expect(step?.do).toMatch(/Run phase note of api/);
+    expect(step?.do).not.toMatch(/catalog/);
   });
 });
 

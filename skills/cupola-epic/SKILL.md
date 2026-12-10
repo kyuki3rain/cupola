@@ -55,10 +55,9 @@ whatever language the request was written in; the person may write in any langua
 - **Read the ADRs before writing recommendations.** `cupola adr list --applies-to <the components, areas and
   topics the epic touches> --json`: a choice a person made against an earlier recommendation outweighs your
   reading, and a recommendation that repeats one they already declined is written differently or not at all.
-- **A spec that changes the catalog.** A spec that changes its component's catalog (it adds or changes entries
-  of what the system promises) says `changes_catalog: true`; it then takes the catalog of its component for
-  itself until the epic ends, so that a catalog run and this spec never record behavior over each other.
-  Default `false`.
+- **The catalog is not locked.** Specs that change their component's catalog run alongside catalog runs and
+  other epics; their entries are checked again when the default branch is taken in before the merge. Do
+  not write `changes_catalog` in a new epic: it is still read, and does nothing.
 - **An epic that comes from a finding.** `cupola-phase-reconcile`, a catalog run, and `cupola-catalog` ask
   for an epic when behavior looks wrong or has drifted from what was intended: the request is the finding (what
   the catalog or the docs promise, what the code does). Write it as any epic; it stops at G1 like every epic,

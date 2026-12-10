@@ -1,5 +1,5 @@
 import { baseAhead } from "./branches.js";
-import { catalogsLeft, waitingForCatalog } from "./catalog-locks.js";
+import { catalogsLeft } from "./catalog-locks.js";
 import type { Ctx } from "./ctx.js";
 import { envResource, requestsOf } from "./e2e-locks.js";
 import { type EpicDoc, hasEpicBranch } from "./epic-doc.js";
@@ -205,7 +205,7 @@ async function catalogSteps(ctx: Ctx, st: State, id: string): Promise<Step[]> {
         {
           ...base,
           who: "ai",
-          do: `Run phase ${plan.phase} of catalog ${id} (${w.component})${waitingForCatalog(st, { kind: "work", id }, w.component)}`,
+          do: `Run phase ${plan.phase} of catalog ${id} (${w.component})`,
           skill: run,
         },
       ];
@@ -359,7 +359,7 @@ export async function stepsOf(ctx: Ctx, st: State): Promise<Step[]> {
             who: "ai",
             do:
               plan.kind === "phase"
-                ? `${refusedAt !== undefined && refusedAt.trim() === plan.redoReason?.trim() ? `Redo what was refused: ${inSentence(refusedAt)}; r` : "R"}un phase ${plan.phase} of ${s.id}${waitingFor(st, specAbout(w.id, s.id), plan.needs)}${s.changes_catalog ? waitingForCatalog(st, { kind: "work", id: w.id }, s.component) : ""}`
+                ? `${refusedAt !== undefined && refusedAt.trim() === plan.redoReason?.trim() ? `Redo what was refused: ${inSentence(refusedAt)}; r` : "R"}un phase ${plan.phase} of ${s.id}${waitingFor(st, specAbout(w.id, s.id), plan.needs)}`
                 : `Open G2 of ${s.id}`,
             skill: run(w.id),
           });
