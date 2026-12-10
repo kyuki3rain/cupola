@@ -1,6 +1,6 @@
 {
   "name": "@kyuki3rain/cupola",
-  "version": "0.3.0-beta.2",
+  "version": "0.3.0-beta.3",
   "description": "Skills and a small CLI for an AI-native development workflow on top of cc-sdd",
   "license": "Apache-2.0",
   "repository": {

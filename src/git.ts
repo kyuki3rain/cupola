@@ -328,13 +328,15 @@ let sshShare: { GIT_SSH_COMMAND?: string } | undefined;
 /**
  * Each git call to an ssh remote opens its own connection, and the handshake is most of the
  * time a call takes (about 2 s of 2.5). Ssh calls of one run share one connection kept for a
- * short while, unless the user has chosen their own ssh command (`GIT_SSH`, `GIT_SSH_COMMAND`,
- * `core.sshCommand`) or set `CUPOLA_NO_SSH_SHARING`. Windows' ssh has no connection sharing.
+ * short while, but only when asked for with `CUPOLA_SSH_SHARING=1`: the ssh that stays behind keeps
+ * the pipes git's output comes through open, so a command can wait for them to close (up to the 120 s
+ * it stays) with no output, on some systems (OpenSSH 10.5, no terminal). A user's own ssh command
+ * (`GIT_SSH`, `GIT_SSH_COMMAND`, `core.sshCommand`) is left alone. Windows' ssh has no sharing.
  */
 function sharedSsh(): { GIT_SSH_COMMAND?: string } {
   if (sshShare) return sshShare;
   sshShare = {};
-  if (process.platform === "win32" || process.env.CUPOLA_NO_SSH_SHARING) return sshShare;
+  if (process.platform === "win32" || process.env.CUPOLA_SSH_SHARING !== "1") return sshShare;
   if (process.env.GIT_SSH || process.env.GIT_SSH_COMMAND) return sshShare;
   const own = spawnSync("git", ["config", "--get", "core.sshCommand"], { encoding: "utf8" });
   if (own.status === 0 && own.stdout.trim()) return sshShare;
