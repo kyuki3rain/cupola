@@ -61,10 +61,12 @@ export interface Texts {
   recommended: string;
   reactUp: string;
   reactDown: string;
-  commentOption(key: string): string;
   /** What choosing each option of the hold question does to the pull request and the work. */
   holdHints: Record<string, string>;
-  reasonFooter: string;
+  /** How to answer a message by comment, said once; with the reason clause where a reason can be needed. */
+  answerHow(withReason: boolean): string;
+  /** A line under the kind of message: what it is waiting for, as a quotation. */
+  recommendedTag: string;
   confirmFooter: string;
   gateFooter: string;
   otherComments: string;
@@ -192,7 +194,7 @@ const EN: Texts = {
   project: "the project",
   caseOf: (id) => `case ${id}`,
   line: (label, about, addressee, waiting) =>
-    `**${label}** about ${about}${addressee ? ` (asked of @${addressee})` : ""}. ${waiting}`,
+    `**${label}** · about ${about}${addressee ? ` · asked of @${addressee}` : ""}\n\n> ${waiting}`,
   waiting: {
     gate: "Waiting for you: merge the pull request to answer.",
     question: "Waiting for you: your answer, before the work goes on.",
@@ -202,22 +204,22 @@ const EN: Texts = {
     "no-go-follow-up": "Waiting for you: say what was wrong, so the AI knows what to redo.",
     reply: "Waiting for you: your answer.",
   },
-  noWait: "Nothing is waiting for this; if nobody answers, the recommendation is taken.",
+  noWait: "Nothing is waiting for this. If nobody answers, the recommendation is taken.",
   gateWaiting: (gate) =>
     `Waiting for you: merge this pull request to ${{ G1: "start", G2: "accept", G3: "release" }[gate]}, or comment ${code("/cupola reject <what to change>")}.`,
-  options: "Options:",
+  options: "**Options**",
   recommended: "recommended",
+  recommendedTag: "✅",
   reactUp: "react with 👍 to this comment",
   reactDown: "react with 👎 to this comment",
-  commentOption: (key) => `comment ${code(`/cupola ${key}`)}`,
   holdHints: {
     "go-on": "the pull request is ready again and the work continues",
     rethink:
       "the plan is rewritten and you are asked to start it again; anything you asked to remove is dropped and its pull request closed",
     stop: "the work ends for good (a reason is needed)",
   },
-  reasonFooter:
-    "Add a reason after the option (`/cupola <option> <reason>`). Choosing anything but the recommendation, or stopping, needs one.",
+  answerHow: (withReason) =>
+    `**To answer:** comment ${code("/cupola <option>")}${withReason ? ", with a reason after it (needed to choose anything but the recommendation, or to stop)" : ""}. Any other comment is read by the AI.`,
   confirmFooter: "👍 to confirm, 👎 to cancel, or just write what you meant.",
   gateFooter: "To accept, merge the pull request. Approving it is not an answer.",
   otherComments: "Any other comment is read by the AI.",
@@ -354,7 +356,7 @@ const JA: Texts = {
   project: "プロジェクト",
   caseOf: (id) => `ケース ${id}`,
   line: (label, about, addressee, waiting) =>
-    `**${label}**（対象: ${about}${addressee ? `、宛先: @${addressee}` : ""}）。${waiting}`,
+    `**${label}** · 対象: ${about}${addressee ? ` · 宛先: @${addressee}` : ""}\n\n> ${waiting}`,
   waiting: {
     gate: "あなたを待っています: プルリクエストをマージして答えてください。",
     question: "あなたを待っています: 答えが出るまで作業は進みません。",
@@ -366,22 +368,22 @@ const JA: Texts = {
       "あなたを待っています: 何が問題だったかを教えてください。AI がやり直す箇所を知るためです。",
     reply: "あなたを待っています: 答えてください。",
   },
-  noWait: "待っている作業はありません。誰も答えなければ推奨が採用されます。",
+  noWait: "待っている作業はありません。誰も答えなければ、推奨が採用されます。",
   gateWaiting: (gate) =>
     `あなたを待っています: このプルリクエストをマージして${{ G1: "開始", G2: "受け入れ", G3: "リリース" }[gate]}するか、${code("/cupola reject <何を変えてほしいか>")} とコメントしてください。`,
-  options: "選択肢:",
+  options: "**選択肢**",
   recommended: "推奨",
+  recommendedTag: "✅",
   reactUp: "このコメントに 👍 でリアクション",
   reactDown: "このコメントに 👎 でリアクション",
-  commentOption: (key) => `${code(`/cupola ${key}`)} とコメント`,
   holdHints: {
     "go-on": "プルリクエストは再び ready になり、作業は続きます",
     rethink:
       "計画を書き直し、もう一度開始の承認をお願いします。外してほしいとお伝えのものは取りやめ、そのプルリクエストは閉じます",
     stop: "作業を完全に終えます（理由が必要です）",
   },
-  reasonFooter:
-    "選択肢の後に理由を添えられます（`/cupola <選択肢> <理由>`）。推奨以外を選ぶとき、または中止するときは理由が必要です。",
+  answerHow: (withReason) =>
+    `**答え方:** ${code("/cupola <選択肢>")} とコメントします${withReason ? "。選択肢の後に理由を添えます（推奨以外を選ぶとき、または中止するときは必要です）" : ""}。それ以外のコメントは AI が読みます。`,
   confirmFooter: "👍 で確認、👎 で取り消し。意図が違えば、そのまま書いてください。",
   gateFooter:
     "受け入れるには、プルリクエストをマージしてください。承認（Approve）は答えになりません。",
@@ -634,12 +636,16 @@ function aboutText(m: OpenMessage, t: Texts): string {
   }
 }
 
+/**
+ * One option: its key, whether it is the recommended one, and what choosing it means. How to answer is
+ * said once under the list; only a reaction (a confirmation) is said on its option's line.
+ */
 function optionLine(m: OpenMessage, key: string, label: string | undefined, t: Texts): string {
-  const tags = [...(key === m.recommendation ? [t.recommended] : [])];
-  const name = `${code(key)}${label ? ` (${label})` : ""}${tags.length > 0 ? `, ${tags.join(", ")}` : ""}`;
   const hint = m.messageKind === "hold-question" ? t.holdHints[key] : undefined;
-  const how = key === "confirm" ? t.reactUp : key === "cancel" ? t.reactDown : t.commentOption(key);
-  return `- ${name}: ${how}${hint ? `; ${hint}` : ""}`;
+  const reaction = key === "confirm" ? t.reactUp : key === "cancel" ? t.reactDown : undefined;
+  const means = [label, hint, reaction].filter((x) => x !== undefined && x !== "").join("; ");
+  const mark = key === m.recommendation ? ` ${t.recommendedTag} ${t.recommended}` : "";
+  return `- ${code(key)}${mark}${means ? ` — ${means}` : ""}`;
 }
 
 /**
@@ -674,17 +680,20 @@ export function renderMessage(
     TEXT_END,
   ];
   if (m.options.length > 0) {
-    lines.push("", t.options, ...m.options.map((o) => optionLine(m, o.key, o.label, t)));
-    if (
-      m.messageKind !== "confirmation" &&
-      (m.recommendation !== undefined || m.options.some((o) => o.key === "stop"))
-    )
-      lines.push("", t.reasonFooter);
+    lines.push("", t.options, "", ...m.options.map((o) => optionLine(m, o.key, o.label, t)));
   }
   if (m.messageKind === "gate") lines.push("", t.gateFooter);
+  const withReason =
+    m.messageKind !== "confirmation" &&
+    m.options.length > 0 &&
+    (m.recommendation !== undefined || m.options.some((o) => o.key === "stop"));
   lines.push(
     "",
-    m.messageKind === "confirmation" ? t.confirmFooter : t.otherComments,
+    m.messageKind === "confirmation"
+      ? t.confirmFooter
+      : m.options.length > 0 && m.messageKind !== "gate"
+        ? t.answerHow(withReason)
+        : t.otherComments,
     "",
     MESSAGE(m.id),
   );

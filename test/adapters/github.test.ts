@@ -123,8 +123,9 @@ describe("presentations", () => {
     expect(bodies).toHaveLength(3);
     const q = bodies.find((b) => b.includes("cupola:message q1")) ?? "";
     expect(q).toContain("which?");
-    expect(q).toContain("`a`, recommended: comment `/cupola a`");
-    expect(q).toContain("`b`: comment `/cupola b`");
+    expect(q).toContain("- `a` ✅ recommended");
+    expect(q).toContain("- `b`");
+    expect(q).toContain("**To answer:** comment `/cupola <option>`");
     expect(q).toContain("Waiting for you: your answer");
     const g = bodies.find((b) => b.includes("cupola:message g1")) ?? "";
     expect(g).toContain(
@@ -144,8 +145,8 @@ describe("presentations", () => {
       blocking: true,
       options: [{ key: "confirm" }, { key: "cancel" }],
     });
-    expect(text).toContain("`confirm`: react with 👍 to this comment");
-    expect(text).toContain("`cancel`: react with 👎 to this comment");
+    expect(text).toContain("`confirm` — react with 👍 to this comment");
+    expect(text).toContain("`cancel` — react with 👎 to this comment");
   });
 
   it("changes nothing the second time (reconcile is idempotent)", async () => {

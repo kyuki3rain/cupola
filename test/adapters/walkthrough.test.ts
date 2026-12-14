@@ -204,7 +204,7 @@ describe("plain words for people (A3)", () => {
   it("names the addressee when it is someone else than the only person involved", async () => {
     const r = rig([...atG1(), question("q1", W, { addressee: "bob" })]);
     await sync(r.log, undefined, r.run);
-    expect(said(r, "cupola:message q1")[0]).toContain("(asked of @bob)");
+    expect(said(r, "cupola:message q1")[0]).toContain("asked of @bob");
     // The author of the pull request is not worth naming either.
     const by = rig([...atG1(), question("q1", W, { addressee: "bob" })]);
     by.host.changes.set("#c1", {
