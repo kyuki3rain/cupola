@@ -2,13 +2,13 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { forgetRemotes } from "../../src/git.js";
-import { commitWork, cupola, EPIC, git, merge, S1, world } from "./world.js";
+import { acceptEpic, commitWork, cupola, EPIC, git, merge, runPhases, S1, world } from "./world.js";
 
 /**
  * A catalog end to end on a bare origin, with a scripted agent for each phase: its decisions given
  * beforehand, behavior that looks wrong left out and an epic opened for it (stopping at G1), the
- * component's catalog taken exclusively (a spec that changes it waits), G2 by merge, and the
- * catalog freed once it is done.
+ * catalog not locked (a spec that changes the same component runs at once), the entries checked
+ * again when the default branch moved before the merge, and G2 by merge.
  */
 
 beforeEach(() => forgetRemotes());
@@ -57,7 +57,7 @@ const FINDING = {
 };
 
 describe("a catalog of one component", () => {
-  it("runs draft, pin, mutation and review, leaves out what looks wrong, and frees the catalog when it is merged", async () => {
+  it("runs draft, pin, mutation and review, leaves out what looks wrong, and checks its entries again when an epic merged meanwhile", async () => {
     const w = world();
     // A spec of another epic that changes the same catalog; its G1 is merged.
     const changing = join(w.base, "changing.md");
@@ -140,19 +140,7 @@ describe("a catalog of one component", () => {
       "cupola-phase-review",
     ]);
 
-    // The catalog of api is this work's while it runs: the spec that changes it waits for its turn.
-    const waiting = await cupola(w, ["run", "next", "csv-export/api", "--session", "s2"]);
-    expect(waiting.json).toMatchObject({
-      kind: "waiting",
-      reason: "catalog",
-      resource: "catalog:api",
-      holder: "s1",
-    });
-    st = await cupola(w, ["status"]);
-    expect(st.json.locks["catalog:api"].holder.about).toEqual({ kind: "work", id: "api-catalog" });
-    expect(st.json.locks["catalog:api"].waiting).toEqual([]);
-
-    // G2 opens, and the human's merge records the catalog; the right to run is not held meanwhile.
+    // G2 opens, and the right to run is not held meanwhile.
     const gate = await cupola(w, ["run", "next", "api-catalog", ...S1]);
     expect(gate.json).toMatchObject({ reason: "gate", gate: "G2", opened: true });
     expect(
@@ -160,35 +148,59 @@ describe("a catalog of one component", () => {
         (s: { work: string }) => s.work === "api-catalog",
       ),
     ).toMatchObject({ who: "person" });
+
+    // The catalog is not locked: a spec that changes the same component runs at once, and its G2
+    // (the release of its one-spec epic) is merged first.
+    st = await cupola(w, ["status"]);
+    expect(st.json.locks["catalog:api"]).toBeUndefined();
+    expect(await runPhases(w, undefined, "csv-export/api", { "src/export.txt": "csv;\n" })).toEqual(
+      ["note", "build", "verify", "review"],
+    );
+    const specGate = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
+    expect(specGate.json).toMatchObject({ reason: "gate", gate: "G2", opened: true });
+    merge(w, "spec/csv-export/api", "squash");
+    await cupola(w, ["sync"]);
+
+    // The catalog waiting at its G2 changed entries, and the default branch moved: it is taken in,
+    // and the catalog goes back to its mutation check, told which entries to check again.
+    const again = await cupola(w, ["run", "next", "api-catalog", ...S1]);
+    expect(again.json.kind, again.out + again.err).toBe("phase");
+    expect(again.json.phase).toBe("mutation");
+    expect(again.json.given.redoReason).toMatch(
+      /changed on this branch: export\.header \(added, verified: test\)/,
+    );
+    expect(again.json.given.baseMoved).toBeDefined();
+    expect(git(w.remote, "show", "catalog/api-catalog:src/export.txt")).toBe("csv;");
+    expect(
+      (await cupola(w, ["run", "record", "api-catalog", ...S1], { stdin: { outcome: "done" } }))
+        .code,
+    ).toBe(0);
+    await step(); // review
+
+    // G2 opens again, and the human's merge records the catalog.
+    const reopened = await cupola(w, ["run", "next", "api-catalog", ...S1]);
+    expect(reopened.json).toMatchObject({ reason: "gate", gate: "G2", opened: true });
     merge(w, "catalog/api-catalog", "squash");
     await cupola(w, ["sync"]);
     st = await cupola(w, ["status"]);
     expect(st.json.works["api-catalog"].state).toBe("done");
     expect(git(w.remote, "show", "main:.cupola/behavior/api/export.md")).toMatch(/export.header/);
-    // Done, but the catalog is still held until it is tidied up: that is the AI's next step.
-    expect(st.json.locks["catalog:api"]).toBeDefined();
-    expect(st.json.steps.find((s: { work: string }) => s.work === "api-catalog")).toMatchObject({
-      who: "ai",
-      skill: "cupola-run api-catalog",
-    });
+    expect(st.json.locks["catalog:api"]).toBeUndefined();
     const finished = await cupola(w, ["run", "finish", "api-catalog"]);
     expect(finished.code, finished.err).toBe(0);
-    st = await cupola(w, ["status"]);
-    expect(st.json.locks["catalog:api"]).toBeUndefined();
-    const request = Object.entries(st.json.requests).find(([k]) => k.startsWith("catalog-s1"));
-    const released = (request?.[1] as { released?: { reason?: string } } | undefined)?.released;
-    expect(released?.reason).toMatch(/done/);
-
-    // Now the spec has the catalog and starts; it keeps it until its epic ends.
-    const running = await cupola(w, ["run", "next", "csv-export/api", "--session", "s2"]);
-    expect(running.json).toMatchObject({ kind: "phase", phase: "note" });
-    st = await cupola(w, ["status"]);
-    expect(st.json.locks["catalog:api"].holder.about).toEqual({ kind: "work", id: "csv-export" });
   }, 180_000);
 
-  it("is not run for an operation, and a person can free a catalog whose session is gone", async () => {
+  it("is not run for an operation, and a person can free a catalog request an earlier version left", async () => {
     const w = world();
     await cupola(w, ["catalog", "new", "api"]);
+    await cupola(w, ["append"], {
+      stdin: {
+        kind: "lock.requested",
+        about: { kind: "work", id: "api-catalog" },
+        id: "catalog-old",
+        resource: "catalog:api",
+      },
+    });
     await cupola(w, ["append"], {
       stdin: {
         kind: "work.created",
@@ -205,9 +217,8 @@ describe("a catalog of one component", () => {
     const op = await cupola(w, ["run", "next", "op-1", ...S1]);
     expect(op.code).toBe(1);
     expect(op.out + op.err).toMatch(/operation.*cupola-operate/);
-    await cupola(w, ["run", "next", "api-catalog", ...S1]);
     const held = await cupola(w, ["status"]);
-    expect(held.json.locks["catalog:api"].holder.by.session).toBe("s1");
+    expect(held.json.locks["catalog:api"].holder.id).toBe("catalog-old");
     const refused = await cupola(w, ["run", "release", "api-catalog", "--resource", "catalog:api"]);
     expect(refused.code).toBe(1);
     const freed = await cupola(w, [
@@ -222,4 +233,113 @@ describe("a catalog of one component", () => {
     expect(freed.code, freed.err).toBe(0);
     expect((await cupola(w, ["status"])).json.locks["catalog:api"]).toBeUndefined();
   }, 120_000);
+
+  it("sends a one-spec epic waiting at G2 back to verify when a catalog of its component was merged meanwhile, and not for a move that touches no entry", async () => {
+    const w = world();
+    const file = join(w.base, "epic.md");
+    writeFileSync(file, EPIC);
+    expect((await cupola(w, ["epic", "new", "csv-export", "--file", file])).code).toBe(0);
+    merge(w, "epic/csv-export", "squash");
+    await cupola(w, ["sync"]);
+    await runPhases(w);
+    const gate = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
+    expect(gate.json).toMatchObject({ reason: "gate", gate: "G2", opened: true });
+
+    // The default branch moves without touching the catalog on either side: the spec keeps waiting.
+    commitWork(w.human, "main", "README.txt", "hello\n");
+    const still = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
+    expect(still.json).toMatchObject({ kind: "waiting", reason: "gate" });
+
+    // A catalog of the same component runs meanwhile (no lock) and is merged first.
+    await cupola(w, ["catalog", "new", "api"]);
+    for (const phase of ["draft", "pin", "mutation", "review"]) {
+      const next = await cupola(w, ["run", "next", "api-catalog", ...S1]);
+      expect(next.json.phase, next.out + next.err).toBe(phase);
+      const { worktree, branch } = next.json.given;
+      if (phase === "draft") commitWork(worktree, branch, ".cupola/behavior/api/export.md", AREA);
+      await cupola(w, ["run", "record", "api-catalog", ...S1], { stdin: { outcome: "done" } });
+    }
+    expect((await cupola(w, ["run", "next", "api-catalog", ...S1])).json).toMatchObject({
+      gate: "G2",
+      opened: true,
+    });
+    merge(w, "catalog/api-catalog", "squash");
+    await cupola(w, ["sync"]);
+
+    // The spec at its G2 takes the default branch in and verifies again: the entry may describe
+    // behavior it changed.
+    const again = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
+    expect(again.json.kind, again.out + again.err).toBe("phase");
+    expect(again.json.phase).toBe("verify");
+    expect(again.json.given.redoReason).toMatch(
+      /Changed on the base that came in: export\.header \(added, verified: test\)/,
+    );
+    expect(git(w.remote, "show", "spec/csv-export/api:.cupola/behavior/api/export.md")).toMatch(
+      /export\.header/,
+    );
+  }, 180_000);
+
+  it("checks an epic as a whole again when a catalog of its component was merged while G3 waited", async () => {
+    const w = world();
+    const file = join(w.base, "epic.md");
+    writeFileSync(
+      file,
+      EPIC.replace(
+        `  - id: api
+    component: api
+    mode: light
+    delivery: deploy`,
+        `  - id: api
+    component: api
+    mode: light
+    delivery: deploy
+  - id: more
+    component: api
+    mode: light
+    delivery: deploy`,
+      ),
+    );
+    expect((await cupola(w, ["epic", "new", "csv-export", "--file", file])).code).toBe(0);
+    merge(w, "epic/csv-export", "squash");
+    await cupola(w, ["sync"]);
+    for (const spec of ["api", "more"]) {
+      await runPhases(w, undefined, `csv-export/${spec}`, { [`src/${spec}.txt`]: `${spec}\n` });
+      expect((await cupola(w, ["run", "next", `csv-export/${spec}`, ...S1])).json.opened).toBe(
+        true,
+      );
+      merge(w, `spec/csv-export/${spec}`, "squash", "epic/csv-export");
+      await cupola(w, ["sync"]);
+    }
+    await acceptEpic(w, "csv-export");
+    const g3 = await cupola(w, ["run", "gate", "csv-export", ...S1]);
+    expect(g3.json).toMatchObject({ gate: "G3", opened: true });
+    // Looked at again while G3 waits, with nothing new on the default branch: it keeps waiting.
+    expect((await cupola(w, ["run", "gate", "csv-export", ...S1])).json).toMatchObject({
+      kind: "waiting",
+      gate: "G3",
+    });
+
+    // A catalog of the same component is merged while G3 waits.
+    await cupola(w, ["catalog", "new", "api"]);
+    for (const phase of ["draft", "pin", "mutation", "review"]) {
+      const next = await cupola(w, ["run", "next", "api-catalog", ...S1]);
+      const { worktree, branch } = next.json.given;
+      if (phase === "draft") commitWork(worktree, branch, ".cupola/behavior/api/export.md", AREA);
+      await cupola(w, ["run", "record", "api-catalog", ...S1], { stdin: { outcome: "done" } });
+    }
+    await cupola(w, ["run", "next", "api-catalog", ...S1]);
+    merge(w, "catalog/api-catalog", "squash");
+    await cupola(w, ["sync"]);
+
+    // The run takes it in, closes G3, and the epic is checked as a whole again before G3 reopens.
+    const back = await cupola(w, ["run", "gate", "csv-export", ...S1]);
+    expect(back.json, back.out + back.err).toMatchObject({ kind: "run", step: "accept" });
+    expect(git(w.remote, "show", "epic/csv-export:.cupola/behavior/api/export.md")).toMatch(
+      /export\.header/,
+    );
+    const { phase } = await acceptEpic(w, "csv-export");
+    expect(phase.given.redoReason).toMatch(/Changed on the base that came in: export\.header/);
+    const reopened = await cupola(w, ["run", "gate", "csv-export", ...S1]);
+    expect(reopened.json).toMatchObject({ gate: "G3", opened: true });
+  }, 240_000);
 });

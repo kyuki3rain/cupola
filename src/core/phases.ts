@@ -236,21 +236,32 @@ export function progress(
 export function acceptProgress(
   events: Event[],
   work: string,
-): { accepted: boolean; needs?: string[] } {
+): { accepted: boolean; needs?: string[]; redoReason?: string } {
   let accepted = false;
   let needs: string[] | undefined;
+  let redoReason: string | undefined;
   for (const e of events) {
     if (e.kind !== "phase.finished") continue;
     if (e.about.kind === "spec" && e.about.work === work) {
       accepted = false;
       needs = undefined;
+    } else if (e.about.kind === "work" && e.about.id === work && e.phase === "base") {
+      // The default branch was taken in before G3 and brought catalog changes: checked again.
+      accepted = false;
+      needs = undefined;
+      redoReason = e.note;
     } else if (e.about.kind === "work" && e.about.id === work && e.phase === ACCEPT_PHASE) {
       if (e.outcome.kind === "done") {
         accepted = true;
         needs = undefined;
+        redoReason = undefined;
       } else if (e.outcome.kind === "needs-resource") needs = e.outcome.resources;
       else if (e.outcome.kind === "redo") needs = undefined;
     }
   }
-  return { accepted, ...(needs === undefined ? {} : { needs }) };
+  return {
+    accepted,
+    ...(needs === undefined ? {} : { needs }),
+    ...(redoReason === undefined ? {} : { redoReason }),
+  };
 }

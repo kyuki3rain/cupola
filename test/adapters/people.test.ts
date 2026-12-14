@@ -327,12 +327,14 @@ describe("the words of Cupola's comments", () => {
     });
 
   it("gives the reason line only when there is a recommendation or a stop", () => {
-    expect(message({})).not.toContain("Add a reason");
-    expect(message({ recommendation: "a" })).toContain("Add a reason after the option");
-    expect(message({ options: [{ key: "go-on" }, { key: "stop" }] })).toContain("Add a reason");
+    expect(message({})).not.toContain("with a reason after it");
+    expect(message({ recommendation: "a" })).toContain("with a reason after it");
+    expect(message({ options: [{ key: "go-on" }, { key: "stop" }] })).toContain(
+      "with a reason after it",
+    );
     expect(
       message({ messageKind: "gate", gate: "G1", options: [{ key: "reject" }] }),
-    ).not.toContain("Add a reason");
+    ).not.toContain("with a reason after it");
   });
 
   it("asks a confirmation only for a 👍, a 👎, or words", () => {
@@ -342,7 +344,7 @@ describe("the words of Cupola's comments", () => {
       recommendation: "confirm",
     });
     expect(text).toContain("👍 to confirm, 👎 to cancel, or just write what you meant");
-    expect(text).not.toContain("Add a reason");
+    expect(text).not.toContain("with a reason after it");
     expect(text).not.toContain("Nothing is waiting for this");
     expect(text).toContain("Waiting for you: ");
   });
@@ -353,9 +355,9 @@ describe("the words of Cupola's comments", () => {
       options: [{ key: "go-on" }, { key: "rethink" }, { key: "stop" }],
       recommendation: "rethink",
     });
-    expect(text).toContain("`go-on`: comment `/cupola go-on`; the pull request is ready again");
-    expect(text).toContain("`rethink`, recommended");
-    expect(text).toContain("`stop`: comment `/cupola stop`; the work ends for good");
+    expect(text).toContain("`go-on` — the pull request is ready again");
+    expect(text).toContain("`rethink` ✅ recommended");
+    expect(text).toContain("`stop` — the work ends for good");
     expect(text).toContain("Waiting for you: ");
   });
 
@@ -396,6 +398,29 @@ describe("the words of Cupola's comments", () => {
     const other = make("fr");
     await sync(other.r.log, undefined, other.run);
     expect(said(other.r, "cupola:message q1")[0]).toContain("**Question**");
+  });
+
+  describe("a question is one structured card", () => {
+    const q = message({
+      messageKind: "question",
+      blocking: false,
+      text: "How are a facility's opening hours kept?",
+      options: [
+        { key: "same-hours", label: "one opening time for every day" },
+        { key: "by-weekday", label: "a time for each weekday, or several in a day" },
+      ],
+      recommendation: "same-hours",
+    });
+    it("says each thing once, and how to answer once", () => {
+      expect(q.split("`/cupola ").length - 1).toBe(1);
+      expect(q.split("Any other comment").length - 1).toBe(1);
+      expect(q).toContain("- `same-hours` ✅ recommended — one opening time for every day");
+      expect(q).toContain("- `by-weekday` — a time for each weekday, or several in a day");
+      expect(q).toContain(
+        "> Nothing is waiting for this. If nobody answers, the recommendation is taken.",
+      );
+      expect(q).toContain("**Options**");
+    });
   });
 });
 

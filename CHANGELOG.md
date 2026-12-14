@@ -6,7 +6,11 @@ them forward when a second method exists.
 
 ## 0.3.0-beta.3
 
-0.3.0-beta.2 shared one ssh connection for the git calls of a run by default; on some systems (OpenSSH 10.5, no terminal) the ssh that stays behind kept git's output pipes open and a command waited for up to two minutes with no output. Sharing is now off unless `CUPOLA_SSH_SHARING=1`.
+### Changed
+
+- Git calls to an ssh remote no longer share one connection by default: on some systems (OpenSSH 10.5, no terminal) the ssh that stays behind kept git's output pipes open and a command waited for up to two minutes with no output. `CUPOLA_SSH_SHARING=1` turns sharing on.
+- A component's catalog is no longer locked. Two epics, or a catalog and an epic, that change the same component run at the same time. Before a merge into the default branch (the G2 of a one-spec epic, a catalog's G2, G3) and before each phase, the run takes in a default branch that moved when either side changed catalog entries since they parted, and sends a branch past its tests back to them with the entries each side changed; the phase checks them again by their tests and resolves one that no longer holds as behavior. `changes_catalog` in an epic is read and ignored; a `catalog:<component>` request already in a log is still freed by `run finish`.
+- A question comment on GitHub is one structured card: its kind and subject, what waits on it in a quotation, the options as a list with the recommended one marked, and how to answer, once.
 
 ## 0.3.0-beta.2
 

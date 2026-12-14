@@ -46,9 +46,10 @@ the person wrote in; they may write in any language and you read it.
      blocked by a failure (the person fixes it and answers `fixed`, or holds it and stops it), is
      `cupola-operate <operation>` again once that is done.
    - A catalog: its run is the AI's (`cupola-run <catalog>`), then G2 is a person's merge of its branch into the
-     default branch. A phase that waits for the component's catalog (`it waits for the catalog of <component>:
-     held by ...`): nothing to do but the run's; a person frees a holder whose session is gone with
-     `cupola run release <work> --resource catalog:<component> --reason "<why>"`.
+     default branch. The catalog is not locked: epics that change the same component run alongside it, and
+     the entries are checked again before each merge. A `catalog:<component>` request an earlier version
+     left in the log is freed by `run finish`, or by a person with `cupola run release <work> --resource
+     catalog:<component> --reason "<why>"`.
    - A case awaiting resolution: `cupola-resolve <case>`.
    - A spec whose phase waits for a shared e2e environment (`it waits for the environment: ...`): nothing
      to do but the run's; say who holds it and since when. A person frees a holder whose session is gone with
