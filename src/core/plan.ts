@@ -120,6 +120,7 @@ export function planCatalog(st: State, work: string): Plan {
     skill: skillOf("catalog", phase),
     phases: PHASES.catalog,
     ...(p.redoReason === undefined ? {} : { redoReason: p.redoReason }),
+    ...(p.baseMoved === undefined ? {} : { baseMoved: p.baseMoved }),
     ...(phase === "review" ? { reviewRound: (p.reviewRounds ?? 0) + 1 } : {}),
   };
 }

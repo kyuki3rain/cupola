@@ -297,8 +297,9 @@ A shared environment (`e2e:<environment>`, or `pool:<name>` for any member of a 
 the log: a phase that needs one requests it and waits its turn, and releases it when the phase is
 recorded. A runner that waits too long withdraws its place. `cupola status` shows who holds or waits for
 what and since when. A person frees a holder whose session is gone:
-`cupola run release <work> --resource e2e:<environment> --reason "<why>"`. A component's catalog is
-held the same way (`catalog:<component>`).
+`cupola run release <work> --resource e2e:<environment> --reason "<why>"`. A component's catalog is not
+locked: two works that change it run together, and before a merge into the default branch the run takes
+in a default branch that moved and checks again, by their tests, the catalog entries either side changed.
 
 ## Several repositories
 

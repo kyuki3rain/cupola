@@ -118,9 +118,9 @@ behavior, so it passes only G2.
 - One catalog covers one component; several components are several catalogs.
 - While pinning, the AI may find its own draft wrong about the code. Nobody has agreed to the draft yet,
   so it corrects the draft to the code.
-- A component's catalog is used exclusively (see [Waiting and exclusive use](#waiting-and-exclusive-use)):
-  a catalog and a spec that changes the same component's catalog never run at once, so neither
-  records stale behavior over the other.
+- A component's catalog is not used exclusively. A catalog and any number of epics can change the same
+  component at once; what keeps an entry from being recorded over newer behavior is the re-check before
+  the merge (see [Gates](#gates), "A catalog entry is checked again before it is merged").
 
 ### operation
 
@@ -214,6 +214,24 @@ A gate is a point fixed in advance where a person must judge.
   change stays, and the gate opens again, as a new round, once the phases are done. `status` shows
   "the base moved" for such a spec from the branches as last fetched (`sync` fetches them); a base that
   is not ahead changes nothing.
+- **A catalog entry is checked again before it is merged.** The catalog is not locked, so two works can
+  change behavior and its entries at once, and git merges what they wrote without a conflict even when
+  one records behavior the other changed. Each entry is tied to tests that a mutation showed would catch
+  a change, so a stale entry is found by running them on what will be merged. Before a gate that merges
+  into the default branch (the G2 of a one-spec epic, the G2 of a catalog, G3), and before each phase,
+  the run compares the branch with the default branch: when the default branch moved and either side
+  changed catalog entries since they parted, it takes the default branch in, and a branch already past
+  its tests (or waiting at its gate) goes back to them as a redo, like a base that moved (a spec:
+  verify or the mutation check; a catalog: the mutation check; an epic: its accept phase). The redo's
+  reason lists the entries each side changed, with how each is verified. The phase runs the tests of
+  every entry listed (an entry checked by hand is checked again; one with no test is read against the
+  code), and of any entry whose behavior the other side's code may change. An entry that no longer
+  holds is resolved as behavior, never as text: a catalog corrects its own draft to the code; an epic
+  whose change supersedes the entry retires it and adds the new one; when both sides are right and
+  differ, the phase is blocked and a person decides. A branch whose default branch moved without
+  touching any entry, on either side, is not sent back for it. A person who merges a gate before the
+  run has looked again merges without this check; a stale entry left that way shows as failing in
+  `cupola trace`.
 - **What the gate says.** Each spec of an epic has a one-line `goal` in the epic's front matter: what
   the user gets from it, in a user's words (optional for older epics, which fall back to the epic's
   title; `cupola check` and `epic new` warn when it is missing). A G2 says "This spec delivers: <goal>",
@@ -427,11 +445,12 @@ in the wrong place.
   `work.created` as the decisions file. The run reads them and never asks. Behavior it meets that was not
   decided and looks wrong is left out, and a minimal epic (one spec, one goal) is created for it, from the
   finding, and stops at G1; it is linked to the same cases.
-- **The catalog is held until the work ends.** A catalog run, and the specs of an epic that declares
-  `changes_catalog: true` on them, request `catalog:<component>` (one request per work, shared by its
-  specs) and keep it through the gates: a catalog merged while another change to the same entries is still
-  going would record stale behavior over it. It is freed when the work is done or stopped (`run finish`),
-  or by a person, with a reason.
+- **The catalog is not locked.** Two works that change one component's catalog run together. A git
+  merge catches a textual conflict but not a semantic one (an entry recorded for behavior the other side
+  changed, in lines git merges cleanly); the tests tied to the entries catch it instead, at the re-check
+  before the merge (see [Gates](#gates)). `changes_catalog` in an epic is still read, and does nothing.
+  A `catalog:<component>` request left in the log by an earlier version is freed by `run finish` or by a
+  person, as before.
 - **A waiter gives up its place when its wait times out**: all its lock requests are withdrawn (reason
   "gave up waiting"), and it asks again later at the back. Needs are requested one at a time in name
   order, so two phases that each need several cannot deadlock. A pool gives its free member, else the
@@ -441,8 +460,7 @@ in the wrong place.
 - **A failed epic accept** redoes the specs it names or opens a blocking message about the epic.
 - **An ADR names its message** (`from: message <id>`); whether one exists is read from the ADR files,
   not from the log.
-- **A catalog's lock is released by the tidy-up**, not by the merge, so `cupola-run` must finish a done
-  catalog. A catalog finding becomes a thin epic (one check spec, one goal whose verification the agent
+- A catalog finding becomes a thin epic (one check spec, one goal whose verification the agent
   supplies) that stops at G1.
 - **Trust** is a list of logins in the configuration; with none, or with no adapter that can judge host
   accounts, everyone counts.
@@ -539,8 +557,7 @@ Every event has the same envelope: its place in the order (one file, ordered by 
 
 `wait` waits until a condition derived from the log holds. Exclusive use is built on it:
 
-1. Append a request for the resource: a shared e2e environment, a component's catalog, or the right to
-   run a work.
+1. Append a request for the resource: a shared e2e environment, or the right to run a work.
 2. Wait until your request is the earliest unreleased request for it in commit order. You hold it.
 3. Append a release when done; the next waiter sees its turn.
 
@@ -564,8 +581,7 @@ is). Both are optional, so older events still validate.
   event, and its machine, and the options `release` (recommended) and `wait`. A person's `release` frees
   the holder, with the person and the reason recorded. `wait` closes the question; it may be asked again,
   but not before another such interval, and never on every poll.
-- Only resources held within a phase are judged this way (the right to run, shared e2e environments). A
-  catalog is held across its gate, with no session running meanwhile, so a quiet holder there is normal.
+- Only resources held within a phase are judged this way (the right to run, shared e2e environments).
 
 Locks move into the log: today they are refs in each component's repository.
 
@@ -577,7 +593,7 @@ when the phase is recorded, whatever its outcome. A run that waits longer than i
 requests, so that a runner that went away holds nobody up; a holder that is gone is freed as above.
 
 The status shows the waiting states too: a spec waiting at its gate, for the specs it depends on, for
-an environment or the catalog (and for whom), for a hold's answer, and the epic's own accept phase
+an environment (and for whom), for a hold's answer, and the epic's own accept phase
 once every spec is accepted, so that a person is never left guessing what is going on.
 
 ### Adapters

@@ -1,23 +1,28 @@
 import { pathsAt } from "../config.js";
+import { fetchBranches } from "../git.js";
+import { takeIn } from "./branches.js";
 import { openFindings } from "./catalog.js";
-import { acquireCatalog } from "./catalog-locks.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import { type About, aboutKey } from "./events.js";
 import { changedSince, openGate } from "./gates.js";
 import { fetchDefaultBranch } from "./merges.js";
 import { catalogBranch, catalogWorktreeName, epicRunResource } from "./names.js";
-import { CATALOG_PHASES, REVIEW_ROUNDS } from "./phases.js";
+import { BASE_MOVED_RESTART, CATALOG_PHASES, REVIEW_ROUNDS } from "./phases.js";
 import { placeOf, rootOfPlace } from "./places.js";
 import { planCatalog } from "./plan.js";
 import {
   acquire,
+  conflictResult,
   describePlan,
   type LockOptions,
   openBlocked,
   outcomePath,
+  overlapWith,
   parseOutcome,
+  pastTests,
   type Right,
   release,
+  sendBackBaseMoved,
   unanswered,
   who,
 } from "./run.js";
@@ -26,8 +31,9 @@ import { ensureWorktree } from "./trees.js";
 
 /**
  * The run of a catalog (docs/model.md, "catalog"): one runner, no spec, one gate (G2). It takes the
- * right to run the work and the exclusive use of its component's catalog, then gives the next
- * phase to a fresh agent, or opens G2. Like a spec's, it keeps no state: the log has it all.
+ * right to run the work, then gives the next phase to a fresh agent, or opens G2. The catalog is not
+ * locked: when the default branch moved and either side changed entries, it is taken in and the
+ * entries are checked again before the merge. Like a spec's, it keeps no state: the log has it all.
  */
 
 const right = (work: string): Right => ({
@@ -55,7 +61,18 @@ export interface CatalogGiven {
   decisions?: string;
   outcome: string;
   redoReason?: string;
+  /** Set when the default branch was taken in and the catalog sent back to verify again. */
+  baseMoved?: string;
   review?: { round: number; maxRounds: number; of: number };
+}
+
+/** Whether a catalog waiting at G2 has a default branch to take in: one that touches the catalog. */
+async function gateBaseMoved(ctx: Ctx, component: string, work: string): Promise<boolean> {
+  const root = rootOfPlace(ctx, await placeOf(ctx, component));
+  const base = await fetchDefaultBranch(root);
+  const branch = catalogBranch(work);
+  await fetchBranches(root, [branch]);
+  return (await overlapWith(ctx, root, `refs/remotes/origin/${branch}`, base.ref)) !== undefined;
 }
 
 /** The decisions text the catalog was created with. */
@@ -69,7 +86,12 @@ export async function runNextCatalog(ctx: Ctx, work: string, lock: LockOptions) 
   let w = catalogOf(st, work);
   const mine = right(work);
   let plan = planCatalog(st, work);
-  if (plan.kind !== "phase" && plan.kind !== "open-gate") {
+  // At G2 the default branch is looked at again: one that moved in a way that touches the catalog is
+  // taken in, and the catalog verifies again, instead of waiting for a person.
+  const moved = plan.kind === "gate" && (await gateBaseMoved(ctx, w.component, work));
+  const runs = (p: typeof plan) =>
+    p.kind === "phase" || p.kind === "open-gate" || (moved && p.kind === "gate");
+  if (!runs(plan)) {
     await release(ctx, st, mine);
     return {
       work,
@@ -85,34 +107,17 @@ export async function runNextCatalog(ctx: Ctx, work: string, lock: LockOptions) 
       reason: "lock",
       ...(taken.holder ? { holder: who(taken.holder), since: taken.holder.at } : {}),
     };
-  // The component's catalog is this work's alone until it ends; others wait their turn in the log.
+  // What was waited for may have moved the work (a hold, a No-Go): decide again, holding the right.
   st = await loadState(ctx);
   w = catalogOf(st, work);
   plan = planCatalog(st, work);
-  if (plan.kind === "phase") {
-    const phase = plan.phase;
-    const got = await acquireCatalog(ctx, st, mine.about, w.component, lock);
-    if (!got.held) {
-      await release(ctx, await loadState(ctx, { ingest: false }), mine);
-      return {
-        work,
-        kind: "waiting",
-        reason: "catalog",
-        resource: got.resource,
-        ...(got.holder ? { holder: who(got.holder), since: got.holder.at } : {}),
-      };
-    }
-    // What was waited for may have moved the work (a hold, a No-Go): decide again.
-    st = await loadState(ctx);
-    plan = planCatalog(st, work);
-    if (plan.kind !== "phase" || plan.phase !== phase) {
-      await release(ctx, st, mine);
-      return { work, ...describePlan(plan) };
-    }
-  }
-  if (plan.kind !== "phase" && plan.kind !== "open-gate") {
+  if (!runs(plan)) {
     await release(ctx, st, mine);
-    return { work, ...describePlan(plan) };
+    return {
+      work,
+      ...describePlan(plan),
+      ...(plan.kind === "gate" ? { unanswered: unanswered(st, work) } : {}),
+    };
   }
 
   const place = await placeOf(ctx, w.component);
@@ -122,6 +127,35 @@ export async function runNextCatalog(ctx: Ctx, work: string, lock: LockOptions) 
   const worktree = await ensureWorktree(place.main, branch, catalogWorktreeName(work), {
     from: base.ref,
   });
+  // Another work may have changed the component (its code or its entries) since this catalog began:
+  // when either side changed an entry, the default branch is taken in and the entries checked again.
+  const overlap = await overlapWith(ctx, worktree, "HEAD", base.ref);
+  if (overlap) {
+    const merged = await takeIn(worktree, branch, base);
+    if (merged.kind === "conflict")
+      return conflictResult(
+        work,
+        undefined,
+        { repo: place.repo, branch, worktree, from: base.name },
+        merged.files,
+      );
+    const to = BASE_MOVED_RESTART.catalog;
+    if (merged.kind === "merged" && (plan.kind === "gate" || pastTests(plan, to)))
+      await sendBackBaseMoved(ctx, mine.about, to, worktree, base.name, {
+        overlap,
+        ...(plan.kind === "gate" ? {} : { where: "before a phase" }),
+      });
+    st = await loadState(ctx);
+    plan = planCatalog(st, work);
+  }
+  if (plan.kind !== "phase" && plan.kind !== "open-gate") {
+    await release(ctx, st, mine);
+    return {
+      work,
+      ...describePlan(plan),
+      ...(plan.kind === "gate" ? { unanswered: unanswered(st, work) } : {}),
+    };
+  }
 
   if (plan.kind === "open-gate") {
     const opened = await openGate(ctx, st.derived, {
@@ -158,6 +192,7 @@ export async function runNextCatalog(ctx: Ctx, work: string, lock: LockOptions) 
     ...(decisions === undefined ? {} : { decisions }),
     outcome: outcomePath(work, "catalog", plan.phase),
     ...(plan.redoReason === undefined ? {} : { redoReason: plan.redoReason }),
+    ...(plan.baseMoved === undefined ? {} : { baseMoved: plan.baseMoved }),
     ...(plan.reviewRound === undefined
       ? {}
       : { review: { round: plan.reviewRound, maxRounds: REVIEW_ROUNDS, of: REVIEW_ROUNDS } }),
