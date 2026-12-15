@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -195,4 +195,82 @@ export async function runModel(
     RUN.seed,
   ]);
   return { path, test, run };
+}
+
+/** How many traces `cupola model traces` keeps per model, and how long: few enough to commit. */
+export const TRACES = { count: 30, steps: 12 } as const;
+
+/** Where an area's traces are kept: committed beside its model, read by its conformance test. */
+export function tracesDir(area: Pick<Area, "dir" | "area">): string {
+  return `${area.dir}/${area.area}.traces`;
+}
+
+/** What tells a conformance test to read traces from elsewhere (the mutation check's mutated model). */
+export const TRACES_ENV = "CUPOLA_TRACES";
+
+/**
+ * Quint's traces without what changes from one generation to the next (when and where it ran), so that
+ * the same model always gives the same files and a stale set shows as a difference.
+ */
+function normalize(text: string, source: string): string {
+  const itf = JSON.parse(text) as { "#meta"?: Record<string, unknown> };
+  if (itf["#meta"]) itf["#meta"] = { format: "ITF", source };
+  return `${JSON.stringify(itf, null, 1)}\n`;
+}
+
+/**
+ * The traces of a model, as file name → content: every example (`example-<name>-<n>.itf.json`) and, for
+ * a model with state, random runs from `init` by `step` (`run-<n>.itf.json`), each state recording the
+ * action taken (`mbt::actionTaken`) and the inputs it chose (`mbt::nondetPicks`).
+ */
+export async function generateTraces(
+  root: string,
+  path: string,
+  parsed: ParsedModel,
+): Promise<{ files: Map<string, string>; problems: string[] }> {
+  const dir = await mkdtemp(join(tmpdir(), "cupola-traces-"));
+  const problems: string[] = [];
+  try {
+    const test = await quint(root, [
+      "test",
+      path,
+      "--seed",
+      RUN.seed,
+      "--out-itf",
+      join(dir, "example-{test}-{seq}.itf.json"),
+    ]);
+    if (test.code !== 0) problems.push(`an example fails: ${firstLines(test.out, 6)}`);
+    if (parsed.stateful) {
+      const run = await quint(root, [
+        "run",
+        path,
+        "--backend",
+        "typescript",
+        "--init",
+        "init",
+        "--step",
+        "step",
+        "--invariant",
+        "properties",
+        "--max-samples",
+        String(TRACES.count),
+        "--n-traces",
+        String(TRACES.count),
+        "--max-steps",
+        String(TRACES.steps),
+        "--seed",
+        RUN.seed,
+        "--mbt",
+        "--out-itf",
+        join(dir, "run-{seq}.itf.json"),
+      ]);
+      if (run.code !== 0) problems.push(`a property is violated: ${firstLines(run.out, 12)}`);
+    }
+    const files = new Map<string, string>();
+    for (const name of (await readdir(dir)).sort())
+      files.set(name, normalize(await readFile(join(dir, name), "utf8"), path));
+    return { files, problems };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }

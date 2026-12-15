@@ -4,7 +4,7 @@ import { type About, aboutKey, type Event } from "./events.js";
 /**
  * The phases of a spec, in the order the CLI gives (docs/model.md, "Spec"):
  * light is a short design note, then build, verify, review; full is the cc-sdd
- * route (acceptance tests, design, implementation) followed by the phases every
+ * route (acceptance tests, the behavior model, design, implementation) followed by the phases every
  * mode shares (mutation check, doc, review, e2e). The order is decided here,
  * never by a runner's judgment.
  */
@@ -18,6 +18,7 @@ export type LightPhase = (typeof LIGHT_PHASES)[number];
 
 export const FULL_PHASES = [
   "acceptance",
+  "model",
   "design",
   "impl",
   "mutation",
@@ -47,6 +48,7 @@ export const CATALOG_SKILL = "cupola-phase-catalog";
 /** The skill of each phase of a full spec; the cc-sdd route is one skill taking the phase. */
 const FULL_SKILLS: Record<FullPhase, string> = {
   acceptance: "cupola-phase-spec",
+  model: "cupola-phase-model",
   design: "cupola-phase-spec",
   impl: "cupola-phase-spec",
   mutation: "cupola-phase-mutation",
@@ -87,6 +89,7 @@ const PHASE_WORKERS: Record<Mode, Record<string, Worker>> = {
   light: { note: "judge", build: "builder", verify: "builder", review: "judge" },
   full: {
     acceptance: "judge",
+    model: "judge",
     design: "judge",
     impl: "builder",
     mutation: "builder",

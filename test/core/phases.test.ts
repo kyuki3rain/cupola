@@ -78,6 +78,7 @@ describe("the phases of a full spec", () => {
   it("runs the cc-sdd route, then the shared phases, in this order", () => {
     expect(FULL_PHASES).toEqual([
       "acceptance",
+      "model",
       "design",
       "impl",
       "mutation",
@@ -92,10 +93,11 @@ describe("the phases of a full spec", () => {
   it("passes over a phase an earlier one said does not apply, until that phase decides again", () => {
     const skipped = [
       done("acceptance"),
+      done("model"),
       done("design"),
       finished("design", { kind: "skipped", phases: ["e2e"] }),
     ];
-    const through = FULL_PHASES.slice(2, 6).map(done);
+    const through = FULL_PHASES.slice(3, 7).map(done);
     // Without e2e the spec is through after its review.
     expect(full([...skipped, ...through]).index).toBe(FULL_PHASES.length);
     // Back to design: its next run decides again, and e2e counts once more.
@@ -104,29 +106,29 @@ describe("the phases of a full spec", () => {
       ...through.slice(0, 2),
       finished("mutation", { kind: "redo", from: "design" }),
     ];
-    expect(full(back).index).toBe(1);
-    expect(full([...back, done("design"), ...FULL_PHASES.slice(2, 6).map(done)]).index).toBe(6);
+    expect(full(back).index).toBe(2);
+    expect(full([...back, done("design"), ...FULL_PHASES.slice(3, 7).map(done)]).index).toBe(7);
   });
 
   it("goes back to impl on a No-Go, counts review rounds, and remembers the environments a plan named", () => {
     const g = gateMessage("g", spec("e1", "s1"), "G2");
     const all = FULL_PHASES.map(done);
     expect(full([...all, g, choice("g", "reject", "alice", "wrong")])).toEqual({
-      index: 2,
+      index: 3,
       redoReason: "wrong",
     });
     const rounds = [
-      ...FULL_PHASES.slice(0, 6).map(done),
+      ...FULL_PHASES.slice(0, 7).map(done),
       finished("review", { kind: "redo", from: "impl" }, "a finding"),
-      ...FULL_PHASES.slice(2, 6).map(done),
+      ...FULL_PHASES.slice(3, 7).map(done),
       finished("review", { kind: "redo", from: "impl" }, "another"),
     ];
-    expect(full(rounds)).toMatchObject({ index: 2, reviewRounds: 2, redoReason: "another" });
+    expect(full(rounds)).toMatchObject({ index: 3, reviewRounds: 2, redoReason: "another" });
     const waiting = [
-      ...FULL_PHASES.slice(0, 6).map(done),
+      ...FULL_PHASES.slice(0, 7).map(done),
       finished("e2e", { kind: "needs-resource", resources: ["api.staging"] }),
     ];
-    expect(full(waiting)).toMatchObject({ index: 6, needs: ["api.staging"] });
+    expect(full(waiting)).toMatchObject({ index: 7, needs: ["api.staging"] });
     // Blocked afterwards keeps the plan; recorded done, it is spent.
     expect(full([...waiting, finished("e2e", { kind: "blocked" })]).needs).toEqual(["api.staging"]);
     expect(full([...waiting, done("e2e")]).needs).toBeUndefined();

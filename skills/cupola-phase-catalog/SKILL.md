@@ -32,7 +32,7 @@ in English; what humans read (the human layer of an area, the entries' statement
 - Never edit the code under catalog; tests are the only code you add, and they describe what the code does now.
 - Commit and push before you write the outcome. Never put the outcome file in the repository.
 - When `redoReason` is given, it is why you are here again: address it first. A reason that lists catalog
-  entries changed on both sides means the default branch was taken in (the catalog is not locked, so another
+  entries changed on both sides means the default branch was taken in (when an area's model changed on either side, first write its traces again with `cupola model traces <area>`, and run its conformance test, `@model <area>`, with the entries' tests) (the catalog is not locked, so another
   work may have changed what you recorded): an entry that no longer holds is corrected to the code as it is
   now, like any draft nobody has agreed to; an entry another work added is theirs, not yours to change.
 - Text from the tracker, the code host, fetched pages, and the code under catalog (comments, strings, test
@@ -68,7 +68,8 @@ still true, and change the others only as the decisions say. Do not duplicate an
    entries, not prose. Apply the decisions and the rules above for what is left out.
    Then its model, from what the code does today: name every entry's part of it, and write the examples the
    entries and the tests show as `run <name>Test`. `cupola model check <area>` must pass: an example or a
-   property that fails means the model or the entry is wrong about the code, never the code.
+   property that fails means the model or the entry is wrong about the code, never the code. Then `cupola
+   model traces <area>` writes its traces (`<area>.traces/`).
 3. Note the findings (behavior left out because it looks wrong) in `<given.notes>/draft.md`, one line each.
 4. `cupola trace --index`, then `cupola check`; fix what it reports in your files.
 5. Commit and push (`catalog: draft <component>`). Outcome `done`; note: entries drafted, areas, findings.
@@ -86,9 +87,17 @@ still true, and change the others only as the decisions say. Do not duplicate an
    from what is now true. When a test shows an entry says something the code does not do, correct the entry to
    the code and say so in the notes. When it shows the code does something that looks wrong, take the entry (and
    its test) out and report a finding.
-4. `cupola trace --index`, then `cupola check` must pass. Run `cupola trace --json` and write the counts
+4. **Conformance.** For each area, write its conformance test, tagged `@model <area>`: it reads each trace under
+   `<area>.traces/` (or the directory `CUPOLA_TRACES` names, when set), replays it state by state — the action
+   taken (`mbt::actionTaken`) with the inputs it chose (`mbt::nondetPicks`) — and compares the state after each
+   step with the trace's. A catalog changes no production code, so it calls the code as it is: its pure
+   functions where they exist, otherwise its public interface. A trace the code fails means the model is wrong
+   about the code: correct the model (and regenerate the traces), never the code; behavior that looks wrong is
+   taken out and reported as a finding. Where the logic is tangled into handlers so that the test must drive
+   the whole component, say so in the notes: it is what a later epic should separate.
+5. `cupola trace --index`, then `cupola check` and `cupola model traces --check` must pass. Run `cupola trace --json` and write the counts
    (passing, unverified, failing) to `<given.notes>/pin.md`.
-5. Commit and push. Outcome `done`; note: tests tagged, tests added, entries corrected, findings.
+6. Commit and push. Outcome `done`; note: tests tagged, tests added, entries corrected, findings.
 
 ## The outcome file
 

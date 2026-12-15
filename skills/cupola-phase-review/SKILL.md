@@ -29,6 +29,13 @@ the note) as a stranger who will run it: it must exist, every step must be copy-
 output, in a throwaway directory, with no internal IDs, no redirect tricks, and it must cover the feature as
 a whole, including how it combines with what is already there. Run it yourself when you can. A missing or
 unusable one is a finding to fix (`redo` from `impl`).
+   It also checks the **behavior models** the spec changed (the `.qnt` files and the entries' `model:` in the
+   diff): the logic each model states lives in a pure core, not in a handler, a component, or a query, and
+   the adapter around it only calls and renders; the conformance test (`@model <area>`) replays the traces on
+   that core and compares every state; every `model: none` is truly appearance, external, or timing (logic
+   around a UI or an external call is not); and a detail the goals left open is a named table or definition,
+   not buried in an expression. Run `cupola model check` and `cupola model traces --check` yourself: a
+   failure is a finding (`redo` from `impl`, or from `model` when the model is what is wrong).
 2. Triage each finding, in this order:
    - Already answered by the work (the requirements, the design, the tests)? Note where, and drop it.
    - Would it change a goal or a contract, conflict with a person's decision, or need a person to change the

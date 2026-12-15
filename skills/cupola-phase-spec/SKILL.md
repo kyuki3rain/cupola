@@ -94,13 +94,23 @@ that a misreading in the design cannot write itself into them.
    its critical issues; repair each, then start another fresh validator that is told what was raised and
    done, until a pass raises nothing new, at most three), then `kiro-spec-tasks`. Every task has numbered
    sub-tasks (`1.1`), since `kiro-impl` runs only those.
-3. A defect of the design is repaired in place. A point the goals, the steering and the decisions do not
+3. **The model's core.** The behavior models this spec's model phase wrote or changed (`<given.notes>/model.md`)
+   are implemented as a **pure core** — functions and state transitions with no I/O, one per operation of the
+   model, taking and giving what the model's types say — reached through a **thin adapter** (the routes,
+   commands, screens, storage) that only calls the core and renders what it gives. This holds in a UI as in
+   a service: logic does not live in a handler or a component. The design names the core, the adapter, and
+   the **conformance test**: a test, tagged `@model <area>`, that reads each trace under `<area>.traces/` (or
+   under the directory `CUPOLA_TRACES` names, when set), replays it state by state — the action taken
+   (`mbt::actionTaken`) with the inputs it chose (`mbt::nondetPicks`) — on the core, and compares the
+   state after each step with the trace's. Where the existing code mixes the logic into its handlers, the
+   tasks move it into the core first.
+4. A defect of the design is repaired in place. A point the goals, the steering and the decisions do not
    settle is an assumption (rules above). A point that would change a goal or a contract is `blocked`.
-4. Decide what does not apply and say it in `skip`: `e2e` applies when a goal has `verify` by e2e, or a
+5. Decide what does not apply and say it in `skip`: `e2e` applies when a goal has `verify` by e2e, or a
    behavior this spec adds can be verified only with the parts running together on the platform and the
    e2e profile (`.kiro/steering/e2e.md`) has an environment that runs the component (or covers it).
    Otherwise `"skip": ["e2e"]`.
-5. Write `<given.notes>/design.md`: the validation passes (one line each: issues, what was done), the
+6. Write `<given.notes>/design.md`: the validation passes (one line each: issues, what was done), the
    assumptions, the tasks (count), and the behaviors that will be verified end to end. Commit and push. `done`.
 
 ## Phase impl
@@ -115,11 +125,12 @@ that a misreading in the design cannot write itself into them.
    is inconvenient: say why in `<given.notes>/impl.md` under "Acceptance tests changed".
 3. Tests that check a behavior carry `@req` tags (the epic's goal; the catalog entry as well when the
    project keeps a catalog: `cupola template behavior-area` is its format, `cupola trace --index` rebuilds
-   its index). A behavior this spec adds, changes or retires gets its entry in the component's catalog,
-   and the area's behavior model (`<area>.qnt` beside it, `cupola template behavior-model`) changes with
-   it: each entry names what in the model states it (`model:`), a decision the goals left open is a named
-   table or definition, and only appearance, external or timing behavior says `model: none: <kind>: <why>`.
-   `cupola model check` must pass; then `cupola check`.
+   its index). The model phase wrote the entries and the models: implement what they say, and set each
+   entry's `verified` from what is now true. **Conformance:** write the conformance test the design names
+   (`@model <area>`, replaying `<area>.traces/` on the core, or the directory `CUPOLA_TRACES` names); it must
+   pass, and `cupola model traces --check` must pass. When the code cannot do what the model says without
+   changing a goal, that is `blocked`; when the model is wrong about a goal, `redo` from `model`, saying
+   what. Never change the model to fit the code.
 4. The spec follows the code: where the implementation differs from the requirements or design within the
    goals' terms, update them to say what the code does. A difference that would change a goal is `blocked`.
 5. Run the project's own checks (build, type check, lint, the whole test suite) and the `verify` of the goals

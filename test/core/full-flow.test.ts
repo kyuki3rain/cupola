@@ -73,6 +73,7 @@ describe("one epic with one full spec", () => {
       feature: "csv-export-api",
       notes: ".cupola/epics/csv-export/api/notes",
     });
+    await step(); // model
     await step(); // design: nothing is skipped
     await step(); // impl
     await step(); // mutation
@@ -94,6 +95,7 @@ describe("one epic with one full spec", () => {
     expect(round2.next.given.review).toEqual({ round: 2, maxRounds: 3, of: 3 });
     expect(order.map(([phase]) => phase)).toEqual([
       "acceptance",
+      "model",
       "design",
       "impl",
       "mutation",
@@ -105,6 +107,7 @@ describe("one epic with one full spec", () => {
     ]);
     expect(Object.fromEntries(order)).toEqual({
       acceptance: "cupola-phase-spec",
+      model: "cupola-phase-model",
       design: "cupola-phase-spec",
       impl: "cupola-phase-spec",
       mutation: "cupola-phase-mutation",
@@ -204,12 +207,12 @@ describe("one epic with one full spec", () => {
     const w = await started();
     const seen = await runPhases(
       w,
-      ["acceptance", "design", "impl", "mutation", "doc", "review"],
+      ["acceptance", "model", "design", "impl", "mutation", "doc", "review"],
       T,
       undefined,
       { design: { outcome: "done", skip: ["e2e"] } },
     );
-    expect(seen).toEqual(["acceptance", "design", "impl", "mutation", "doc", "review"]);
+    expect(seen).toEqual(["acceptance", "model", "design", "impl", "mutation", "doc", "review"]);
     // No e2e phase: the next thing is the gate.
     const gate = await cupola(w, ["run", "next", T, ...S1]);
     expect(gate.json).toMatchObject({ reason: "gate", gate: "G2", opened: true });

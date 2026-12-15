@@ -272,7 +272,7 @@ describe("operations created by the release", () => {
 
 describe("a full spec waiting for an environment", () => {
   const d = doc(s("api").replace("light", "full"));
-  const phases = ["acceptance", "design", "impl", "mutation", "doc", "review"];
+  const phases = ["acceptance", "model", "design", "impl", "mutation", "doc", "review"];
 
   it("is still one step for the AI, which says who has the environment and since when", async () => {
     const events = [

@@ -15,7 +15,7 @@ change the log, and do not run `cupola run`. Write notes in English.
 - The epic's goals (`E#`) are the contract; this phase never changes one. A goal that is wrong or unclear
   is `blocked`, saying what a person must settle in the epic.
 - Commit and push before you write the outcome. Never put the outcome file in the repository.
-- **Catalog entries checked again.** When `redoReason` says the base was taken in and lists catalog entries
+- **Catalog entries checked again.** When an area's model changed on either side, first write its traces again (`cupola model traces <area>`: git merged the models, not the traces), and run its conformance test (`@model <area>`) with the entries' tests. When `redoReason` says the base was taken in and lists catalog entries
   changed on this branch and on the base that came in, the catalog is not locked, so git may have merged an
   entry recorded for behavior the other side changed. Run the tests of every entry listed (`@req <entry id>`),
   and of any entry whose behavior the other side's code may change; an entry verified by hand is checked
@@ -41,8 +41,19 @@ change the log, and do not run `cupola run`. Write notes in English.
    every mutation.
 4. Two added tests that still let the same mutation through, or a statement that does not say which result
    is right: the goal is unclear: `blocked`. A behavior the check could not be run on is listed with why.
-5. Write `<given.notes>/mutation.md`, one line per behavior: the mutations made, caught at once, caught after a
-   test was added (which), or why unverified. Run the project's checks; commit and push.
+5. **Mutate the model too.** For each behavior model the diff changes (`<area>.qnt` beside the catalog), copy it
+   outside the repository and make a few mutants, each changing one thing the entries promise: a row of a
+   decision table, a condition or a result of an operation (never a property alone: properties are not
+   replayed). For each, `cupola model traces <area> --model <mutant> --out <dir>` (a mutant that fails its own
+   examples or properties is already caught by the model: note it and go on), then run the conformance test
+   (`@model <area>`) with `CUPOLA_TRACES=<dir>`. It must fail: the code still does what the real model says,
+   so the mutant's traces disagree with it. A mutant whose traces the code still passes means the traces do
+   not reach that behavior: make the model's `step` choose the inputs that reach it (smaller sets, the
+   corner values), regenerate with `cupola model traces <area>`, and run the mutant again until it is caught.
+   A mutant that gives the very same traces changes nothing a user can see: list it.
+6. Write `<given.notes>/mutation.md`, one line per behavior: the mutations made, caught at once, caught after a
+   test was added (which), or why unverified; and per model, the mutants, caught or why not. Run the project's
+   checks and `cupola model traces --check`; commit and push.
 
 ## For a catalog
 
@@ -52,7 +63,8 @@ check it. There is no goal to call unclear: an entry too loose to say what its t
 to what the code does (a catalog records the present; nobody has agreed to the draft yet), and noted. A survivor
 that breaks what an entry promises means the entry is **not pinned yet**: add a tagged test of the current
 behavior, never of the mutation or the code's structure. Behavior that looks wrong is not pinned: take its entry and test out, and report it as a `finding` in the outcome, as the catalog's draft and pin phases do (`cupola-phase-catalog` has the shape). The entries a check could not be run on keep `verified: none`, and the
-notes say why. `cupola trace --index`, then `cupola check` must pass. Notes: `<given.notes>/mutation.md`.
+notes say why. The models of the areas the run wrote are mutated as in step 5, against the code as it is.
+`cupola trace --index`, then `cupola check` and `cupola model traces --check` must pass. Notes: `<given.notes>/mutation.md`.
 
 ## What people decided
 
