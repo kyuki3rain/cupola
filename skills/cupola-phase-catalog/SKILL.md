@@ -69,7 +69,8 @@ still true, and change the others only as the decisions say. Do not duplicate an
    Then its model, from what the code does today: name every entry's part of it, and write the examples the
    entries and the tests show as `run <name>Test`. `cupola model check <area>` must pass: an example or a
    property that fails means the model or the entry is wrong about the code, never the code. Then `cupola
-   model traces <area>` writes its traces (`<area>.traces/`).
+   model traces <area>` writes its traces (`<area>.traces/`). `cupola model traces --check` fails until the
+   pin phase writes the conformance test that replays them: that is expected here.
 3. Note the findings (behavior left out because it looks wrong) in `<given.notes>/draft.md`, one line each.
 4. `cupola trace --index`, then `cupola check`; fix what it reports in your files.
 5. Commit and push (`catalog: draft <component>`). Outcome `done`; note: entries drafted, areas, findings.

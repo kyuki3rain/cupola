@@ -49,7 +49,7 @@ the goals here flows into all of it. Write it from what was agreed, never from w
    new ones). Write:
    - the operations as pure definitions, with the component's inputs and outputs as types;
    - each detail you settled as a named table or definition;
-   - with state: `init`, `step` choosing among one action per operation a user can do (`any { … }`, each
+   - state (every model has it, even one of pure functions, which keeps the last result): `init`, `step` choosing among one action per operation a user can do (`any { … }`, each
      action named after its operation, its inputs chosen with `nondet` from small sets that include the
      corners — empty, duplicates, case, the limits), and `properties`, every promise that holds in every state;
    - the examples the goals give, with their concrete values, as `run <name>Test`.

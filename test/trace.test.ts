@@ -638,7 +638,8 @@ describe("behavior models", () => {
     writeFileSync(modelFile(dir), stateful.replaceAll("init", "start"));
     expect((await cupola(dir, "model", "check")).json.problems).toEqual([
       expect.objectContaining({
-        message: "has state, so it declares init, step, properties; missing init",
+        message:
+          "a model has state (a var) and declares init, step, properties, so that its traces can be replayed; missing init",
       }),
     ]);
   }, 120_000);
@@ -648,9 +649,9 @@ describe("behavior models", () => {
     writeFileSync(modelFile(dir), STATEFUL);
     const traces = join(dir, ".cupola/behavior/api/sharing.traces");
     const first = await cupola(dir, "model", "traces");
-    expect(first.json).toMatchObject({ ok: true, models: [{ area: "sharing", traces: 31 }] });
+    expect(first.json).toMatchObject({ ok: true, models: [{ area: "sharing", traces: 30 }] });
     const names = readdirSync(traces).sort();
-    expect(names).toContain("example-annSharesTest-0.itf.json");
+    expect(names.every((n) => /^run-\d+\.itf\.json$/.test(n))).toBe(true);
     expect(names).toContain("run-0.itf.json");
     const run = JSON.parse(readFileSync(join(traces, "run-0.itf.json"), "utf8"));
     expect(run["#meta"]).toEqual({ format: "ITF", source: ".cupola/behavior/api/sharing.qnt" });

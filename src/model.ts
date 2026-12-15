@@ -215,13 +215,13 @@ export const TRACES_ENV = "CUPOLA_TRACES";
 function normalize(text: string, source: string): string {
   const itf = JSON.parse(text) as { "#meta"?: Record<string, unknown> };
   if (itf["#meta"]) itf["#meta"] = { format: "ITF", source };
-  return `${JSON.stringify(itf, null, 1)}\n`;
+  return `${JSON.stringify(itf)}\n`;
 }
 
 /**
- * The traces of a model, as file name → content: every example (`example-<name>-<n>.itf.json`) and, for
- * a model with state, random runs from `init` by `step` (`run-<n>.itf.json`), each state recording the
- * action taken (`mbt::actionTaken`) and the inputs it chose (`mbt::nondetPicks`).
+ * The traces of a model, as file name → content: random runs from `init` by `step`
+ * (`run-<n>.itf.json`), each state recording the action taken (`mbt::actionTaken`) and the inputs it chose
+ * (`mbt::nondetPicks`). The examples are checked, not kept: they record no action to replay.
  */
 export async function generateTraces(
   root: string,
@@ -231,16 +231,10 @@ export async function generateTraces(
   const dir = await mkdtemp(join(tmpdir(), "cupola-traces-"));
   const problems: string[] = [];
   try {
-    const test = await quint(root, [
-      "test",
-      path,
-      "--seed",
-      RUN.seed,
-      "--out-itf",
-      join(dir, "example-{test}-{seq}.itf.json"),
-    ]);
+    const test = await quint(root, ["test", path, "--seed", RUN.seed]);
     if (test.code !== 0) problems.push(`an example fails: ${firstLines(test.out, 6)}`);
-    if (parsed.stateful) {
+    if (!parsed.stateful) problems.push("it has no state (a var), so there is nothing to replay");
+    else {
       const run = await quint(root, [
         "run",
         path,

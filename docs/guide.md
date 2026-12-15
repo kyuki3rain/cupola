@@ -231,7 +231,8 @@ read again each time.
   behavior now. Merging the spec makes the one the other.
 - `cupola check` checks that each area has its model, that Quint reads it, and that every name an entry
   gives is in it. `cupola model check [<area>…]` also runs each model: its examples (`run <name>Test`), and,
-  for a model with state, its `properties` over random runs from `init` by `step`, with a fixed seed.
+  its `properties` over random runs from `init` by `step`, with a fixed seed. Every model has state, even
+  one of pure functions (it keeps the last result), so that its traces have actions to replay.
 - `cupola template behavior-model` prints the format.
 
 How a full spec uses them: after the acceptance tests, a **model** phase writes the entries and the models

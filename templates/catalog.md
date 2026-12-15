@@ -16,7 +16,12 @@ ENTRY grammar (the CLI reads only front matter, ID-led entries and marker commen
   <one statement paragraph: "When <situation>, <component> <does what>, so that <observable result>.">
   - origin: catalog <work id> | epic <epic-id> E3 | spec <feature>
   - verified: test | e2e | manual: <how> | untestable: <what is done instead> | none
+  - model: <name>[, <name>…] | none: appearance|external|timing: <why>
   - mark: known-issue <case-id> | deprecated <case-id>      (optional)
+`model:` names what in the area's behavior model (`<area>.qnt` beside this file; `cupola template behavior-model`)
+states the entry. Only behavior no model can hold says none, with its kind: appearance (how it looks or is laid
+out: screens, wording, the format of files it writes), external (what another system does), timing (how long it
+takes).
 `verified:` is how the entry is checked: `test` once a tagged test (`@req <entry id>` on the line above it, or in
 its name) checks it AND a mutation that breaks what the entry promises is caught by it. Which tests check an entry
 and their latest results are derived, never written here. Wording may be refined in place; a behavior change
@@ -37,6 +42,7 @@ retires the ID and adds a new one.
 {{When <situation>, <component> <does what>, so that <observable result>.}}
 - origin: catalog {{work id}}
 - verified: none
+- model: {{name in <area>.qnt}}
 
 ## Retired
 

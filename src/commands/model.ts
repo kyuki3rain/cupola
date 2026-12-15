@@ -30,7 +30,10 @@ export async function modelCheck(io: Io, only: string[], opts: { json: boolean }
   const repo = await repoHere(io, root, config);
   const all = await loadCatalog(root, config, repo);
   const unknown = only.filter((name) => !all.some((a) => a.area === name));
-  if (unknown.length > 0) throw new Error(`no area ${unknown.join(", ")} in this repository`);
+  if (unknown.length > 0)
+    throw new Error(
+      `no area ${unknown.join(", ")} in this repository: a model is checked with its area file, <area>.md beside it`,
+    );
   const areas = only.length > 0 ? all.filter((a) => only.includes(a.area)) : all;
   const problems: Problem[] = (await checkModels(root, areas, config, repo)).filter(
     (p) => !p.message.startsWith("no area "), // a stray model is the whole repository's, for `check`
@@ -46,15 +49,13 @@ export async function modelCheck(io: Io, only: string[], opts: { json: boolean }
     if (a.entries.length === 0 || !existsSync(`${root}/${path}`)) continue;
     if (problems.some((p) => p.file === path)) continue;
     const parsed = await parseModel(root, path);
-    if (parsed.stateful) {
-      const missing = STATEFUL_NAMES.filter((n) => !parsed.names.has(n));
-      if (missing.length > 0) {
-        problems.push({
-          file: path,
-          message: `has state, so it declares ${STATEFUL_NAMES.join(", ")}; missing ${missing.join(", ")}`,
-        });
-        continue;
-      }
+    const missing = STATEFUL_NAMES.filter((n) => !parsed.names.has(n));
+    if (!parsed.stateful || missing.length > 0) {
+      problems.push({
+        file: path,
+        message: `a model has state (a var) and declares ${STATEFUL_NAMES.join(", ")}, so that its traces can be replayed; ${parsed.stateful ? `missing ${missing.join(", ")}` : "it has no var"}`,
+      });
+      continue;
     }
     const r = await runModel(root, path, parsed);
     if (r.test.code !== 0)
@@ -127,7 +128,10 @@ export async function modelTraces(
   const repo = await repoHere(io, root, config);
   const all = await loadCatalog(root, config, repo);
   const unknown = only.filter((name) => !all.some((a) => a.area === name));
-  if (unknown.length > 0) throw new Error(`no area ${unknown.join(", ")} in this repository`);
+  if (unknown.length > 0)
+    throw new Error(
+      `no area ${unknown.join(", ")} in this repository: a model is checked with its area file, <area>.md beside it`,
+    );
   if ((opts.model || opts.out) && only.length !== 1)
     throw new Error("--model and --out take traces of one area: name it");
   if ((opts.model || opts.out) && opts.check)

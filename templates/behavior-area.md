@@ -20,7 +20,7 @@ ENTRY grammar:
   Any other key is ignored by the CLI and kept.
 `model:` names what in the area's behavior model (`<area>.qnt` beside this file; `cupola template behavior-model`)
 states the entry: an operation, a decision table, or a property. Only behavior no model can hold says none, with its
-kind — appearance (how it looks), external (what another system does), timing (how long it takes) — and why.
+kind — appearance (how it looks or is laid out: screens, wording, the format of files it writes), external (what another system does), timing (how long it takes) — and why.
 `verified:` is how the entry is checked, as its catalog spec or epic found it (a test that lets through a mutation
 that breaks the entry's promise does not count). Which tests check it and their latest results are DERIVED by `cupola trace`,
 never written here. Wording may be refined in place; a behavior change retires the ID and adds a new one.
