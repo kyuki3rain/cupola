@@ -124,7 +124,7 @@ A spec is one unit of an epic, per component, that passes G2. It has two indepen
 
 | Property | Values |
 |---|---|
-| **mode** | `full`: through cc-sdd (acceptance tests written blind from the goals, design, implementation of the tasks), then mutation check, doc, review, and e2e where the component has e2e environments. `light`: a short design note, then build, verify, review. |
+| **mode** | `full`: through cc-sdd (acceptance tests written blind from the goals, the behavior model written from them, design, implementation of the tasks), then mutation check, doc, review, and e2e where the component has e2e environments. `light`: a short design note, then build, verify, review. |
 | **delivery** | `deploy`: merged and deployed with the release. `operation`: writes or changes a [runbook](#operations-and-runbooks) that people follow after the release. |
 
 - The AI proposes each spec's mode and you see it at G1. If light is not enough, the AI moves the spec to
@@ -213,6 +213,41 @@ behavior, so it passes only G2.
 - A component's catalog is used by one work at a time, so a catalog and a spec that changes the same
   catalog never record over each other. It is freed when the work ends.
 - `cupola trace [<area>]` lists requirements, their tests, and the latest results.
+
+### Behavior models
+
+Every area of the catalog has a **behavior model** beside it: `<area>.qnt`, in
+[Quint](https://quint-lang.org/), which Cupola installs. The area tells people what the component does; the
+model says the same precisely enough to run, so that what was agreed can be checked by machine instead of
+read again each time.
+
+- Each entry names what in the model states it: `- model: <name>` (an operation, a decision table, a
+  property). A detail nobody decided at G1 becomes a named table or definition, and a change to it shows in
+  the change as a diff of the model.
+- Only behavior no model can hold says `- model: none: <kind>: <why>`: `appearance` (how it looks),
+  `external` (what another system does), or `timing` (how long it takes). Logic inside a UI or around an
+  external call is still logic, and is modeled. There is no setting to leave models out.
+- The model on a spec's branch is the behavior being built; the one on the default branch is the
+  behavior now. Merging the spec makes the one the other.
+- `cupola check` checks that each area has its model, that Quint reads it, and that every name an entry
+  gives is in it. `cupola model check [<area>…]` also runs each model: its examples (`run <name>Test`), and,
+  its `properties` over random runs from `init` by `step`, with a fixed seed. Every model has state, even
+  one of pure functions (it keeps the last result), so that its traces have actions to replay.
+- `cupola template behavior-model` prints the format.
+
+How a full spec uses them: after the acceptance tests, a **model** phase writes the entries and the models
+of what the spec adds or changes, from the goals and never from the code, settling each detail the goals
+leave open as a named table (conforming to what the catalog already does where it can). What the goals and the
+existing entries say holds; a detail the model only assumed may bend to the code when the code has a reason
+(the platform's own behavior, for one), and the doc phase turns a reason that keeps coming back into a steering
+principle. An entry states the promise; its details are the model's alone. The design puts that
+logic in a **pure core** behind a thin adapter. `cupola model traces` writes each model's traces beside it
+(`<area>.traces/`, the same files every time), and the implementation adds a **conformance test**, tagged
+`@model <area>`, that replays them on the core and compares every state; `cupola model traces --check` fails
+when the traces are stale or no test replays them. The mutation check also mutates the model and sees the
+conformance test fail on the mutant's traces (`--model <mutant> --out <dir>`, read through
+`CUPOLA_TRACES`). A light spec writes the model, the traces and the test in its build; a catalog writes them
+from the code as it is.
 
 ## Operations and runbooks
 
@@ -357,6 +392,21 @@ and a gate is answered only when all are merged.
 | `trust` | `logins`: who may judge and answer. |
 | `paths` | Where Cupola keeps its documents (by default under `.cupola/`). |
 | `verification` | `test_reports`: globs of JUnit XML your test run writes, for `cupola trace`. |
+| `workers` | Per [worker](#workers) (`judge`, `builder`, `operator`): `model`, and `compact_window` (tokens, 100000 or more). |
+
+### Workers
+
+Every agent a run starts is one of three workers, chosen by who can tell whether its work is right:
+
+| Worker | Runs | Default |
+|---|---|---|
+| `judge` | Work nothing mechanical can check: acceptance tests written from the goals, behavior models, designs and their validation, reviews, a light spec's design note and review, catalog drafts, the epic's acceptance. | The session's model |
+| `builder` | Work tests tell right or wrong but that needs the wide context of the code: implementation (each cc-sdd task, its reviewer and debugger), mutation checks, docs, answering review findings, merge conflicts. | The session's model |
+| `operator` | Work whose steps are set and whose result is plain: each spec's runner loop, running the e2e checks. | `haiku`, compacting at 100000 tokens |
+
+`cupola update` writes them as Claude Code agents, `.claude/agents/cupola-<worker>.md`, from `workers`;
+change the configuration and run it again. A worker you name takes only what you give it:
+`"operator": { "model": "sonnet" }` drops the default compaction too.
 
 Unknown keys are rejected, so a configuration from the earlier method (`review`, `run`, `models`,
 `board`, `engine`) must drop them. `trust.associations` applies to what the host reports about a person: who may write case text on GitHub issues (the `github-issues` tracker), and the comments, reactions and closes the GitHub adapter reads (it records the association with the person). A merge is read from git and is not judged by who merged it. A person in a session has no association to look up, so there only `trust.logins` counts.

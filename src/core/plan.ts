@@ -1,7 +1,16 @@
 import type { OpenMessage } from "./derive.js";
 import { type EpicDoc, type EpicSpec, hasEpicBranch } from "./epic-doc.js";
 import { type About, aboutKey } from "./events.js";
-import { acceptProgress, type Mode, modeOf, PHASES, progress, skillOf } from "./phases.js";
+import {
+  acceptProgress,
+  type Mode,
+  modeOf,
+  PHASES,
+  progress,
+  skillOf,
+  type Worker,
+  workerOf,
+} from "./phases.js";
 import type { State } from "./state.js";
 
 /**
@@ -31,6 +40,8 @@ export type Plan =
       phase: string;
       mode: Mode;
       skill: string;
+      /** The kind of agent that runs it. */
+      worker: Worker;
       phases: readonly string[];
       redoReason?: string;
       /** The shared environments the phase's plan named: taken before it runs again. */
@@ -84,11 +95,12 @@ export function planSpec(st: State, work: string, spec: EpicSpec): Plan {
     phase,
     mode,
     skill: skillOf(mode, phase),
+    worker: workerOf(mode, phase),
     phases: PHASES[mode],
     ...(p.redoReason === undefined ? {} : { redoReason: p.redoReason }),
     ...(p.needs === undefined ? {} : { needs: p.needs }),
     ...(p.baseMoved === undefined ? {} : { baseMoved: p.baseMoved }),
-    ...(phase === "review" && mode === "full" ? { reviewRound: (p.reviewRounds ?? 0) + 1 } : {}),
+    ...(phase === "review" ? { reviewRound: (p.reviewRounds ?? 0) + 1 } : {}),
   };
 }
 
@@ -118,6 +130,7 @@ export function planCatalog(st: State, work: string): Plan {
     phase,
     mode: "catalog",
     skill: skillOf("catalog", phase),
+    worker: workerOf("catalog", phase),
     phases: PHASES.catalog,
     ...(p.redoReason === undefined ? {} : { redoReason: p.redoReason }),
     ...(p.baseMoved === undefined ? {} : { baseMoved: p.baseMoved }),

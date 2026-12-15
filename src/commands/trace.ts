@@ -6,6 +6,7 @@ import { behaviorDirs, loadCatalog, renderIndex } from "../catalog.js";
 import {
   checkCatalog,
   checkIndexes,
+  checkModels,
   checkOrphans,
   checkPlaceholders,
   checkStrayCatalog,
@@ -125,6 +126,7 @@ export async function check(io: Io, opts: { json: boolean }): Promise<number> {
     ...checkOrphans(t.orphans),
     ...(await checkIndexes(root, areas, config, repo)),
     ...(await checkStrayCatalog(root, config, repo)),
+    ...(await checkModels(root, areas, config, repo)),
     ...(await checkPlaceholders(root, areas)),
     ...(await checkEpics(root, config)),
     ...(await checkRunbooks(root, config)),
@@ -169,6 +171,12 @@ async function checkEpics(root: string, config: Config): Promise<Problem[]> {
     const path = epicPath(config.paths, id);
     const text = await here.read(path);
     if (text === undefined) {
+      // A catalog keeps only its notes here: it has no epic.
+      const inside = [
+        ...(await here.dirs(`${epics}/${id}`)),
+        ...(await here.list(`${epics}/${id}`)),
+      ];
+      if (inside.length > 0 && inside.every((n) => n === "notes")) continue;
       problems.push({ file: `${epics}/${id}`, message: "no epic.md: an epic's folder holds it" });
       continue;
     }
@@ -341,7 +349,7 @@ function _codeDirs(config: Config): string[] {
 }
 
 /** The repository this checkout is, for its catalog; the hub when it cannot tell. */
-async function repoHere(io: Io, root: string, config: Config): Promise<string> {
+export async function repoHere(io: Io, root: string, config: Config): Promise<string> {
   const ws = await workspace({ ...io, cwd: root }).catch(() => undefined);
   return ws?.here.slug ?? (await identifyRepo(root, config)) ?? config.hub;
 }

@@ -11,6 +11,8 @@ export interface Entry {
   origin?: string | undefined;
   verified?: string | undefined;
   mark?: string | undefined;
+  /** What in the area's model states it (src/model.ts). */
+  model?: string | undefined;
   /** 1-based line of the entry's heading. */
   line: number;
 }
@@ -57,7 +59,7 @@ export function behaviorDirs(
 }
 
 const RETIRED = /^-\s+`([a-z0-9-]+\.[a-z0-9-]+)`\s*(?:→|->|—|\(|$)/;
-const FIELD = /^-\s+(origin|verified|mark):\s*(.*)$/;
+const FIELD = /^-\s+(origin|verified|mark|model):\s*(.*)$/;
 
 /**
  * Parses an area file. After the precise-layer marker, an entry
@@ -102,7 +104,7 @@ export function parseArea(path: string, dir: string, raw: string): Area {
     const field = FIELD.exec(line);
     if (field) {
       statementOpen = false;
-      current[field[1] as "origin" | "verified" | "mark"] = (field[2] ?? "").trim();
+      current[field[1] as "origin" | "verified" | "mark" | "model"] = (field[2] ?? "").trim();
     } else if (line.trim() === "") {
       if (current.statement !== "") statementOpen = false;
     } else if (statementOpen) {

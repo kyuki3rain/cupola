@@ -3,8 +3,9 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_PATHS } from "./config.js";
+import { DEFAULT_PATHS, DEFAULT_WORKERS, type WorkerConfig } from "./config.js";
 import { METHOD } from "./core/events.js";
+import { WORKERS, type Worker } from "./core/phases.js";
 import {
   applyPatch,
   CC_SDD_VERSION,
@@ -79,10 +80,39 @@ async function engineFiles(engine: EngineGenerator, language: string): Promise<P
   });
 }
 
+export type Workers = Record<Worker, WorkerConfig>;
+
+const WORKER_ROLES: Record<Worker, string> = {
+  judge:
+    "Runs the work whose rightness nothing mechanical can tell: tests written from goals, designs, reviews, catalog drafts, the epic's acceptance. A wrong judgment here flows into everything after it.",
+  builder:
+    "Runs the work that tests tell right or wrong but that needs the wide context of the code: implementation, mutation checks, docs, answering review findings.",
+  operator:
+    "Runs the work whose steps are set and whose result is plain: a spec runner's loop of CLI calls, running the end-to-end checks.",
+};
+
+/** The agent a worker runs as in Claude Code: `.claude/agents/cupola-<worker>.md`, from the configuration. */
+export function workerAgent(name: Worker, config: WorkerConfig): string {
+  return [
+    "---",
+    `name: cupola-${name}`,
+    `description: Cupola's ${name} worker. ${WORKER_ROLES[name]} Started by Cupola's skills, which name it; set up in .cupola/config.json (workers.${name}), and written again by cupola update.`,
+    ...(config.model ? [`model: ${config.model}`] : []),
+    ...(config.compact_window ? [`autoCompactWindow: ${config.compact_window}`] : []),
+    "---",
+    "",
+    `You are Cupola's ${name} worker. ${WORKER_ROLES[name]}`,
+    "",
+    "The prompt you were given is all you know: follow the skill it names, work only where it says, never ask a person anything mid-run, and end as the skill says.",
+    "",
+  ].join("\n");
+}
+
 /** What the package installs: path in the project → content and owner. */
 async function payload(
   engine: { generate: EngineGenerator; language: string } | undefined,
   adr: string | null,
+  workers: Workers,
 ): Promise<PayloadFile[]> {
   const files: PayloadFile[] = [];
   if (engine) files.push(...(await engineFiles(engine.generate, engine.language)));
@@ -90,6 +120,12 @@ async function payload(
     const content = await readFile(pkg(join("skills", skill, "SKILL.md")), "utf8");
     files.push({ path: join(".claude", "skills", skill, "SKILL.md"), owner: "cupola", content });
   }
+  for (const name of WORKERS)
+    files.push({
+      path: join(".claude", "agents", `cupola-${name}.md`),
+      owner: "cupola",
+      content: workerAgent(name, workers[name]),
+    });
   // Decision records are the project's, kept in the hub only.
   if (adr)
     files.push({
@@ -150,6 +186,8 @@ export async function update(
   engine?: { language: string; generate?: EngineGenerator },
   /** The hub's directory of decision records; the ADR template goes only there (none: not the hub). */
   adr: string | null = DEFAULT_PATHS.adr,
+  /** How each worker's agent is set up (`workers` in the configuration). */
+  workers: Workers = DEFAULT_WORKERS,
 ): Promise<UpdateResult> {
   const manifest: Manifest = (await readManifest(root)) ?? {
     manifest: 1,
@@ -163,6 +201,7 @@ export async function update(
   const files = await payload(
     engine ? { language: engine.language, generate: engine.generate ?? runCcSdd } : undefined,
     adr,
+    workers,
   );
   for (const file of files) {
     const full = join(root, file.path);

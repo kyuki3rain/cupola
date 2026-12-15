@@ -22,7 +22,8 @@ write the outcome). You never ask anyone anything, do not read or change the log
    in `given.notes`.
 2. Find what the diff made stale: developer docs (README, `docs/`, API references, setup and usage
    instructions), and the steering files `.kiro/steering/structure.md` and `tech.md` when the change alters
-   the structure or the technology.
+   the structure or the technology. A reason a detail bent to the code (`impl.md`) that holds beyond this case
+   becomes a steering principle.
 3. Update each to match the code as it is now. State facts and norms, never "planned" or "currently". Keep each
    fact in one place and point to it from the others.
 4. Write `<given.notes>/doc.md`: the files updated, one line each, or "none needed" and why. Commit and push.

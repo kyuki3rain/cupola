@@ -22,6 +22,11 @@ words: no gate IDs, phase names, `light`/`full` (except at the start gate), or i
 
 - **The CLI decides the order.** Do not skip, reorder, or redo phases on your own judgment.
 - **Every phase runs in a fresh agent** (the Agent tool), so it knows only what it is given.
+- **Every agent you start is a worker**: the Agent tool with `subagent_type` `cupola-<worker>` — the
+  `worker` that `run next` gives with a phase, or the one this skill names. `cupola update` installs the
+  three (`cupola-judge`, `cupola-builder`, `cupola-operator`) as `.claude/agents/`, set up from `workers` in
+  `.cupola/config.json`. Never override a worker's model. When one is not installed, start a plain agent
+  and say so in the report.
 - **Words come first, and are not yours to read.** When `cupola status --json` shows `uninterpreted`
   words, call `cupola-talk` before the next phase, then decide again from what the log says. A person's
   "wait" is a hold only once they have confirmed it; **a hold stops the run at the next phase boundary**:
@@ -84,13 +89,14 @@ for the epic.
      `stopped`, go to step 6.
 3. **For each runnable spec**, the spec runner loop. Start one runner per runnable spec: when your tools let
    you run agents side by side, run the runners of independent specs at the same time (each in its own
-   agent, with its own session name); otherwise one after the other. The CLI is correct for both: each
+   `cupola-operator` agent, with its own session name); otherwise one after the other. The CLI is correct for both: each
    spec has its own right to run. Each runner:
    1. `cupola run next <epic>/<spec> --session <name>-<spec> --timeout 600 --json`. With `--with-next`, the
       result of `cupola run record` carries the next phase: when its `next.kind` is `phase`, `next` is
       what `run next` would answer (`phase`, `skill`, `given`), and that phase is started: use it
       instead of asking again (without the flag, or to begin or resume, use `run next`).
-      - `kind: "phase"`: start a fresh agent (Agent tool, foreground; never end while it runs; if your
+      - `kind: "phase"`: start a fresh agent of the answer's `worker` (Agent tool, `subagent_type`
+        `cupola-<worker>`, foreground; never end while it runs; if your
         tools start it in the background, wait for its completion notice) with this prompt, filled in:
 
         > You run phase `<phase>` of spec `<spec>` of Cupola epic `<epic>`. Use the `<skill>` skill with the
@@ -121,7 +127,7 @@ for the epic.
         loops to 3.1; anything else also goes to 3.1, which answers it (when every phase is done,
         `run next` opens G2 and says so), and then to step 4 or 7.
       - `kind: "conflict"`: the spec's branch took in its base (the epic's branch, which other specs have
-        merged into) and the merge stopped on `files`, in `worktree`. Start a fresh agent to resolve
+        merged into) and the merge stopped on `files`, in `worktree`. Start a fresh `cupola-builder` agent to resolve
         them (prompt: resolve the conflict markers in `<worktree>` of the files listed, keeping the
         intent of both sides; stage them; do not commit; reply with one line), then
         `cupola run sync <epic>/<spec> --session <name>-<spec> --json` (it commits and pushes), and
@@ -176,7 +182,7 @@ for the epic.
    - `epic.step: "accept"`: every spec passed G2, and the epic's goals are not checked yet (or a spec was sent
      back since). `cupola run accept <epic> --session <name> --timeout 600 --json` takes the default
      branch into the epic's branch in each repository and gives the phase (`kind: "phase"`, `skill`, `given`
-     with `trees`); a `kind: "conflict"` is handled as in 3.1 (`run sync <epic>`). Start a fresh agent with the
+     with `trees`); a `kind: "conflict"` is handled as in 3.1 (`run sync <epic>`). Start a fresh agent of its `worker` with the
      prompt of 3.1 (phase `accept`, working in the `given.trees` worktrees), then `cupola run record
      <epic> --session <name> --file <given.outcome> --json`; the same rules hold, including the waiting for
      an environment and the `needs-resource` outcome (run `run accept` again). Its result: `done` leads to

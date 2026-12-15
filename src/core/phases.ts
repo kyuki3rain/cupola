@@ -4,7 +4,7 @@ import { type About, aboutKey, type Event } from "./events.js";
 /**
  * The phases of a spec, in the order the CLI gives (docs/model.md, "Spec"):
  * light is a short design note, then build, verify, review; full is the cc-sdd
- * route (acceptance tests, design, implementation) followed by the phases every
+ * route (acceptance tests, the behavior model, design, implementation) followed by the phases every
  * mode shares (mutation check, doc, review, e2e). The order is decided here,
  * never by a runner's judgment.
  */
@@ -18,6 +18,7 @@ export type LightPhase = (typeof LIGHT_PHASES)[number];
 
 export const FULL_PHASES = [
   "acceptance",
+  "model",
   "design",
   "impl",
   "mutation",
@@ -47,6 +48,7 @@ export const CATALOG_SKILL = "cupola-phase-catalog";
 /** The skill of each phase of a full spec; the cc-sdd route is one skill taking the phase. */
 const FULL_SKILLS: Record<FullPhase, string> = {
   acceptance: "cupola-phase-spec",
+  model: "cupola-phase-model",
   design: "cupola-phase-spec",
   impl: "cupola-phase-spec",
   mutation: "cupola-phase-mutation",
@@ -73,9 +75,40 @@ export const LOCKING_PHASES: readonly string[] = ["e2e"];
 /** Phases a earlier phase may list as not applying (a project with no e2e environment for the component). */
 export const SKIPPABLE: readonly string[] = ["e2e"];
 
+/**
+ * The kinds of agent a run starts (docs/guide.md, "Workers"), by who can tell whether its work is right:
+ * `judge` — nothing mechanical can, so a wrong judgment flows downstream (goals into tests, designs,
+ * reviews, the catalog's drafts); `builder` — tests tell, but the work needs the wide context of the code;
+ * `operator` — the steps are set and their result is plain (a spec runner's loop, running the e2e checks).
+ * Each is configured in `.cupola/config.json` (`workers`) and installed as an agent.
+ */
+export const WORKERS = ["judge", "builder", "operator"] as const;
+export type Worker = (typeof WORKERS)[number];
+
+const PHASE_WORKERS: Record<Mode, Record<string, Worker>> = {
+  light: { note: "judge", build: "builder", verify: "builder", review: "judge" },
+  full: {
+    acceptance: "judge",
+    model: "judge",
+    design: "judge",
+    impl: "builder",
+    mutation: "builder",
+    doc: "builder",
+    review: "builder",
+    e2e: "operator",
+  },
+  catalog: { draft: "judge", pin: "builder", mutation: "builder", review: "builder" },
+};
+
+/** The worker that runs a phase: given by the CLI with the phase, like its skill. */
+export function workerOf(mode: Mode, phase: string): Worker {
+  return PHASE_WORKERS[mode][phase] ?? "builder";
+}
+
 /** The epic's own phase, run once every spec passed G2 and before G3 opens. */
 export const ACCEPT_PHASE = "accept";
 export const ACCEPT_SKILL = "cupola-phase-accept";
+export const ACCEPT_WORKER: Worker = "judge";
 
 /** Where a spec goes back to when its G2 is answered No-Go and the reason names no phase. */
 export const REJECT_RESTART: Record<Mode, string> = {
@@ -95,7 +128,10 @@ export const BASE_MOVED_RESTART: Record<Mode, string> = {
   catalog: "mutation",
 };
 
-/** Review rounds a full spec gets before what is still found goes to a person instead of back. */
+/**
+ * Review rounds a work gets. The last round sends its findings back like any other, and once they are
+ * fixed the work goes on without another review: what is still found is fixed, not brought to a person.
+ */
 export const REVIEW_ROUNDS = 3;
 
 /** The mode a spec runs in: what its epic says, or full once it was raised. */
@@ -110,7 +146,10 @@ export interface Progress {
   redoReason?: string;
   /** The shared environments the phase's plan named, until the phase is recorded again. */
   needs?: string[];
-  /** Review rounds already run: the redos the review phase gave, since the last No-Go. */
+  /**
+   * Review rounds already run: the redos the review phase gave, since the last No-Go or base taken in.
+   * Once they reach REVIEW_ROUNDS the review phase is passed over.
+   */
   reviewRounds?: number;
   /**
    * Set once the spec's base was taken in at its gate: what the phases that follow are told, so that
@@ -156,6 +195,7 @@ export function progress(
   const skips = new Map<string, string[]>();
   const passSkipped = () => {
     const skipped = new Set([...skips.values()].flat());
+    if (reviewRounds >= REVIEW_ROUNDS) skipped.add("review");
     while (phases[index] !== undefined && skipped.has(phases[index] as string)) index += 1;
   };
   const sendBack = (to: number, reason: string | undefined) => {
@@ -192,7 +232,11 @@ export function progress(
         const from = phases.indexOf(e.outcome.from);
         if (from >= 0 && from <= index) {
           if (e.phase === "review") reviewRounds += 1;
-          if (e.phase === "base") baseMoved = BASE_MOVED_NOTICE;
+          if (e.phase === "base") {
+            baseMoved = BASE_MOVED_NOTICE;
+            // What is merged now is new code: it is reviewed again, with rounds of its own.
+            reviewRounds = 0;
+          }
           // A redo always says why: the phase that runs again reads it.
           sendBack(
             from,

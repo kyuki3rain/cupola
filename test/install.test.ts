@@ -84,6 +84,47 @@ describe("cupola init", () => {
     expect((await cupola(dir, "doctor")).json.ok).toBe(true);
   });
 
+  it("installs one agent per worker, set up from workers in the configuration", async () => {
+    const dir = repo();
+    expect((await cupola(dir, "init", "--hub", "acme/shop-api")).code).toBe(0);
+    const agent = (w: string) => read(dir, `.claude/agents/cupola-${w}.md`);
+    // By default the operator is small and compacts early; judge and builder take the session's model.
+    expect(agent("operator")).toMatch(
+      /^---\nname: cupola-operator\n[\s\S]*\nmodel: haiku\nautoCompactWindow: 100000\n---\n/,
+    );
+    expect(agent("judge")).toMatch(/^---\nname: cupola-judge\n/);
+    expect(agent("judge")).not.toMatch(/\nmodel:|autoCompactWindow/);
+    expect(agent("builder")).not.toMatch(/\nmodel:|autoCompactWindow/);
+    expect(
+      JSON.parse(read(dir, ".cupola/manifest.json")).files[".claude/agents/cupola-judge.md"],
+    ).toMatchObject({ owner: "cupola" });
+
+    const config = JSON.parse(read(dir, ".cupola/config.json"));
+    config.workers = { judge: { model: "opus" }, operator: { model: "sonnet" } };
+    writeFileSync(join(dir, ".cupola/config.json"), JSON.stringify(config));
+    const { code, json } = await cupola(dir, "update");
+    expect(code).toBe(0);
+    expect(json.written).toEqual(
+      expect.arrayContaining([
+        ".claude/agents/cupola-judge.md",
+        ".claude/agents/cupola-operator.md",
+      ]),
+    );
+    expect(agent("judge")).toMatch(/\nmodel: opus\n---/);
+    // A worker that is named takes only what is given: no compaction setting is carried over.
+    expect(agent("operator")).toMatch(/\nmodel: sonnet\n---/);
+    expect(agent("builder")).not.toMatch(/\nmodel:/);
+  });
+
+  it("refuses a compaction window Claude Code would not take", async () => {
+    const dir = repo();
+    await cupola(dir, "init", "--hub", "acme/shop-api");
+    const config = JSON.parse(read(dir, ".cupola/config.json"));
+    config.workers = { operator: { compact_window: 50000 } };
+    writeFileSync(join(dir, ".cupola/config.json"), JSON.stringify(config));
+    expect((await cupola(dir, "update")).code).not.toBe(0);
+  });
+
   it("names the default component in kebab case", async () => {
     const base = mkdtempSync(join(tmpdir(), "cupola-install-"));
     const dir = join(base, "My_Repo");
@@ -262,7 +303,7 @@ describe("the cc-sdd engine", () => {
     expect(manifest.engine).toEqual({ kind: "cc-sdd", version: "3.1.0", language: "en" });
     expect(manifest.files[KIRO_IMPL]).toMatchObject({
       owner: "engine-patched",
-      patches: ["invoke-kiro-impl"],
+      patches: ["invoke-kiro-impl", "kiro-impl-workers"],
     });
     expect((await cupola(dir, "update")).json).toMatchObject({ written: [], conflicts: [] });
     expect((await cupola(dir, "doctor")).json.warnings).not.toEqual(

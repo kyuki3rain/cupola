@@ -16,12 +16,12 @@ export function templateFile(name: string): string {
 export function templateKinds(): Map<string, string> {
   const kinds = new Map<string, string>();
   for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+    if (!entry.isFile() || !/\.(md|qnt)$/.test(entry.name)) continue;
     const full = join(entry.parentPath, entry.name);
     const rel = full.slice(root.length).replaceAll("\\", "/");
     // `install/` holds what `cupola update` writes into a project, not templates to print.
     if (rel.startsWith("install/")) continue;
-    kinds.set(rel.replace(/\.md$/, ""), full);
+    kinds.set(rel.replace(/\.(md|qnt)$/, ""), full);
   }
   // The steering a project owns, for the dialogue that writes or grows it (cupola-init).
   for (const name of ["operations", "principles", "e2e"]) {

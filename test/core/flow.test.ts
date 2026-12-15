@@ -127,6 +127,7 @@ describe("one epic with one light spec, from its creation to its release", () =>
     });
     expect(next.json.phases).toEqual([
       "acceptance",
+      "model",
       "design",
       "impl",
       "mutation",

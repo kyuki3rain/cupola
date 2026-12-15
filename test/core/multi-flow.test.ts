@@ -146,7 +146,11 @@ describe("two specs in one repository, through G3", () => {
     git(conflict.json.worktree, "add", "src/pay.txt");
     expect((await cupola(w, ["run", "sync", "shop", ...S1])).json.kind).toBe("synced");
     const accept = await acceptEpic(w, "shop");
-    expect(accept.phase).toMatchObject({ phase: "accept", skill: "cupola-phase-accept" });
+    expect(accept.phase).toMatchObject({
+      phase: "accept",
+      skill: "cupola-phase-accept",
+      worker: "judge",
+    });
     expect(accept.phase.given.trees).toHaveLength(1);
     expect(accept.phase.given.trees[0].worktree).toMatch(/hub\.worktrees\/epic-shop$/);
     expect(accept.rec.next).toMatchObject({ kind: "run", step: "open-g3" });

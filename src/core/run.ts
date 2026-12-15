@@ -42,6 +42,7 @@ import {
 import {
   ACCEPT_PHASE,
   ACCEPT_SKILL,
+  ACCEPT_WORKER,
   acceptProgress,
   BASE_MOVED_RESTART,
   LOCKING_PHASES,
@@ -420,8 +421,8 @@ export interface PhaseGiven {
   /** Set when the base was taken in at the gate: refresh notes that cite test counts or other figures. */
   baseMoved?: string;
   /**
-   * For a review: which round this is, and how many a spec gets before findings go to a person
-   * (`of` is the same number as `maxRounds`).
+   * For a review: which round this is, and how many a work gets; the last round's findings are fixed
+   * and the work goes on without another review (`of` is the same number as `maxRounds`).
    */
   review?: { round: number; maxRounds: number; of: number };
   /** The shared e2e environments the phase may use: it holds them until it is recorded. */
@@ -780,6 +781,7 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
     kind: "phase",
     phase: plan.phase,
     skill: plan.skill,
+    worker: plan.worker,
     phases: plan.phases,
     given,
   };
@@ -1022,6 +1024,7 @@ export async function runAccept(ctx: Ctx, work: string, lock: LockOptions) {
     kind: "phase",
     phase: ACCEPT_PHASE,
     skill: ACCEPT_SKILL,
+    worker: ACCEPT_WORKER,
     phases: [ACCEPT_PHASE],
     given,
   };

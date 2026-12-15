@@ -21,10 +21,11 @@ project's usual language.
 - Commit and push before you write the outcome. Never put the outcome file in the repository.
 - When `redoReason` is given, it is why you are here again: read it **first** and address it before
   anything else. In the review phase only, `given.review.round` and `given.review.maxRounds` say which attempt it is on
-  and how many it gets (a finding in the last round is `blocked`, not `redo`). When the
+  and how many it gets (a finding in the last round is still a `redo`; once it is fixed, the run goes on
+  without another review). When the
   redo happened because the base branch moved (the reason says so), refresh every figure your notes quote
   (test counts, file counts, command output) by running the commands again: old numbers are wrong now.
-- **Catalog entries checked again.** When `redoReason` says the base was taken in and lists catalog entries
+- **Catalog entries checked again.** When an area's model changed on either side, first write its traces again (`cupola model traces <area>`: git merged the models, not the traces), and run its conformance test (`@model <area>`) with the entries' tests. When `redoReason` says the base was taken in and lists catalog entries
   changed on this branch and on the base that came in, the catalog is not locked, so git may have merged an
   entry recorded for behavior the other side changed. Run the tests of every entry listed (`@req <entry id>`),
   and of any entry whose behavior the other side's code may change; an entry verified by hand is checked
@@ -110,12 +111,20 @@ need them). Commit and push. `done`.
 ### build
 
 Implement what the note says, with the tests that verify the goals, in small commits. Follow the
-project's conventions. Run the project's own checks (build, type check, lint, tests) before you finish;
+project's conventions. When the project keeps a catalog, a behavior this spec adds, changes or retires gets
+its entry, and the area's behavior model (`<area>.qnt` beside it, `cupola template behavior-model`) changes
+with it, written from the goals before the code: each entry names what in the model states it (`model:`),
+a detail the goals left open is a named table or definition, and only appearance, external or timing
+behavior says `model: none: <kind>: <why>`. The logic the model states lives in a pure core behind a thin
+adapter, and the area's conformance test (`@model <area>`) replays its traces (`cupola model traces <area>`
+writes them to `<area>.traces/`; `CUPOLA_TRACES` names another directory when set) on that core, comparing
+every state. `cupola model check`, `cupola model traces --check` and `cupola check` must pass. Run the project's own checks (build, type check, lint, tests) before you finish;
 they must pass. Commit and push. `done`; `redo` from `note` when the note turns out wrong.
 
 ### verify
 
-Do not write production code. Run every goal's `verify` from the epic, and the project's full checks, and
+Do not write production code. Run every goal's `verify` from the epic, the project's full checks, and, when
+the project keeps a catalog, `cupola model check` and `cupola model traces --check`, and
 read the result honestly. If a goal's verification passes only because the test is weak (it would pass
 without the change), say so: that is a `redo` from `build` with the reason. Record the commands and their
 results in one line in the note's outcome, and add to the design note, in a section after `## How to try`
@@ -136,8 +145,8 @@ run (internal IDs, redirect tricks, no expected output, steps that need the auth
 nothing of what the goals promise or of how the feature combines with what is already there. A missing or
 unrunnable one is a `redo` from `build` (or `note`), reported as a finding. Fix nothing here. No findings: `done`. Findings
 that need code changes: `redo` from `build` (or `note`, if the approach is wrong), with the findings as the
-note, most important first, as long as `given.review.round` is below `given.review.maxRounds`; in the last round the same
-findings are `blocked`, listing them, because a person decides then. Do not redo for matters of taste. A finding that conflicts with a person's
+note, most important first, in the last round too (`given.review.round` equal to `given.review.maxRounds`): once
+those are fixed the run goes on without another review, so write them precisely enough for that. Do not redo for matters of taste. A finding that conflicts with a person's
 decision, or that only a person changing the epic can settle, is `blocked`, never `redo`.
 
 ## A runbook spec

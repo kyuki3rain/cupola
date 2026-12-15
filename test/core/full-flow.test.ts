@@ -73,6 +73,7 @@ describe("one epic with one full spec", () => {
       feature: "csv-export-api",
       notes: ".cupola/epics/csv-export/api/notes",
     });
+    await step(); // model
     await step(); // design: nothing is skipped
     await step(); // impl
     await step(); // mutation
@@ -81,7 +82,11 @@ describe("one epic with one full spec", () => {
     const round1 = await step({ outcome: "redo", from: "impl", note: "the header is missing" });
     expect(round1.next.given.review).toEqual({ round: 1, maxRounds: 3, of: 3 });
     const again = await cupola(w, ["run", "next", T, ...S1]);
-    expect(again.json).toMatchObject({ phase: "impl", skill: "cupola-phase-spec" });
+    expect(again.json).toMatchObject({
+      phase: "impl",
+      skill: "cupola-phase-spec",
+      worker: "builder",
+    });
     expect(again.json.given.redoReason).toBe("the header is missing");
     await cupola(w, ["run", "record", T, ...S1], { stdin: { outcome: "done" } });
     await step(); // mutation
@@ -90,6 +95,7 @@ describe("one epic with one full spec", () => {
     expect(round2.next.given.review).toEqual({ round: 2, maxRounds: 3, of: 3 });
     expect(order.map(([phase]) => phase)).toEqual([
       "acceptance",
+      "model",
       "design",
       "impl",
       "mutation",
@@ -101,6 +107,7 @@ describe("one epic with one full spec", () => {
     ]);
     expect(Object.fromEntries(order)).toEqual({
       acceptance: "cupola-phase-spec",
+      model: "cupola-phase-model",
       design: "cupola-phase-spec",
       impl: "cupola-phase-spec",
       mutation: "cupola-phase-mutation",
@@ -110,7 +117,11 @@ describe("one epic with one full spec", () => {
 
     // e2e: the plan names a pool; both its environments are held by others, so the phase waits.
     const plan = await cupola(w, ["run", "next", T, ...S1]);
-    expect(plan.json).toMatchObject({ phase: "e2e", skill: "cupola-phase-e2e" });
+    expect(plan.json).toMatchObject({
+      phase: "e2e",
+      skill: "cupola-phase-e2e",
+      worker: "operator",
+    });
     expect(plan.json.given.locks).toBeUndefined();
     expect(plan.json.given.e2e.profile).toBe(".kiro/steering/e2e.md");
     const unknown = await cupola(w, ["run", "record", T, ...S1], {
@@ -196,12 +207,12 @@ describe("one epic with one full spec", () => {
     const w = await started();
     const seen = await runPhases(
       w,
-      ["acceptance", "design", "impl", "mutation", "doc", "review"],
+      ["acceptance", "model", "design", "impl", "mutation", "doc", "review"],
       T,
       undefined,
       { design: { outcome: "done", skip: ["e2e"] } },
     );
-    expect(seen).toEqual(["acceptance", "design", "impl", "mutation", "doc", "review"]);
+    expect(seen).toEqual(["acceptance", "model", "design", "impl", "mutation", "doc", "review"]);
     // No e2e phase: the next thing is the gate.
     const gate = await cupola(w, ["run", "next", T, ...S1]);
     expect(gate.json).toMatchObject({ reason: "gate", gate: "G2", opened: true });

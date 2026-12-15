@@ -78,6 +78,7 @@ export async function updateCommand(io: Io, opts: InstallOptions): Promise<numbe
       { keep: opts.keep ?? [], takeNew: opts.takeNew ?? [] },
       { language: ENGINE_LANGUAGE, ...(io.engine ? { generate: io.engine } : {}) },
       (await isHub(root, config)) ? config.paths.adr : null,
+      config.workers,
     ),
   );
 }
@@ -112,6 +113,7 @@ export async function initCommand(io: Io, opts: InstallOptions): Promise<number>
         {},
         { language: ENGINE_LANGUAGE, ...(io.engine ? { generate: io.engine } : {}) },
         (await isHub(root, config)) ? config.paths.adr : null,
+        config.workers,
       ),
       INIT_NEXT,
     );
@@ -159,6 +161,7 @@ export async function initCommand(io: Io, opts: InstallOptions): Promise<number>
       {},
       { language: ENGINE_LANGUAGE, ...(io.engine ? { generate: io.engine } : {}) },
       (await isHub(root, parseConfig(text))) ? parseConfig(text).paths.adr : null,
+      parseConfig(text).workers,
     ),
     INIT_NEXT,
   );
