@@ -35,7 +35,11 @@ unusable one is a finding to fix (`redo` from `impl`).
    that core and compares every state; every `model: none` is truly appearance, external, or timing (logic
    around a UI or an external call is not); and a detail the goals left open is a named table or definition,
    not buried in an expression. Run `cupola model check` and `cupola model traces --check` yourself: a
-   failure is a finding (`redo` from `impl`, or from `model` when the model is what is wrong).
+   failure is a finding (`redo` from `impl`, or from `model` when the model is what is wrong). An entry that
+   names a model is tested by the conformance test as well as by the tests tagged with its ID. In a catalog
+   run, which changes no production code, logic that is not a pure core is not a finding to fix: report it
+   as a finding of the outcome (`findings`, as the catalog phases do), and the CLI opens an epic to separate
+   it.
 2. Triage each finding, in this order:
    - Already answered by the work (the requirements, the design, the tests)? Note where, and drop it.
    - Would it change a goal or a contract, conflict with a person's decision, or need a person to change the

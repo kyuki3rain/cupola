@@ -33,7 +33,9 @@ change the log, and do not run `cupola run`. Write notes in English.
 2. With the project's mutation tool for its language (Stryker, mutmut, PIT, cargo-mutants, go-mutesting),
    run it on the code those tests cover; otherwise make a few targeted manual mutations per behavior (flip a
    condition, drop a call, change a constant) and run its tests. A mutation is caught only by a test that
-   runs and fails on the result (an assertion), never by a run that fails to start.
+   runs and fails on the result (an assertion), never by a run that fails to start. An entry's tests are the
+   ones tagged with its ID and, for an entry that names its area's model, the conformance test
+   (`@model <area>`): the model states the entry, and that test holds the code to the model.
 3. A mutation that survives while breaking what the behavior promises means it is **not met yet**, like a
    failing test: add a test derived from the statement of the behavior (what a user of the component
    observes, never the mutation, the code's structure, or mocks), tag it as the others, and run the mutation
