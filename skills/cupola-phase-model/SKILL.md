@@ -51,7 +51,7 @@ the goals here flows into all of it. Write it from what was agreed, never from w
    - each detail you settled as a named table or definition;
    - state (every model has it, even one of pure functions, which keeps the last result): `init`, `step` choosing among one action per operation a user can do (`any { … }`, each
      action named after its operation, its inputs chosen with `nondet` from small sets that include the
-     corners — empty, duplicates, case, the limits), and `properties`, every promise that holds in every state;
+     input classes it takes — empty, one, duplicates, letter case, surrounding and inner spaces, punctuation and symbols, letters beyond ASCII, the limits), and `properties`, every promise that holds in every state;
    - the examples the goals give, with their concrete values, as `run <name>Test`.
    Then each entry's `model:` names what states it. Only behavior no model can hold says `model: none: <kind>:
    <why>` — `appearance`, `external`, or `timing` — and logic around a UI or an external call is still logic.

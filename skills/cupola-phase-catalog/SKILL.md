@@ -83,7 +83,9 @@ still true, and change the others only as the decisions say. Do not duplicate an
    entry a plain tagged test.
 2. **Pin** the important entries that no test checks: write a test of the current behavior, tagged, in the
    project's own test style and place. Important means a user would notice if it changed. It checks what a user
-   of the component observes, never its structure or internals.
+   of the component observes, never its structure or internals. Go through every entry once against each input
+   class its operation takes (empty, one, duplicates, letter case, surrounding and inner spaces, punctuation and symbols, letters beyond ASCII, the limits), and pin what the code does with each: what an entry leaves
+   unpinned for one class, a mutant finds later, one review round at a time.
 3. Run the tests you touched; they must pass (they describe what the code does now). Set each entry's `verified`
    from what is now true. When a test shows an entry says something the code does not do, correct the entry to
    the code and say so in the notes. When it shows the code does something that looks wrong, take the entry (and

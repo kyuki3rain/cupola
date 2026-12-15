@@ -4,7 +4,7 @@
 //
 // - One module, and it has state: `init`, `step`, and `properties`. `step` chooses among one action per
 //   operation a user can do (`action step = any { addAction, removeAction }`), each choosing its inputs with
-//   `nondet` from small sets that reach the corners (empty, duplicates, case, the limits). The traces record
+//   `nondet` from small sets that reach every input class the operation takes: empty, one, duplicates, letter case, surrounding and inner spaces, punctuation and symbols, letters beyond ASCII, the limits. The traces record
 //   the action taken and the inputs chosen (`mbt::actionTaken`, `mbt::nondetPicks`): that is what the
 //   conformance test replays, so even an area of pure functions keeps the last result in a `var`.
 // - Pure definitions (`pure def`) for the logic; a decision that could have gone another way is a table or a
