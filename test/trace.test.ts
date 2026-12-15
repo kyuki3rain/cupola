@@ -689,7 +689,15 @@ describe("behavior models", () => {
 
     // A mutant's traces go elsewhere, and leave the committed ones alone.
     const mutant = join(dir, "mutant.qnt");
-    writeFileSync(mutant, STATEFUL.replace("if (who == owner)", "if (true)"));
+    // It breaks its own example and property on purpose: its traces are still written, for the
+    // conformance test alone to catch it.
+    writeFileSync(
+      mutant,
+      STATEFUL.replace("shares.union(Set(address))", 'shares.union(Set(address, "zed"))').replace(
+        "shares.size() <= 2",
+        "shares.size() <= 1",
+      ),
+    );
     const out = join(dir, "mutant-traces");
     expect(
       (await cupola(dir, "model", "traces", "sharing", "--model", mutant, "--out", out)).code,

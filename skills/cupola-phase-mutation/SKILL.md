@@ -44,12 +44,14 @@ change the log, and do not run `cupola run`. Write notes in English.
 5. **Mutate the model too.** For each behavior model the diff changes (`<area>.qnt` beside the catalog), copy it
    outside the repository and make a few mutants, each changing one thing the entries promise: a row of a
    decision table, a condition or a result of an operation (never a property alone: properties are not
-   replayed). For each, `cupola model traces <area> --model <mutant> --out <dir>` (a mutant that fails its own
-   examples or properties is already caught by the model: note it and go on), then run the conformance test
+   replayed). For each, `cupola model traces <area> --model <mutant> --out <dir>` (it does
+   not check the mutant's examples or properties: the conformance test alone must catch it, so a mutant that
+   only its examples catch is still missed), then run the conformance test
    (`@model <area>`) with `CUPOLA_TRACES=<dir>`. It must fail: the code still does what the real model says,
    so the mutant's traces disagree with it. A mutant whose traces the code still passes means the traces do
    not reach that behavior: make the model's `step` choose the inputs that reach it (smaller sets, the
-   corner values), regenerate with `cupola model traces <area>`, and run the mutant again until it is caught.
+   corner values), regenerate with `cupola model traces <area>`, and run the mutant again until it is caught. An example that checks only its last state lets mutants through: give it an `expect` for each thing
+   it promises.
    A mutant that gives the very same traces changes nothing a user can see: list it.
 6. Write `<given.notes>/mutation.md`, one line per behavior: the mutations made, caught at once, caught after a
    test was added (which), or why unverified; and per model, the mutants, caught or why not. Run the project's

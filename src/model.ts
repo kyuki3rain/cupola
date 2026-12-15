@@ -227,12 +227,16 @@ export async function generateTraces(
   root: string,
   path: string,
   parsed: ParsedModel,
+  /** A mutant's traces: its examples and properties are not checked, since it breaks them on purpose. */
+  mutant = false,
 ): Promise<{ files: Map<string, string>; problems: string[] }> {
   const dir = await mkdtemp(join(tmpdir(), "cupola-traces-"));
   const problems: string[] = [];
   try {
-    const test = await quint(root, ["test", path, "--seed", RUN.seed]);
-    if (test.code !== 0) problems.push(`an example fails: ${firstLines(test.out, 6)}`);
+    if (!mutant) {
+      const test = await quint(root, ["test", path, "--seed", RUN.seed]);
+      if (test.code !== 0) problems.push(`an example fails: ${firstLines(test.out, 6)}`);
+    }
     if (!parsed.stateful) problems.push("it has no state (a var), so there is nothing to replay");
     else {
       const run = await quint(root, [
@@ -244,8 +248,7 @@ export async function generateTraces(
         "init",
         "--step",
         "step",
-        "--invariant",
-        "properties",
+        ...(mutant ? [] : ["--invariant", "properties"]),
         "--max-samples",
         String(TRACES.count),
         "--n-traces",

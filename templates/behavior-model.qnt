@@ -10,7 +10,8 @@
 // - Pure definitions (`pure def`) for the logic; a decision that could have gone another way is a table or a
 //   definition of its own, named, so that a reader sees it and an entry can name it.
 // - `properties`: every promise that holds in every state, joined with `and`.
-// - The examples the goals and entries give are `run <name>Test`; `cupola model check` runs them.
+// - The examples the goals and entries give are `run <name>Test`; `cupola model check` runs them. Give an
+//   example an `expect` for each thing it promises, not only for its last state.
 // - Behavior that cuts across areas (where data is kept, usage errors) lives in the area that owns it; another
 //   area's model uses a stand-in for it rather than repeating it.
 //

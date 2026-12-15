@@ -149,7 +149,12 @@ export async function modelTraces(
       for (const message of parsed.errors) problems.push({ file: path, message });
       continue;
     }
-    const { files, problems: failed } = await generateTraces(root, path, parsed);
+    const { files, problems: failed } = await generateTraces(
+      root,
+      path,
+      parsed,
+      opts.model !== undefined,
+    );
     for (const message of failed) problems.push({ file: path, message });
     if (failed.length > 0) continue;
     if (!opts.check) {
