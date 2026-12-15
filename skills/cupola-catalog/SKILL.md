@@ -33,7 +33,7 @@ agents read, in English. IDs and keys stay English.
    its `component`, and a state other than `done` or `stopped`), do not create another: report its state and
    exactly its `step`, and stop.
 2. **The decisions.** Given a decisions file, use it. Called directly, run `cupola-phase-reconcile` first, in a
-   fresh agent (Agent tool, foreground), for this component: it compares the catalog with the code and writes
+   fresh `cupola-judge` agent (Agent tool, `subagent_type` `cupola-judge`, foreground), for this component: it compares the catalog with the code and writes
    the file. A component with no catalog yet gives a file with no entries.
 3. `cupola catalog new <component> --decisions <file> --from "<the request in a line>" --json`
    (`--serves <case>` for each case it meets). It creates the work, which runs at once: a catalog passes no G1.

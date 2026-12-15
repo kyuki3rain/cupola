@@ -6,6 +6,10 @@ them forward when a second method exists.
 
 ## Unreleased
 
+### Added
+
+- Workers. Every agent a run starts is one of three workers — `judge` (work nothing mechanical can check), `builder` (work tests check, with the wide context of the code), and `operator` (set steps with a plain result) — and `run next` gives the worker with each phase. `workers` in `.cupola/config.json` sets each one's model and compaction window; `cupola update` installs them as Claude Code agents (`.claude/agents/cupola-<worker>.md`). By default `operator` runs on Haiku and compacts at 100000 tokens, and the others take the session's model. cc-sdd's `kiro-impl` dispatches its implementers, reviewers and debuggers as `builder`.
+
 ### Changed
 
 - A component's catalog is no longer locked. Two epics, or a catalog and an epic, that change the same component run at the same time. Before a merge into the default branch (the G2 of a one-spec epic, a catalog's G2, G3) and before each phase, the run takes in a default branch that moved when either side changed catalog entries since they parted, and sends a branch past its tests back to them with the entries each side changed; the phase checks them again by their tests and resolves one that no longer holds as behavior. `changes_catalog` in an epic is read and ignored; a `catalog:<component>` request already in a log is still freed by `run finish`.

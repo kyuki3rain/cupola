@@ -42,6 +42,7 @@ import {
 import {
   ACCEPT_PHASE,
   ACCEPT_SKILL,
+  ACCEPT_WORKER,
   acceptProgress,
   BASE_MOVED_RESTART,
   LOCKING_PHASES,
@@ -780,6 +781,7 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
     kind: "phase",
     phase: plan.phase,
     skill: plan.skill,
+    worker: plan.worker,
     phases: plan.phases,
     given,
   };
@@ -1022,6 +1024,7 @@ export async function runAccept(ctx: Ctx, work: string, lock: LockOptions) {
     kind: "phase",
     phase: ACCEPT_PHASE,
     skill: ACCEPT_SKILL,
+    worker: ACCEPT_WORKER,
     phases: [ACCEPT_PHASE],
     given,
   };

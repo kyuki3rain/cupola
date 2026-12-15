@@ -81,7 +81,7 @@ the person wrote in; they may write in any language and you read it.
      later: call `cupola-case`.
    - **Record what a component does today** (the catalog has no entry for it, or the catalog and the code have
      drifted apart): call `cupola-catalog <component>`. When it is unclear which side is the truth (the
-     request says the two differ, but not which is right), first compare them: start a fresh agent with
+     request says the two differ, but not which is right), first compare them: start a fresh `cupola-judge` agent (`subagent_type` `cupola-judge`) with
      `cupola-phase-reconcile` for the component. It proposes, per difference, a catalog (record the code as it
      is), an epic (restore what was intended), or nothing, and writes a decisions file. Then call
      `cupola-catalog <component> --decisions <file>`: it creates the catalog with those decisions, and an epic

@@ -73,9 +73,39 @@ export const LOCKING_PHASES: readonly string[] = ["e2e"];
 /** Phases a earlier phase may list as not applying (a project with no e2e environment for the component). */
 export const SKIPPABLE: readonly string[] = ["e2e"];
 
+/**
+ * The kinds of agent a run starts (docs/guide.md, "Workers"), by who can tell whether its work is right:
+ * `judge` — nothing mechanical can, so a wrong judgment flows downstream (goals into tests, designs,
+ * reviews, the catalog's drafts); `builder` — tests tell, but the work needs the wide context of the code;
+ * `operator` — the steps are set and their result is plain (a spec runner's loop, running the e2e checks).
+ * Each is configured in `.cupola/config.json` (`workers`) and installed as an agent.
+ */
+export const WORKERS = ["judge", "builder", "operator"] as const;
+export type Worker = (typeof WORKERS)[number];
+
+const PHASE_WORKERS: Record<Mode, Record<string, Worker>> = {
+  light: { note: "judge", build: "builder", verify: "builder", review: "judge" },
+  full: {
+    acceptance: "judge",
+    design: "judge",
+    impl: "builder",
+    mutation: "builder",
+    doc: "builder",
+    review: "builder",
+    e2e: "operator",
+  },
+  catalog: { draft: "judge", pin: "builder", mutation: "builder", review: "builder" },
+};
+
+/** The worker that runs a phase: given by the CLI with the phase, like its skill. */
+export function workerOf(mode: Mode, phase: string): Worker {
+  return PHASE_WORKERS[mode][phase] ?? "builder";
+}
+
 /** The epic's own phase, run once every spec passed G2 and before G3 opens. */
 export const ACCEPT_PHASE = "accept";
 export const ACCEPT_SKILL = "cupola-phase-accept";
+export const ACCEPT_WORKER: Worker = "judge";
 
 /** Where a spec goes back to when its G2 is answered No-Go and the reason names no phase. */
 export const REJECT_RESTART: Record<Mode, string> = {
