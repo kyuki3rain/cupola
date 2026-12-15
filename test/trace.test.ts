@@ -473,6 +473,9 @@ describe("cupola check", () => {
       .replace("### sharing.audited-by-hand", "### sharing.old-share")
       .replace("A list owner shares", "{{who}} shares");
     writeFileSync(join(dir, ".cupola/behavior/api", "sharing.md"), broken);
+    // A catalog keeps only its notes under the epics: no epic.md is missing there.
+    mkdirSync(join(dir, ".cupola/epics/api-catalog/notes"), { recursive: true });
+    writeFileSync(join(dir, ".cupola/epics/api-catalog/notes/draft.md"), "notes\n");
     const { code, json } = await cupola(dir, "check");
     expect(code).toBe(1);
     const messages = json.problems.map((p: { message: string }) => p.message);
@@ -486,6 +489,7 @@ describe("cupola check", () => {
         "template placeholder left ({{…}})",
       ]),
     );
+    expect(messages).not.toContain("no epic.md: an epic's folder holds it");
   });
 
   it("warns, without failing, about a spec with no goal", async () => {

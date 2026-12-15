@@ -171,6 +171,12 @@ async function checkEpics(root: string, config: Config): Promise<Problem[]> {
     const path = epicPath(config.paths, id);
     const text = await here.read(path);
     if (text === undefined) {
+      // A catalog keeps only its notes here: it has no epic.
+      const inside = [
+        ...(await here.dirs(`${epics}/${id}`)),
+        ...(await here.list(`${epics}/${id}`)),
+      ];
+      if (inside.length > 0 && inside.every((n) => n === "notes")) continue;
       problems.push({ file: `${epics}/${id}`, message: "no epic.md: an epic's folder holds it" });
       continue;
     }
