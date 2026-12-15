@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -29,25 +29,55 @@ When a list's owner shares it with an email address, the API creates one share
 and answers \`201\`.
 - origin: catalog catalog-api-sharing
 - verified: test
+- model: share
 
 ### sharing.only-owner-can-share
 When anyone other than the owner tries to share a list, the API answers \`404\`.
 - origin: catalog catalog-api-sharing
 - verified: test
+- model: share, onlyOwnerShares
 
 ### sharing.invites-expire
 Invitations expire after 14 days.
 - origin: catalog catalog-api-sharing
 - verified: none
+- model: none: timing: an invitation's age is wall-clock time
 - mark: known-issue invitations-never-expire
 
 ### sharing.audited-by-hand
 Sharing is reviewed by support each month.
 - origin: catalog catalog-api-sharing
 - verified: manual: monthly support review
+- model: none: external: support reviews it outside the system
 
 ## Retired
 - \`sharing.old-share\` → \`sharing.owner-shares-by-email\` (catalog-api-sharing)
+`;
+
+const SHARING_MODEL = `module sharing {
+  type Share = { owner: str, with: str }
+  pure def share(shares: Set[Share], who: str, owner: str, address: str): Set[Share] =
+    if (who == owner) shares.union(Set({ owner: owner, with: address })) else shares
+  pure def onlyOwnerShares(who: str, owner: str): bool = who == owner
+  run strangerSharesNothingTest = assert(share(Set(), "eve", "ann", "bob") == Set())
+}
+`;
+
+/** A model with state: who shares with whom, by named actions so that traces say which was taken. */
+const STATEFUL = `module sharing {
+  pure def share(shares: Set[str], who: str, owner: str, address: str): Set[str] =
+    if (who == owner) shares.union(Set(address)) else shares
+  pure def onlyOwnerShares(who: str, owner: str): bool = who == owner
+  var shares: Set[str]
+  action init = shares' = Set()
+  action annShares = nondet address = Set("bob", "cy").oneOf()
+    shares' = share(shares, "ann", "ann", address)
+  action eveShares = nondet address = Set("bob", "cy").oneOf()
+    shares' = share(shares, "eve", "ann", address)
+  action step = any { annShares, eveShares }
+  val properties = shares.size() <= 2
+  run annSharesTest = init.then(shares' = share(shares, "ann", "ann", "bob")).expect(shares == Set("bob"))
+}
 `;
 
 describe("parseArea", () => {
@@ -72,7 +102,8 @@ describe("parseArea", () => {
       line: 18,
     });
     expect(a.entries[2]?.mark).toBe("known-issue invitations-never-expire");
-    expect(a.retired).toEqual([{ id: "sharing.old-share", line: 41 }]);
+    expect(a.retired).toEqual([{ id: "sharing.old-share", line: 45 }]);
+    expect(a.entries[1]?.model).toBe("share, onlyOwnerShares");
   });
 });
 
@@ -281,6 +312,7 @@ function repo(): string {
   );
   mkdirSync(join(dir, ".cupola/behavior/api"), { recursive: true });
   writeFileSync(join(dir, ".cupola/behavior/api", "sharing.md"), area);
+  writeFileSync(join(dir, ".cupola/behavior/api", "sharing.qnt"), SHARING_MODEL);
   mkdirSync(join(dir, "services", "api", "test"), { recursive: true });
   writeFileSync(
     join(dir, "services", "api", "test", "share.test.ts"),
@@ -441,6 +473,9 @@ describe("cupola check", () => {
       .replace("### sharing.audited-by-hand", "### sharing.old-share")
       .replace("A list owner shares", "{{who}} shares");
     writeFileSync(join(dir, ".cupola/behavior/api", "sharing.md"), broken);
+    // A catalog keeps only its notes under the epics: no epic.md is missing there.
+    mkdirSync(join(dir, ".cupola/epics/api-catalog/notes"), { recursive: true });
+    writeFileSync(join(dir, ".cupola/epics/api-catalog/notes/draft.md"), "notes\n");
     const { code, json } = await cupola(dir, "check");
     expect(code).toBe(1);
     const messages = json.problems.map((p: { message: string }) => p.message);
@@ -454,6 +489,7 @@ describe("cupola check", () => {
         "template placeholder left ({{…}})",
       ]),
     );
+    expect(messages).not.toContain("no epic.md: an epic's folder holds it");
   });
 
   it("warns, without failing, about a spec with no goal", async () => {
@@ -545,4 +581,128 @@ describe("cupola check", () => {
       "template placeholder left ({{…}})",
     );
   });
+});
+
+describe("behavior models", () => {
+  const areaFile = (dir: string) => join(dir, ".cupola/behavior/api", "sharing.md");
+  const modelFile = (dir: string) => join(dir, ".cupola/behavior/api", "sharing.qnt");
+  const messages = async (dir: string) =>
+    (await cupola(dir, "check")).json.problems.map((p: { message: string }) => p.message);
+
+  it("needs every entry to name its model, or say which kind of behavior no model holds", async () => {
+    const dir = repo();
+    writeFileSync(
+      areaFile(dir),
+      area
+        .replace("- model: share\n", "")
+        .replace("none: timing: an invitation's age", "none: tedious: an invitation's age")
+        .replace("- model: share, onlyOwnerShares", "- model: share, ownerOnly"),
+    );
+    expect(await messages(dir)).toEqual(
+      expect.arrayContaining([
+        "sharing.owner-shares-by-email has no model (a name in sharing.qnt, or none: <kind>: <why>)",
+        "sharing.invites-expire: model: none takes one of appearance, external, timing, not tedious",
+        "sharing.only-owner-can-share: model names ownerOnly, which sharing.qnt does not declare",
+      ]),
+    );
+  });
+
+  it("needs a model beside every area with entries, and one that Quint reads", async () => {
+    const dir = repo();
+    rmSync(modelFile(dir));
+    writeFileSync(join(dir, ".cupola/behavior/api", "stray.qnt"), "module stray {}\n");
+    expect(await messages(dir)).toEqual(
+      expect.arrayContaining([
+        "sharing has no model: write .cupola/behavior/api/sharing.qnt (`cupola template behavior-model`)",
+        "no area stray.md beside it: a model belongs to an area",
+      ]),
+    );
+    writeFileSync(modelFile(dir), SHARING_MODEL.replace("address: str", "to: str"));
+    expect((await messages(dir)).join("\n")).toMatch(/line 3: \[QNT101\] Built-in name 'to'/);
+  });
+
+  it("runs the examples and, for a model with state, its properties over random runs", async () => {
+    const dir = repo();
+    const stateful = STATEFUL;
+    writeFileSync(modelFile(dir), stateful);
+    const ok = await cupola(dir, "model", "check");
+    expect(ok).toMatchObject({
+      code: 0,
+      json: {
+        ok: true,
+        models: [{ area: "sharing", examples: "passed", properties: "held" }],
+      },
+    });
+    writeFileSync(modelFile(dir), stateful.replace("shares.size() <= 2", "shares.size() <= 1"));
+    const broken = await cupola(dir, "model", "check", "sharing");
+    expect(broken.code).toBe(1);
+    expect(broken.json.models).toEqual([
+      expect.objectContaining({ examples: "passed", properties: "violated" }),
+    ]);
+    writeFileSync(modelFile(dir), stateful.replaceAll("init", "start"));
+    expect((await cupola(dir, "model", "check")).json.problems).toEqual([
+      expect.objectContaining({
+        message:
+          "a model has state (a var) and declares init, step, properties, so that its traces can be replayed; missing init",
+      }),
+    ]);
+  }, 120_000);
+
+  it("writes traces beside the model, the same each time, and checks a test replays them", async () => {
+    const dir = repo();
+    writeFileSync(modelFile(dir), STATEFUL);
+    const traces = join(dir, ".cupola/behavior/api/sharing.traces");
+    const first = await cupola(dir, "model", "traces");
+    expect(first.json).toMatchObject({ ok: true, models: [{ area: "sharing", traces: 30 }] });
+    const names = readdirSync(traces).sort();
+    expect(names.every((n) => /^run-\d+\.itf\.json$/.test(n))).toBe(true);
+    expect(names).toContain("run-0.itf.json");
+    const run = JSON.parse(readFileSync(join(traces, "run-0.itf.json"), "utf8"));
+    expect(run["#meta"]).toEqual({ format: "ITF", source: ".cupola/behavior/api/sharing.qnt" });
+    expect(run.states[1]["mbt::actionTaken"]).toMatch(/^(annShares|eveShares)$/);
+    const before = readFileSync(join(traces, "run-3.itf.json"), "utf8");
+    await cupola(dir, "model", "traces", "sharing");
+    expect(readFileSync(join(traces, "run-3.itf.json"), "utf8")).toBe(before);
+
+    // No test replays them yet.
+    const missing = await cupola(dir, "model", "traces", "--check");
+    expect(missing.code).toBe(1);
+    expect(missing.json.problems.map((p: { message: string }) => p.message)).toEqual([
+      expect.stringMatching(/^no conformance test: tag a test that replays .*sharing\.traces\/ /),
+    ]);
+    writeFileSync(
+      join(dir, "services", "api", "test", "sharing.model.test.ts"),
+      "// @model sharing: replays the traces on the core\n",
+    );
+    expect(await cupola(dir, "model", "traces", "--check")).toMatchObject({
+      code: 0,
+      json: { ok: true, models: [{ tests: ["services/api/test/sharing.model.test.ts"] }] },
+    });
+
+    // The model changed and the traces did not.
+    writeFileSync(modelFile(dir), STATEFUL.replaceAll('Set("bob", "cy")', 'Set("bob", "dee")'));
+    expect((await cupola(dir, "model", "traces", "--check")).json.problems).toEqual([
+      expect.objectContaining({
+        message: "the traces are not what the model gives now: run `cupola model traces sharing`",
+      }),
+    ]);
+
+    // A mutant's traces go elsewhere, and leave the committed ones alone.
+    const mutant = join(dir, "mutant.qnt");
+    // It breaks its own example and property on purpose: its traces are still written, for the
+    // conformance test alone to catch it.
+    writeFileSync(
+      mutant,
+      STATEFUL.replace("shares.union(Set(address))", 'shares.union(Set(address, "zed"))').replace(
+        "shares.size() <= 2",
+        "shares.size() <= 1",
+      ),
+    );
+    const out = join(dir, "mutant-traces");
+    expect(
+      (await cupola(dir, "model", "traces", "sharing", "--model", mutant, "--out", out)).code,
+    ).toBe(0);
+    expect(readdirSync(out)).toContain("run-0.itf.json");
+    expect(readFileSync(join(traces, "run-3.itf.json"), "utf8")).toBe(before);
+  }, 120_000);
 });

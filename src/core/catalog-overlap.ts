@@ -49,9 +49,20 @@ async function entriesAt(cwd: string, ref: string, dir: string): Promise<Seen> {
     } catch {
       continue;
     }
+    // An entry that names its area's model changes when the model does: what it promises is there.
+    const model = await git(cwd, ["show", `${ref}:${path.replace(/\.md$/, ".qnt")}`]).catch(
+      () => "",
+    );
     for (const e of area.entries)
       out.set(e.id, {
-        text: [e.statement, e.origin ?? "", e.verified ?? "", e.mark ?? ""].join("\n"),
+        text: [
+          e.statement,
+          e.origin ?? "",
+          e.verified ?? "",
+          e.mark ?? "",
+          e.model ?? "",
+          e.model && !e.model.startsWith("none") ? model : "",
+        ].join("\n"),
         verified: e.verified,
       });
   }

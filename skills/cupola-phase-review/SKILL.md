@@ -29,6 +29,18 @@ the note) as a stranger who will run it: it must exist, every step must be copy-
 output, in a throwaway directory, with no internal IDs, no redirect tricks, and it must cover the feature as
 a whole, including how it combines with what is already there. Run it yourself when you can. A missing or
 unusable one is a finding to fix (`redo` from `impl`).
+   It also checks the **behavior models** the spec changed (the `.qnt` files and the entries' `model:` in the
+   diff): the logic each model states lives in a pure core, not in a handler, a component, or a query, and
+   the adapter around it only calls and renders; the conformance test (`@model <area>`) replays the traces on
+   that core and compares every state; every `model: none` is truly appearance, external, or timing (logic
+   around a UI or an external call is not); a detail the goals left open is a named table or definition,
+   not buried in an expression; and a detail that bent to the code (`impl.md`) was
+   assumed (`model.md`) and bent for the code's reason. Run `cupola model check` and `cupola model traces --check` yourself: a
+   failure is a finding (`redo` from `impl`, or from `model` when the model is what is wrong). An entry that
+   names a model is tested by the conformance test as well as by the tests tagged with its ID. In a catalog
+   run, which changes no production code, logic that is not a pure core is not a finding to fix: report it
+   as a finding of the outcome (`findings`, as the catalog phases do), and the CLI opens an epic to separate
+   it.
 2. Triage each finding, in this order:
    - Already answered by the work (the requirements, the design, the tests)? Note where, and drop it.
    - Would it change a goal or a contract, conflict with a person's decision, or need a person to change the
@@ -42,10 +54,11 @@ unusable one is a finding to fix (`redo` from `impl`).
    answered, one line each. Commit and push.
 4. Outcome:
    - Nothing to fix: `done`.
-   - Findings to fix, and this is not the last round (`given.review.round` below `given.review.maxRounds`: only the review phase has `given.review`): `redo` from `impl`, the findings as the note, most important
-     first. Do not redo for matters of taste. Read `given.redoReason` and the earlier rounds in `review.md`
-     first: a finding already fixed is not raised again.
-   - Findings to fix in the last round: `blocked`, listing them: a person decides.
+   - Findings to fix: `redo` from `impl`, the findings as the note, most important first, in every round,
+     the last included (`given.review.round` equal to `given.review.maxRounds`). After the last round's
+     findings are fixed, the run goes on without another review: so in the last round, write each finding
+     precisely enough to be fixed without one. Do not redo for matters of taste. Read `given.redoReason`
+     and the earlier rounds in `review.md` first: a finding already fixed is not raised again.
    - The full test suite cannot finish here (too slow, an environment limit): `blocked`, saying what could not
      run, unless the verify phase already ran it green on this same base, in which case cite that run in the
      note and go on.
@@ -58,7 +71,7 @@ it did), precise and testable, tied to a tagged test that a mutation breaking th
 duplicate; behavior the decisions leave out (`epic`, `nothing`) must not be in the catalog; behavior that looks
 wrong and is not in the decisions must not be recorded as right. The diff is the catalog's folder and the tests;
 production code must not differ from the base at all. Findings go back as `redo` from `pin` (an entry or its test)
-or `draft` (an area is missing or wrong); the last round's findings are `blocked`. Notes: `<given.notes>/review.md`.
+or `draft` (an area is missing or wrong), in the last round too. Notes: `<given.notes>/review.md`.
 
 ## What people decided
 

@@ -79,8 +79,8 @@ that a misreading in the design cannot write itself into them.
    environment) is listed as such in the notes.
 3. Run them: a goal of new behavior fails now, one the epic keeps passes. Any other result means the goal
    and the code disagree: say so in the notes and keep the test as the goal states it.
-4. Write `<given.notes>/acceptance.md`: each test, its goal, its result now, the command that runs them.
-   Commit and push. `done`.
+4. Write `<given.notes>/acceptance.md`: the command that runs them, and each goal no test here checks or
+   whose test disagrees with the code, with why. Commit and push. `done`.
 
 ## Phase design
 
@@ -94,14 +94,24 @@ that a misreading in the design cannot write itself into them.
    its critical issues; repair each, then start another fresh validator that is told what was raised and
    done, until a pass raises nothing new, at most three), then `kiro-spec-tasks`. Every task has numbered
    sub-tasks (`1.1`), since `kiro-impl` runs only those.
-3. A defect of the design is repaired in place. A point the goals, the steering and the decisions do not
+3. **The model's core.** The behavior models this spec's model phase wrote or changed (`<given.notes>/model.md`)
+   are implemented as a **pure core** — functions and state transitions with no I/O, one per operation of the
+   model, taking and giving what the model's types say — reached through a **thin adapter** (the routes,
+   commands, screens, storage) that only calls the core and renders what it gives. This holds in a UI as in
+   a service: logic does not live in a handler or a component. The design names the core, the adapter, and
+   the **conformance test**: a test, tagged `@model <area>`, that reads each trace under `<area>.traces/` (or
+   under the directory `CUPOLA_TRACES` names, when set), replays it state by state — the action taken
+   (`mbt::actionTaken`) with the inputs it chose (`mbt::nondetPicks`) — on the core, and compares the
+   state after each step with the trace's. Where the existing code mixes the logic into its handlers, the
+   tasks move it into the core first.
+4. A defect of the design is repaired in place. A point the goals, the steering and the decisions do not
    settle is an assumption (rules above). A point that would change a goal or a contract is `blocked`.
-4. Decide what does not apply and say it in `skip`: `e2e` applies when a goal has `verify` by e2e, or a
+5. Decide what does not apply and say it in `skip`: `e2e` applies when a goal has `verify` by e2e, or a
    behavior this spec adds can be verified only with the parts running together on the platform and the
    e2e profile (`.kiro/steering/e2e.md`) has an environment that runs the component (or covers it).
    Otherwise `"skip": ["e2e"]`.
-5. Write `<given.notes>/design.md`: the validation passes (one line each: issues, what was done), the
-   assumptions, the tasks (count), and the behaviors that will be verified end to end. Commit and push. `done`.
+6. Write `<given.notes>/design.md`: the validation passes (one line each: issues, what was done), the
+   assumptions, and the behaviors that will be verified end to end. Commit and push. `done`.
 
 ## Phase impl
 
@@ -115,13 +125,18 @@ that a misreading in the design cannot write itself into them.
    is inconvenient: say why in `<given.notes>/impl.md` under "Acceptance tests changed".
 3. Tests that check a behavior carry `@req` tags (the epic's goal; the catalog entry as well when the
    project keeps a catalog: `cupola template behavior-area` is its format, `cupola trace --index` rebuilds
-   its index). A behavior this spec adds, changes or retires gets its entry in the component's catalog.
+   its index). The model phase wrote the entries and the models: implement what they say, and set each
+   entry's `verified` from what is now true. **Conformance:** write the conformance test the design names; it must
+   pass, and `cupola model traces --check` must pass. When the code cannot do what the model says: an
+   assumed detail (`<given.notes>/model.md`) may bend to the code for the code's reason, never for less
+   work (change the model, write the traces again, give the reason in the notes); anything else is
+   `blocked`, or `redo` from `model` when the model is wrong about a goal.
 4. The spec follows the code: where the implementation differs from the requirements or design within the
    goals' terms, update them to say what the code does. A difference that would change a goal is `blocked`.
 5. Run the project's own checks (build, type check, lint, the whole test suite) and the `verify` of the goals
    this spec serves; they must pass. Problems outside this spec's scope are not fixed here: list them in
-   the notes. Commit and push. Write `<given.notes>/impl.md`: tasks done, entries added, changed or
-   retired, tests whose expectation changed, problems found. It ends with the `## How to try` section, then the goals (`E#`) checked, how (the command
+   the notes. Commit and push. Write `<given.notes>/impl.md`: each assumed detail that bent to the
+   code, with its reason; tests whose expectation changed; problems found. It ends with the `## How to try` section, then the goals (`E#`) checked, how (the command
    or test) and the result, a line each, in a section after it (the person does not need those):
 
    **How to try** is a section headed exactly `## How to try`: the human-facing part that the gate shows a person
