@@ -163,7 +163,8 @@ the CLI maps components to repositories and paths. Every spec has two independen
 - A full spec runs the cc-sdd route (acceptance tests written blind from the goals, the behavior model, design, implementation
   of the tasks), then the shared phases: mutation check, doc, review, and e2e where the project has e2e
   environments for the component (the design phase says when it has not, and the phase is skipped).
-  Review sends findings back to implementation, for a few rounds; then they go to a person. A phase is
+  Review sends findings back to implementation for up to three rounds; the last round's findings are
+  fixed too, and the work goes on without another review. Only what a person must decide goes to one. A phase is
   given `redoReason` whenever it runs again (the review's findings, what a later phase sent back, a No-Go's
   reason, a base that moved), a review is given `review.round` and `review.maxRounds`, and every phase after a base
   was taken in at G2 is given `baseMoved`: notes that cite test counts or other figures from before are

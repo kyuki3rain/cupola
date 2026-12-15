@@ -124,6 +124,25 @@ describe("the phases of a full spec", () => {
       finished("review", { kind: "redo", from: "impl" }, "another"),
     ];
     expect(full(rounds)).toMatchObject({ index: 3, reviewRounds: 2, redoReason: "another" });
+    // The last round's findings are fixed like any other, and the spec goes on to e2e without another review.
+    const last = [
+      ...rounds,
+      ...FULL_PHASES.slice(3, 7).map(done),
+      finished("review", { kind: "redo", from: "impl" }, "the last"),
+    ];
+    expect(full(last)).toMatchObject({ index: 3, reviewRounds: 3, redoReason: "the last" });
+    expect(full([...last, ...FULL_PHASES.slice(3, 6).map(done)])).toMatchObject({
+      index: 7,
+      reviewRounds: 3,
+    });
+    // A base taken in brings new code: it is reviewed again, with rounds of its own.
+    const based = [
+      ...last,
+      ...FULL_PHASES.slice(3, 6).map(done),
+      done("e2e"),
+      finished("base", { kind: "redo", from: "mutation" }, "the base moved"),
+    ];
+    expect(full([...based, done("mutation"), done("doc")]).index).toBe(6);
     const waiting = [
       ...FULL_PHASES.slice(0, 7).map(done),
       finished("e2e", { kind: "needs-resource", resources: ["api.staging"] }),

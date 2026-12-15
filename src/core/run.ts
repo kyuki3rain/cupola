@@ -421,8 +421,8 @@ export interface PhaseGiven {
   /** Set when the base was taken in at the gate: refresh notes that cite test counts or other figures. */
   baseMoved?: string;
   /**
-   * For a review: which round this is, and how many a spec gets before findings go to a person
-   * (`of` is the same number as `maxRounds`).
+   * For a review: which round this is, and how many a work gets; the last round's findings are fixed
+   * and the work goes on without another review (`of` is the same number as `maxRounds`).
    */
   review?: { round: number; maxRounds: number; of: number };
   /** The shared e2e environments the phase may use: it holds them until it is recorded. */

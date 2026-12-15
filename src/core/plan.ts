@@ -100,7 +100,7 @@ export function planSpec(st: State, work: string, spec: EpicSpec): Plan {
     ...(p.redoReason === undefined ? {} : { redoReason: p.redoReason }),
     ...(p.needs === undefined ? {} : { needs: p.needs }),
     ...(p.baseMoved === undefined ? {} : { baseMoved: p.baseMoved }),
-    ...(phase === "review" && mode === "full" ? { reviewRound: (p.reviewRounds ?? 0) + 1 } : {}),
+    ...(phase === "review" ? { reviewRound: (p.reviewRounds ?? 0) + 1 } : {}),
   };
 }
 

@@ -128,7 +128,10 @@ export const BASE_MOVED_RESTART: Record<Mode, string> = {
   catalog: "mutation",
 };
 
-/** Review rounds a full spec gets before what is still found goes to a person instead of back. */
+/**
+ * Review rounds a work gets. The last round sends its findings back like any other, and once they are
+ * fixed the work goes on without another review: what is still found is fixed, not brought to a person.
+ */
 export const REVIEW_ROUNDS = 3;
 
 /** The mode a spec runs in: what its epic says, or full once it was raised. */
@@ -143,7 +146,10 @@ export interface Progress {
   redoReason?: string;
   /** The shared environments the phase's plan named, until the phase is recorded again. */
   needs?: string[];
-  /** Review rounds already run: the redos the review phase gave, since the last No-Go. */
+  /**
+   * Review rounds already run: the redos the review phase gave, since the last No-Go or base taken in.
+   * Once they reach REVIEW_ROUNDS the review phase is passed over.
+   */
   reviewRounds?: number;
   /**
    * Set once the spec's base was taken in at its gate: what the phases that follow are told, so that
@@ -189,6 +195,7 @@ export function progress(
   const skips = new Map<string, string[]>();
   const passSkipped = () => {
     const skipped = new Set([...skips.values()].flat());
+    if (reviewRounds >= REVIEW_ROUNDS) skipped.add("review");
     while (phases[index] !== undefined && skipped.has(phases[index] as string)) index += 1;
   };
   const sendBack = (to: number, reason: string | undefined) => {
@@ -225,7 +232,11 @@ export function progress(
         const from = phases.indexOf(e.outcome.from);
         if (from >= 0 && from <= index) {
           if (e.phase === "review") reviewRounds += 1;
-          if (e.phase === "base") baseMoved = BASE_MOVED_NOTICE;
+          if (e.phase === "base") {
+            baseMoved = BASE_MOVED_NOTICE;
+            // What is merged now is new code: it is reviewed again, with rounds of its own.
+            reviewRounds = 0;
+          }
           // A redo always says why: the phase that runs again reads it.
           sendBack(
             from,

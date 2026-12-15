@@ -21,7 +21,8 @@ project's usual language.
 - Commit and push before you write the outcome. Never put the outcome file in the repository.
 - When `redoReason` is given, it is why you are here again: read it **first** and address it before
   anything else. In the review phase only, `given.review.round` and `given.review.maxRounds` say which attempt it is on
-  and how many it gets (a finding in the last round is `blocked`, not `redo`). When the
+  and how many it gets (a finding in the last round is still a `redo`; once it is fixed, the run goes on
+  without another review). When the
   redo happened because the base branch moved (the reason says so), refresh every figure your notes quote
   (test counts, file counts, command output) by running the commands again: old numbers are wrong now.
 - **Catalog entries checked again.** When an area's model changed on either side, first write its traces again (`cupola model traces <area>`: git merged the models, not the traces), and run its conformance test (`@model <area>`) with the entries' tests. When `redoReason` says the base was taken in and lists catalog entries
@@ -144,8 +145,8 @@ run (internal IDs, redirect tricks, no expected output, steps that need the auth
 nothing of what the goals promise or of how the feature combines with what is already there. A missing or
 unrunnable one is a `redo` from `build` (or `note`), reported as a finding. Fix nothing here. No findings: `done`. Findings
 that need code changes: `redo` from `build` (or `note`, if the approach is wrong), with the findings as the
-note, most important first, as long as `given.review.round` is below `given.review.maxRounds`; in the last round the same
-findings are `blocked`, listing them, because a person decides then. Do not redo for matters of taste. A finding that conflicts with a person's
+note, most important first, in the last round too (`given.review.round` equal to `given.review.maxRounds`): once
+those are fixed the run goes on without another review, so write them precisely enough for that. Do not redo for matters of taste. A finding that conflicts with a person's
 decision, or that only a person changing the epic can settle, is `blocked`, never `redo`.
 
 ## A runbook spec

@@ -53,10 +53,11 @@ unusable one is a finding to fix (`redo` from `impl`).
    answered, one line each. Commit and push.
 4. Outcome:
    - Nothing to fix: `done`.
-   - Findings to fix, and this is not the last round (`given.review.round` below `given.review.maxRounds`: only the review phase has `given.review`): `redo` from `impl`, the findings as the note, most important
-     first. Do not redo for matters of taste. Read `given.redoReason` and the earlier rounds in `review.md`
-     first: a finding already fixed is not raised again.
-   - Findings to fix in the last round: `blocked`, listing them: a person decides.
+   - Findings to fix: `redo` from `impl`, the findings as the note, most important first, in every round,
+     the last included (`given.review.round` equal to `given.review.maxRounds`). After the last round's
+     findings are fixed, the run goes on without another review: so in the last round, write each finding
+     precisely enough to be fixed without one. Do not redo for matters of taste. Read `given.redoReason`
+     and the earlier rounds in `review.md` first: a finding already fixed is not raised again.
    - The full test suite cannot finish here (too slow, an environment limit): `blocked`, saying what could not
      run, unless the verify phase already ran it green on this same base, in which case cite that run in the
      note and go on.
@@ -69,7 +70,7 @@ it did), precise and testable, tied to a tagged test that a mutation breaking th
 duplicate; behavior the decisions leave out (`epic`, `nothing`) must not be in the catalog; behavior that looks
 wrong and is not in the decisions must not be recorded as right. The diff is the catalog's folder and the tests;
 production code must not differ from the base at all. Findings go back as `redo` from `pin` (an entry or its test)
-or `draft` (an area is missing or wrong); the last round's findings are `blocked`. Notes: `<given.notes>/review.md`.
+or `draft` (an area is missing or wrong), in the last round too. Notes: `<given.notes>/review.md`.
 
 ## What people decided
 
