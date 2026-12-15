@@ -115,7 +115,11 @@ that a misreading in the design cannot write itself into them.
    is inconvenient: say why in `<given.notes>/impl.md` under "Acceptance tests changed".
 3. Tests that check a behavior carry `@req` tags (the epic's goal; the catalog entry as well when the
    project keeps a catalog: `cupola template behavior-area` is its format, `cupola trace --index` rebuilds
-   its index). A behavior this spec adds, changes or retires gets its entry in the component's catalog.
+   its index). A behavior this spec adds, changes or retires gets its entry in the component's catalog,
+   and the area's behavior model (`<area>.qnt` beside it, `cupola template behavior-model`) changes with
+   it: each entry names what in the model states it (`model:`), a decision the goals left open is a named
+   table or definition, and only appearance, external or timing behavior says `model: none: <kind>: <why>`.
+   `cupola model check` must pass; then `cupola check`.
 4. The spec follows the code: where the implementation differs from the requirements or design within the
    goals' terms, update them to say what the code does. A difference that would change a goal is `blocked`.
 5. Run the project's own checks (build, type check, lint, the whole test suite) and the `verify` of the goals

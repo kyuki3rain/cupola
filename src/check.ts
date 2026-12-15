@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { type Area, behaviorDirs, ENTRY_ID, renderIndex } from "./catalog.js";
 import type { Config } from "./config.js";
+import { firstLines, modelPath, parseModel, parseModelRef, quint } from "./model.js";
 import type { Marker } from "./trace.js";
 
 export interface Problem {
@@ -60,9 +61,67 @@ export function checkCatalog(areas: Area[], config: Config, repo: string = confi
       if (!e.verified) p(`${e.id} has no verified`, e.line);
       else if (!VERIFIED.test(e.verified))
         p(`${e.id}: verified "${e.verified}" is not one of the allowed values`, e.line);
+      if (!e.model)
+        p(`${e.id} has no model (a name in ${a.area}.qnt, or none: <kind>: <why>)`, e.line);
+      else {
+        const ref = parseModelRef(e.model);
+        if (typeof ref === "string") p(`${e.id}: ${ref}`, e.line);
+      }
       if (e.mark && !MARK.test(e.mark))
         p(`${e.id}: mark "${e.mark}" must be provisional|known-issue|deprecated <case>`, e.line);
     }
+  }
+  return problems;
+}
+
+/**
+ * Each area against its model: the model exists, holds one module, type-checks, and declares every
+ * name an entry gives; a model with no area beside it is a stray.
+ */
+export async function checkModels(
+  root: string,
+  areas: Area[],
+  config: Config,
+  repo: string = config.hub,
+): Promise<Problem[]> {
+  const problems: Problem[] = [];
+  for (const a of areas) {
+    if (a.entries.length === 0) continue;
+    const path = modelPath(a);
+    if (!existsSync(join(root, path))) {
+      problems.push({
+        file: a.path,
+        message: `${a.area} has no model: write ${path} (\`cupola template behavior-model\`)`,
+      });
+      continue;
+    }
+    const parsed = await parseModel(root, path);
+    for (const error of parsed.errors) problems.push({ file: path, message: error });
+    if (parsed.errors.length > 0) continue;
+    const typed = await quint(root, ["typecheck", path]);
+    if (typed.code !== 0)
+      problems.push({ file: path, message: `does not type-check: ${firstLines(typed.out)}` });
+    for (const e of a.entries) {
+      const ref = e.model ? parseModelRef(e.model) : undefined;
+      if (!ref || typeof ref === "string" || !("names" in ref)) continue;
+      for (const name of ref.names)
+        if (!parsed.names.has(name))
+          problems.push({
+            file: a.path,
+            line: e.line,
+            message: `${e.id}: model names ${name}, which ${a.area}.qnt does not declare`,
+          });
+    }
+  }
+  const read = new Set(areas.map((a) => modelPath(a)));
+  for (const { dir } of behaviorDirs(config, repo)) {
+    if (!existsSync(join(root, dir))) continue;
+    for (const file of (await readdir(join(root, dir))).sort())
+      if (file.endsWith(".qnt") && !read.has(`${dir}/${file}`))
+        problems.push({
+          file: `${dir}/${file}`,
+          message: `no area ${basename(file, ".qnt")}.md beside it: a model belongs to an area`,
+        });
   }
   return problems;
 }

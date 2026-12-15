@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { doctor } from "./commands/doctor.js";
 import { initCommand, updateCommand } from "./commands/install.js";
+import { modelCheck } from "./commands/model.js";
 import { setup } from "./commands/setup.js";
 import { check, trace } from "./commands/trace.js";
 import { workspaceSetup } from "./commands/workspace.js";
@@ -30,6 +31,7 @@ Setting a project up and keeping it:
   template <kind>            Print a template (case, epic, report, changes/doc, steering/e2e, …)
   trace [<area>]             Requirements → tests → latest results (--index regenerates the catalog index)
   check                      Self-check the catalog and Cupola documents before opening a change
+  model check [<area>…]      Run the catalog's behavior models: their examples, and their properties over random runs
 
 Options:
   --json             Print machine-readable output (commands called by skills)
@@ -222,6 +224,10 @@ export async function main(argv: string[], given: Io): Promise<number> {
     }
     case "check":
       return guard(() => check(io, { json }));
+    case "model": {
+      if (positionals[1] !== "check") return usage("cupola model check [<area>…]");
+      return guard(() => modelCheck(io, positionals.slice(2), { json }));
+    }
     case "template": {
       const [, kind] = positionals;
       if (!kind)

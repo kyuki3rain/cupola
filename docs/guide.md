@@ -214,6 +214,26 @@ behavior, so it passes only G2.
   catalog never record over each other. It is freed when the work ends.
 - `cupola trace [<area>]` lists requirements, their tests, and the latest results.
 
+### Behavior models
+
+Every area of the catalog has a **behavior model** beside it: `<area>.qnt`, in
+[Quint](https://quint-lang.org/), which Cupola installs. The area tells people what the component does; the
+model says the same precisely enough to run, so that what was agreed can be checked by machine instead of
+read again each time.
+
+- Each entry names what in the model states it: `- model: <name>` (an operation, a decision table, a
+  property). A detail nobody decided at G1 becomes a named table or definition, and a change to it shows in
+  the change as a diff of the model.
+- Only behavior no model can hold says `- model: none: <kind>: <why>`: `appearance` (how it looks),
+  `external` (what another system does), or `timing` (how long it takes). Logic inside a UI or around an
+  external call is still logic, and is modeled. There is no setting to leave models out.
+- The model on a spec's branch is the behavior being built; the one on the default branch is the
+  behavior now. Merging the spec makes the one the other.
+- `cupola check` checks that each area has its model, that Quint reads it, and that every name an entry
+  gives is in it. `cupola model check [<area>…]` also runs each model: its examples (`run <name>Test`), and,
+  for a model with state, its `properties` over random runs from `init` by `step`, with a fixed seed.
+- `cupola template behavior-model` prints the format.
+
 ## Operations and runbooks
 
 A **runbook** is a document in the repository: the steps, how to tell each worked, when to stop, how to

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -29,25 +29,38 @@ When a list's owner shares it with an email address, the API creates one share
 and answers \`201\`.
 - origin: catalog catalog-api-sharing
 - verified: test
+- model: share
 
 ### sharing.only-owner-can-share
 When anyone other than the owner tries to share a list, the API answers \`404\`.
 - origin: catalog catalog-api-sharing
 - verified: test
+- model: share, onlyOwnerShares
 
 ### sharing.invites-expire
 Invitations expire after 14 days.
 - origin: catalog catalog-api-sharing
 - verified: none
+- model: none: timing: an invitation's age is wall-clock time
 - mark: known-issue invitations-never-expire
 
 ### sharing.audited-by-hand
 Sharing is reviewed by support each month.
 - origin: catalog catalog-api-sharing
 - verified: manual: monthly support review
+- model: none: external: support reviews it outside the system
 
 ## Retired
 - \`sharing.old-share\` → \`sharing.owner-shares-by-email\` (catalog-api-sharing)
+`;
+
+export const SHARING_MODEL = `module sharing {
+  type Share = { owner: str, with: str }
+  pure def share(shares: Set[Share], who: str, owner: str, address: str): Set[Share] =
+    if (who == owner) shares.union(Set({ owner: owner, with: address })) else shares
+  pure def onlyOwnerShares(who: str, owner: str): bool = who == owner
+  run strangerSharesNothingTest = assert(share(Set(), "eve", "ann", "bob") == Set())
+}
 `;
 
 describe("parseArea", () => {
@@ -72,7 +85,8 @@ describe("parseArea", () => {
       line: 18,
     });
     expect(a.entries[2]?.mark).toBe("known-issue invitations-never-expire");
-    expect(a.retired).toEqual([{ id: "sharing.old-share", line: 41 }]);
+    expect(a.retired).toEqual([{ id: "sharing.old-share", line: 45 }]);
+    expect(a.entries[1]?.model).toBe("share, onlyOwnerShares");
   });
 });
 
@@ -281,6 +295,7 @@ function repo(): string {
   );
   mkdirSync(join(dir, ".cupola/behavior/api"), { recursive: true });
   writeFileSync(join(dir, ".cupola/behavior/api", "sharing.md"), area);
+  writeFileSync(join(dir, ".cupola/behavior/api", "sharing.qnt"), SHARING_MODEL);
   mkdirSync(join(dir, "services", "api", "test"), { recursive: true });
   writeFileSync(
     join(dir, "services", "api", "test", "share.test.ts"),
@@ -545,4 +560,81 @@ describe("cupola check", () => {
       "template placeholder left ({{…}})",
     );
   });
+});
+
+describe("behavior models", () => {
+  const areaFile = (dir: string) => join(dir, ".cupola/behavior/api", "sharing.md");
+  const modelFile = (dir: string) => join(dir, ".cupola/behavior/api", "sharing.qnt");
+  const messages = async (dir: string) =>
+    (await cupola(dir, "check")).json.problems.map((p: { message: string }) => p.message);
+
+  it("needs every entry to name its model, or say which kind of behavior no model holds", async () => {
+    const dir = repo();
+    writeFileSync(
+      areaFile(dir),
+      area
+        .replace("- model: share\n", "")
+        .replace("none: timing: an invitation's age", "none: tedious: an invitation's age")
+        .replace("- model: share, onlyOwnerShares", "- model: share, ownerOnly"),
+    );
+    expect(await messages(dir)).toEqual(
+      expect.arrayContaining([
+        "sharing.owner-shares-by-email has no model (a name in sharing.qnt, or none: <kind>: <why>)",
+        "sharing.invites-expire: model: none takes one of appearance, external, timing, not tedious",
+        "sharing.only-owner-can-share: model names ownerOnly, which sharing.qnt does not declare",
+      ]),
+    );
+  });
+
+  it("needs a model beside every area with entries, and one that Quint reads", async () => {
+    const dir = repo();
+    rmSync(modelFile(dir));
+    writeFileSync(join(dir, ".cupola/behavior/api", "stray.qnt"), "module stray {}\n");
+    expect(await messages(dir)).toEqual(
+      expect.arrayContaining([
+        "sharing has no model: write .cupola/behavior/api/sharing.qnt (`cupola template behavior-model`)",
+        "no area stray.md beside it: a model belongs to an area",
+      ]),
+    );
+    writeFileSync(modelFile(dir), SHARING_MODEL.replace("address: str", "to: str"));
+    expect((await messages(dir)).join("\n")).toMatch(/line 3: \[QNT101\] Built-in name 'to'/);
+  });
+
+  it("runs the examples and, for a model with state, its properties over random runs", async () => {
+    const dir = repo();
+    const stateful = `module sharing {
+  pure def share(shares: Set[str], who: str, owner: str, address: str): Set[str] =
+    if (who == owner) shares.union(Set(address)) else shares
+  pure def onlyOwnerShares(who: str, owner: str): bool = who == owner
+  var shares: Set[str]
+  action init = shares' = Set()
+  action step = nondet who = Set("ann", "eve").oneOf()
+    nondet address = Set("bob", "cy").oneOf()
+    shares' = share(shares, who, "ann", address)
+  val properties = shares.size() <= 2
+  run annSharesTest = init.then(shares' = share(shares, "ann", "ann", "bob")).expect(shares == Set("bob"))
+}
+`;
+    writeFileSync(modelFile(dir), stateful);
+    const ok = await cupola(dir, "model", "check");
+    expect(ok).toMatchObject({
+      code: 0,
+      json: {
+        ok: true,
+        models: [{ area: "sharing", examples: "passed", properties: "held" }],
+      },
+    });
+    writeFileSync(modelFile(dir), stateful.replace("shares.size() <= 2", "shares.size() <= 1"));
+    const broken = await cupola(dir, "model", "check", "sharing");
+    expect(broken.code).toBe(1);
+    expect(broken.json.models).toEqual([
+      expect.objectContaining({ examples: "passed", properties: "violated" }),
+    ]);
+    writeFileSync(modelFile(dir), stateful.replaceAll("init", "start"));
+    expect((await cupola(dir, "model", "check")).json.problems).toEqual([
+      expect.objectContaining({
+        message: "has state, so it declares init, step, properties; missing init",
+      }),
+    ]);
+  }, 120_000);
 });

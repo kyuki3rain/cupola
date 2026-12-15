@@ -6,6 +6,7 @@ import { behaviorDirs, loadCatalog, renderIndex } from "../catalog.js";
 import {
   checkCatalog,
   checkIndexes,
+  checkModels,
   checkOrphans,
   checkPlaceholders,
   checkStrayCatalog,
@@ -125,6 +126,7 @@ export async function check(io: Io, opts: { json: boolean }): Promise<number> {
     ...checkOrphans(t.orphans),
     ...(await checkIndexes(root, areas, config, repo)),
     ...(await checkStrayCatalog(root, config, repo)),
+    ...(await checkModels(root, areas, config, repo)),
     ...(await checkPlaceholders(root, areas)),
     ...(await checkEpics(root, config)),
     ...(await checkRunbooks(root, config)),
@@ -341,7 +343,7 @@ function _codeDirs(config: Config): string[] {
 }
 
 /** The repository this checkout is, for its catalog; the hub when it cannot tell. */
-async function repoHere(io: Io, root: string, config: Config): Promise<string> {
+export async function repoHere(io: Io, root: string, config: Config): Promise<string> {
   const ws = await workspace({ ...io, cwd: root }).catch(() => undefined);
   return ws?.here.slug ?? (await identifyRepo(root, config)) ?? config.hub;
 }

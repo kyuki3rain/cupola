@@ -110,7 +110,10 @@ need them). Commit and push. `done`.
 ### build
 
 Implement what the note says, with the tests that verify the goals, in small commits. Follow the
-project's conventions. Run the project's own checks (build, type check, lint, tests) before you finish;
+project's conventions. When the project keeps a catalog, a behavior this spec adds, changes or retires gets
+its entry, and the area's behavior model (`<area>.qnt` beside it, `cupola template behavior-model`) changes
+with it: each entry names what in the model states it (`model:`), and only appearance, external or timing
+behavior says `model: none: <kind>: <why>`. `cupola model check` and `cupola check` must pass. Run the project's own checks (build, type check, lint, tests) before you finish;
 they must pass. Commit and push. `done`; `redo` from `note` when the note turns out wrong.
 
 ### verify

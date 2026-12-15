@@ -47,6 +47,15 @@ its comment is the grammar. An **entry** is one behavior, precise and testable: 
 caught; until then `none` (or `manual: <how>` / `untestable: <what is done instead>` when that is the truth). An
 ID is never reused: a behavior that was retired is listed under "Retired".
 
+Every area has its **behavior model** beside it, `<given.catalog.folder>/<area>.qnt` in Quint (`cupola template
+behavior-model` is its format): the same behavior, precise enough to run. Each entry's `model:` names what in
+the model states it — the operation, the decision table, or the property; a decision the code made that could
+have gone another way (which letters count as the same, the order things sort in, a limit) is a table or a
+definition of its own, named, so that the entry can name it. Only behavior no model can hold says `model: none:
+<kind>: <why>`, the kind being `appearance` (how it looks), `external` (what another system does) or `timing`
+(how long it takes); "hard to model" is not one of them. Logic inside a UI or around an external call is still
+logic, and is modeled.
+
 If the folder already has area files, this catalog refreshes them: read them first, keep the entries that are
 still true, and change the others only as the decisions say. Do not duplicate an entry.
 
@@ -57,6 +66,9 @@ still true, and change the others only as the decisions say. Do not duplicate an
 2. Draft each area file from the template: the human layer ("What users do here", at most ten lines, use cases
    only, no corner cases), the `<!-- precise layer -->` marker, then one entry per behavior. Corner cases are
    entries, not prose. Apply the decisions and the rules above for what is left out.
+   Then its model, from what the code does today: name every entry's part of it, and write the examples the
+   entries and the tests show as `run <name>Test`. `cupola model check <area>` must pass: an example or a
+   property that fails means the model or the entry is wrong about the code, never the code.
 3. Note the findings (behavior left out because it looks wrong) in `<given.notes>/draft.md`, one line each.
 4. `cupola trace --index`, then `cupola check`; fix what it reports in your files.
 5. Commit and push (`catalog: draft <component>`). Outcome `done`; note: entries drafted, areas, findings.

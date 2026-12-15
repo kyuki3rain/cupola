@@ -172,9 +172,13 @@ describe("a component's catalog in its own repository", () => {
     await m.cupola(m.hub, "workspace", "setup");
     const web = join(m.hub, "acme-web");
     const area = (component: string) =>
-      `---\nkind: behavior-area\nmethod: 1\narea: sharing\ncomponent: ${component}\nsummary: Owners share lists\n---\n\n# Sharing\n\n## What users do here\n\nOwners share lists.\n\n<!-- precise layer -->\n\n### sharing.same-address-shares-once\n\nSharing again gives the existing share.\n\n- origin: catalog catalog-web-sharing\n- verified: none\n`;
+      `---\nkind: behavior-area\nmethod: 1\narea: sharing\ncomponent: ${component}\nsummary: Owners share lists\n---\n\n# Sharing\n\n## What users do here\n\nOwners share lists.\n\n<!-- precise layer -->\n\n### sharing.same-address-shares-once\n\nSharing again gives the existing share.\n\n- origin: catalog catalog-web-sharing\n- verified: none\n- model: shareOnce\n`;
     mkdirSync(join(web, ".cupola/behavior/web"), { recursive: true });
     writeFileSync(join(web, ".cupola/behavior/web", "sharing.md"), area("web"));
+    writeFileSync(
+      join(web, ".cupola/behavior/web", "sharing.qnt"),
+      "module sharing {\n  pure def shareOnce(shares: Set[str], address: str): Set[str] = shares.union(Set(address))\n}\n",
+    );
     await m.cupola(web, "trace", "--index");
     expect((await m.cupola(web, "check")).ok).toBe(true);
     expect(((await m.cupola(web, "trace")).entries as { id: string }[]).map((e) => e.id)).toEqual([
