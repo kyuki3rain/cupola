@@ -25,9 +25,10 @@ the goals here flows into all of it. Write it from what was agreed, never from w
   as in `cupola-phase-spec`. A goal you cannot model without changing it is `blocked`, saying what must change
   in the epic.
 - **A detail the goals leave open is yours to settle**, in this order: as the catalog already does it in a
-  similar place (conform to it, and say so); else as the steering's principles say; else your recommendation.
+  similar place (conform to it); else as the steering's principles say; else your recommendation.
   Settle it in the model as a named table or definition, never inside an expression, so that a reader sees it
-  and an entry can name it. List each one in the notes with its basis.
+  and an entry can name it. A detail settled by a principle or your
+  recommendation is **assumed**: the implementation may bend it to the code, so list each in the notes.
 - **Keep what is there.** An entry or a part of a model this spec does not change stays as it is. A behavior
   this spec changes retires its entry's ID and adds a new one (the catalog's rule), and the model changes with
   it.
@@ -42,7 +43,7 @@ the goals here flows into all of it. Write it from what was agreed, never from w
    behavior they add, change, or retire there. A behavior no area holds gets a new area (`cupola template
    behavior-area`; its human layer at most ten lines of use cases).
 2. **The entries.** For each behavior added or changed, the entry: its statement ("When <situation>,
-   <component> <does what>, so that <observable result>."), `origin: epic <epic> E<n>`, `verified: none` (the
+   <component> <does what>, so that <observable result>.", the promise only: its details go in the model), `origin: epic <epic> E<n>`, `verified: none` (the
    implementation sets it once a test checks it), and `model:`.
 3. **The models.** Each area touched gets its model changed with it: `<area>.qnt` beside it (`cupola template
    behavior-model` is the format; an area with no model yet gets one, from the entries that are there and the
@@ -60,9 +61,8 @@ the goals here flows into all of it. Write it from what was agreed, never from w
    <area>…` writes the traces the implementation's conformance test will replay (`<area>.traces/`), then
    `cupola trace --index` and `cupola check`; fix what they report in your files (the conformance test does
    not exist yet, and `model traces --check` is the implementation's to pass).
-5. **Notes.** Write `<given.notes>/model.md`: per area, the entries added, changed, retired; the details you
-   settled, one line each with its basis (`conforms to <entry>`, `principle <name>`, or `recommendation:
-   <why>`); and the properties. Commit and push. `done`.
+5. **Notes.** Write `<given.notes>/model.md`: the assumed details, one line each with its name in the model and
+   its basis (`principle <name>` or `recommendation: <why>`). Commit and push. `done`.
 
 ## The outcome file
 

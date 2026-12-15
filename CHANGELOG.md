@@ -16,6 +16,7 @@ them forward when a second method exists.
 
 - A component's catalog is no longer locked. Two epics, or a catalog and an epic, that change the same component run at the same time. Before a merge into the default branch (the G2 of a one-spec epic, a catalog's G2, G3) and before each phase, the run takes in a default branch that moved when either side changed catalog entries since they parted, and sends a branch past its tests back to them with the entries each side changed; the phase checks them again by their tests and resolves one that no longer holds as behavior. `changes_catalog` in an epic is read and ignored; a `catalog:<component>` request already in a log is still freed by `run finish`.
 - The review of a spec or a catalog no longer stops for a person after its last round. Its findings are fixed like those of any round, and the work then goes on without another review; a person is asked only about what a person must decide. Taking in a base starts the review rounds again. A light spec is now given `review.round` too.
+- Behavior models. A detail the model phase only assumed (by a principle or its recommendation, listed in its notes) may bend to the code when the code has a reason, and the implementation says why; what the goals and the existing entries say never bends. The doc phase turns a reason that keeps coming back into a steering principle. An entry states the promise in one sentence, and its details are in the model only. The phase notes no longer list what the diff, the tags and `cupola trace` already show.
 
 ## 0.3.0-beta.2
 

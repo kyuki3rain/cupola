@@ -237,7 +237,10 @@ read again each time.
 
 How a full spec uses them: after the acceptance tests, a **model** phase writes the entries and the models
 of what the spec adds or changes, from the goals and never from the code, settling each detail the goals
-leave open as a named table (conforming to what the catalog already does where it can). The design puts that
+leave open as a named table (conforming to what the catalog already does where it can). What the goals and the
+existing entries say holds; a detail the model only assumed may bend to the code when the code has a reason
+(the platform's own behavior, for one), and the doc phase turns a reason that keeps coming back into a steering
+principle. An entry states the promise; its details are the model's alone. The design puts that
 logic in a **pure core** behind a thin adapter. `cupola model traces` writes each model's traces beside it
 (`<area>.traces/`, the same files every time), and the implementation adds a **conformance test**, tagged
 `@model <area>`, that replays them on the core and compares every state; `cupola model traces --check` fails

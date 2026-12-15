@@ -19,7 +19,8 @@ ENTRY grammar (the CLI reads only front matter, ID-led entries and marker commen
   - model: <name>[, <name>…] | none: appearance|external|timing: <why>
   - mark: known-issue <case-id> | deprecated <case-id>      (optional)
 `model:` names what in the area's behavior model (`<area>.qnt` beside this file; `cupola template behavior-model`)
-states the entry. Only behavior no model can hold says none, with its kind: appearance (how it looks or is laid
+states the entry. The statement is the promise in one sentence; its details are in the model only, so that the two
+cannot disagree (an entry with `model: none` states its own). Only behavior no model can hold says none, with its kind: appearance (how it looks or is laid
 out: screens, wording, the format of files it writes), external (what another system does), timing (how long it
 takes).
 `verified:` is how the entry is checked: `test` once a tagged test (`@req <entry id>` on the line above it, or in

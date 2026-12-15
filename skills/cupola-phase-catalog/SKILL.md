@@ -99,8 +99,8 @@ still true, and change the others only as the decisions say. Do not duplicate an
    taken out and reported as a finding. Where the logic is tangled into handlers so that the test must drive
    the whole component, say so in the notes and report it as a finding (below): the CLI opens an epic to
    separate it, which stops at G1 like the others.
-5. `cupola trace --index`, then `cupola check` and `cupola model traces --check` must pass. Run `cupola trace --json` and write the counts
-   (passing, unverified, failing) to `<given.notes>/pin.md`.
+5. `cupola trace --index`, then `cupola check` and `cupola model traces --check` must pass. In
+   `<given.notes>/pin.md`, list the entries you corrected to the code.
 6. Commit and push. Outcome `done`; note: tests tagged, tests added, entries corrected, findings.
 
 ## The outcome file
