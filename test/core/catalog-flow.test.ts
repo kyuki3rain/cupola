@@ -99,6 +99,7 @@ describe("a catalog of one component", () => {
         folder: ".cupola/behavior/api",
       });
       const { worktree, branch } = next.json.given;
+      expect(next.json.worker).toBe(next.json.phase === "draft" ? "judge" : "builder");
       if (next.json.phase === "draft")
         commitWork(worktree, branch, ".cupola/behavior/api/export.md", AREA);
       if (next.json.phase === "pin")

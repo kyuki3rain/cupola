@@ -197,7 +197,15 @@ export async function runNextCatalog(ctx: Ctx, work: string, lock: LockOptions) 
       ? {}
       : { review: { round: plan.reviewRound, maxRounds: REVIEW_ROUNDS, of: REVIEW_ROUNDS } }),
   };
-  return { work, kind: "phase", phase: plan.phase, skill: plan.skill, phases: plan.phases, given };
+  return {
+    work,
+    kind: "phase",
+    phase: plan.phase,
+    skill: plan.skill,
+    worker: plan.worker,
+    phases: plan.phases,
+    given,
+  };
 }
 
 /**

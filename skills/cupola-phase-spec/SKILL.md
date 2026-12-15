@@ -90,7 +90,7 @@ that a misreading in the design cannot write itself into them.
    when `.kiro/specs/<feature>/` does not exist (the description: who has the problem and what changes, the
    goals this spec serves, what the epic leaves out; the acceptance tests are fixed), `kiro-spec-requirements`
    (every goal named, as `(E1)`), `kiro-validate-gap`, `kiro-spec-design`, then a validation of the design
-   by a fresh agent (never validate it yourself; it follows `kiro-validate-design`, never asks, and returns
+   by a fresh `cupola-judge` agent (the Agent tool, `subagent_type` `cupola-judge`; never validate it yourself; it follows `kiro-validate-design`, never asks, and returns
    its critical issues; repair each, then start another fresh validator that is told what was raised and
    done, until a pass raises nothing new, at most three), then `kiro-spec-tasks`. Every task has numbered
    sub-tasks (`1.1`), since `kiro-impl` runs only those.

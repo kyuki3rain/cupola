@@ -95,6 +95,24 @@ function knownTimeZone(zone: string): boolean {
   }
 }
 
+/**
+ * How each kind of agent a run starts is set up (src/core/phases.ts, `WORKERS`): the model it runs on
+ * (the session's when unset) and the context size at which it compacts (the model's default when unset;
+ * Claude Code takes 100000 or more).
+ */
+const worker = z.strictObject({
+  model: z.string().min(1).optional(),
+  compact_window: z.int().min(100000).optional(),
+});
+export type WorkerConfig = z.infer<typeof worker>;
+
+/** What a project gets without `workers`: the steady, set steps on a small model with a small context. */
+export const DEFAULT_WORKERS = {
+  judge: {},
+  builder: {},
+  operator: { model: "haiku", compact_window: 100000 },
+} as const satisfies Record<string, WorkerConfig>;
+
 export const configSchema = z
   .strictObject({
     version: z.literal(1),
@@ -129,6 +147,14 @@ export const configSchema = z
      * in that repository, or all in the hub, the other repositories holding only code.
      */
     documents: z.enum(["repositories", "hub"]).default("repositories"),
+    /** Per worker (`judge`, `builder`, `operator`): its model and compaction; unnamed ones keep the defaults. */
+    workers: z
+      .strictObject({
+        judge: worker.default(DEFAULT_WORKERS.judge),
+        builder: worker.default(DEFAULT_WORKERS.builder),
+        operator: worker.default(DEFAULT_WORKERS.operator),
+      })
+      .default(DEFAULT_WORKERS),
   })
   .superRefine((config, ctx) => {
     // Each place holds one kind of document, apart from the others and from Cupola's records.

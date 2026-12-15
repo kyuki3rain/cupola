@@ -26,6 +26,12 @@
       "kind": "insert-before",
       "anchor": "## Architecture",
       "text": "<!-- cupola:begin design-contract-and-catalog -->\n## Contract and Catalog\n\n<!-- Cupola: what this design is bound to. The contract cannot change here. -->\n- implements: {{the epic's goals this spec serves: E1, E2}}\n- adds: {{catalog entry IDs this design introduces}}\n- retires: {{catalog entry IDs this design makes untrue, each with its replacement}}\n- relies-on: {{catalog entry IDs of other components}}\n- assumptions: {{A1, A2 from requirements.md}}\n<!-- cupola:end -->\n\n"
+    },
+    {
+      "id": "kiro-impl-workers",
+      "file": ".claude/skills/kiro-impl/SKILL.md",
+      "kind": "append",
+      "text": "## Workers (Cupola)\n\nEvery subagent this skill dispatches (implementer, reviewer, debug) is Cupola's `cupola-builder` worker: dispatch it with the Agent tool and `subagent_type` `cupola-builder`, and do not override its model. When `.claude/agents/cupola-builder.md` does not exist, dispatch a plain subagent as above.\n"
     }
   ]
 }

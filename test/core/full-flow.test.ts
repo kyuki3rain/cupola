@@ -81,7 +81,11 @@ describe("one epic with one full spec", () => {
     const round1 = await step({ outcome: "redo", from: "impl", note: "the header is missing" });
     expect(round1.next.given.review).toEqual({ round: 1, maxRounds: 3, of: 3 });
     const again = await cupola(w, ["run", "next", T, ...S1]);
-    expect(again.json).toMatchObject({ phase: "impl", skill: "cupola-phase-spec" });
+    expect(again.json).toMatchObject({
+      phase: "impl",
+      skill: "cupola-phase-spec",
+      worker: "builder",
+    });
     expect(again.json.given.redoReason).toBe("the header is missing");
     await cupola(w, ["run", "record", T, ...S1], { stdin: { outcome: "done" } });
     await step(); // mutation
@@ -110,7 +114,11 @@ describe("one epic with one full spec", () => {
 
     // e2e: the plan names a pool; both its environments are held by others, so the phase waits.
     const plan = await cupola(w, ["run", "next", T, ...S1]);
-    expect(plan.json).toMatchObject({ phase: "e2e", skill: "cupola-phase-e2e" });
+    expect(plan.json).toMatchObject({
+      phase: "e2e",
+      skill: "cupola-phase-e2e",
+      worker: "operator",
+    });
     expect(plan.json.given.locks).toBeUndefined();
     expect(plan.json.given.e2e.profile).toBe(".kiro/steering/e2e.md");
     const unknown = await cupola(w, ["run", "record", T, ...S1], {
