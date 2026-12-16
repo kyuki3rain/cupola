@@ -11,6 +11,10 @@ them forward when a second method exists.
 - What a person reads at a catalog's gates. The acceptance pull request of a catalog says how many entries it records in which areas, where to read each area's human layer, and which epics it opened for what it left out (decided in any order; the catalog does not wait for them); it no longer says that merging puts work where users run it. An epic opened for a finding shows the behavior today and the proposal, no longer repeats the symptom as its reason, and says how to stop it (a comment the AI asks you to confirm). A finding about tangled code (`"kind": "structure"`) says users see no change, instead of calling it behavior that looks wrong.
 - A catalog's notes say what is true now: a phase that runs again rewrites its note instead of adding a round. A catalog's mutation phase puts the detail it makes precise into the model and a test, and leaves the entry's statement the one-sentence promise a person reads.
 
+### Fixed
+
+- `cupola model check` and `cupola model traces` run a model's examples on Quint's TypeScript backend, as they already ran its properties. Quint's default for examples, its Rust backend, downloads an evaluator on first use: offline it failed, and checks started at once could fail together.
+
 ## 0.3.0-beta.3
 
 ### Added
