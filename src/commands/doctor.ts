@@ -117,6 +117,11 @@ export async function doctor(io: Io, json: boolean, host = false): Promise<numbe
     warnings.push(...across.warnings);
     warnings.push(...(await e2eWarnings(root, config, across.checkouts, across.here)));
     warnings.push(...(await driftWarnings(root)));
+    const judge = config.workers.judge.model;
+    if (judge === config.workers.builder.model)
+      warnings.push(
+        `workers.judge and workers.builder run on the same model (${judge ?? "the session's"}): a review then shares the blind spots of the code it reviews; give one of them another model`,
+      );
     const claude = await claudeItems(root, {
       home: io.env?.HOME ?? homedir(),
       env: io.env ?? {},

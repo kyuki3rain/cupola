@@ -2,7 +2,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { forgetRemotes } from "../../src/git.js";
-import { commitWork, cupola, git, merge, runPhases, S1, type World, world } from "./world.js";
+import { commitWork, cupola, git, merge, NOTE, runPhases, S1, type World, world } from "./world.js";
 
 /**
  * A rethink drops one of two specs (docs/model.md, "Rethink"): the spec ends, the revised epic
@@ -69,7 +69,7 @@ describe("a rethink drops a spec", () => {
     const g2 = await cupola(w, ["run", "next", "shop/pay", ...S1]);
     expect(g2.json).toMatchObject({ reason: "gate", gate: "G2", opened: true });
     const wish = await cupola(w, ["run", "next", "shop/wish", ...S1]);
-    commitWork(wish.json.given.worktree, wish.json.given.branch, wish.json.given.note, "# note\n");
+    commitWork(wish.json.given.worktree, wish.json.given.branch, wish.json.given.note, NOTE);
     await cupola(w, ["run", "record", "shop/wish", ...S1], { stdin: { outcome: "done" } });
     const wishTree = wish.json.given.worktree as string;
     expect(existsSync(wishTree)).toBe(true);

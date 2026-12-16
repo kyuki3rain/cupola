@@ -88,13 +88,14 @@ describe("cupola init", () => {
     const dir = repo();
     expect((await cupola(dir, "init", "--hub", "acme/shop-api")).code).toBe(0);
     const agent = (w: string) => read(dir, `.claude/agents/cupola-${w}.md`);
-    // By default the operator is small and compacts early; judge and builder take the session's model.
+    // By default the operator is small and compacts early, the builder runs on another model than the
+    // judge, and the judge takes the session's.
     expect(agent("operator")).toMatch(
       /^---\nname: cupola-operator\n[\s\S]*\nmodel: haiku\nautoCompactWindow: 100000\n---\n/,
     );
     expect(agent("judge")).toMatch(/^---\nname: cupola-judge\n/);
     expect(agent("judge")).not.toMatch(/\nmodel:|autoCompactWindow/);
-    expect(agent("builder")).not.toMatch(/\nmodel:|autoCompactWindow/);
+    expect(agent("builder")).toMatch(/\nmodel: sonnet\n---/);
     expect(
       JSON.parse(read(dir, ".cupola/manifest.json")).files[".claude/agents/cupola-judge.md"],
     ).toMatchObject({ owner: "cupola" });
@@ -113,7 +114,22 @@ describe("cupola init", () => {
     expect(agent("judge")).toMatch(/\nmodel: opus\n---/);
     // A worker that is named takes only what is given: no compaction setting is carried over.
     expect(agent("operator")).toMatch(/\nmodel: sonnet\n---/);
-    expect(agent("builder")).not.toMatch(/\nmodel:/);
+    expect(agent("builder")).toMatch(/\nmodel: sonnet\n---/);
+  });
+
+  it("warns when the judge and the builder run on the same model", async () => {
+    const dir = repo();
+    expect((await cupola(dir, "init")).code).toBe(0);
+    const same = (warnings: string[]) => warnings.filter((w) => /run on the same model/.test(w));
+    expect(same((await cupola(dir, "doctor")).json.warnings)).toEqual([]);
+    const config = JSON.parse(read(dir, ".cupola/config.json"));
+    config.workers = { builder: {} };
+    writeFileSync(join(dir, ".cupola/config.json"), JSON.stringify(config));
+    expect(same((await cupola(dir, "doctor")).json.warnings)).toEqual([
+      expect.stringMatching(
+        /^workers\.judge and workers\.builder run on the same model \(the session's\)/,
+      ),
+    ]);
   });
 
   it("refuses a compaction window Claude Code would not take", async () => {

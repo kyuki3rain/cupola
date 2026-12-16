@@ -189,6 +189,15 @@ the CLI maps components to repositories and paths. Every spec has two independen
   words), covering the feature as a whole including how it combines with what exists. The gate inlines
   the section (capped) with a link to the file on the code host. The review phase checks that it exists
   and a stranger can run it, and sends the spec back otherwise.
+- **Checks on recorded work.** A rule a run can check is checked by the CLI, not only stated to the agent.
+  `run record` takes a phase's `done` or `redo` only once its work is committed and pushed, and a `done` only
+  when, from the phase that writes the note for people on, its `## How to try` has a command to copy (in
+  backticks), reads no exit code with `$?`, and names no goal ID (`E<n>`) or hyphenated epic or spec ID; and, after
+  a full spec's acceptance phase, when every line the acceptance tests were written with is still in its file,
+  or the file is listed under `## Acceptance tests changed` in the implementation note (with why). Tests
+  added around them change nothing. A refusal says what to fix; the runner gives it back to the same agent
+  once. The log keeps the commit each phase started and finished at, which is how the CLI knows what the
+  acceptance phase wrote.
 - **Texts shown to people use plain words.** No gate IDs, phase names, spec or epic IDs, or light/full
   outside the start gate, where a person judges the mode. A gate is named by what it asks.
 
@@ -512,8 +521,8 @@ Every event has the same envelope: its place in the order (one file, ordered by 
 | | `work.created` | Kind, component, where it came from, its cases; for an operation, its runbook and parameters. Operations the release creates are this event too. |
 | | `spec.mode-raised` | A spec moved from light to full, with the reason. |
 | | `spec.dropped` | A rethink ended a spec that was not yet accepted, with the reason. |
-| Progress | `phase.started` | The work or spec, the phase, the session running it. |
-| | `phase.finished` | The outcome (done, redo from a named phase, blocked, needs a resource, later phases skipped) and a note. |
+| Progress | `phase.started` | The work or spec, the phase, the session running it, and the commit its worktree stood at. |
+| | `phase.finished` | The outcome (done, redo from a named phase, blocked, needs a resource, later phases skipped), a note, and, for a spec's phase done, the commit it ended at. |
 | | `outside.created`, `outside.cleaned` | Something made outside the repositories (a cloud resource, say), and its cleanup. |
 | | `step.recorded` | One runbook step of an operation: its result, its checks, any stop or undo, any departure with the reason, and whether it was the last step. |
 | Talk | `words.received` | A person's words as written: author, text, target, host ID. |
@@ -724,4 +733,10 @@ phases, runbook writing and rehearsal, and the shared mutation, doc, review, e2e
 
 ## Open points
 
-None at the moment.
+- **What the behavior models do not cover.** A model's `properties` are checked on the model's own random
+  runs, and the conformance test replays the model's traces on the pure core. So the core is known to hold
+  a property only on the states those traces reach; nothing runs the core itself against the properties
+  (property-based tests on the core would). And a model is one component's area, stepped one action at a
+  time: ordering and concurrency across components (two components acting at once, a retry after a partial
+  failure, messages arriving out of order) are not modeled anywhere. Until one of these is taken up, that
+  behavior rests on the e2e checks and the review.

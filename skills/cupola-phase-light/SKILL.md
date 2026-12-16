@@ -96,7 +96,8 @@ only **draft** it from what the note promises (nothing in the text says it is a 
 that); the verify phase runs every step and makes it true:
 
    **How to try** is a section headed exactly `## How to try`: the human-facing part that the gate shows a person
-   (its body is inlined in the pull request). Write it for someone who has never seen the change and will judge
+   (its body is inlined in the pull request). `run record` refuses the phase when the section is missing, has
+   no command in backticks, reads `$?`, or names a goal ID or the epic's or a spec's ID. Write it for someone who has never seen the change and will judge
    whether it is good:
    - House style: a numbered list. Step 1 is "Use a scratch home folder: `<one command>`" (a throwaway
      directory or temporary home, so that nothing of theirs is touched), and every later step reads

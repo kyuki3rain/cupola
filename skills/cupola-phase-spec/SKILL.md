@@ -128,7 +128,9 @@ that a misreading in the design cannot write itself into them.
    failures or findings from a later phase, fix those first: make the failing tests pass (never by
    changing a goal's test), and remove behavior the goals did not ask for.
 2. The acceptance tests must pass unchanged. Changing one is only for a test that is wrong, never a goal that
-   is inconvenient: say why in `<given.notes>/impl.md` under "Acceptance tests changed".
+   is inconvenient: list its file, with why, in `<given.notes>/impl.md` under a heading `## Acceptance tests
+   changed`. `run record` compares the files with what the acceptance phase wrote and refuses a change to a
+   line of theirs that is not listed there (tests added around them are fine).
 3. Tests that check a behavior carry `@req` tags (the epic's goal; the catalog entry as well when the
    project keeps a catalog: `cupola template behavior-area` is its format, `cupola trace --index` rebuilds
    its index). The model phase wrote the entries and the models: implement what they say, and set each
@@ -146,7 +148,8 @@ that a misreading in the design cannot write itself into them.
    or test) and the result, a line each, in a section after it (the person does not need those):
 
    **How to try** is a section headed exactly `## How to try`: the human-facing part that the gate shows a person
-   (its body is inlined in the pull request). Write it for someone who has never seen the change and will judge
+   (its body is inlined in the pull request). `run record` refuses the phase when the section is missing, has
+   no command in backticks, reads `$?`, or names a goal ID or the epic's or a spec's ID. Write it for someone who has never seen the change and will judge
    whether it is good:
    - House style: a numbered list. Step 1 is "Use a scratch home folder: `<one command>`" (a throwaway
      directory or temporary home, so that nothing of theirs is touched), and every later step reads
