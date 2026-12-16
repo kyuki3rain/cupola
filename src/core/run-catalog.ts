@@ -1,7 +1,10 @@
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { parseArea } from "../catalog.js";
 import { pathsAt } from "../config.js";
 import { fetchBranches } from "../git.js";
 import { takeIn } from "./branches.js";
-import { openFindings } from "./catalog.js";
+import { catalogSummary, openedFindings, openFindings } from "./catalog.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import { type About, aboutKey } from "./events.js";
 import { changedSince, openGate } from "./gates.js";
@@ -158,12 +161,20 @@ export async function runNextCatalog(ctx: Ctx, work: string, lock: LockOptions) 
   }
 
   if (plan.kind === "open-gate") {
+    const folder = `${(await pathsAt(ctx.root)).behavior}/${w.component}`;
+    const areas = [];
+    for (const file of (await readdir(join(worktree, folder)).catch(() => [])).sort()) {
+      if (!file.endsWith(".md") || file === "README.md") continue;
+      const raw = await readFile(join(worktree, folder, file), "utf8");
+      areas.push({ file, entries: parseArea(join(folder, file), folder, raw).entries.length });
+    }
     const opened = await openGate(ctx, st.derived, {
       about: mine.about,
       gate: "G2",
       targets: [{ repo: place.repo, root, branch }],
       what: `accept catalog ${work}: how ${w.component} behaves today, with its tests (merging it records it)`,
       changed: changedSince(st.plain, mine.about, "G2"),
+      details: catalogSummary(folder, areas, openedFindings(st.plain, work)),
     });
     await release(ctx, await loadState(ctx, { ingest: false }), mine);
     return {

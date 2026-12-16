@@ -151,7 +151,9 @@ export function beingUpdated(work: WorkView | undefined, c: ChangeState): boolea
 }
 
 /** Whether merging the change puts the work on the default branch: the release of a spec alone, or of the epic. */
-const releases = (c: ChangeState): boolean => c.gate === "G3" || (c.gate === "G2" && !c.base);
+/** Merging puts work where users run it: a release, or a single spec's acceptance (never a catalog's). */
+const releases = (c: ChangeState): boolean =>
+  c.gate === "G3" || (c.gate === "G2" && c.about.kind === "spec" && !c.base);
 
 /** The notes a gate's text points to (its spec's note, or each spec's on the epic branch). */
 const NOTE_PATH = /(?:[\w.@-]+\/)+(?:note\.md|notes\/impl\.md)/g;

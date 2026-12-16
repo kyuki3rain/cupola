@@ -57,7 +57,7 @@ change the log, and do not run `cupola run`. Write notes in English.
    corner values), regenerate with `cupola model traces <area>`, and run the mutant again until it is caught. An example that checks only its last state lets mutants through: give it an `expect` for each thing
    it promises.
    A mutant that gives the very same traces changes nothing a user can see: list it.
-6. Write `<given.notes>/mutation.md`, one line per behavior: the mutations made, caught at once, caught after a
+6. Write `<given.notes>/mutation.md` (again from scratch when the phase runs again), one line per behavior: the mutations made, caught at once, caught after a
    test was added (which), or why unverified; and per model, the mutants, caught or why not. Run the project's
    checks and `cupola model traces --check`; commit and push.
 
@@ -66,7 +66,8 @@ change the log, and do not run `cupola run`. Write notes in English.
 When `given` has `catalog` (no `epic` or `spec`), the catalog's entries are the contract instead of the goals: the
 behavior to check is every entry the run added or changed in `<given.catalog.folder>`, and the tagged tests that
 check it. There is no goal to call unclear: an entry too loose to say what its test should hold is made precise
-to what the code does (a catalog records the present; nobody has agreed to the draft yet), and noted. A survivor
+to what the code does (a catalog records the present; nobody has agreed to the draft yet), and noted: the detail
+goes into the area's model and a tagged test, and the statement stays the promise in one sentence a person reads. A survivor
 that breaks what an entry promises means the entry is **not pinned yet**: add a tagged test of the current
 behavior, never of the mutation or the code's structure. Behavior that looks wrong is not pinned: take its entry and test out, and report it as a `finding` in the outcome, as the catalog's draft and pin phases do (`cupola-phase-catalog` has the shape). The entries a check could not be run on keep `verified: none`, and the
 notes say why. The models of the areas the run wrote are mutated as in step 5, against the code as it is.

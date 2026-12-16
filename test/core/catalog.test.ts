@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { catalogId, findingEpic, parseDecisions } from "../../src/core/catalog.js";
+import {
+  catalogId,
+  catalogSummary,
+  findingEpic,
+  openedFindings,
+  parseDecisions,
+} from "../../src/core/catalog.js";
 import { catalogRequestsOf, catalogsLeft } from "../../src/core/catalog-locks.js";
 import { derive } from "../../src/core/derive.js";
 import { type EpicDoc, parseEpicDoc } from "../../src/core/epic-doc.js";
@@ -262,5 +268,72 @@ describe("a finding becomes an epic that stops at G1", () => {
     expect(text).toMatch(/### E1 An order with a negative total is refused/);
     expect(text).toMatch(/verify: npm test -- orders/);
     expect(text).toMatch(/To judge at G1/);
+    expect(text).toContain("Today: An order with a negative total is saved.");
+    expect(text).toContain("Proposed: An order with a negative total is refused with an error.");
+    // The reason is not the symptom said again, and how to stop is a comment the AI confirms.
+    expect(text).not.toMatch(/because An order/);
+    expect(text).toMatch(/say so in a comment: the AI asks you to confirm, then the work stops/);
+  });
+
+  it("says a structure finding changes nothing users see", () => {
+    const { text } = findingEpic("api-catalog", "api", {
+      id: "tangled-handler",
+      kind: "structure",
+      title: "The logic is tangled into the handler",
+      observed: "Validation lives in the HTTP handler.",
+      expected: "Validation is a pure function the handler calls.",
+      verify: "npm test",
+    });
+    expect(text).toMatch(/Users of api see no change/);
+    expect(text).toMatch(/Whether to change the code's structure at all/);
+    expect(text).not.toMatch(/looks wrong/);
+    expect(parseEpicDoc(text).specs).toHaveLength(1);
+  });
+});
+
+describe("the catalog's acceptance gate says what it records", () => {
+  it("counts the entries, points to each area's human layer, and names the epics it opened", () => {
+    const [records, left] = catalogSummary(
+      ".cupola/behavior/api",
+      [
+        { file: "orders.md", entries: 3 },
+        { file: "users.md", entries: 1 },
+      ],
+      ["api-catalog-negative-total"],
+    );
+    expect(records).toMatch(/^It records 4 entries in 2 areas\./);
+    expect(records).toContain(
+      ".cupola/behavior/api/orders.md (3), .cupola/behavior/api/users.md (1)",
+    );
+    expect(records).toContain(".cupola/behavior/api/README.md");
+    expect(left).toMatch(
+      /in any order \(this catalog does not wait for them\): api-catalog-negative-total\.$/,
+    );
+    expect(catalogSummary("b", [{ file: "a.md", entries: 1 }], [])).toHaveLength(1);
+  });
+
+  it("finds the epics a catalog opened from their creation, not another catalog's", () => {
+    const created = (work: string, from: string) =>
+      ({
+        kind: "work.created",
+        work,
+        workKind: "epic",
+        component: "api",
+        from,
+        cases: [],
+      }) as never;
+    expect(
+      openedFindings(
+        [
+          created("api-catalog-a", "catalog api-catalog: behavior left out of the catalog of api"),
+          created(
+            "api-catalog-2-b",
+            "catalog api-catalog-2: behavior left out of the catalog of api",
+          ),
+          created("other", "a person"),
+        ],
+        "api-catalog",
+      ),
+    ).toEqual(["api-catalog-a"]);
   });
 });

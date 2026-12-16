@@ -1345,6 +1345,8 @@ export const PhaseOutcome = z.strictObject({
     .array(
       z.strictObject({
         id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "kebab-case"),
+        /** `structure`: code too tangled to check from outside, which no user sees. */
+        kind: z.enum(["behavior", "structure"]).optional(),
         title: z.string().min(1),
         observed: z.string().min(1),
         expected: z.string().min(1),

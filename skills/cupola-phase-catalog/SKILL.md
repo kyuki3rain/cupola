@@ -13,7 +13,8 @@ outcome, and `redoReason` when this is a redo. You never ask anyone anything. Yo
 and you do not run `cupola run`: you do the phase, commit, push, and write your outcome file.
 
 A catalog **records what the component does today**; it changes no behavior and no production code. Write notes
-in English; what humans read (the human layer of an area, the entries' statements) in the configured `language`
+in English, as what is true now: a phase that runs again rewrites its note with today's figures, never adds a
+round to it; what humans read (the human layer of an area, the entries' statements) in the configured `language`
 (`.cupola/config.json`). IDs and keys stay English.
 
 ## Rules
@@ -97,8 +98,8 @@ still true, and change the others only as the decisions say. Do not duplicate an
    functions where they exist, otherwise its public interface. A trace the code fails means the model is wrong
    about the code: correct the model (and regenerate the traces), never the code; behavior that looks wrong is
    taken out and reported as a finding. Where the logic is tangled into handlers so that the test must drive
-   the whole component, say so in the notes and report it as a finding (below): the CLI opens an epic to
-   separate it, which stops at G1 like the others.
+   the whole component, say so in the notes and report it as a finding of `kind` `structure` (below): the CLI opens an
+   epic to separate it, which stops at G1 like the others.
 5. `cupola trace --index`, then `cupola check` and `cupola model traces --check` must pass. In
    `<given.notes>/pin.md`, list the entries you corrected to the code.
 6. Commit and push. Outcome `done`; note: tests tagged, tests added, entries corrected, findings.
@@ -119,5 +120,6 @@ JSON at `given.outcome`:
 ```
 
 `findings` come with `done` or `redo`: each has a kebab-case `id`, a `title`, what you `observed`, what the
-behavior `expected` should be (your best reading: a person decides at G1), and `verify`. `redo` goes back to an
+behavior `expected` should be (your best reading: a person decides at G1), and `verify`; code too tangled to
+check from outside, which no user sees, adds `"kind": "structure"`. `redo` goes back to an
 earlier phase (`draft` from `pin`), never forward.

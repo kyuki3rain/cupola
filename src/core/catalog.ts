@@ -5,7 +5,7 @@ import { templateFile } from "../templates.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import { parseEntries } from "./entries.js";
 import { epicNew } from "./epic.js";
-import { METHOD } from "./events.js";
+import { type Event, METHOD } from "./events.js";
 import { loadState } from "./state.js";
 
 /**
@@ -104,9 +104,13 @@ export async function catalogNew(
   return { work, component, decisions: decisions?.entries.length ?? 0 };
 }
 
-/** What a catalog run found that looks wrong and left out of the catalog. */
+/**
+ * What a catalog run found that looks wrong and left out of the catalog: behavior a user meets, or
+ * (`structure`) code too tangled to check from outside, which no user sees.
+ */
 export interface Finding {
   id: string;
+  kind?: "behavior" | "structure" | undefined;
   title: string;
   observed: string;
   expected: string;
@@ -125,6 +129,13 @@ export function findingEpic(
 ): { id: string; text: string } {
   const id = `${work}-${f.id}`;
   const line = (s: string) => s.replace(/\s+/g, " ").trim();
+  const structure = f.kind === "structure";
+  const intro = structure
+    ? `While recording how ${component} behaves, the catalog ${work} found code that is hard to check from outside. Users of ${component} see no change from this epic; the catalog's tests keep checking what they see while it changes.`
+    : `While recording how ${component} behaves, the catalog ${work} met behavior that looks wrong. The catalog leaves it out: it neither records it nor pins it with a test. This epic is for you to decide what it should be.`;
+  const point = structure
+    ? "Whether to change the code's structure at all — adopted: yes, so that its behavior can be checked directly"
+    : "Whether this is wrong at all — adopted: yes, and the proposal above is what it should be";
   const text = `---
 kind: epic
 method: ${METHOD}
@@ -139,17 +150,21 @@ specs:
 
 # Settle: ${line(f.title)}
 
-While recording how ${component} behaves, the catalog run ${work} met behavior that looks wrong and left it out of the catalog. This epic is for a person to decide what the behavior should be.
+${intro}
 
 ## Use cases
 
 ### U1 ${line(f.title)}
 
-${line(f.observed)} Expected instead: ${line(f.expected)}
+Today: ${line(f.observed)}
+
+Proposed: ${line(f.expected)}
 
 ## To judge at G1
 
-- Whether this is wrong at all — adopted: we treat it as wrong, because ${line(f.observed)}. If the behavior is right, say so in a comment and stop the work; to have this rewritten instead, comment \`/cupola reject <what to change>\`
+- ${point}
+
+If it should stay as it is, say so in a comment: the AI asks you to confirm, then the work stops. To have the proposal changed instead, comment \`/cupola reject <what to change>\`.
 
 <!-- precise layer -->
 
@@ -160,6 +175,35 @@ ${line(f.observed)} Expected instead: ${line(f.expected)}
 - verify: ${line(f.verify)}
 `;
   return { id, text };
+}
+
+/**
+ * What the catalog's acceptance gate says a person judges: what it records, where its human layer
+ * is (each area's first part), and the epics it opened for what it left out, which wait at their own
+ * start gates and do not hold this one.
+ */
+export function catalogSummary(
+  folder: string,
+  areas: { file: string; entries: number }[],
+  opened: string[],
+): string[] {
+  const total = areas.reduce((n, a) => n + a.entries, 0);
+  const lines = [
+    `It records ${total} ${total === 1 ? "entry" : "entries"} in ${areas.length} ${areas.length === 1 ? "area" : "areas"}. To judge it, read the first part of each area (what users do there; the entries below it are for the AI and the tests): ${areas.map((a) => `${folder}/${a.file} (${a.entries})`).join(", ")}; the index is ${folder}/README.md.`,
+  ];
+  if (opened.length > 0)
+    lines.push(
+      `Left out because it looks wrong, each an epic waiting at its own start gate, in any order (this catalog does not wait for them): ${opened.join(", ")}.`,
+    );
+  return lines;
+}
+
+/** The epics a catalog opened for its findings, from their creation in the log. */
+export function openedFindings(plain: Event[], work: string): string[] {
+  const from = `catalog ${work}: `;
+  return plain.flatMap((e) =>
+    e.kind === "work.created" && e.from.startsWith(from) ? [e.work] : [],
+  );
 }
 
 /**
