@@ -147,7 +147,7 @@ export interface Progress {
   /** The shared environments the phase's plan named, until the phase is recorded again. */
   needs?: string[];
   /**
-   * Review rounds already run: the redos the review phase gave, since the last No-Go or base taken in.
+   * Review rounds already run: the redos the review phase gave, since the last No-Go.
    * Once they reach REVIEW_ROUNDS the review phase is passed over.
    */
   reviewRounds?: number;
@@ -232,11 +232,7 @@ export function progress(
         const from = phases.indexOf(e.outcome.from);
         if (from >= 0 && from <= index) {
           if (e.phase === "review") reviewRounds += 1;
-          if (e.phase === "base") {
-            baseMoved = BASE_MOVED_NOTICE;
-            // What is merged now is new code: it is reviewed again, with rounds of its own.
-            reviewRounds = 0;
-          }
+          if (e.phase === "base") baseMoved = BASE_MOVED_NOTICE;
           // A redo always says why: the phase that runs again reads it.
           sendBack(
             from,
