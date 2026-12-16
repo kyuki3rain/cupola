@@ -135,14 +135,14 @@ describe("the phases of a full spec", () => {
       index: 7,
       reviewRounds: 3,
     });
-    // A base taken in brings new code: it is reviewed again, with rounds of its own.
+    // A base taken in sends the spec back to its tests; the rounds already used stay used.
     const based = [
       ...last,
       ...FULL_PHASES.slice(3, 6).map(done),
       done("e2e"),
       finished("base", { kind: "redo", from: "mutation" }, "the base moved"),
     ];
-    expect(full([...based, done("mutation"), done("doc")]).index).toBe(6);
+    expect(full([...based, done("mutation"), done("doc")]).index).toBe(7);
     const waiting = [
       ...FULL_PHASES.slice(0, 7).map(done),
       finished("e2e", { kind: "needs-resource", resources: ["api.staging"] }),

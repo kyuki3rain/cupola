@@ -4,7 +4,7 @@ Cupola follows [Semantic Versioning](https://semver.org/). Before 1.0, a minor v
 behavior; a patch version only fixes. Documents Cupola writes record their format as `method`; a migration moves
 them forward when a second method exists.
 
-## Unreleased
+## 0.3.0-beta.3
 
 ### Added
 
@@ -14,8 +14,10 @@ them forward when a second method exists.
 
 ### Changed
 
+- Git calls to an ssh remote no longer share one connection by default: on some systems (OpenSSH 10.5, no terminal) the ssh that stays behind kept git's output pipes open and a command waited for up to two minutes with no output. `CUPOLA_SSH_SHARING=1` turns sharing on.
 - A component's catalog is no longer locked. Two epics, or a catalog and an epic, that change the same component run at the same time. Before a merge into the default branch (the G2 of a one-spec epic, a catalog's G2, G3) and before each phase, the run takes in a default branch that moved when either side changed catalog entries since they parted, and sends a branch past its tests back to them with the entries each side changed; the phase checks them again by their tests and resolves one that no longer holds as behavior. `changes_catalog` in an epic is read and ignored; a `catalog:<component>` request already in a log is still freed by `run finish`.
-- The review of a spec or a catalog no longer stops for a person after its last round. Its findings are fixed like those of any round, and the work then goes on without another review; a person is asked only about what a person must decide. Taking in a base starts the review rounds again. A light spec is now given `review.round` too.
+- A question comment on GitHub is one structured card: its kind and subject, what waits on it in a quotation, the options as a list with the recommended one marked, and how to answer, once.
+- The review of a spec or a catalog no longer stops for a person after its last round. Its findings are fixed like those of any round, and the work then goes on without another review; a person is asked only about what a person must decide. A light spec is now given `review.round` too.
 - Behavior models. A detail the model phase only assumed (by a principle or its recommendation, listed in its notes) may bend to the code when the code has a reason, and the implementation says why; what the goals and the existing entries say never bends. The doc phase turns a reason that keeps coming back into a steering principle. An entry states the promise in one sentence, and its details are in the model only. The phase notes no longer list what the diff, the tags and `cupola trace` already show.
 
 ## 0.3.0-beta.2
@@ -29,7 +31,7 @@ method keeps working either.
 ### New
 
 - Two reads of the log in one process at the same time no longer make git refuse one of them (`cannot lock ref`): the fetches of a log go one after the other, and one that still meets another process's is made again.
-- Git calls to an ssh remote share one connection for a run (about half the time of `status`, `epic new` and the other commands; `CUPOLA_NO_SSH_SHARING=1` turns it off, and an ssh command of your own is left alone); `cupola-epic` waits at its gate with `cupola wait` (in the background, up to 8 hours) so that a merge or a comment is answered while the session is open. `wait` looks every 10 s at first and, while nothing happens, less and less often (every 5 minutes at most); it bears a lost network for 10 minutes.
+- Git calls to an ssh remote can share one connection for a run (`CUPOLA_SSH_SHARING=1`; about half the time of `status`, `epic new` and the other commands; an ssh command of your own is left alone; off by default, see 0.3.0-beta.3); `cupola-epic` waits at its gate with `cupola wait` (in the background, up to 8 hours) so that a merge or a comment is answered while the session is open. `wait` looks every 10 s at first and, while nothing happens, less and less often (every 5 minutes at most); it bears a lost network for 10 minutes.
 - A gate's pull request starts with one plain sentence ("Merge this to start / accept / release ..."), then what the person judges, then a short "How to answer"; gate names, branch names and internal ids stay in a collapsed "Details" footer. A spec that is the whole epic is titled and led as a release, and names the branch to try.
 - `cupola status` takes a bare work id, or `<work>/<spec>`, when it is unambiguous.
 - Three kinds of work: epics, catalogs, and operations, and cases (a need and how to tell it is met) as
