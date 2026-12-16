@@ -168,13 +168,17 @@ export interface ModelCheck {
   run?: QuintResult;
 }
 
-/** Runs a model: its examples, and its properties over random runs when it has state. */
+/**
+ * Runs a model: its examples, and its properties over random runs when it has state. Both use
+ * Quint's TypeScript backend: its default for `test`, the Rust one, downloads an evaluator on first
+ * use, which fails offline and when several checks start at once.
+ */
 export async function runModel(
   root: string,
   path: string,
   parsed: ParsedModel,
 ): Promise<ModelCheck> {
-  const test = await quint(root, ["test", path, "--seed", RUN.seed]);
+  const test = await quint(root, ["test", path, "--backend", "typescript", "--seed", RUN.seed]);
   if (!parsed.stateful) return { path, test };
   const run = await quint(root, [
     "run",
@@ -234,7 +238,7 @@ export async function generateTraces(
   const problems: string[] = [];
   try {
     if (!mutant) {
-      const test = await quint(root, ["test", path, "--seed", RUN.seed]);
+      const test = await quint(root, ["test", path, "--backend", "typescript", "--seed", RUN.seed]);
       if (test.code !== 0) problems.push(`an example fails: ${firstLines(test.out, 6)}`);
     }
     if (!parsed.stateful) problems.push("it has no state (a var), so there is nothing to replay");

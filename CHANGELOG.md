@@ -4,6 +4,12 @@ Cupola follows [Semantic Versioning](https://semver.org/). Before 1.0, a minor v
 behavior; a patch version only fixes. Documents Cupola writes record their format as `method`; a migration moves
 them forward when a second method exists.
 
+## Unreleased
+
+### Fixed
+
+- `cupola model check` and `cupola model traces` run a model's examples on Quint's TypeScript backend, as they already ran its properties. Quint's default for examples, its Rust backend, downloads an evaluator on first use: offline it failed, and checks started at once could fail together.
+
 ## 0.3.0-beta.3
 
 ### Added
