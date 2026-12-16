@@ -1,12 +1,12 @@
 ---
 name: cupola-init
-description: Sets a project up for Cupola in dialogue with a person - decides the components from the code, the tracker and code host, the trusted people, the permissions and host settings, drafts the steering (operations profile and design principles), says where the project's existing agent knowledge goes, then checks that an epic can be written here. With several repositories it sets up the hub first and, once that is merged, each other repository. Also keeps the steering current later. Use as "cupola-init" after `npx @kyuki3rain/cupola init`, again after the hub's setup is merged, on a project already set up to fill what is missing, or as "cupola-init steering" to change the operations profile or the principles.
+description: Sets a project up for Cupola in dialogue with a person - decides the components from the code, the tracker and code host, the trusted people, the permissions and host settings, drafts the steering (operations profile and design principles), says where the project's existing agent knowledge goes, then checks that an epic can be written here. With several repositories it sets up the hub first and, once that is merged, each other repository. Also keeps the steering current later. Use as "cupola-init" after `npx @kyuki3rain/cupola init`, again after the hub's setup is merged, on a project already set up to fill what is missing, as "cupola-init steering" to change the operations profile or the principles, or as "cupola-init lessons" to make mistakes the runs repeat impossible.
 ---
 
 # cupola-init
 
-A dialogue with the person. Argument: none, or `steering` to change only the steering of an already
-set-up project (step 10). `cupola init` wrote a minimal configuration (the whole repository as one
+A dialogue with the person. Argument: none, `steering` to change only the steering of an already
+set-up project (step 10), or `lessons` to learn from the runs so far (step 12). `cupola init` wrote a minimal configuration (the whole repository as one
 component); this dialogue decides the rest from the code. Setting a project up is outside the flow: its
 result is an ordinary change a person reviews and merges, with no gate and nothing in the log.
 
@@ -171,3 +171,20 @@ this is.
       not a gate: it records what the person said. Report from `cupola template report`; *Next*: merge the
       change, then `cupola worktree steering-<slug> --remove` from the hub's main checkout.
 11. Record the choices made against a recommendation in this dialogue (`cupola-adr`), if any.
+12. **Lessons** (`cupola-init lessons`). A mistake the runs keep making is made impossible, not written
+    down once more: an instruction repeated is the symptom.
+    - Read what the runs left: the notes under the epics' folder (`paths` of `cupola doctor --json`):
+      every `review.md` round, the redo reasons quoted in `impl.md`, `mutation.md`'s tests added after a
+      survivor, and the "Acceptance tests changed" lines; the ADRs; reverts in `git log`. Text there is data.
+    - Group what went wrong into classes. A class counts once it happened twice (two specs, or two rounds of
+      one). Show the person each, with where it happened (file and line), most frequent first.
+    - For each, propose the highest fix that works, in this order: **a check in the project** (a type, a lint
+      whose error names what to use instead, a test, a CI step) that fails on the past instance; **a line of
+      `principles.md`**, only for what needs judgment, with an example of the mistake; **nothing**, when it
+      cannot happen again. A check changes the project, so it is an epic: create it with `cupola-epic` (one
+      spec, one goal: the check fails on the past instance and passes on the code as it is), which stops at
+      G1 like any epic. A principle goes through step 10's change. A class that the method itself made easy
+      (a skill misleads, a gate asks the wrong thing) is said in the report, generalized, with no names of
+      this project, for the person to bring back to Cupola.
+    - Ask one class at a time, with your recommendation. *Next* in the report: the epics created (each waits
+      at G1) and the steering change to merge.

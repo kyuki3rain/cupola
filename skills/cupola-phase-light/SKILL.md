@@ -25,6 +25,12 @@ project's usual language.
   without another review). When the
   redo happened because the base branch moved (the reason says so), refresh every figure your notes quote
   (test counts, file counts, command output) by running the commands again: old numbers are wrong now.
+- **Attack the premise.** When `redoReason` sends you back for a failure that an earlier attempt of this
+  spec already tried to fix (the notes, `review.md`, and `git log` say what was tried), do not try another
+  fix of the same kind. Write the premise those fixes shared as one sentence in your notes, find an
+  observation that would differ if it were false, and make it. A false premise is fixed where it was set
+  (`redo` from that phase); a premise that is a goal or a person's decision is `blocked`, saying what must
+  change.
 - **Catalog entries checked again.** When an area's model changed on either side, first write its traces again (`cupola model traces <area>`: git merged the models, not the traces), and run its conformance test (`@model <area>`) with the entries' tests. When `redoReason` says the base was taken in and lists catalog entries
   changed on this branch and on the base that came in, the catalog is not locked, so git may have merged an
   entry recorded for behavior the other side changed. Run the tests of every entry listed (`@req <entry id>`),
@@ -143,7 +149,10 @@ did not write it. Check it against the epic's goals and the note: missing behavi
 goals, broken conventions, risks the tests would not catch, leftovers, and a `## How to try` that is missing, that the verify phase did not run (its outcome says it ran every step; check a few yourself), that a stranger could not
 run (internal IDs, redirect tricks, no expected output, steps that need the author's machine), or that shows
 nothing of what the goals promise or of how the feature combines with what is already there. A missing or
-unrunnable one is a `redo` from `build` (or `note`), reported as a finding. Fix nothing here. No findings: `done`. Findings
+unrunnable one is a `redo` from `build` (or `note`), reported as a finding. A finding that a run could show
+(missing behavior, behavior beyond the goals, a risk) counts only once you have run it: the command, what it
+printed, and what the goals require instead, sent back with the finding so that the build turns it into a
+test; one you could not show by a run is dropped, and said so in the note. Fix nothing here. No findings: `done`. Findings
 that need code changes: `redo` from `build` (or `note`, if the approach is wrong), with the findings as the
 note, most important first, in the last round too (`given.review.round` equal to `given.review.maxRounds`): once
 those are fixed the run goes on without another review, so write them precisely enough for that. Do not redo for matters of taste. A finding that conflicts with a person's

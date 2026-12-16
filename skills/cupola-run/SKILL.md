@@ -122,8 +122,8 @@ for the epic.
         A runner may be flattened: when sub-agents cannot nest, one orchestrator runs each spec's loop
         itself and starts the fresh phase agents itself. That is fine as long as each phase is still a
         fresh agent and `--session <name>-<spec>` stays per spec.
-        If the record is refused because the outcome is invalid, ask the same agent once to correct the
-        file and record again; if it is refused again, stop (step 7). Read `next` of the result: a `phase`
+        If the record is refused because the outcome is invalid, or because the agent left work uncommitted or
+        unpushed, ask the same agent once to correct it and record again; if it is refused again, stop (step 7). Read `next` of the result: a `phase`
         loops to 3.1; anything else also goes to 3.1, which answers it (when every phase is done,
         `run next` opens G2 and says so), and then to step 4 or 7.
       - `kind: "conflict"`: the spec's branch took in its base (the epic's branch, which other specs have

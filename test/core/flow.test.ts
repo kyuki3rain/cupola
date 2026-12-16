@@ -303,6 +303,35 @@ describe("one epic with one light spec, from its creation to its release", () =>
     expect(bad.code).toBe(1);
   }, 60_000);
 
+  it("a finished phase is recorded only once its work is committed and pushed", async () => {
+    const w = world();
+    await cupola(w, ["epic", "new", "csv-export", "--file", w.epicFile]);
+    merge(w, "epic/csv-export", "squash");
+    await cupola(w, ["sync"]);
+    await runPhases(w, ["note"]);
+    const build = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
+    const { worktree, branch } = build.json.given;
+    const record = () =>
+      cupola(w, ["run", "record", "csv-export/api", ...S1], { stdin: { outcome: "done" } });
+
+    // Left uncommitted: refused, saying what to do.
+    writeFileSync(join(worktree, "export.txt"), "csv\n");
+    const dirty = await record();
+    expect(dirty.code).toBe(1);
+    expect(dirty.out).toMatch(/uncommitted changes .*export\.txt.*commit and push/);
+    // Committed but not pushed: refused too.
+    git(worktree, "add", "-A");
+    git(worktree, "commit", "-qm", "export");
+    const unpushed = await record();
+    expect(unpushed.code).toBe(1);
+    expect(unpushed.out).toMatch(/1 commit\(s\) origin does not have: push them/);
+    // Pushed: recorded, and nothing was recorded before.
+    git(worktree, "push", "-q", "origin", `HEAD:refs/heads/${branch}`);
+    const ok = await record();
+    expect(ok.code, ok.err).toBe(0);
+    expect(ok.json.next).toMatchObject({ kind: "phase", phase: "verify" });
+  }, 60_000);
+
   it("a blocked phase opens a blocking message, and waits for a person's fix", async () => {
     const w = world();
     await cupola(w, ["epic", "new", "csv-export", "--file", w.epicFile]);

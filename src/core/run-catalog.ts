@@ -27,7 +27,7 @@ import {
   who,
 } from "./run.js";
 import { loadState, type State } from "./state.js";
-import { ensureWorktree } from "./trees.js";
+import { assertPushed, ensureWorktree } from "./trees.js";
 
 /**
  * The run of a catalog (docs/model.md, "catalog"): one runner, no spec, one gate (G2). It takes the
@@ -238,6 +238,8 @@ export async function runRecordCatalog(ctx: Ctx, work: string, raw: unknown) {
   if (o.skip) throw new Error("a catalog skips no phase");
   if (o.findings && o.outcome !== "done" && o.outcome !== "redo")
     throw new Error("findings come with a finished phase (done or redo)");
+  if (o.outcome === "done" || o.outcome === "redo")
+    await assertPushed((await placeOf(ctx, w.component)).main, catalogBranch(work));
   const opened = o.findings ? await openFindings(ctx, work, w.component, w.cases, o.findings) : [];
   const outcome = o.outcome === "redo" ? { kind: "redo", from: o.from } : { kind: o.outcome };
   await appendEvent(ctx, "phase.finished", about, {

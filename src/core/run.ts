@@ -55,7 +55,7 @@ import {
 import { type Place, placeOf, placesOfEpic, rootOfPlace } from "./places.js";
 import { type EpicPlan, type Plan, planCatalog, planEpic, planSpec, specAbout } from "./plan.js";
 import { loadState, type State } from "./state.js";
-import { ensureWorktree, removeTree, treeLeft } from "./trees.js";
+import { assertPushed, ensureWorktree, removeTree, treeLeft } from "./trees.js";
 import { waitUntil } from "./wait.js";
 
 /**
@@ -1435,6 +1435,8 @@ export async function runRecord(ctx: Ctx, work: string, specId: string, raw: unk
     if (!SKIPPABLE.includes(s) || phases.indexOf(s) <= at)
       throw new Error(`${s} cannot be skipped from ${phase} (${SKIPPABLE.join(", ")}, after it)`);
   }
+  if (o.outcome === "done" || o.outcome === "redo")
+    await assertPushed((await placeOf(ctx, spec.component)).main, specBranch(work, specId));
   let resources: string[] = [];
   if (o.outcome === "needs-resource") {
     const place = await placeOf(ctx, spec.component);

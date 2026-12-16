@@ -22,8 +22,13 @@ whether the change goes on, or back. Write notes in English.
 
 1. Start the reviewer with the epic (the goals this spec serves), the diff against the base
    (`git diff origin/<given.base>...HEAD`), and, only after it has listed what the diff changes in its own
-   words, the spec's requirements and design (`.kiro/specs/<given.feature>/`) and `<given.notes>`. Ask for
-   findings as: file and line, the problem, and a concrete failure. It reports **drift** too: behavior the
+   words, the spec's requirements and design (`.kiro/specs/<given.feature>/`) and `<given.notes>`. Ask it to
+   break the change, and for each finding its **proof**: the command it ran (a test, a call through the
+   interface, a step of "How to try"), what that printed, and what the goals require instead. A finding about
+   the shape of the change that no run can show (drift, where a model's logic lives, a "How to try" a stranger
+   cannot follow) gives the file and line instead. A finding that a run could show and none did is not a
+   finding. Tell it that no findings is a valid result, and to leave out taste, naming, and what a future
+   change might break. It reports **drift** too: behavior the
    diff adds that no goal asks for, and a goal the diff does not meet. For a spec it also reads the `## How to try` at the end of `<given.notes>/impl.md` (light:
 the note) as a stranger who will run it: it must exist, every step must be copy-pasteable with its expected
 output, in a throwaway directory, with no internal IDs, no redirect tricks, and it must cover the feature as
@@ -42,6 +47,9 @@ unusable one is a finding to fix (`redo` from `impl`).
    as a finding of the outcome (`findings`, as the catalog phases do), and the CLI opens an epic to separate
    it.
 2. Triage each finding, in this order:
+   - **Proven?** Run its command yourself, here. Keep it only when the output shows the failure and the
+     failure breaks a goal, an entry, or a person's decision; otherwise decline it as unproven, with what the
+     run showed. A shape finding is proven by reading its file and line. Findings with one cause are one.
    - Already answered by the work (the requirements, the design, the tests)? Note where, and drop it.
    - Would it change a goal or a contract, conflict with a person's decision, or need a person to change the
      epic? It cannot be fixed here: the round is `blocked`, saying what must change or be settled, never
@@ -50,11 +58,13 @@ unusable one is a finding to fix (`redo` from `impl`).
    - Otherwise it is a gap that would be noticed and could be undone: decline it, with the reason.
    A security finding is fixed only when it rests on a goal, a declared unacceptable failure, or an attack
    path that exists given the exposure the steering declares.
-3. Write `<given.notes>/review.md`, appending `## Round <n>`: the findings to fix, declined, and
-   answered, one line each. Commit and push.
+3. Write `<given.notes>/review.md`, appending `## Round <n>`: the findings to fix (with the command that
+   shows each), declined (an unproven one with what the run showed), and answered, one line each. Commit and push.
 4. Outcome:
    - Nothing to fix: `done`.
-   - Findings to fix: `redo` from `impl`, the findings as the note, most important first, in every round,
+   - Findings to fix: `redo` from `impl`, the findings as the note, each with its command and what it
+     printed (the implementation turns it into a test of the behavior, which fails before the fix), most
+     important first, in every round,
      the last included (`given.review.round` equal to `given.review.maxRounds`). After the last round's
      findings are fixed, the run goes on without another review: so in the last round, write each finding
      precisely enough to be fixed without one. Do not redo for matters of taste. Read `given.redoReason`
