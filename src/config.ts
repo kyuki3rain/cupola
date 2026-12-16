@@ -106,14 +106,10 @@ const worker = z.strictObject({
 });
 export type WorkerConfig = z.infer<typeof worker>;
 
-/**
- * What a project gets without `workers`: the steady, set steps on a small model with a small context,
- * and the builder on a different model from the judge, so that a review does not share the blind spots
- * of the code it reviews (the judge takes the session's model).
- */
+/** What a project gets without `workers`: the steady, set steps on a small model with a small context. */
 export const DEFAULT_WORKERS = {
   judge: {},
-  builder: { model: "sonnet" },
+  builder: {},
   operator: { model: "haiku", compact_window: 100000 },
 } as const satisfies Record<string, WorkerConfig>;
 

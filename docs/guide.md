@@ -401,14 +401,12 @@ Every agent a run starts is one of three workers, chosen by who can tell whether
 | Worker | Runs | Default |
 |---|---|---|
 | `judge` | Work nothing mechanical can check: acceptance tests written from the goals, behavior models, designs and their validation, reviews, a light spec's design note and review, catalog drafts, the epic's acceptance. | The session's model |
-| `builder` | Work tests tell right or wrong but that needs the wide context of the code: implementation (each cc-sdd task, its reviewer and debugger), mutation checks, docs, answering review findings, merge conflicts. | `sonnet` |
+| `builder` | Work tests tell right or wrong but that needs the wide context of the code: implementation (each cc-sdd task, its reviewer and debugger), mutation checks, docs, answering review findings, merge conflicts. | The session's model |
 | `operator` | Work whose steps are set and whose result is plain: each spec's runner loop, running the e2e checks. | `haiku`, compacting at 100000 tokens |
 
 `cupola update` writes them as Claude Code agents, `.claude/agents/cupola-<worker>.md`, from `workers`;
 change the configuration and run it again. A worker you name takes only what you give it:
-`"operator": { "model": "sonnet" }` drops the default compaction too. The judge and the builder run on
-different models by default, so that a review does not share the blind spots of the code it reviews;
-`cupola doctor` warns when they are set to the same one.
+`"operator": { "model": "sonnet" }` drops the default compaction too.
 
 Unknown keys are rejected, so a configuration from the earlier method (`review`, `run`, `models`,
 `board`, `engine`) must drop them. `trust.associations` applies to what the host reports about a person: who may write case text on GitHub issues (the `github-issues` tracker), and the comments, reactions and closes the GitHub adapter reads (it records the association with the person). A merge is read from git and is not judged by who merged it. A person in a session has no association to look up, so there only `trust.logins` counts.
