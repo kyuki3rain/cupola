@@ -192,8 +192,9 @@ the CLI maps components to repositories and paths. Every spec has two independen
 - **Checks on recorded work.** A rule a run can check is checked by the CLI, not only stated to the agent.
   `run record` takes a phase's `done` or `redo` only once its work is committed and pushed, and a `done` only
   when, from the phase that writes the note for people on, its `## How to try` has a command to copy (in
-  backticks), reads no exit code with `$?`, and names no goal ID (`E<n>`) or hyphenated epic or spec ID; and, after
-  a full spec's acceptance phase, when every line the acceptance tests were written with is still in its file,
+  backticks), reads no exit code with `$?`, and names no goal ID (`E<n>`) or hyphenated epic or spec ID outside code; and, after
+  a full spec's acceptance phase, when every line the acceptance tests were written with is still in its file (as a formatter may
+  rewrite it: wrapped, quoted, with commas; imports are not compared),
   or the file is listed under `## Acceptance tests changed` in the implementation note (with why). Tests
   added around them change nothing. A refusal says what to fix; the runner gives it back to the same agent
   once. The log keeps the commit each phase started and finished at, which is how the CLI knows what the

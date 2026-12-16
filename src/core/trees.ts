@@ -1,6 +1,7 @@
 import { basename, dirname, join } from "node:path";
 import { addWorktree, existingWorktree } from "../commands/worktree.js";
 import { git } from "../git.js";
+import { dirtyPaths } from "./checks.js";
 
 /** Where the worktrees of a repository are made: next to it, as the old method does. */
 export function worktreePath(main: string, name: string): string {
@@ -61,10 +62,12 @@ export async function assertPushed(main: string, branch: string): Promise<void> 
   const tree = await existingWorktree(main, branch);
   if (!tree) return;
   const dirty = await git(tree, ["status", "--porcelain"]);
-  if (dirty !== "")
+  if (dirty !== "") {
+    const paths = dirtyPaths(dirty);
     throw new Error(
-      `${tree} has uncommitted changes (${dirty.split("\n").length} paths, e.g. ${dirty.split("\n")[0]?.slice(3)}): commit and push them, then record the outcome again`,
+      `${tree} has uncommitted changes (${paths.length} paths, e.g. ${paths[0]}): commit and push them, then record the outcome again`,
     );
+  }
   const ahead = await git(tree, ["rev-list", "--count", "HEAD", "--not", "--remotes=origin"]);
   if (ahead !== "0")
     throw new Error(

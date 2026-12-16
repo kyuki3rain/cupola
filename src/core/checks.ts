@@ -23,10 +23,13 @@ export function howToTryProblems(note: string | undefined, ids: string[]): strin
     problems.push("it has no command to copy (in backticks)");
   if (/\$\?/.test(section))
     problems.push("it reads an exit code with `$?`: say in words what the command ends with");
+  // Code is what a person copies: a file or command named after the work is fine there, so only the
+  // prose is looked at for IDs.
+  const prose = section.replace(/^\s*(```|~~~)[\s\S]*?^\s*\1/gm, "").replace(/`[^`\n]+`/g, "");
   const found = new Set<string>();
-  for (const m of section.matchAll(/(?<![\w-])E\d+(?![\w-])/g)) found.add(m[0]);
+  for (const m of prose.matchAll(/(?<![\w-])E\d+(?![\w-])/g)) found.add(m[0]);
   for (const id of ids)
-    if (id.includes("-") && new RegExp(`(?<![\\w-])${escapeRegExp(id)}(?![\\w-])`).test(section))
+    if (id.includes("-") && new RegExp(`(?<![\\w-])${escapeRegExp(id)}(?![\\w-])`).test(prose))
       found.add(id);
   if (found.size > 0)
     problems.push(
@@ -39,9 +42,8 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
  * The files where a line the acceptance phase added (between `from` and `to`) is no longer in the file
- * at `head`: a blind test changed or removed after it was written. Lines are compared trimmed, so a
- * test moved or reindented still counts as kept, and lines added around it change nothing. Paths for
- * which `ignore` holds (the phases' own notes) are not looked at.
+ * at `head`: a blind test changed or removed after it was written (see {@link linesGone}). Paths
+ * for which `ignore` holds (the phases' own notes) are not looked at.
  */
 export async function acceptanceChanges(
   tree: string,
@@ -59,8 +61,8 @@ export async function acceptanceChanges(
       continue;
     }
     if (file === undefined || !line.startsWith("+")) continue;
-    const text = line.slice(1).trim();
-    if (text === "") continue;
+    const text = line.slice(1);
+    if (text.trim() === "") continue;
     added.set(file, [...(added.get(file) ?? []), text]);
   }
   const changed: string[] = [];
@@ -72,25 +74,44 @@ export async function acceptanceChanges(
       changed.push(path);
       continue;
     }
-    const left = new Map<string, number>();
-    for (const l of now.split("\n")) {
-      const t = l.trim();
-      left.set(t, (left.get(t) ?? 0) + 1);
-    }
-    for (const l of lines) {
-      const n = left.get(l) ?? 0;
-      if (n === 0) {
-        changed.push(path);
-        break;
-      }
-      left.set(l, n - 1);
-    }
+    if (linesGone(lines, now).length > 0) changed.push(path);
   }
   return changed.sort();
 }
+
+/**
+ * The lines of a test that are no longer in the file's text `now`. What a formatter rewrites does not
+ * count: each line is compared without whitespace, commas, semicolons and parentheses, with quotes made
+ * one kind, against the whole file treated the same way, so a line wrapped, a trailing comma added or a
+ * test reindented is kept, and lines added around it change nothing. Import lines are not compared (a
+ * formatter merges and sorts them). A value changed or a line removed is gone.
+ */
+export function linesGone(lines: string[], now: string): string[] {
+  const all = normal(now);
+  return lines.filter((l) => {
+    if (IMPORT.test(l)) return false;
+    const n = normal(l);
+    return n !== "" && !all.includes(n);
+  });
+}
+
+const IMPORT =
+  /^\s*(import\b|from\s+\S+\s+import\b|export\s.*\sfrom\s|(const|let|var)\s.*=\s*require\()/;
+const normal = (s: string) => s.replace(/[\s,;()]/g, "").replace(/['`]/g, '"');
 
 /** Of the changed acceptance test files, those the implementation note does not list under {@link ACCEPTANCE_CHANGED}. */
 export function unlistedChanges(changed: string[], implNote: string | undefined): string[] {
   const listed = implNote === undefined ? undefined : sectionOf(implNote, ACCEPTANCE_CHANGED);
   return changed.filter((p) => listed === undefined || !listed.includes(p));
+}
+
+/**
+ * The paths `git status --porcelain` lists. Its first line may have lost its leading space (the
+ * output is trimmed), so the status letters are taken off by their shape, not by a fixed width.
+ */
+export function dirtyPaths(porcelain: string): string[] {
+  return porcelain
+    .split("\n")
+    .filter((l) => l.trim() !== "")
+    .map((l) => l.replace(/^[ MTADRCU?!]{1,2} /, "").replace(/^.* -> /, ""));
 }

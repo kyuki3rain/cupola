@@ -315,6 +315,13 @@ describe("one epic with one light spec, from its creation to its release", () =>
     const record = () =>
       cupola(w, ["run", "record", "csv-export/api", ...S1], { stdin: { outcome: "done" } });
 
+    // A committed file changed and left: refused, naming that file.
+    const note = build.json.given.note as string;
+    writeFileSync(join(worktree, note), "# changed\n");
+    const changed = await record();
+    expect(changed.code).toBe(1);
+    expect(changed.out).toContain(`e.g. ${note}): commit and push`);
+    git(worktree, "checkout", "--", note);
     // Left uncommitted: refused, saying what to do.
     writeFileSync(join(worktree, "export.txt"), "csv\n");
     const dirty = await record();
