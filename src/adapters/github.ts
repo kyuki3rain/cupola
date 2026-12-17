@@ -1473,7 +1473,14 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
           }
           // 3. The change whose merge released an epic says so, once.
           const released = releasedBy(view, c);
-          if (released && !comments.some((x) => isReleaseNote(x.body, released.epic))) {
+          // The comments read with the listing may be older than another session's note: read again first.
+          if (
+            released &&
+            !comments.some((x) => isReleaseNote(x.body, released.epic)) &&
+            !(await repo.forum.comments(pr.number).catch(() => [])).some((x) =>
+              isReleaseNote(x.body, released.epic),
+            )
+          ) {
             const releasedTitle = await (async () => opts.epicTitle?.(released.epic))().catch(
               () => undefined,
             );

@@ -37,9 +37,10 @@ async function readEpicDoc(
   id: string,
   path: string,
   draft: boolean,
+  fetch = true,
 ): Promise<EpicDoc | undefined> {
   const branch = `refs/remotes/origin/epic/${id}`;
-  await fetchBranches(ctx.root, [`epic/${id}`]).catch(() => undefined);
+  if (fetch) await fetchBranches(ctx.root, [`epic/${id}`]).catch(() => undefined);
   for (const ref of draft ? [branch, defaultRef] : [defaultRef, branch]) {
     if (!ref) continue;
     try {
@@ -49,6 +50,38 @@ async function readEpicDoc(
     }
   }
   return undefined;
+}
+
+/**
+ * The specs of each epic in `events`, read from its document as `loadState` reads it: what an adapter
+ * run needs to tell an epic's last spec from its first. Each epic's branch is fetched once per process.
+ */
+export function specsReader(
+  root: string,
+): (events: Event[]) => Promise<(work: string) => string[] | undefined> {
+  const fetched = new Set<string>();
+  let defaultRef: string | undefined;
+  return async (events) => {
+    const epics = new Map<string, boolean>();
+    for (const e of events) {
+      if (e.kind === "work.created" && e.workKind === "epic") epics.set(e.work, true);
+      if (e.kind === "change.merged" && e.about.kind === "work") epics.set(e.about.id, false);
+    }
+    const ctx = { root } as Ctx;
+    const fresh = [...epics.keys()].filter((id) => !fetched.has(id));
+    if (fresh.length > 0) {
+      await fetchBranches(root, fresh.map((id) => `epic/${id}`)).catch(() => undefined);
+      defaultRef = (await fetchDefaultBranch(root).catch(() => undefined))?.ref;
+      for (const id of fresh) fetched.add(id);
+    }
+    const paths = await pathsAt(root);
+    const docs = new Map<string, string[]>();
+    for (const [id, draft] of epics) {
+      const doc = await readEpicDoc(ctx, defaultRef, id, epicDocPath(paths, id), draft, false);
+      if (doc) docs.set(id, doc.specs.map((s) => s.id));
+    }
+    return (work) => docs.get(work);
+  };
 }
 
 export async function loadState(ctx: Ctx, opts: { ingest?: boolean } = {}): Promise<State> {

@@ -1,4 +1,4 @@
-import { type Derived, derive, type OpenMessage, type State, whoseTurn } from "./derive.js";
+import { type Derived, type DeriveInput, derive, type OpenMessage, type State, whoseTurn } from "./derive.js";
 import { type About, type Event, type LoggedEvent, METHOD, parseEvent } from "./events.js";
 import type { Log } from "./log.js";
 
@@ -121,6 +121,11 @@ export interface AdapterRun {
   /** Whose choices count: the same judgment the derivation makes. */
   trusted: (person: string) => boolean;
   now?: () => Date;
+  /**
+   * The specs each epic's document lists, for these events: without them an epic whose other
+   * specs have not run yet looks like it has one, and its first G2 would read as the release.
+   */
+  specs?: (events: Event[]) => Promise<(work: string) => string[] | undefined>;
 }
 
 export interface Synced {
@@ -182,6 +187,11 @@ function refused(
  * `cupola choose` (the message is open, the key is one of its options, its author may
  * answer) before it is written: what would not count is not written.
  */
+async function inputOf(run: AdapterRun, events: Event[]): Promise<DeriveInput> {
+  const specs = run.specs ? await run.specs(events).catch(() => undefined) : undefined;
+  return { trusted: run.trusted, ...(specs ? { specs } : {}) };
+}
+
 export async function ingestAdapters(log: Log, run: AdapterRun): Promise<string[]> {
   return (await ingestAdaptersReport(log, run)).warnings;
 }
@@ -199,7 +209,7 @@ export async function ingestAdaptersReport(
     let report: Report & { inbound: Inbound[] };
     try {
       events = (await log.read()).events.map((e) => e.event);
-      report = await adapter.ingest(viewOf(derive(events, { trusted: run.trusted })));
+      report = await adapter.ingest(viewOf(derive(events, await inputOf(run, events))));
     } catch (error) {
       warnings.push(`${adapter.name}: ${(error as Error).message}`);
       continue;
@@ -221,7 +231,7 @@ export async function ingestAdaptersReport(
         method: METHOD,
       });
       let event: Event | undefined;
-      const current = derive(events, { trusted: run.trusted });
+      const current = derive(events, await inputOf(run, events));
       if (item.kind === "choice") {
         const open = current.open.find((m) => m.id === item.message);
         if (open) {
@@ -306,7 +316,7 @@ export async function reconcileAdaptersReport(
   const changes: HostChange[] = [];
   if (run.adapters.length === 0) return { warnings, did, changes };
   const events = (await log.read()).events.map((e) => e.event);
-  const view = viewOf(derive(events, { trusted: run.trusted }));
+  const view = viewOf(derive(events, await inputOf(run, events)));
   for (const adapter of run.adapters) {
     try {
       const report = await adapter.reconcile(view);

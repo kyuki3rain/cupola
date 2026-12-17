@@ -569,6 +569,42 @@ describe("a release", () => {
     await sync(r.log, undefined, r.run);
     expect(notes(r)).toHaveLength(0);
   });
+
+  it("is not said on the first spec's G2 while the epic's other specs have not started", async () => {
+    const r = rig(released());
+    await merge(r);
+    await sync(r.log, undefined, {
+      ...r.run,
+      specs: async () => (w) => (w === "w" ? ["a", "b"] : undefined),
+    });
+    expect(notes(r)).toHaveLength(0);
+  });
+
+  it("is not said twice when another session said it after the listing was read", async () => {
+    const r = rig(released());
+    await merge(r);
+    const comments = r.forum.comments.bind(r.forum);
+    let first = true;
+    r.forum.comments = async (n) => {
+      const out = await comments(n);
+      if (first) {
+        first = false;
+        r.forum.comments_.set(n, [
+          ...(r.forum.comments_.get(n) ?? []),
+          {
+            id: 99,
+            author: "other-session",
+            bot: false,
+            body: "x\n<!-- cupola:released w -->",
+            at: "2026-01-01T00:00:00Z",
+          } as never,
+        ]);
+      }
+      return out;
+    };
+    await sync(r.log, undefined, r.run);
+    expect(notes(r)).toHaveLength(1);
+  });
 });
 
 describe("what the adapter declares and reads", () => {
