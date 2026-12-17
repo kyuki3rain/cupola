@@ -40,6 +40,8 @@ export interface OpenMessage {
   id: string;
   /** Position in the log: the order of asking. */
   seq: number;
+  /** When it was asked: an act on a host counts for it only when it came later. */
+  at: string;
   about: About;
   messageKind: MessageKind;
   text: string;
@@ -457,6 +459,24 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         c.ready = event.kind === "case.readied";
         break;
       }
+      case "work.held": {
+        const w = works[workIdOf(event.about) ?? ""];
+        if (!w) {
+          reject(seq, event, "there is no such work");
+          break;
+        }
+        if (event.by.kind !== "person" || !input.trusted(event.by.id, event.by.association)) {
+          reject(seq, event, "only a trusted person holds a work");
+          break;
+        }
+        // Held already (by words confirmed, or another act): nothing more; a work that ended stays ended.
+        if (w.state === "running" || w.state === "before-g1") {
+          w.heldFrom = w.state;
+          w.heldBy = event.by.id;
+          w.state = "held";
+        } else if (w.state !== "held") reject(seq, event, "the work has ended");
+        break;
+      }
       case "case.linked":
       case "case.unlinked": {
         const c = event.about.kind === "case" ? cases[event.about.id] : undefined;
@@ -633,6 +653,7 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         messages.set(event.id, {
           id: event.id,
           seq,
+          at: event.at,
           about: event.about,
           messageKind: event.messageKind,
           text: event.text,

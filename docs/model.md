@@ -570,6 +570,7 @@ Every event has the same envelope: its place in the order (one file, ordered by 
 | | `choice.made` | The option chosen on a message, by whom, and why. |
 | Host facts | `change.opened` | A change (pull request): its repository, host reference, the commit it was at when opened, and the gate it is for. |
 | | `change.merged`, `change.closed` | A change merged, or closed unmerged. |
+| | `work.held` | A person held a work with a fixed act on the host (on GitHub, the `hold` label): nothing to confirm. |
 | Exclusive use | `lock.requested`, `lock.released` | A request for a resource (with the machine and session process it was made from, when known), and its release, with a reason when someone releases or withdraws another's: a person, or a waiter that proved the holder gone. Taking over is a release followed by a request. |
 
 - **Derived, not recorded**: statuses, open messages, whose turn it is, held / running / stopped (from

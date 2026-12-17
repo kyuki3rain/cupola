@@ -1,5 +1,5 @@
 import { type GithubRepo, githubAdapter } from "../../src/adapters/github.js";
-import type { Forum, HostComment, HostReaction } from "../../src/adapters/github-forum.js";
+import type { Forum, HostComment, HostEvent, HostReview } from "../../src/adapters/github-forum.js";
 import type { Event, LoggedEvent } from "../../src/core/events.js";
 import type { Log } from "../../src/core/log.js";
 import type { AdapterRun } from "../../src/core/sync.js";
@@ -24,19 +24,18 @@ export function memoryLog(initial: Event[] = []): Log & { all: Event[] } {
   };
 }
 
-/** The comments and reactions of a host in memory; what was written is kept for the tests to count. */
+/** A host's comments, reviews and history in memory; what was written is kept for the tests to count. */
 export interface FakeForum extends Forum {
   comments_: Map<number, HostComment[]>;
-  reactions_: Map<string, HostReaction[]>;
+  reviews_: Map<number, HostReview[]>;
+  events_: Map<number, HostEvent[]>;
+  /** Who closed a pull request: its history then ends with that close. */
   closers: Map<number, string>;
-  /** What each login is to the repository, for the reactions and closes that carry none. */
+  /** What each login is to the repository, for the labels and closes that carry none. */
   associations: Map<string, string>;
   writes: string[];
   failing: boolean;
-  /** The reactions the account made, as `<comment>:<content>`; and whether reacting fails. */
-  reacted: string[];
-  reactFails: boolean;
-  /** A person comments on a pull request. */
+  /** A person comments on a pull request (never read as input). */
   comment(
     number: number,
     author: string,
@@ -44,20 +43,30 @@ export interface FakeForum extends Forum {
     bot?: boolean,
     association?: string,
   ): string;
-  react(commentId: string, author: string, content: string): void;
+  /** A person reviews a pull request; `at` defaults to a time after every event the tests make. */
+  review(
+    number: number,
+    author: string,
+    state: string,
+    body?: string,
+    opts?: { at?: string; association?: string; bot?: boolean },
+  ): string;
+  /** A person puts a label on a pull request, or takes it off. */
+  label(number: number, actor: string, label: string, on?: boolean, at?: string): string;
 }
 
 export function fakeForum(): FakeForum {
   let n = 100;
+  /** Times after every event the builders make (2026-12-07T00:00:xx). */
+  const later = () => new Date(Date.UTC(2026, 11, 7, 12, 0, n)).toISOString();
   const forum: FakeForum = {
     comments_: new Map(),
-    reactions_: new Map(),
+    reviews_: new Map(),
+    events_: new Map(),
     closers: new Map(),
     associations: new Map(),
     writes: [],
     failing: false,
-    reacted: [],
-    reactFails: false,
     comment(number, author, body, bot = false, association) {
       const id = String(++n);
       const list = forum.comments_.get(number) ?? [];
@@ -72,17 +81,38 @@ export function fakeForum(): FakeForum {
       forum.comments_.set(number, list);
       return id;
     },
-    react(commentId, author, content) {
-      const list = forum.reactions_.get(commentId) ?? [];
-      list.push({ id: String(++n), author, bot: false, content });
-      forum.reactions_.set(commentId, list);
+    review(number, author, state, body = "", opts = {}) {
+      const id = String(++n);
+      const list = forum.reviews_.get(number) ?? [];
+      list.push({
+        id,
+        author,
+        bot: opts.bot ?? false,
+        state,
+        body,
+        at: opts.at ?? later(),
+        ...(opts.association ? { association: opts.association } : {}),
+      });
+      forum.reviews_.set(number, list);
+      return id;
+    },
+    label(number, actor, label, on = true, at) {
+      const id = String(++n);
+      const list = forum.events_.get(number) ?? [];
+      list.push({
+        id,
+        event: on ? "labeled" : "unlabeled",
+        actor,
+        bot: false,
+        label,
+        at: at ?? later(),
+      });
+      forum.events_.set(number, list);
+      return id;
     },
     async comments(number) {
       if (forum.failing) throw new Error("GitHub: rate limit exceeded");
-      return (forum.comments_.get(number) ?? []).map((c) => ({
-        ...c,
-        eyes: (forum.reactions_.get(c.id) ?? []).filter((r) => r.content === "eyes").length,
-      }));
+      return (forum.comments_.get(number) ?? []).map((c) => ({ ...c }));
     },
     async post(number, body) {
       if (forum.failing) throw new Error("GitHub: rate limit exceeded");
@@ -94,19 +124,26 @@ export function fakeForum(): FakeForum {
       for (const list of forum.comments_.values())
         for (const c of list) if (c.id === commentId) c.body = body;
     },
-    async addReaction(commentId, content) {
-      if (forum.reactFails) throw new Error("GitHub: forbidden");
-      forum.reacted.push(`${commentId}:${content}`);
-      forum.react(commentId, "cupola-account", content);
-    },
     async account() {
       return "cupola-account";
     },
-    async reactions(commentId) {
-      return (forum.reactions_.get(commentId) ?? []).map((r) => ({ ...r }));
+    async reviews(number) {
+      if (forum.failing) throw new Error("GitHub: rate limit exceeded");
+      return (forum.reviews_.get(number) ?? []).map((r) => ({ ...r }));
     },
-    async closedBy(number) {
-      return forum.closers.get(number);
+    async events(number) {
+      if (forum.failing) throw new Error("GitHub: rate limit exceeded");
+      const list = (forum.events_.get(number) ?? []).map((e) => ({ ...e }));
+      const closer = forum.closers.get(number);
+      if (closer)
+        list.push({
+          id: `closed-${number}`,
+          event: "closed",
+          actor: closer,
+          bot: false,
+          at: later(),
+        });
+      return list;
     },
     async association(login) {
       return forum.associations.get(login);

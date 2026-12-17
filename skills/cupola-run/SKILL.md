@@ -234,7 +234,8 @@ for the epic.
      blocked, held, stopped, released), and whose turn it is. When held: by whom, and that the hold question
      is theirs. When non-blocking questions are unanswered (`unanswered` in the `run next` results), list
      them with the recommendation taken, so that a person can still depart from it at the gate.
-   - *What to expect*: whatever a person does on the host (a comment, a reaction, a merge) is seen and
+   - *What to expect*: whatever a person does on the host (a merge, a review that requests changes, the `hold`
+     label) is seen and
      answered only the next time the AI runs; say so, and that you ran `cupola sync` now.
    - *Who does what next*: say it plainly, for the person and for the AI: what the person does now
      (merge which branch to accept which gate, answer which message), or that they have nothing to do yet

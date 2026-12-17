@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isOwn, parseCommand, renderMessage } from "../../src/adapters/github-text.js";
+import { renderMessage } from "../../src/adapters/github-text.js";
 import { derive } from "../../src/core/derive.js";
 import type { Event } from "../../src/core/events.js";
 import { attemptNote } from "../../src/core/gates.js";
@@ -8,6 +8,7 @@ import {
   createEpic,
   ev,
   gateMessage,
+  hold,
   merged,
   openChange,
   person,
@@ -31,9 +32,6 @@ const atG1 = (): Event[] => [
 const derived = (r: ReturnType<typeof rig>, trusted: (p: string) => boolean = () => true) =>
   derive(r.log.all, { trusted });
 
-const sayOnPr = (r: ReturnType<typeof rig>, author: string, body: string) =>
-  r.forum.comment(1, author, body);
-
 describe("the pull request of a change", () => {
   it("is opened when missing, made from the gate and the work, and ready while only its gate is open", async () => {
     const r = rig(atG1());
@@ -45,7 +43,7 @@ describe("the pull request of a change", () => {
     expect(pr?.title).toBe("G1 start: w");
     expect(pr?.body?.startsWith("**Merge this to start w.**")).toBe(true);
     expect(pr?.body).toContain("## How to answer");
-    expect(pr?.body).toContain("/cupola reject <what to change>");
+    expect(pr?.body).toContain("Request changes in a review, saying what to change");
     // The mechanics come last, and the gate's name only in the footer.
     expect(pr?.body?.indexOf("gate G1")).toBeLessThan(pr?.body?.indexOf("## How to answer") ?? 0);
     expect(pr?.body?.indexOf("<details>")).toBeGreaterThan(
@@ -125,28 +123,31 @@ describe("presentations", () => {
     expect(q).toContain("which?");
     expect(q).toContain("- `a` ✅ recommended");
     expect(q).toContain("- `b`");
-    expect(q).toContain("**To answer:** comment `/cupola <option>`");
+    expect(q).toContain("**To answer:** tell the AI in a session which option you take");
+    expect(q).toContain('`cupola choose q1 <option> --by <you> --why "<reason>"`');
+    expect(q).toContain("Comments here are not read.");
     expect(q).toContain("Waiting for you: your answer");
     const g = bodies.find((b) => b.includes("cupola:message g1")) ?? "";
     expect(g).toContain(
-      "Waiting for you: merge this pull request to start, or comment `/cupola reject <what to change>`.",
+      "Waiting for you: merge this pull request to start, or request changes in a review, saying what to change.",
     );
     // The description carries the whole gate; the comment does not repeat it.
     expect(g).not.toContain("gate G1");
   });
 
-  it("asks for a 👍 on `confirm` and a 👎 on `cancel`", () => {
+  it("asks for a confirmation in a session, not by reactions", () => {
     const text = renderMessage({
       id: "c1",
       seq: 0,
+      at: "2026-12-07T00:00:00Z",
       about: W,
       messageKind: "confirmation",
       text: "hold?",
       blocking: true,
       options: [{ key: "confirm" }, { key: "cancel" }],
     });
-    expect(text).toContain("`confirm` — react with 👍 to this comment");
-    expect(text).toContain("`cancel` — react with 👎 to this comment");
+    expect(text).toContain("Confirm or cancel in your session with the AI.");
+    expect(text).not.toContain("👍");
   });
 
   it("changes nothing the second time (reconcile is idempotent)", async () => {
@@ -190,134 +191,117 @@ describe("presentations", () => {
   });
 });
 
-describe("what people say on the host", () => {
-  it("a 👍 on a confirmation is the choice `confirm`, once, however often it is read", async () => {
-    const r = rig([
-      createEpic("w"),
-      ev("words.received", W, { id: "w1", text: "wait" }, person("alice")),
-      ev("words.interpreted", W, { words: "w1", reading: { kind: "hold" } }),
-      ev("message.opened", W, {
-        id: "c1",
-        messageKind: "confirmation",
-        text: "hold?",
-        blocking: true,
-        options: [{ key: "confirm" }, { key: "cancel" }],
-        proposal: { kind: "hold" },
-      }),
-      gateMessage("g1", W, "G1"),
-      openChange("ch", W, "G1"),
-    ]);
+describe("what people do on the host", () => {
+  const gateAnswers = (r: ReturnType<typeof rig>) =>
+    r.log.all.filter((e) => e.kind === "choice.made");
+
+  it("a review that requests changes is the gate's No-Go, its text the reason, read once", async () => {
+    const r = rig(atG1());
     await sync(r.log, undefined, r.run);
-    const comment = (r.forum.comments_.get(1) ?? []).find((c) => c.body.includes("message c1"));
-    expect(comment).toBeDefined();
-    r.forum.react(comment?.id ?? "", "alice", "+1");
-    // The reaction of someone else, and an emoji that means nothing here.
-    r.forum.react(comment?.id ?? "", "bob", "heart");
-    await sync(r.log, undefined, r.run);
-    await sync(r.log, undefined, r.run);
-    const choices = r.log.all.filter((e) => e.kind === "choice.made");
-    expect(choices).toHaveLength(1);
-    expect(choices[0]).toMatchObject({
-      message: "c1",
-      option: "confirm",
-      by: { kind: "person", id: "alice" },
-      via: { kind: "adapter", adapter: "github" },
+    const id = r.forum.review(1, "alice", "CHANGES_REQUESTED", "the header is missing", {
+      association: "MEMBER",
     });
-    expect(derived(r).works.w?.state).toBe("held");
-  });
-
-  it("a 👍 by someone who is not trusted counts for nothing", async () => {
-    const r = rig(
-      [
-        createEpic("w"),
-        ev("message.opened", W, {
-          id: "c1",
-          messageKind: "question",
-          text: "ok?",
-          blocking: true,
-          options: [{ key: "confirm" }, { key: "cancel" }],
-        }),
-        gateMessage("g1", W, "G1"),
-        openChange("ch", W, "G1"),
-      ],
-      (p) => p === "alice",
-    );
     await sync(r.log, undefined, r.run);
-    const id = (r.forum.comments_.get(1) ?? []).find((c) => c.body.includes("message c1"))?.id;
-    r.forum.react(id ?? "", "mallory", "+1");
     await sync(r.log, undefined, r.run);
-    expect(r.log.all.some((e) => e.kind === "choice.made")).toBe(false);
-    expect(derived(r, (p) => p === "alice").open.map((m) => m.id)).toContain("c1");
-  });
-
-  it("a `/cupola <option>` comment is that choice, with its reason", async () => {
-    const r = rig([...atG1(), question("q1", W, { recommendation: "a" })]);
-    await sync(r.log, undefined, r.run);
-    sayOnPr(r, "alice", "/cupola b the second one is simpler");
-    await sync(r.log, undefined, r.run);
-    const c = r.log.all.find((e) => e.kind === "choice.made");
-    expect(c).toMatchObject({ message: "q1", option: "b", why: "the second one is simpler" });
-    expect(r.log.all.some((e) => e.kind === "words.received")).toBe(false);
-  });
-
-  it("a command that cannot count is kept as words (a departure from the recommendation needs a reason)", async () => {
-    const r = rig([...atG1(), question("q1", W, { recommendation: "a" })]);
-    await sync(r.log, undefined, r.run);
-    sayOnPr(r, "alice", "/cupola b");
-    await sync(r.log, undefined, r.run);
-    expect(r.log.all.some((e) => e.kind === "choice.made")).toBe(false);
-    const words = r.log.all.find((e) => e.kind === "words.received");
-    expect(words).toMatchObject({ text: "/cupola b", by: { kind: "person", id: "alice" } });
-    expect(derived(r).open.map((m) => m.id)).toContain("q1");
-  });
-
-  it("a No-Go on a gate is a command too, and a message id picks between messages", async () => {
-    const r = rig([...atG1(), question("q1", W, { recommendation: "a" })]);
-    await sync(r.log, undefined, r.run);
-    sayOnPr(r, "alice", "/cupola g1 reject the header is missing");
-    await sync(r.log, undefined, r.run);
-    expect(r.log.all.find((e) => e.kind === "choice.made")).toMatchObject({
+    expect(gateAnswers(r)).toHaveLength(1);
+    expect(gateAnswers(r)[0]).toMatchObject({
       message: "g1",
       option: "reject",
       why: "the header is missing",
+      by: { kind: "person", id: "alice", association: "MEMBER" },
+      via: { kind: "adapter", adapter: "github", hostId: `r#1/review/${id}` },
     });
   });
 
-  it("any other comment is words about the work or spec of the change, with its author", async () => {
-    const A = spec("w", "a");
-    const r = rig([createEpic("w"), gateMessage("ga", A, "G2"), openChange("ca", A, "G2")]);
+  it("a review with no text is a No-Go with no reason: the AI asks what was wrong", async () => {
+    const r = rig(atG1());
     await sync(r.log, undefined, r.run);
-    sayOnPr(r, "alice", "please also cover the empty list");
+    r.forum.review(1, "alice", "CHANGES_REQUESTED");
     await sync(r.log, undefined, r.run);
-    const words = r.log.all.filter((e) => e.kind === "words.received");
-    expect(words).toHaveLength(1);
-    expect(words[0]).toMatchObject({
-      about: A,
-      by: { kind: "person", id: "alice" },
-      text: "please also cover the empty list",
-      via: { kind: "adapter", adapter: "github", hostId: "r#1/comment/102" },
-    });
+    expect(gateAnswers(r)[0]).toMatchObject({ message: "g1", option: "reject" });
+    expect(gateAnswers(r)[0]).not.toHaveProperty("why");
+    expect(derived(r).unexplained).toHaveLength(1);
   });
 
-  it("is recorded once across syncs, by host ID, and never from Cupola's own comments or bots", async () => {
-    const r = rig([...atG1(), question("q1", W, { blocking: false })]);
+  it("an approval, a comment, a bot's review, one before the gate was asked, and Cupola's own count for nothing", async () => {
+    const r = rig(atG1());
     await sync(r.log, undefined, r.run);
-    sayOnPr(r, "alice", "looks fine");
-    r.forum.comment(1, "ci-bot", "coverage 90%", true);
+    r.forum.review(1, "alice", "APPROVED", "looks good");
+    r.forum.review(1, "alice", "COMMENTED", "a question");
+    r.forum.review(1, "ci-bot", "CHANGES_REQUESTED", "lint", { bot: true });
+    r.forum.review(1, "cupola-account", "CHANGES_REQUESTED", "mine");
+    r.forum.review(1, "alice", "CHANGES_REQUESTED", "too early", { at: "2026-12-06T00:00:00Z" });
+    r.forum.comment(1, "alice", "/cupola reject please change it");
     await sync(r.log, undefined, r.run);
-    await sync(r.log, undefined, r.run);
-    const words = r.log.all.filter((e) => e.kind === "words.received");
-    expect(words.map((w) => (w.kind === "words.received" ? w.text : ""))).toEqual(["looks fine"]);
-    expect((r.forum.comments_.get(1) ?? []).filter((c) => isOwn(c.body))).toHaveLength(2);
+    expect(gateAnswers(r)).toEqual([]);
+    expect(r.log.all.some((e) => e.kind === "words.received")).toBe(false);
   });
 
-  it("records the words of someone who is not trusted, to be ignored by the derivation", async () => {
+  it("a review by someone who is not trusted counts for nothing", async () => {
     const r = rig(atG1(), (p) => p === "alice");
     await sync(r.log, undefined, r.run);
-    sayOnPr(r, "mallory", "do something else");
+    r.forum.review(1, "mallory", "CHANGES_REQUESTED", "no");
     await sync(r.log, undefined, r.run);
-    expect(r.log.all.filter((e) => e.kind === "words.received")).toHaveLength(1);
-    expect(derived(r, (p) => p === "alice").uninterpreted).toHaveLength(0);
+    expect(gateAnswers(r)).toEqual([]);
+    expect(derived(r, (p) => p === "alice").open.map((m) => m.id)).toContain("g1");
+  });
+
+  it("the hold label holds the work, by whoever put it on, once", async () => {
+    const r = rig(atG1());
+    await sync(r.log, undefined, r.run);
+    r.forum.associations.set("carol", "COLLABORATOR");
+    r.forum.label(1, "carol", "hold");
+    r.forum.label(1, "carol", "bug");
+    await sync(r.log, undefined, r.run);
+    await sync(r.log, undefined, r.run);
+    const held = r.log.all.filter((e) => e.kind === "work.held");
+    expect(held).toHaveLength(1);
+    expect(held[0]).toMatchObject({
+      about: W,
+      by: { kind: "person", id: "carol", association: "COLLABORATOR" },
+    });
+    expect(derived(r).works.w).toMatchObject({ state: "held", heldBy: "carol" });
+  });
+
+  it("the hold label of someone not trusted holds nothing", async () => {
+    const r = rig(atG1(), (p) => p === "alice");
+    await sync(r.log, undefined, r.run);
+    r.forum.label(1, "mallory", "hold");
+    await sync(r.log, undefined, r.run);
+    expect(derived(r, (p) => p === "alice").works.w?.state).toBe("before-g1");
+  });
+
+  it("taking the hold label off after the hold question was asked is go on; before, nothing", async () => {
+    const r = rig(atG1());
+    await sync(r.log, undefined, r.run);
+    r.forum.label(1, "alice", "hold", false, "2026-12-06T00:00:00Z");
+    for (const e of hold("w", "alice", "1", "go-on")) await r.log.append(e);
+    await sync(r.log, undefined, r.run);
+    expect(gateAnswers(r).map((e) => e.kind === "choice.made" && e.message)).toEqual(["c1"]);
+    r.forum.label(1, "alice", "hold", false);
+    await sync(r.log, undefined, r.run);
+    expect(gateAnswers(r).at(-1)).toMatchObject({
+      message: "h1",
+      option: "go-on",
+      by: { kind: "person", id: "alice" },
+    });
+    expect(derived(r).works.w?.state).toBe("before-g1");
+    const q = (r.forum.comments_.get(1) ?? []).find((c) => c.body.includes("message h1"));
+    expect(q?.body ?? "").toContain("Resolved");
+  });
+
+  it("the hold question says the label can be taken off to go on", () => {
+    const text = renderMessage({
+      id: "h1",
+      seq: 0,
+      at: "2026-12-07T00:00:00Z",
+      about: W,
+      messageKind: "hold-question",
+      text: "go on?",
+      blocking: true,
+      options: [{ key: "go-on" }, { key: "rethink" }, { key: "stop" }],
+    });
+    expect(text).toContain("Or take the `hold` label off this pull request to go on.");
   });
 });
 
@@ -562,18 +546,5 @@ describe("a release", () => {
 describe("what the adapter declares and reads", () => {
   it("can capture choices and closed changes", () => {
     expect(rig([]).adapter.declares()).toEqual({ choices: true, closes: true });
-  });
-
-  it("reads a command with or without a message and reason", () => {
-    expect(parseCommand("/cupola stop no longer needed")).toEqual({
-      head: ["stop", "no"],
-      rest: "longer needed",
-    });
-    expect(parseCommand("/cupola reject")).toEqual({ head: ["reject"], rest: "" });
-    expect(parseCommand("  /cupola g1 reject a\nb")).toEqual({
-      head: ["g1", "reject"],
-      rest: "a\nb",
-    });
-    expect(parseCommand("hello /cupola x")).toBeUndefined();
   });
 });

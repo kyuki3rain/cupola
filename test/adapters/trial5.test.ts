@@ -161,10 +161,10 @@ describe("a comment that is gone is not a warning (H8)", () => {
   const rest = {
     comments: async () => [],
     account: async () => undefined,
-    reactions: async () => [],
-    closedBy: async () => undefined,
+    reviews: async () => [],
+    events: async () => [],
   };
-  it("skips an edit or a reaction on a comment that vanished, and retries a post once", async () => {
+  it("skips an edit on a comment that vanished, and retries a post once", async () => {
     let posts = 0;
     const gone = () => new Error("gh: Not Found (HTTP 404)");
     const forum = vanishing(
@@ -178,14 +178,10 @@ describe("a comment that is gone is not a warning (H8)", () => {
         edit: async () => {
           throw gone();
         },
-        addReaction: async () => {
-          throw gone();
-        },
       },
       async () => {},
     );
     await expect(forum.edit("1", "x")).resolves.toBeUndefined();
-    await expect(forum.addReaction("1", "eyes")).resolves.toBeUndefined();
     await expect(forum.post(1, "x")).resolves.toBe("7");
     expect(posts).toBe(2);
   });
@@ -197,7 +193,6 @@ describe("a comment that is gone is not a warning (H8)", () => {
       edit: async () => {
         throw new Error("GitHub: rate limit exceeded");
       },
-      addReaction: async () => {},
     });
     await expect(forum.edit("1", "x")).rejects.toThrow("rate limit");
   });

@@ -155,7 +155,8 @@ they get), not by corner cases: those belong to the tests and the catalog.
 
 ## Talking to the AI
 
-People never give IDs or structure. Say what you mean, in a session or on the host.
+People never give IDs or structure. Say what you mean, in a session. On the host Cupola reads no
+comments: there you act only by merging, requesting changes in a review, the `hold` label, and closing.
 
 - **Free words.** A question, a remark, a request that changes nothing (try two variants and compare
   them) is answered and recorded at once.
@@ -298,18 +299,19 @@ decide how to show it.
 
 - **GitHub.** Each change is a pull request, a draft exactly while a blocking question about its work
   is open (the gate's own wait for the merge does not count). Each open message is a comment listing its
-  options: a 👍 is `confirm`, a 👎 `cancel`, and any option is a comment `/cupola <option> [reason]`
-  (`/cupola <message> <option> [reason]` when several are open). Other comments are words. A pull request
-  closed without a merge by a trusted person is a hold, and its hold question goes to them. The adapter
+  options, answered in a session (or with `cupola choose`). Comments and reactions are not read. A review
+  that requests changes is a No-Go on the gate, its text the reason. The `hold` label on a pull request
+  holds its work, and taking it off once the hold question is asked is go on. A pull request closed
+  without a merge by a trusted person is a hold too, and its hold question goes to them. The adapter
   reconciles GitHub to the current state each time it syncs, so a missed run corrects itself. Cases may be
   GitHub issues.
 - **Plain git.** There is no adapter output: `cupola status` is the window. It lists what is open, who
   holds it, and the one next step. You merge changes yourself, and answer in a session. Cases are files in
   the hub.
 
-There is no server, so GitHub shows only what the AI last synced. A comment, a reaction or a merge of
+There is no server, so GitHub shows only what the AI last synced. A merge, a review or a label of
 yours is read, and answered on GitHub, the next time the AI runs (it always runs `cupola sync`); the AI's
-reports say so; every pull request says it, and the AI's comments start with a bold label ("Cupola (the AI) says:") because they come from the same account as yours. `cupola status` and `cupola sync` print "talking to GitHub..." when the host is slow (they read it in one call). Texts shown to people use plain words: no gate IDs, phase names or internal IDs outside a small collapsed "Details" footer. A gate's pull request starts with one sentence ("Merge this to start / accept / release <title>"), then what you judge (the epic's own words, or what the spec or release delivers with how to try it), and ends with a short "How to answer" block: merge is yes; `/cupola reject <what to change>` is no or change this first; any other comment is read by the AI. You can
+reports say so; every pull request says it, and the AI's comments start with a bold label ("Cupola (the AI) says:") because they come from the same account as yours. `cupola status` and `cupola sync` print "talking to GitHub..." when the host is slow (they read it in one call). Texts shown to people use plain words: no gate IDs, phase names or internal IDs outside a small collapsed "Details" footer. A gate's pull request starts with one sentence ("Merge this to start / accept / release <title>"), then what you judge (the epic's own words, or what the spec or release delivers with how to try it), and ends with a short "How to answer" block: merge is yes; requesting changes in a review, saying what to change, is no or change this first; comments are not read. You can
 delete the branches `epic/<id>` and `spec/<id>/*` on the host once an epic is released, or let the host
 delete them. Merge commits are the plainest way to merge a gate; squash and rebase are read too, except a
 squash of a change whose files also changed on the default branch meanwhile and were merged with a mix of
@@ -418,7 +420,7 @@ change the configuration and run it again. A worker you name takes only what you
 `"operator": { "model": "sonnet" }` drops the default compaction too.
 
 Unknown keys are rejected, so a configuration from the earlier method (`review`, `run`, `models`,
-`board`, `engine`) must drop them. `trust.associations` applies to what the host reports about a person: who may write case text on GitHub issues (the `github-issues` tracker), and the comments, reactions and closes the GitHub adapter reads (it records the association with the person). A merge is read from git and is not judged by who merged it. A person in a session has no association to look up, so there only `trust.logins` counts.
+`board`, `engine`) must drop them. `trust.associations` applies to what the host reports about a person: who may write case text on GitHub issues (the `github-issues` tracker), and the reviews, labels and closes the GitHub adapter reads (it records the association with the person). A merge is read from git and is not judged by who merged it. A person in a session has no association to look up, so there only `trust.logins` counts.
 
 ## Commands
 

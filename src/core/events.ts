@@ -237,6 +237,8 @@ export const EventSchema = z.discriminatedUnion("kind", [
   }),
   event("change.merged", { change: id }),
   event("change.closed", { change: id }),
+  /** A person held a work with a fixed act on the host (on GitHub, the `hold` label): no reading to confirm. */
+  event("work.held", {}),
   // Exclusive use
   event("lock.requested", {
     id,

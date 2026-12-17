@@ -1,5 +1,5 @@
 import { type ChangeState, liveSpecs, type OpenMessage } from "../core/derive.js";
-import { type About, aboutKey, type Gate, REJECT_OPTION } from "../core/events.js";
+import { type About, aboutKey, type Gate, HOLD_OPTIONS, REJECT_OPTION } from "../core/events.js";
 import { ordinal, roundOfGate } from "../core/gates.js";
 import { epicBranch, specBranch } from "../core/names.js";
 import type { Adapter, Inbound, View, WorkView } from "../core/sync.js";
@@ -7,7 +7,7 @@ import type { Change, CodeHost, ListedChange } from "../host/host.js";
 import type { Forum, HostComment } from "./github-forum.js";
 import {
   capped,
-  EYES,
+  HOLD_LABEL,
   humanLayerOf,
   isClosed,
   isNotice,
@@ -16,7 +16,6 @@ import {
   isRetiredNotice,
   messageOf,
   noticeKeyOf,
-  parseCommand,
   renderClosed,
   renderMessage,
   renderNotice,
@@ -24,8 +23,6 @@ import {
   renderReleased,
   sectionOf,
   type Texts,
-  THUMBS_DOWN,
-  THUMBS_UP,
   textsOf,
 } from "./github-text.js";
 
@@ -576,7 +573,7 @@ const isGone = (error: unknown): boolean => /not found|\b404\b/i.test((error as 
 
 /**
  * Two processes may work on the same pull request at once, so a comment or pull request that was
- * read a moment ago can be gone when it is written to. Editing or reacting to a comment that is
+ * read a moment ago can be gone when it is written to. Editing a comment that is
  * gone changes nothing that matters: nothing is said, and the next run looks again. A post is tried
  * once more (a pull request just made may not be visible yet), and then dropped the same way.
  */
@@ -588,7 +585,7 @@ export function vanishing(
     get(from, key, receiver) {
       const v = Reflect.get(from, key, receiver);
       if (typeof v !== "function") return v;
-      if (key === "edit" || key === "addReaction")
+      if (key === "edit")
         return async (...a: unknown[]) => {
           try {
             return await v.apply(from, a);
@@ -679,7 +676,7 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
         ),
         forum: written(
           vanishing(noting(r.forum, { post: "posted a comment", edit: "updated a comment" }, slug)),
-          ["post", "edit", "addReaction"],
+          ["post", "edit"],
           slug,
         ),
       };
@@ -694,8 +691,6 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
    * this process. Only a saving; a new process looks once more, and finds nothing to do.
    */
   const settled = new Set<string>();
-  /** Comments already marked as read by this process (`<repo>#<number>/<comment>`): only a saving, the host is the truth. */
-  const acked = new Set<string>();
   const accounts = new Map<GithubRepo, Promise<string | undefined>>();
   const accountOf = (repo: GithubRepo) => {
     let a = accounts.get(repo);
@@ -705,37 +700,6 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
     }
     return a;
   };
-
-  /** Marks a comment read with a 👀, once: a failure is a warning, never more. */
-  async function acknowledge(
-    repo: GithubRepo,
-    comment: HostComment,
-    key: string,
-    c: ChangeState,
-    warnings: string[],
-  ): Promise<void> {
-    const mark = `${key}/${comment.id}`;
-    if (acked.has(mark)) return;
-    try {
-      if ((comment.eyes ?? 0) > 0) {
-        const me = await accountOf(repo);
-        // Without knowing the account, a 👀 that is there is taken as ours.
-        const mine =
-          me === undefined ||
-          (await repo.forum.reactions(comment.id)).some(
-            (r) => r.content === EYES && r.author === me,
-          );
-        if (mine) {
-          acked.add(mark);
-          return;
-        }
-      }
-      await repo.forum.addReaction(comment.id, EYES);
-      acked.add(mark);
-    } catch (error) {
-      warnings.push(`${c.change}: could not mark a comment as read: ${(error as Error).message}`);
-    }
-  }
 
   const associations = new Map<string, Promise<string | undefined>>();
   /** What a login is to the repository, asked of the host once for the length of the process. */
@@ -1077,13 +1041,7 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
         )
           out.push({
             key: `draft:${m.id}`,
-            text: t.draftBecause(
-              firstSentence(m.text),
-              t.answerWith(
-                m.options.map((o) => o.key),
-                m.messageKind === "confirmation",
-              ),
-            ),
+            text: t.draftBecause(firstSentence(m.text), t.answerWith(m.id, false)),
           });
     // (e2) The work behind the pull request is being redone: the pull request is a draft meanwhile.
     if (pr.state === "open" && beingUpdated(wk, c))
@@ -1146,58 +1104,79 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
     async ingest(view) {
       const warnings: string[] = [];
       const inbound: Inbound[] = [];
-      const targeted = targetedChanges(view);
       const found = await find(view, warnings);
-      const fetched = prefetchComments(
-        found.filter((s) => s.change.status === "open" || targeted.has(s.change.change)),
-      );
       for (const s of found) {
         const { change: c, repo, pr, key } = s;
-        if (!pr || !key) continue;
-        if (c.status !== "open" && !targeted.has(c.change)) continue;
+        if (!pr || !key || c.status !== "open") continue;
         try {
-          // A pull request closed without a merge. A merge is git's to tell (the CLI reads it).
-          if (c.status === "open" && pr.state === "closed") {
-            const by = await repo.forum.closedBy(pr.number);
+          const me = await accountOf(repo);
+          // Only a person's acts: never a bot's, never the account Cupola runs as.
+          const theirs = (login: string, bot: boolean) => !bot && login !== "" && login !== me;
+          const association = async (login: string, given?: string) =>
+            given ?? (await associationOf(repo, login));
+          const history = await repo.forum.events(pr.number);
+          // A pull request closed without a merge is a hold. A merge is git's to tell (the CLI reads it).
+          if (pr.state === "closed") {
+            const by = history.filter((e) => e.event === "closed").at(-1)?.actor;
             if (by) {
-              const association = await associationOf(repo, by);
+              const a = await association(by);
               inbound.push({
                 kind: "closed",
                 change: c.change,
                 by,
-                ...(association ? { association } : {}),
+                ...(a ? { association: a } : {}),
                 hostId: `${key}/closed`,
               });
             }
           }
-          const comments = await (fetched.get(key) ?? repo.forum.comments(pr.number));
-          // The messages whose comments are on this pull request, which commands may answer.
-          const here = open(view, c).filter((m) => {
-            const t = targetOf(view, m);
-            return t?.change === c.change;
-          });
-          for (const comment of comments) {
-            if (isOwn(comment.body)) {
-              const id = messageOf(comment.body);
-              const m = here.find((x) => x.id === id);
-              if (m && !isClosed(comment.body)) {
-                // A 👍 or 👎 is read: the comment it is on says so with a 👀.
-                const before = inbound.length;
-                await reactionsOn(repo, comment, m, key, inbound, associationOf);
-                if (inbound.length > before) await acknowledge(repo, comment, key, c, warnings);
-              }
-              continue;
+          const here = open(view, c);
+          // The hold label: put on, it holds the work; taken off after the hold question was asked,
+          // it answers that question with go on. Each act is read once.
+          for (const e of history) {
+            if (e.label !== HOLD_LABEL || !theirs(e.actor, e.bot)) continue;
+            const a = await association(e.actor);
+            const by = { author: e.actor, ...(a ? { association: a } : {}) };
+            if (e.event === "labeled")
+              inbound.push({
+                kind: "held",
+                work: workOf(c),
+                by: e.actor,
+                ...(a ? { association: a } : {}),
+                hostId: `${key}/label/${e.id}`,
+              });
+            else if (e.event === "unlabeled") {
+              const q = here.find((m) => m.messageKind === "hold-question" && e.at > m.at);
+              if (q)
+                inbound.push({
+                  kind: "choice",
+                  message: q.id,
+                  option: HOLD_OPTIONS.goOn,
+                  ...by,
+                  hostId: `${key}/label/${e.id}`,
+                  ...(q.recommendation && q.recommendation !== HOLD_OPTIONS.goOn
+                    ? { why: t.holdLabelRemoved }
+                    : {}),
+                });
             }
-            if (comment.bot) continue;
-            const input = commentInput(comment, c, here, key);
-            inbound.push(input);
-            // A command that did not count says why, once, when it is first read (a comment
-            // that already has our 👀 was read before, when its message may have been open).
-            const reply = comment.eyes === 0 ? replyTo(comment, input, here, t) : undefined;
-            if (reply && !comments.some((x) => isNotice(x.body, `reply:${comment.id}`)))
-              await repo.forum.post(pr.number, renderNotice(`reply:${comment.id}`, reply, t));
-            await acknowledge(repo, comment, key, c, warnings);
           }
+          // A review that requests changes, after the gate was asked, is its No-Go; its text is the reason.
+          const gate = here.find((m) => ownGate(c, m));
+          if (gate)
+            for (const r of await repo.forum.reviews(pr.number)) {
+              if (r.state !== "CHANGES_REQUESTED" || !theirs(r.author, r.bot) || !(r.at > gate.at))
+                continue;
+              const a = await association(r.author, r.association);
+              const why = r.body.trim();
+              inbound.push({
+                kind: "choice",
+                message: gate.id,
+                option: REJECT_OPTION,
+                author: r.author,
+                ...(a ? { association: a } : {}),
+                hostId: `${key}/review/${r.id}`,
+                ...(why ? { why } : {}),
+              });
+            }
         } catch (error) {
           warnings.push(`${c.change}: ${(error as Error).message}`);
         }
@@ -1530,98 +1509,4 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
       };
     },
   };
-}
-
-/** A person's 👍 or 👎 on a message's comment: the choice `confirm` or `cancel`, if the message has it. */
-async function reactionsOn(
-  repo: GithubRepo,
-  comment: HostComment,
-  m: OpenMessage,
-  key: string,
-  out: Inbound[],
-  associationOf: (repo: GithubRepo, login: string) => Promise<string | undefined>,
-): Promise<void> {
-  for (const r of await repo.forum.reactions(comment.id)) {
-    if (r.bot) continue;
-    const option = r.content === THUMBS_UP ? "confirm" : r.content === THUMBS_DOWN ? "cancel" : "";
-    if (option === "" || !m.options.some((o) => o.key === option)) continue;
-    const association = await associationOf(repo, r.author);
-    out.push({
-      kind: "choice",
-      message: m.id,
-      option,
-      author: r.author,
-      ...(association ? { association } : {}),
-      hostId: `${key}/comment/${comment.id}/reaction/${r.id}`,
-    });
-  }
-}
-
-/**
- * A comment of a person's: a command that names an option of a message shown on this pull
- * request is a choice (and, if it cannot count, still words); anything else is words.
- */
-function commentInput(
-  comment: HostComment,
-  c: ChangeState,
-  here: OpenMessage[],
-  key: string,
-): Inbound {
-  const hostId = `${key}/comment/${comment.id}`;
-  const words: Inbound = {
-    kind: "words",
-    about: c.about,
-    author: comment.author,
-    ...(comment.association ? { association: comment.association } : {}),
-    text: comment.body,
-    hostId,
-  };
-  const cmd = parseCommand(comment.body);
-  if (!cmd) return words;
-  const [first = "", second] = cmd.head;
-  const named = here.find((m) => m.id === first);
-  const option = named ? second : first;
-  const reason = (named ? cmd.rest : [second, cmd.rest].filter(Boolean).join(" ")).trim();
-  const message = named ?? here.find((m) => m.options.some((o) => o.key === option));
-  if (!message || !option || !message.options.some((o) => o.key === option)) return words;
-  return {
-    kind: "choice",
-    message: message.id,
-    option,
-    author: comment.author,
-    ...(comment.association ? { association: comment.association } : {}),
-    hostId,
-    ...(reason ? { why: reason } : {}),
-    asWords: comment.body,
-  };
-}
-
-/**
- * What to tell a person whose command was read and did not count: it names nothing that can be
- * answered here (and lists what can), or it is an answer that takes a reason and has none.
- */
-function replyTo(
-  comment: HostComment,
-  input: Inbound,
-  here: OpenMessage[],
-  t: Texts,
-): string | undefined {
-  if (!parseCommand(comment.body)) return undefined;
-  const said = (comment.body.trim().split("\n")[0] ?? "").slice(0, 80);
-  if (input.kind === "words") {
-    const valid = here.flatMap((m) =>
-      m.options.map((o) => `/cupola ${here.length > 1 ? `${m.id} ` : ""}${o.key}`),
-    );
-    return t.unrecognized(said, valid);
-  }
-  if (input.kind !== "choice") return undefined;
-  const m = here.find((x) => x.id === input.message);
-  const departs =
-    m !== undefined &&
-    m.messageKind !== "confirmation" &&
-    ((m.recommendation !== undefined && input.option !== m.recommendation) ||
-      (m.messageKind === "hold-question" && input.option === "stop"));
-  return departs && !input.why
-    ? t.needsReason(said, `/cupola ${input.option} <reason>`)
-    : undefined;
 }

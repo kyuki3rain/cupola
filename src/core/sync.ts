@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { type Derived, derive, type OpenMessage, type State, whoseTurn } from "./derive.js";
 import { type About, type Event, type LoggedEvent, METHOD, parseEvent } from "./events.js";
 import type { Log } from "./log.js";
@@ -54,17 +53,11 @@ export interface Declares {
 
 // --- what an adapter gives Cupola (in) ------------------------------------------------
 
-/** A host's input in the abstract: the host's own ID makes ingesting it once. */
+/**
+ * A host's input in the abstract: only fixed acts, never words (docs/model.md, "How people talk").
+ * `association` is what the host says the person is to the repository (see `trust.associations`).
+ */
 export type Inbound =
-  | {
-      kind: "words";
-      about: About;
-      author: string;
-      /** What the host says the author is to the repository, when it does (see `trust.associations`). */
-      association?: string;
-      text: string;
-      hostId: string;
-    }
   | {
       kind: "choice";
       message: string;
@@ -73,12 +66,9 @@ export type Inbound =
       association?: string;
       hostId: string;
       why?: string;
-      /**
-       * What to keep as words when the choice cannot count (not open, not an option, not trusted):
-       * a reaction is dropped, but a typed command is still something a person said.
-       */
-      asWords?: string;
     }
+  /** A person held a work (on GitHub, the `hold` label on one of its pull requests). */
+  | { kind: "held"; work: string; by: string; association?: string; hostId: string }
   | { kind: "closed"; change: string; by: string; association?: string; hostId: string }
   /** A person marked a case ready (on GitHub, the `ready` label), or took that back. */
   | {
@@ -230,18 +220,9 @@ export async function ingestAdaptersReport(
         about,
         method: METHOD,
       });
-      const words = (about: About, author: string, text: string, association?: string) =>
-        parseEvent({
-          ...envelope(about, author, association),
-          kind: "words.received",
-          id: `words-${randomBytes(3).toString("hex")}`,
-          text,
-        });
       let event: Event | undefined;
       const current = derive(events, { trusted: run.trusted });
-      if (item.kind === "words") {
-        event = words(item.about, item.author, item.text, item.association);
-      } else if (item.kind === "choice") {
+      if (item.kind === "choice") {
         const open = current.open.find((m) => m.id === item.message);
         if (open) {
           const choice = parseEvent({
@@ -252,8 +233,16 @@ export async function ingestAdaptersReport(
             ...(item.why ? { why: item.why } : {}),
           });
           if (!refused(events, choice, run.trusted)) event = choice;
-          else if (item.asWords !== undefined)
-            event = words(open.about, item.author, item.asWords, item.association);
+        }
+      } else if (item.kind === "held") {
+        const w = current.works[item.work];
+        // Held already, it is recorded all the same: the act is read once, and never holds again.
+        if (w && w.state !== "stopped" && w.state !== "done") {
+          const held = parseEvent({
+            ...envelope({ kind: "work", id: item.work }, item.by, item.association),
+            kind: "work.held",
+          });
+          if (!refused(events, held, run.trusted)) event = held;
         }
       } else if (item.kind === "ready") {
         const c = current.cases[item.case];
@@ -293,7 +282,7 @@ export async function ingestAdaptersReport(
             ? `read that ${event.change} was closed (${adapter.name})`
             : event.kind === "case.readied" || event.kind === "case.unreadied"
               ? `read that case ${event.about.kind === "case" ? event.about.id : ""} was ${event.kind === "case.readied" ? "made ready" : "put back in the backlog"} (${adapter.name})`
-              : `read words from ${item.kind === "words" ? item.author : "a person"} (${adapter.name})`,
+              : `read that ${item.kind === "held" ? item.work : "a work"} was held by ${item.kind === "held" ? item.by : "a person"} (${adapter.name})`,
       );
     }
   }

@@ -170,9 +170,9 @@ whatever language the request was written in; the person may write in any langua
 - *For you to look at*: the goals in a line each, the points under "To judge at G1", any non-blocking
   messages opened, and a second epic that should follow this one, if there is one.
 - *Where things stand*: G1 is open; it is the person's turn. Anything a person does on the host (a
-  comment, a merge, a reaction) is answered by the AI only when it runs. To answer at once, do not end the
+  merge, a review that requests changes, the `hold` label) is answered by the AI only when it runs. To answer at once, do not end the
   turn: start `cupola wait --until no-open-blocking:work:<id> --timeout 28800 --json` as a background
-  command (no model runs while it waits; each reading takes the merges, comments and reactions in and
+  command (no model runs while it waits; each reading takes the merges, reviews and labels in and
   answers them on the host; it looks every 10 s at first and less often as nothing happens, down to every
   5 minutes), and when it ends `cupola-run <id>` carries on. If it ends with `held: false` (timed out), say
   so and start it again when asked: nothing is lost, the log has it all, and the next run catches up.

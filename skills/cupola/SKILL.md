@@ -115,8 +115,8 @@ the skill or the person's action). Nothing after that. For an epic that was just
 words what follows it: nothing; the operations ready to start (`cupola-operate <operation>`); or the case it
 served that now waits to be judged (`cupola-resolve <case>`).
 
-**Waiting and feedback.** Cupola has no server: whatever a person does on the host (a comment, a reaction, a
-merge) is answered, and shown there, only the next time the AI runs. Whenever a person has just acted, or the
+**Waiting and feedback.** Cupola has no server: whatever a person does on the host (a merge, a review that
+requests changes, the `hold` label) is answered, and shown there, only the next time the AI runs. Whenever a person has just acted, or the
 next step is theirs, say so in the report ("you will see my answer the next time I run").
 
 **Texts shown to people** (a message, a question, an option, a confirmation, the gate's text) use plain
