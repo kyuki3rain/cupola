@@ -61,7 +61,9 @@ environment does both at once.
    `cleanup`, about this spec) and `outside.cleaned` once it is removed.
 4. Commit the checks worth keeping; remove one-off probes. Write `<given.notes>/e2e.md`: per goal or
    behavior, the environment, passed or failed, what was confirmed; what was not checked, and the cleanup.
-   Commit and push.
+   In the spec's note (the implementation note; light: the note), add one line under "Checked by the AI" in
+   its part for the person judging (in the configured `language`): checked end to end on which environment,
+   and what; and what was not checked under "Watch out". Commit and push.
 
 ## What people decided
 

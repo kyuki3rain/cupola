@@ -70,7 +70,10 @@ export function specsReader(
     const ctx = { root } as Ctx;
     const fresh = [...epics.keys()].filter((id) => !fetched.has(id));
     if (fresh.length > 0) {
-      await fetchBranches(root, fresh.map((id) => `epic/${id}`)).catch(() => undefined);
+      await fetchBranches(
+        root,
+        fresh.map((id) => `epic/${id}`),
+      ).catch(() => undefined);
       defaultRef = (await fetchDefaultBranch(root).catch(() => undefined))?.ref;
       for (const id of fresh) fetched.add(id);
     }
@@ -78,7 +81,11 @@ export function specsReader(
     const docs = new Map<string, string[]>();
     for (const [id, draft] of epics) {
       const doc = await readEpicDoc(ctx, defaultRef, id, epicDocPath(paths, id), draft, false);
-      if (doc) docs.set(id, doc.specs.map((s) => s.id));
+      if (doc)
+        docs.set(
+          id,
+          doc.specs.map((s) => s.id),
+        );
     }
     return (work) => docs.get(work);
   };

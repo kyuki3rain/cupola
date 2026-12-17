@@ -15,6 +15,7 @@ import {
   ACCEPTANCE_CHANGED,
   acceptanceChanges,
   howToTryProblems,
+  judgeLayerProblems,
   unlistedChanges,
 } from "./checks.js";
 import { appendEvent, type Ctx } from "./ctx.js";
@@ -1519,7 +1520,9 @@ async function checkRecorded(
   if (at >= phases.indexOf(writer)) {
     const file = noteFile(paths, work, spec);
     const ids = [work, ...(st.docs.get(work)?.specs.map((s) => s.id) ?? [])];
-    const found = howToTryProblems(await readIn(tree, file), ids);
+    const note = await readIn(tree, file);
+    const found = howToTryProblems(note, ids);
+    found.push(...judgeLayerProblems(note, ids));
     if (found.length > 0) problems.push(`${file}: ${found.join("; ")}`);
   }
   const range = phases.includes("acceptance")

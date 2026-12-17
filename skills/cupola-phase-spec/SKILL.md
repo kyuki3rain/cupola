@@ -12,8 +12,9 @@ notes for each other in), where to write the outcome, and `redoReason` when this
 anyone anything. You do not read or change the log, and you do not run `cupola run`: you do the phase,
 commit, push, and write your outcome file.
 
-Write notes in English. Anything a human will read (code comments, docs) follows the project's usual
-language.
+Write notes in English, except the part of the implementation note for the person judging (step 5),
+which is in the configured `language`. Anything a human will read (code comments, docs) follows the
+project's usual language.
 
 ## Rules
 
@@ -143,7 +144,8 @@ that a misreading in the design cannot write itself into them.
    goals' terms, update them to say what the code does. A difference that would change a goal is `blocked`.
 5. Run the project's own checks (build, type check, lint, the whole test suite) and the `verify` of the goals
    this spec serves; they must pass. Problems outside this spec's scope are not fixed here: list them in
-   the notes. Commit and push. Write `<given.notes>/impl.md`: each assumed detail that bent to the
+   the notes. Commit and push. Write `<given.notes>/impl.md`. It starts with the part for the person judging
+   (below); after it, each assumed detail that bent to the
    code, with its reason; tests whose expectation changed; problems found. It ends with the `## How to try` section, then the goals (`E#`) checked, how (the command
    or test) and the result, a line each, in a section after it (the person does not need those):
 
@@ -165,4 +167,26 @@ that a misreading in the design cannot write itself into them.
      existing setting), not only the new part by itself. No corner cases (tests and the catalog hold those).
    - Every step must really run: run them yourself before you finish, and correct what they print.
    The sentence of the spec's `goal` (`given.spec.goal`) is what it must let a person do. Run the steps
-   yourself before you finish. Commit and push. `done`.
+   yourself before you finish.
+
+   **For the person judging** is the note's first part, before a line `<!-- precise layer -->` (all that
+   follows is for the AI, in English). The gate shows it first, to a person who decides whether this is right
+   as its users will see it. Write it in the configured `language` (`.cupola/config.json`), in plain words,
+   with no goal IDs, no epic or spec IDs, no phase names and no paths of notes, as five short parts, each under
+   a heading in that language:
+   - **What changes:** what someone who uses it sees now, and what they saw before, in two to four lines.
+     Nothing about how it is built.
+   - **See it yourself:** the one or two things worth a person's own eyes (a screen, a message, what a command
+     prints), and how to reach each, pointing to the numbered steps of `## How to try` where they are the way.
+     Not what the tests already prove.
+   - **Decided:** what people decided, and each point the AI settled that a person might settle differently
+     (a wording, a default, what is kept or dropped, a limit), one line each, saying what was chosen. A person
+     who disagrees asks for a change at the gate.
+   - **Watch out:** what this does not do yet, what is left for later or for the end-to-end check, problems
+     found outside the spec, and risks; say there is nothing when there is nothing.
+   - **Checked by the AI:** one line each: the acceptance tests (how many pass), the project's checks. Later
+     phases add their own line (mutation, review, end to end).
+   `run record` refuses the phase when this part is missing or empty, or names an internal ID. Keep it true
+   on every redo.
+
+   Commit and push. `done`.

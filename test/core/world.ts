@@ -120,9 +120,9 @@ export function commitWork(worktree: string, branch: string, file: string, text:
 
 export const S1 = ["--session", "s1"];
 
-/** A note for people as a phase writes it: its "How to try" is what `run record` checks. */
+/** A note as a phase writes it: its part for the person judging and its "How to try" are what `run record` checks. */
 export const NOTE =
-  "# note\n\n## How to try\n\n1. run: `cupola --version` -> you see: the version.\n";
+  "## What changes\n\nThe version is shown.\n\n<!-- precise layer -->\n\n# note\n\n## How to try\n\n1. run: `cupola --version` -> you see: the version.\n";
 
 /** Runs the four light phases as the spec runner and its fresh agents do; returns the phases in the order given. */
 export async function runPhases(

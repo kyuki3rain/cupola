@@ -194,22 +194,44 @@ export async function howToTryOf(
   const goalOf = new Map<string, string>();
   for (const m of gateText.matchAll(/^- \S+ \([^)]*\): (.*?)\. How to try it: (\S+)/gm))
     if (m[1] && m[2]) goalOf.set(m[2], m[1]);
-  const perFile = paths.length <= 1 ? 2000 : Math.max(500, Math.floor(6000 / paths.length));
+  const perFile = paths.length <= 1 ? 4000 : Math.max(800, Math.floor(8000 / paths.length));
   const parts: string[] = [];
+  let judged = false;
   for (const path of paths) {
     const text = await host.readFile(branch, path).catch(() => undefined);
     const section = text === undefined ? undefined : sectionOf(text, "How to try");
-    if (!section) continue;
+    const layer = text === undefined ? "" : judgeLayerOf(text);
+    if (!section && !layer) continue;
     const url = await (async () => host.fileUrl?.(branch, path))().catch(() => undefined);
-    parts.push(
-      ...(paths.length > 1 ? [`**${goalOf.get(path) ?? specOfNote(path)}**`, ""] : []),
-      capped(section, perFile, t.seeFile),
-      "",
-      t.fullNote(path, url),
-      "",
-    );
+    parts.push(...(paths.length > 1 ? [`### ${goalOf.get(path) ?? specOfNote(path)}`, ""] : []));
+    if (layer) {
+      judged = true;
+      parts.push(capped(layer, perFile, t.seeFile), "");
+      // The steps are what the AI ran: a person opens them only to try for themselves.
+      if (section)
+        parts.push(
+          "<details>",
+          `<summary>${t.stepsSummary}</summary>`,
+          "",
+          capped(section, perFile, t.seeFile),
+          "",
+          "</details>",
+          "",
+        );
+    } else if (section) parts.push(capped(section, perFile, t.seeFile), "");
+    parts.push(t.fullNote(path, url), "");
   }
-  return parts.length === 0 ? [] : [`## ${t.howToTry}`, "", ...parts];
+  return parts.length === 0 ? [] : [`## ${judged ? t.judgeHeading : t.howToTry}`, "", ...parts];
+}
+
+/**
+ * The part of a spec's note written for the person who judges it: everything before the
+ * `<!-- precise layer -->` line, its headings set below the pull request's own. Empty when the
+ * note has no such line (it was written before notes had one).
+ */
+export function judgeLayerOf(note: string): string {
+  if (!/^[ \t]*<!--\s*precise layer\s*-->[ \t]*$/im.test(note)) return "";
+  return humanLayerOf(note).replace(/^#{1,6}\s+/gm, "#### ");
 }
 
 /**
@@ -378,7 +400,8 @@ export function describeChange(
     if (parts.plannedAs.length > 0)
       judged.push("", t.pathsDefined, "", t.plannedAs(parts.plannedAs));
   } else {
-    if (parts.delivers.length > 0)
+    // A spec's goal is the lead already: said again it only pushes what to look at down.
+    if (parts.delivers.length > 0 && !(c.gate === "G2" && parts.delivers.length === 1))
       judged.push(
         "",
         `## ${c.gate === "G3" ? t.deliversRelease : t.deliversSpec}`,
@@ -394,11 +417,16 @@ export function describeChange(
   // The release of a single spec says the little a person needs; how Cupola reacts goes to the footer.
   const process = wholeEpic || (c.gate === "G2" && extras.releases === true);
   const processLines = [t.prSync, extras.otherSpecsPending ? t.prSpecsPending : t.prConflict];
+  // "After you merge: ..." is the log's English for where the merge goes; said here in the person's words.
+  const changed = parts.changed.replace(/\s*After you merge:[^\n]*/g, "").trim();
+  const intoEpic = c.gate === "G2" && c.about.kind === "spec" && c.base && !extras.releases;
   const body = [
     wholeEpic
       ? t.prReleaseLead(parts.epic ?? label(c), base)
       : t.prLead(c.gate, parts.subject ?? label(c)),
-    ...(parts.changed ? ["", parts.changed] : []),
+    ...(c.gate === "G1" ? [] : ["", t.judgeLead(c.gate)]),
+    ...(intoEpic ? ["", t.intoEpic(base)] : []),
+    ...(changed ? ["", changed] : []),
     ...(gateText && parts.subject === undefined && c.gate !== "G1" && parts.delivers.length === 0
       ? ["", visibleGateText(gateText, shown.join("\n"))]
       : []),

@@ -1,6 +1,6 @@
 import { openLog } from "../core/log.js";
-import { type Adapter, type AdapterRun, ingestAdapters, reconcileAdapters } from "../core/sync.js";
 import { specsReader } from "../core/state.js";
+import { type Adapter, type AdapterRun, ingestAdapters, reconcileAdapters } from "../core/sync.js";
 import { trustAt } from "../core/trust.js";
 import type { Io } from "../io.js";
 import { repoRoot } from "../repo.js";

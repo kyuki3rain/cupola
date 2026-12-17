@@ -33,7 +33,11 @@ whether the change goes on, or back. Write notes in English.
 the note) as a stranger who will run it: it must exist, every step must be copy-pasteable with its expected
 output, in a throwaway directory, with no internal IDs, no redirect or pipe that hides what a command prints (one that sets up a case is fine), and it must cover the feature as
 a whole, including how it combines with what is already there. Run it yourself when you can. A missing or
-unusable one is a finding to fix (`redo` from `impl`).
+unusable one is a finding to fix (`redo` from `impl`). It reads the note's part for the person judging (before
+`<!-- precise layer -->`) against the diff: a point the diff settles that a person might settle differently
+and the part does not list under what was decided, a change users will see that it does not say, or a
+problem it leaves out, is a finding (`redo` from `impl`). When you finish without findings, add one line
+under its "Checked by the AI": the review passed, in how many rounds.
    It also checks the **behavior models** the spec changed (the `.qnt` files and the entries' `model:` in the
    diff): the logic each model states lives in a pure core, not in a handler, a component, or a query, and
    the adapter around it only calls and renders; the conformance test (`@model <area>`) replays the traces on

@@ -80,6 +80,14 @@ export interface Texts {
   howToTry: string;
   seeFile: string;
   fullNote(path: string, url: string | undefined): string;
+  /** The heading over what the notes say for the person judging. */
+  judgeHeading: string;
+  /** The first line of a gate that judges a spec: what the person decides. */
+  judgeLead(gate: Gate): string;
+  /** The summary of the folded steps, when the note has a part for the person judging. */
+  stepsSummary: string;
+  /** Where a spec's merge goes when it is not yet the release. */
+  intoEpic(base: string): string;
   /** The start gate's pull request: the heading above the epic's own words, and the link to the whole document. */
   epicHeading: string;
   fullEpic(path: string, url: string | undefined): string;
@@ -230,6 +238,14 @@ const EN: Texts = {
   seeFile: "…see the file",
   fullNote: (path, url) =>
     url ? `Full note: [read it in full](${url})` : `Full note: ${code(path)}`,
+  judgeHeading: "What to look at",
+  judgeLead: (gate) =>
+    gate === "G3"
+      ? "**What you decide:** whether all of this goes to users now."
+      : "**What you decide:** whether this is right, as the people who use it will see it.",
+  stepsSummary: "Every step to try it (the AI has run each one)",
+  intoEpic: (base) =>
+    `Merging puts it into ${code(base)}; nothing reaches users yet (once every spec is accepted, the release is a separate pull request).`,
   epicHeading: "What you are judging",
   fullEpic: (path, url) =>
     url ? `Full document: [read it in full](${url})` : `Full document: ${code(path)}`,
@@ -238,7 +254,7 @@ const EN: Texts = {
   prSpecsPending:
     "- If another part of this epic is merged first, this pull request may show a conflict; the AI resolves it, you do not need to.",
   prLead: (gate, subject) =>
-    `**Merge this to ${{ G1: "start", G2: "accept", G3: "release" }[gate]} ${subject}.**`,
+    `**Merge this to ${{ G1: "start", G2: "accept", G3: "release" }[gate]}:** ${subject}`,
   deliversSpec: "This spec delivers",
   deliversRelease: "This release delivers",
   choicesHeading: "Choices already made",
@@ -385,6 +401,14 @@ const JA: Texts = {
   howToTry: "試し方",
   seeFile: "…続きはファイルを見てください",
   fullNote: (path, url) => (url ? `ノート全文: [全文を読む](${url})` : `ノート全文: ${code(path)}`),
+  judgeHeading: "見ていただくこと",
+  judgeLead: (gate) =>
+    gate === "G3"
+      ? "**判断すること：** これをまとめて、いま利用者に届けてよいか。"
+      : "**判断すること：** 使う人から見て、これでよいか。",
+  stepsSummary: "試すための全手順（AI はすべて実行済み）",
+  intoEpic: (base) =>
+    `マージすると ${code(base)} に入ります。まだ利用者には届きません（すべてのスペックを受け入れたあと、別のプルリクエストでリリースします）。`,
   epicHeading: "判断していただく内容",
   fullEpic: (path, url) =>
     url ? `ドキュメント全文: [全文を読む](${url})` : `ドキュメント全文: ${code(path)}`,
@@ -393,7 +417,7 @@ const JA: Texts = {
   prSpecsPending:
     "- このエピックの別の部分が先にマージされると、このプルリクエストにコンフリクトが表示されることがあります。AI が解消するので、あなたは何もしなくて大丈夫です。",
   prLead: (gate, subject) =>
-    `**マージすると、${subject}を${{ G1: "開始", G2: "受け入れ", G3: "リリース" }[gate]}します。**`,
+    `**マージで${{ G1: "開始", G2: "受け入れ", G3: "リリース" }[gate]}：** ${subject}`,
   deliversSpec: "このスペックで得られるもの",
   deliversRelease: "このリリースで得られるもの",
   choicesHeading: "すでに決めたこと",

@@ -41,7 +41,7 @@ describe("the pull request of a change", () => {
     expect(pr?.draft).toBe(false);
     expect(pr?.base).toBe("main");
     expect(pr?.title).toBe("G1 start: w");
-    expect(pr?.body?.startsWith("**Merge this to start w.**")).toBe(true);
+    expect(pr?.body?.startsWith("**Merge this to start:** w")).toBe(true);
     expect(pr?.body).toContain("## How to answer");
     expect(pr?.body).toContain("Request changes in a review, saying what to change");
     // The mechanics come last, and the gate's name only in the footer.

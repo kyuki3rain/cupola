@@ -87,7 +87,7 @@ describe("the start gate's description shows what the person judges (H1, H2)", (
     expect(body).toContain("Planned as: Shoppers can rename an item: quick path.");
     const visible = body.slice(0, body.indexOf("<details>"));
     expect(visible).not.toMatch(/G1|No-Go|adopted|epic\/w/);
-    expect(visible.startsWith("**Merge this to start Title.**")).toBe(true);
+    expect(visible.startsWith("**Merge this to start:** Title")).toBe(true);
     expect(visible).toContain("Nothing to decide unless you disagree with these:");
     expect(visible).toContain(
       "Names may repeat \u2014 We went with: allowed. Say so if you disagree.",
@@ -248,8 +248,8 @@ describe("the pull request does not send a person to a file whose steps it shows
     r.host.files.set("#c3:docs/epics/w/b/notes/impl.md", "## How to try\n\n1. Sort\n");
     await sync(r.log, undefined, r.run);
     const body = r.host.changes.get("#c3")?.body ?? "";
-    expect(body).toContain("**Shoppers can rename an item**");
-    expect(body).toContain("**Shoppers can sort a list**");
+    expect(body).toContain("### Shoppers can rename an item");
+    expect(body).toContain("### Shoppers can sort a list");
     expect(body).not.toContain("How to try it:");
     expect(body).not.toContain("**`docs/");
     expect(body).toContain("- Shoppers can rename an item");

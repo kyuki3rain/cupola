@@ -91,16 +91,34 @@ describe("how to try, in the description of a gate's pull request (A1)", () => {
     );
   });
 
+  it("leads with the note's part for the person judging, and folds the steps", async () => {
+    const r = rig([createEpic("w"), gate2(), openChange("ca", A, "G2")]);
+    r.host.files.set(
+      "#ca:docs/epics/w/a/note.md",
+      "## What changes\n\nA broken list file now gives one line.\n\n## Decided\n\n- The file is kept as it was.\n\n<!-- precise layer -->\n\n# Impl: a\n\nInternal detail.\n\n## How to try\n\n1. run: `x` -> you see: y\n",
+    );
+    await sync(r.log, undefined, r.run);
+    const body = r.host.changes.get("#ca")?.body ?? "";
+    expect(body).toContain("**What you decide:**");
+    expect(body).toContain("## What to look at");
+    expect(body).toContain("#### What changes");
+    expect(body).toContain("- The file is kept as it was.");
+    expect(body).not.toContain("Internal detail.");
+    expect(body.indexOf("A broken list file")).toBeLessThan(body.indexOf("<details>"));
+    expect(body).toContain("<summary>Every step to try it (the AI has run each one)</summary>");
+    expect(body).not.toContain("After you merge:");
+  });
+
   it("is cut to a sensible length at a line, and says so", async () => {
-    const long = `## How to try\n\n${Array.from({ length: 400 }, (_, i) => `step ${i}`).join("\n")}\n`;
+    const long = `## How to try\n\n${Array.from({ length: 900 }, (_, i) => `step ${i}`).join("\n")}\n`;
     const r = rig([createEpic("w"), gate2(), openChange("ca", A, "G2")]);
     r.host.files.set("#ca:docs/epics/w/a/note.md", long);
     await sync(r.log, undefined, r.run);
     const body = r.host.changes.get("#ca")?.body ?? "";
     expect(body).toContain("…see the file");
-    expect(body.length).toBeLessThan(4000);
+    expect(body.length).toBeLessThan(7000);
     expect(body).toContain("step 0");
-    expect(body).not.toContain("step 399");
+    expect(body).not.toContain("step 899");
   });
 
   it("says nothing extra when the file, the section or the host's answer is missing", async () => {

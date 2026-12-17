@@ -362,6 +362,11 @@ describe("one epic with one light spec, from its creation to its release", () =>
     expect(shown.out).toMatch(/no command to copy/);
     expect(shown.out).toMatch(/exit code with `\$\?`/);
     expect(shown.out).toMatch(/internal IDs \(E1, csv-export\)/);
+    expect(shown.out).toMatch(/no part for the person judging/);
+    write(NOTE.replace("The version is shown.", "The version of csv-export is shown (E1)."));
+    const layer = await record();
+    expect(layer.code).toBe(1);
+    expect(layer.out).toMatch(/part for the person judging names internal IDs \(E1, csv-export\)/);
     write(NOTE);
     const ok = await record();
     expect(ok.code, ok.err).toBe(0);

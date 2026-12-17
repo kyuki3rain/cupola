@@ -25,17 +25,51 @@ export function howToTryProblems(note: string | undefined, ids: string[]): strin
     problems.push("it reads an exit code with `$?`: say in words what the command ends with");
   // Code is what a person copies: a file or command named after the work is fine there, so only the
   // prose is looked at for IDs.
-  const prose = section.replace(/^\s*(```|~~~)[\s\S]*?^\s*\1/gm, "").replace(/`[^`\n]+`/g, "");
+  const found = internalIds(section, ids);
+  if (found.length > 0)
+    problems.push(
+      `it names internal IDs (${found.join(", ")}): a person reads it, so say what they are in plain words`,
+    );
+  return problems;
+}
+
+/** The internal IDs the prose of `text` names (code is what a person copies, so it is left out). */
+function internalIds(text: string, ids: string[]): string[] {
+  const prose = text.replace(/^\s*(```|~~~)[\s\S]*?^\s*\1/gm, "").replace(/`[^`\n]+`/g, "");
   const found = new Set<string>();
   for (const m of prose.matchAll(/(?<![\w-])E\d+(?![\w-])/g)) found.add(m[0]);
   for (const id of ids)
     if (id.includes("-") && new RegExp(`(?<![\\w-])${escapeRegExp(id)}(?![\\w-])`).test(prose))
       found.add(id);
-  if (found.size > 0)
-    problems.push(
-      `it names internal IDs (${[...found].join(", ")}): a person reads it, so say what they are in plain words`,
-    );
-  return problems;
+  return [...found];
+}
+
+/** The line that ends a note's part for the person judging; what follows is for the AI. */
+const PRECISE = /^[ \t]*<!--\s*precise layer\s*-->[ \t]*$/im;
+
+/**
+ * What is wrong with the part of a spec's note written for the person who judges it (the gate shows
+ * it first): missing, empty, or naming internal IDs. Empty when nothing is.
+ */
+export function judgeLayerProblems(note: string | undefined, ids: string[]): string[] {
+  const marker = note === undefined ? null : PRECISE.exec(note);
+  if (!note || !marker)
+    return [
+      "it has no part for the person judging: start the note with it, in the configured language, and end it with a line `<!-- precise layer -->`",
+    ];
+  const layer = note
+    .slice(0, marker.index)
+    .replace(/^---\n[\s\S]*?\n---\n/, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .trim();
+  if (layer === "")
+    return ["its part for the person judging (before `<!-- precise layer -->`) is empty"];
+  const found = internalIds(layer, ids);
+  return found.length > 0
+    ? [
+        `its part for the person judging names internal IDs (${found.join(", ")}): say what they are in plain words`,
+      ]
+    : [];
 }
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

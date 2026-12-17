@@ -1,4 +1,11 @@
-import { type Derived, type DeriveInput, derive, type OpenMessage, type State, whoseTurn } from "./derive.js";
+import {
+  type Derived,
+  type DeriveInput,
+  derive,
+  type OpenMessage,
+  type State,
+  whoseTurn,
+} from "./derive.js";
 import { type About, type Event, type LoggedEvent, METHOD, parseEvent } from "./events.js";
 import type { Log } from "./log.js";
 

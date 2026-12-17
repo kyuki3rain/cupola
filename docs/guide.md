@@ -105,7 +105,9 @@ upgrading a dependency are all epics.
    the epic and opens G1 again.
 4. **Run.** `cupola-run <epic>` moves it to the next gate: each spec runs its phases, each in a fresh
    agent, in the order the CLI gives. You can leave; any session can pick the work up again.
-5. **G2 (acceptance).** Each spec stops at a change with what it does differently, a **How to try**
+5. **G2 (acceptance).** Each spec stops at a change that starts with what you decide and what to look at:
+   what changes for its users, what to see yourself, what was decided (including the AI's choices you may
+   overrule), what to watch out for, and what the AI checked. Under it, folded, a **How to try**
    (short steps to copy in a throwaway directory, each with what it prints; it covers the feature as a
    whole, including how it combines with what is there) and how each goal was verified. Merge it to
    accept. A No-Go sends the spec back to the phase your reason names.

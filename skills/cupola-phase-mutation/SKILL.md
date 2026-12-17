@@ -58,8 +58,10 @@ change the log, and do not run `cupola run`. Write notes in English.
    it promises.
    A mutant that gives the very same traces changes nothing a user can see: list it.
 6. Write `<given.notes>/mutation.md` (again from scratch when the phase runs again), one line per behavior: the mutations made, caught at once, caught after a
-   test was added (which), or why unverified; and per model, the mutants, caught or why not. Run the project's
-   checks and `cupola model traces --check`; commit and push.
+   test was added (which), or why unverified; and per model, the mutants, caught or why not. For a spec, add
+   one line under "Checked by the AI" in its note's part for the person judging (in the configured `language`):
+   how many mutations were made and caught. Run the project's checks and `cupola model traces --check`;
+   commit and push.
 
 ## For a catalog
 

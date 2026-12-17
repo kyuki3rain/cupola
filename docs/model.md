@@ -216,10 +216,18 @@ the CLI maps components to repositories and paths. Every spec has two independen
   words), covering the feature as a whole including how it combines with what exists. The gate inlines
   the section (capped) with a link to the file on the code host. The review phase checks that it exists
   and a stranger can run it, and sends the spec back otherwise.
+- **For the person judging.** The same note starts with a part for the person who judges it, in the
+  configured language, ended by a line `<!-- precise layer -->`: what changes for its users (before and
+  after), what is worth seeing with their own eyes, what was decided (by people, and each point the AI
+  settled that a person might settle differently), what to watch out for (left for later, problems found
+  outside the spec), and what the AI checked (a line per phase: tests, mutation, review, end to end). The
+  gate's change leads with what the person decides and this part; the steps of "How to try" are folded
+  under it, since the AI has run each one. The review phase checks the part against the diff.
 - **Checks on recorded work.** A rule a run can check is checked by the CLI, not only stated to the agent.
   `run record` takes a phase's `done` or `redo` only once its work is committed and pushed, and a `done` only
   when, from the phase that writes the note for people on, its `## How to try` has a command to copy (in
-  backticks), reads no exit code with `$?`, and names no goal ID (`E<n>`) or hyphenated epic or spec ID outside code; and, after
+  backticks), reads no exit code with `$?`, and names no goal ID (`E<n>`) or hyphenated epic or spec ID outside code,
+  and its part for the person judging is there, not empty, and names no such ID either; and, after
   a full spec's acceptance phase, when every line the acceptance tests were written with is still in its file (as a formatter may
   rewrite it: wrapped, quoted, with commas; imports are not compared),
   or the file is listed under `## Acceptance tests changed` in the implementation note (with why). Tests
