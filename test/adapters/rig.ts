@@ -145,6 +145,10 @@ export function fakeForum(): FakeForum {
         });
       return list;
     },
+    async removeLabel(number, label) {
+      forum.writes.push(`unlabel #${number} ${label}`);
+      forum.label(number, "cupola-account", label, false);
+    },
     async association(login) {
       return forum.associations.get(login);
     },

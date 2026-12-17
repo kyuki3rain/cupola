@@ -334,7 +334,8 @@ stateDiagram-v2
 - **Hold** is the only way a person stops a work. In a session a person says "wait" in any words; the AI
   shows it back as a hold, and the hold is recorded only when the person confirms. On GitHub the `hold`
   label on the work's pull request is the hold, confirmed by being a fixed choice; removing it answers the
-  hold question with go on. Until then, and once it is
+  hold question with go on, and once the work is not held any more (answered in a session too) the
+  adapter takes the label off. Until then, and once it is
   held, no new phase starts: a phase already running may finish and be recorded, and `run next` waits
   (with a reason that says so). A pause is per work: words about one spec pause the whole epic, which
   the confirmation says in plain words, together with what stops, what stays (nothing already merged is

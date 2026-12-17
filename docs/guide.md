@@ -301,7 +301,8 @@ decide how to show it.
   is open (the gate's own wait for the merge does not count). Each open message is a comment listing its
   options, answered in a session (or with `cupola choose`). Comments and reactions are not read. A review
   that requests changes is a No-Go on the gate, its text the reason. The `hold` label on a pull request
-  holds its work, and taking it off once the hold question is asked is go on. A pull request closed
+  holds its work, and taking it off once the hold question is asked is go on; when the work goes on
+  (answered in a session too), the AI takes the label off. A pull request closed
   without a merge by a trusted person is a hold too, and its hold question goes to them. The adapter
   reconciles GitHub to the current state each time it syncs, so a missed run corrects itself. Cases may be
   GitHub issues.

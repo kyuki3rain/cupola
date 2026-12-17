@@ -4,7 +4,7 @@ import { ordinal, roundOfGate } from "../core/gates.js";
 import { epicBranch, specBranch } from "../core/names.js";
 import type { Adapter, Inbound, View, WorkView } from "../core/sync.js";
 import type { Change, CodeHost, ListedChange } from "../host/host.js";
-import type { Forum, HostComment } from "./github-forum.js";
+import type { Forum, HostComment, HostEvent } from "./github-forum.js";
 import {
   capped,
   HOLD_LABEL,
@@ -691,6 +691,8 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
    * this process. Only a saving; a new process looks once more, and finds nothing to do.
    */
   const settled = new Set<string>();
+  /** Each pull request's history as this process last read it (`<repo>#<number>`): where the `hold` label stands. */
+  const histories = new Map<string, HostEvent[]>();
   const accounts = new Map<GithubRepo, Promise<string | undefined>>();
   const accountOf = (repo: GithubRepo) => {
     let a = accounts.get(repo);
@@ -1115,6 +1117,7 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
           const association = async (login: string, given?: string) =>
             given ?? (await associationOf(repo, login));
           const history = await repo.forum.events(pr.number);
+          histories.set(key, history);
           // A pull request closed without a merge is a hold. A merge is git's to tell (the CLI reads it).
           if (pr.state === "closed") {
             const by = history.filter((e) => e.event === "closed").at(-1)?.actor;
@@ -1234,6 +1237,22 @@ export function githubAdapter(rawOpts: GithubOptions): Adapter {
               await (draft ? repo.host.markDraft(s.pr.number) : repo.host.markReady(s.pr.number));
               if (s.pr.draft && !draft) flipped.add(c.change);
               s.pr = { ...s.pr, draft };
+            }
+            // The `hold` label is taken off once the work is not held any more (it went on, or was
+            // rethought): it would say the work is paused. Only where the history read this time says it is on.
+            const history = s.key ? histories.get(s.key) : undefined;
+            const labeled = history
+              ?.filter((e) => e.label === HOLD_LABEL && /^(un)?labeled$/.test(e.event))
+              .at(-1);
+            if (
+              s.pr.state === "open" &&
+              labeled?.event === "labeled" &&
+              view.derived.works[workOf(c)]?.state !== "held" &&
+              repo.forum.removeLabel
+            ) {
+              await repo.forum.removeLabel(s.pr.number, HOLD_LABEL);
+              if (s.key) histories.delete(s.key);
+              did.push(`took the ${HOLD_LABEL} label off a pull request on ${c.repo}`);
             }
             // A pull request reused for a later round may still point at the branch of an earlier one:
             // merging it would go to the wrong place, so it is moved to where the change goes.

@@ -290,6 +290,34 @@ describe("what people do on the host", () => {
     expect(q?.body ?? "").toContain("Resolved");
   });
 
+  it("the hold label is taken off once the work goes on, and that is read as nothing", async () => {
+    const r = rig(atG1());
+    await sync(r.log, undefined, r.run);
+    r.forum.label(1, "alice", "hold");
+    await sync(r.log, undefined, r.run);
+    expect(derived(r).works.w?.state).toBe("held");
+    // Still held: the label stays.
+    expect(r.forum.writes.filter((w) => w.startsWith("unlabel"))).toEqual([]);
+    const q = ev("message.opened", W, {
+      id: "h1",
+      messageKind: "hold-question",
+      text: "go on?",
+      blocking: true,
+      addressee: "alice",
+      options: [{ key: "go-on" }, { key: "rethink" }, { key: "stop" }],
+    });
+    await r.log.append(q);
+    await r.log.append(answer("h1", "go-on", "alice"));
+    await sync(r.log, undefined, r.run);
+    expect(r.forum.writes.filter((w) => w.startsWith("unlabel"))).toEqual(["unlabel #1 hold"]);
+    const before = r.log.all.length;
+    await sync(r.log, undefined, r.run);
+    await sync(r.log, undefined, r.run);
+    expect(r.log.all.slice(before).filter((e) => e.by.kind === "person")).toEqual([]);
+    expect(r.forum.writes.filter((w) => w.startsWith("unlabel"))).toHaveLength(1);
+    expect(derived(r).works.w?.state).toBe("before-g1");
+  });
+
   it("the hold question says the label can be taken off to go on", () => {
     const text = renderMessage({
       id: "h1",

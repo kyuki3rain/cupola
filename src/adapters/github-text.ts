@@ -277,7 +277,7 @@ const EN: Texts = {
   heldPending:
     "Paused at your request; the AI will ask what to do next. This pull request is a draft until that is answered.",
   byAi: "**Cupola (the AI) says:**",
-  resumed: `Resumed: this pull request is open for you to review and merge. If the ${code(HOLD_LABEL)} label is still on, take it off.`,
+  resumed: "Resumed: this pull request is open for you to review and merge.",
   accepted: (n) =>
     `${n === 2 ? "Both specs are" : `All ${n} specs are`} accepted. Next the AI checks the epic as a whole and then opens the release pull request. Nothing for you to do yet.`,
   acceptedOf: (n, of) =>
@@ -433,7 +433,7 @@ const JA: Texts = {
   heldPending:
     "ご依頼により一時停止しました。この後どうするかを AI が尋ねます。答えが出るまで、このプルリクエストはドラフトです。",
   byAi: "**Cupola（AI）より：**",
-  resumed: `再開しました。このプルリクエストはレビューとマージができる状態です。${code(HOLD_LABEL)} ラベルが残っていれば外してください。`,
+  resumed: "再開しました。このプルリクエストはレビューとマージができる状態です。",
   accepted: (n) =>
     `${n === 2 ? "2つの" : `${n}つの`}スペックがすべて受け入れられました。次に AI がエピック全体を確認し、リリースのプルリクエストを開きます。今は何もする必要はありません。`,
   acceptedOf: (n, of) =>
