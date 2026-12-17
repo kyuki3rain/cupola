@@ -26,7 +26,7 @@ whether the change goes on, or back. Write notes in English.
    findings as: file and line, the problem, and a concrete failure. It reports **drift** too: behavior the
    diff adds that no goal asks for, and a goal the diff does not meet. For a spec it also reads the `## How to try` at the end of `<given.notes>/impl.md` (light:
 the note) as a stranger who will run it: it must exist, every step must be copy-pasteable with its expected
-output, in a throwaway directory, with no internal IDs, no redirect tricks, and it must cover the feature as
+output, in a throwaway directory, with no internal IDs, no redirect or pipe that hides what a command prints (one that sets up a case is fine), and it must cover the feature as
 a whole, including how it combines with what is already there. Run it yourself when you can. A missing or
 unusable one is a finding to fix (`redo` from `impl`).
    It also checks the **behavior models** the spec changed (the `.qnt` files and the entries' `model:` in the

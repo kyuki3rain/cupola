@@ -758,7 +758,8 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
     (LOCKING_PHASES.includes(plan.phase) ? await profileOf(ctx, worktree) : undefined);
   const given: PhaseGiven = {
     epic: { id: work, title: doc.title, path: epicDocPath(paths, work) },
-    spec,
+    // A field that is read and ignored is not shown: a phase would wonder what it means.
+    spec: { ...spec, changes_catalog: undefined },
     repo: place.repo,
     base: base.name,
     branch,

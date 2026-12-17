@@ -39,7 +39,7 @@ export const EpicSpec = z.strictObject({
    * Read and ignored: it once locked the component's catalog while the epic ran. The catalog is not
    * locked now; its entries are checked again before a merge (docs/model.md, "Gates").
    */
-  changes_catalog: z.boolean().default(false),
+  changes_catalog: z.boolean().optional(),
   /** For a spec delivered by operation: what the release creates, ready for a person to start. */
   operations: z.array(EpicOperation).optional(),
 });

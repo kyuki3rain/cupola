@@ -35,7 +35,6 @@ describe("the epic document", () => {
         mode: "light",
         delivery: "deploy",
         depends_on: [],
-        changes_catalog: false,
       },
     ]);
     expect(() => assertSupported(d)).not.toThrow();

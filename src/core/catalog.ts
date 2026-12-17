@@ -136,19 +136,23 @@ export function findingEpic(
   const point = structure
     ? "Whether to change the code's structure at all — adopted: yes, so that its behavior can be checked directly"
     : "Whether this is wrong at all — adopted: yes, and the proposal above is what it should be";
+  // Named by what it would deliver, which is what its gates and release show; the problem is U1.
+  const title = line(f.expected);
+  const goal = structure ? `No change for users: ${line(f.expected)}` : line(f.expected);
   const text = `---
 kind: epic
 method: ${METHOD}
 id: ${id}
-title: ${JSON.stringify(`Settle: ${line(f.title)}`)}
+title: ${JSON.stringify(title)}
 specs:
   - id: check
     component: ${component}
+    goal: ${JSON.stringify(goal)}
     mode: light
     delivery: deploy
 ---
 
-# Settle: ${line(f.title)}
+# ${title}
 
 ${intro}
 

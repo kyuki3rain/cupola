@@ -98,8 +98,9 @@ that); the verify phase runs every step and makes it true:
      project folder; say so once, in those words, instead of repeating a `cd` in each step.
    - No internal names: no `E1`, `U1`, task numbers, phase names, or file paths of notes. Say what a person
      would say ("create a list, then rename an item").
-   - No shell tricks to see a result (no redirects, no pipes to hide output): show the plain command and what
-     it prints. When the result is an exit code, say what is shown for it ("the command prints `done` and
+   - No shell tricks to see a result (no redirect or pipe that hides or filters what a command prints): show
+     the plain command and what it prints. Setting up a case is fine (`printf 'not json\n' > list.json` to make
+     a broken file). When the result is an exit code, say what is shown for it ("the command prints `done` and
      succeeds" or "it fails and prints ..."), not `echo $?`.
    - It covers the feature as a whole, including how it works with what is already there (an existing list, an
      existing setting), not only the new part by itself. No corner cases (tests and the catalog hold those).
@@ -141,7 +142,7 @@ every step. Commit and push. If something fails and the cause is the code, `redo
 Read the whole change against the base branch (`git diff origin/<given.base>...HEAD`) as a reviewer who
 did not write it. Check it against the epic's goals and the note: missing behavior, behavior beyond the
 goals, broken conventions, risks the tests would not catch, leftovers, and a `## How to try` that is missing, that the verify phase did not run (its outcome says it ran every step; check a few yourself), that a stranger could not
-run (internal IDs, redirect tricks, no expected output, steps that need the author's machine), or that shows
+run (internal IDs, a redirect or pipe that hides what a command prints, no expected output, steps that need the author's machine), or that shows
 nothing of what the goals promise or of how the feature combines with what is already there. A missing or
 unrunnable one is a `redo` from `build` (or `note`), reported as a finding. Fix nothing here. No findings: `done`. Findings
 that need code changes: `redo` from `build` (or `note`, if the approach is wrong), with the findings as the

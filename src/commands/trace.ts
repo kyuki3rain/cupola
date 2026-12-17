@@ -14,7 +14,7 @@ import {
 } from "../check.js";
 import { type Config, epicPath, loadConfig, resolveComponents } from "../config.js";
 import { parseEntries } from "../core/entries.js";
-import { assertSupported, parseEpicDoc, specsWithoutGoal } from "../core/epic-doc.js";
+import { assertSupported, parseEpicDoc } from "../core/epic-doc.js";
 import { parseRunbook } from "../core/runbook-doc.js";
 import { checkProfile, E2E_PROFILE } from "../e2e.js";
 import { git, originDefaultBranch } from "../git.js";
@@ -193,12 +193,6 @@ async function checkEpics(root: string, config: Config): Promise<Problem[]> {
           });
       if (text.includes("{{"))
         problems.push({ file: path, message: "template placeholder left ({{…}})" });
-      for (const spec of specsWithoutGoal(doc))
-        problems.push({
-          file: path,
-          severity: "warning",
-          message: `spec ${spec} has no goal: say in one line what the user gets from it (gate texts show it)`,
-        });
     } catch (error) {
       problems.push({ file: path, message: (error as Error).message.replace(`${path}: `, "") });
     }

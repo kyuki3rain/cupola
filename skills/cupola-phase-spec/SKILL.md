@@ -148,8 +148,9 @@ that a misreading in the design cannot write itself into them.
      project folder; say so once, in those words, instead of repeating a `cd` in each step.
    - No internal names: no `E1`, `U1`, task numbers, phase names, or file paths of notes. Say what a person
      would say ("create a list, then rename an item").
-   - No shell tricks to see a result (no redirects, no pipes to hide output): show the plain command and what
-     it prints. When the result is an exit code, say what is shown for it ("the command prints `done` and
+   - No shell tricks to see a result (no redirect or pipe that hides or filters what a command prints): show
+     the plain command and what it prints. Setting up a case is fine (`printf 'not json\n' > list.json` to make
+     a broken file). When the result is an exit code, say what is shown for it ("the command prints `done` and
      succeeds" or "it fails and prints ..."), not `echo $?`.
    - It covers the feature as a whole, including how it works with what is already there (an existing list, an
      existing setting), not only the new part by itself. No corner cases (tests and the catalog hold those).

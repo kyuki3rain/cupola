@@ -265,6 +265,10 @@ describe("a finding becomes an epic that stops at G1", () => {
     expect(doc.specs).toMatchObject([
       { id: "check", component: "api", mode: "light", delivery: "deploy" },
     ]);
+    // Named and planned by what it would deliver, in plain words: the gates show these.
+    expect(doc.title).toBe("An order with a negative total is refused with an error.");
+    expect(doc.specs[0]?.goal).toBe("An order with a negative total is refused with an error.");
+    expect(text).not.toMatch(/Settle/);
     expect(text).toMatch(/### E1 An order with a negative total is refused/);
     expect(text).toMatch(/verify: npm test -- orders/);
     expect(text).toMatch(/To judge at G1/);
@@ -288,6 +292,9 @@ describe("a finding becomes an epic that stops at G1", () => {
     expect(text).toMatch(/Whether to change the code's structure at all/);
     expect(text).not.toMatch(/looks wrong/);
     expect(parseEpicDoc(text).specs).toHaveLength(1);
+    expect(parseEpicDoc(text).specs[0]?.goal).toBe(
+      "No change for users: Validation is a pure function the handler calls.",
+    );
   });
 });
 

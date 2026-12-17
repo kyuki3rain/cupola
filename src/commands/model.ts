@@ -85,7 +85,10 @@ export async function modelCheck(io: Io, only: string[], opts: { json: boolean }
   return ok ? 0 : 1;
 }
 
-/** The files outside the catalog that tag a conformance test of the area: `@model <area>`. */
+/**
+ * The files outside the catalog that tag a conformance test of the area: `@model <area>`. Markdown is
+ * never a test (a note that names the tag is not one), as with `@req`.
+ */
 async function conformanceTests(root: string, area: string, behavior: string): Promise<string[]> {
   const out = await git(root, [
     "grep",
@@ -97,6 +100,7 @@ async function conformanceTests(root: string, area: string, behavior: string): P
     `@model ${area}`,
     "--",
     ".",
+    ":!*.md",
   ]).catch(() => "");
   const word = new RegExp(`@model ${area.replace(/[-]/g, "\\-")}(?![A-Za-z0-9_-])`);
   const found: string[] = [];
