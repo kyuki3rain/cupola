@@ -492,7 +492,9 @@ describe("cupola check", () => {
     expect(messages).not.toContain("no epic.md: an epic's folder holds it");
   });
 
-  it("warns, without failing, about a spec with no goal", async () => {
+  // A missing goal is said when the epic is written (epic new, revise); an epic already released is
+  // history, and warning about it on every check only teaches people to skip warnings.
+  it("says nothing about a spec with no goal", async () => {
     const dir = repo();
     writeFileSync(
       join(dir, "services", "api", "test", "share.test.ts"),
@@ -507,12 +509,7 @@ describe("cupola check", () => {
     const { code, json } = await cupola(dir, "check");
     expect(code).toBe(0);
     expect(json.ok).toBe(true);
-    expect(json.problems).toEqual([
-      expect.objectContaining({
-        severity: "warning",
-        message: expect.stringMatching(/spec api has no goal/),
-      }),
-    ]);
+    expect(json.problems).toEqual([]);
   });
 
   it("passes a clean catalog", async () => {
@@ -664,7 +661,8 @@ describe("behavior models", () => {
     await cupola(dir, "model", "traces", "sharing");
     expect(readFileSync(join(traces, "run-3.itf.json"), "utf8")).toBe(before);
 
-    // No test replays them yet.
+    // No test replays them yet: a note that names the tag is not a test.
+    writeFileSync(join(dir, "services", "api", "note.md"), "Replayed with `@model sharing`.\n");
     const missing = await cupola(dir, "model", "traces", "--check");
     expect(missing.code).toBe(1);
     expect(missing.json.problems.map((p: { message: string }) => p.message)).toEqual([

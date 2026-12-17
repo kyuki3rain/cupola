@@ -51,6 +51,9 @@ the person wrote in; they may write in any language and you read it.
      left in the log is freed by `run finish`, or by a person with `cupola run release <work> --resource
      catalog:<component> --reason "<why>"`.
    - A case awaiting resolution: `cupola-resolve <case>`.
+   - A case in the backlog: nothing is the AI's until a person marks it ready (the `ready` label, or `cupola
+     case ready <case> --by <person>`), or withdraws it (`cupola-resolve <case>`). Say so; never mark it ready
+     for them. A ready case is the AI's: `cupola-epic <case>`.
    - A spec whose phase waits for a shared e2e environment (`it waits for the environment: ...`): nothing
      to do but the run's; say who holds it and since when. A person frees a holder whose session is gone with
      `cupola run release <work> --resource e2e:<environment> --reason "<why>"`.
@@ -82,12 +85,14 @@ the person wrote in; they may write in any language and you read it.
    - **Record what a component does today** (the catalog has no entry for it, or the catalog and the code have
      drifted apart): call `cupola-catalog <component>`. When it is unclear which side is the truth (the
      request says the two differ, but not which is right), first compare them: start a fresh `cupola-judge` agent (`subagent_type` `cupola-judge`) with
-     `cupola-phase-reconcile` for the component. It proposes, per difference, a catalog (record the code as it
-     is), an epic (restore what was intended), or nothing, and writes a decisions file. Then call
-     `cupola-catalog <component> --decisions <file>`: it creates the catalog with those decisions, and an epic
-     (stopping at G1) for each difference to restore.
+     `cupola-phase-reconcile` for the component. It proposes, per difference, whether it is simply recorded
+     or is also a case candidate (it may not be what was meant), and writes a decisions file. Then call
+     `cupola-catalog <component> --decisions <file>`: it records every difference as the code does it, and files
+     each candidate as a case in the backlog.
    - **Follow a runbook** that an epic has released (run a migration, rotate keys): call `cupola-operate` with
      the runbook and its parameters. A one-off known never to repeat is done outside Cupola.
+   - **Work on a case** ("do this one"): call `cupola-epic <case>`, with the person as `--by` when the case is
+     in the backlog: their asking is what makes it ready.
    - **Judge whether a case is met**: `cupola-resolve <case>`. **Move work forward** ("go on", "run it"):
      `cupola-run <work>`.
    - **A question about how the system behaves**: answer it from the code and the documents (and the catalog,
@@ -110,8 +115,8 @@ the skill or the person's action). Nothing after that. For an epic that was just
 words what follows it: nothing; the operations ready to start (`cupola-operate <operation>`); or the case it
 served that now waits to be judged (`cupola-resolve <case>`).
 
-**Waiting and feedback.** Cupola has no server: whatever a person does on the host (a comment, a reaction, a
-merge) is answered, and shown there, only the next time the AI runs. Whenever a person has just acted, or the
+**Waiting and feedback.** Cupola has no server: whatever a person does on the host (a merge, a review that
+requests changes, the `hold` label) is answered, and shown there, only the next time the AI runs. Whenever a person has just acted, or the
 next step is theirs, say so in the report ("you will see my answer the next time I run").
 
 **Texts shown to people** (a message, a question, an option, a confirmation, the gate's text) use plain

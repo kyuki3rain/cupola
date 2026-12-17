@@ -94,12 +94,15 @@ write in any language: you read it, and answer in the configured one.
      and decides each spec (keep, redo, or drop).
    - **stop**: the work has ended. Tidy up: `cupola run finish <work> --json` removes its worktrees and
      local branches and releases the right to run its specs. The remote branches are the host's.
-7. **How people answer on the code host, and when it shows.** A person answers a message there with a comment
-   `/cupola <option> [reason]` (the option's key, then the reason), or with 👍/👎 on a confirmation; the
-   merge answers a gate. None of it moves anything until the AI next runs: **always run `cupola sync
-   --json`** at the end of your work, so that the host shows what was recorded, and say so in the report.
-   Whenever a person acts on the host (comments, reacts, merges, closes), tell them in plain words that
-   they will see the AI's feedback only the next time the AI runs (Cupola has no server).
+7. **What people do on the code host, and when it shows.** Cupola reads no comments and no reactions. On
+   the host a person only merges (accepts a gate), requests changes in a review (No-Go, its text the
+   reason), puts the `hold` label on a pull request (holds the work) or takes it off (go on, once the hold
+   question is asked), or closes it (a hold); answers to messages with options are given here, in a
+   session. When a person says they wrote a comment, tell them it is not read and take what it says here.
+   None of it moves anything until the AI next runs: **always run `cupola sync --json`** at the end of
+   your work, so that the host shows what was recorded, and say so in the report. Whenever a person acts
+   on the host, tell them in plain words that they will see the AI's feedback only the next time the AI
+   runs (Cupola has no server).
 8. When every waiting word has been read, stop. If new words arrived meanwhile, take them (back to 2).
 
 ## Report

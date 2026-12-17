@@ -1,7 +1,11 @@
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { parseArea } from "../catalog.js";
 import { pathsAt } from "../config.js";
 import { fetchBranches } from "../git.js";
 import { takeIn } from "./branches.js";
-import { openFindings } from "./catalog.js";
+import { candidatesOf, catalogSummary } from "./catalog.js";
+import { candidateCaseId, fileCandidates } from "./cli-case.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import { type About, aboutKey } from "./events.js";
 import { changedSince, openGate } from "./gates.js";
@@ -158,12 +162,27 @@ export async function runNextCatalog(ctx: Ctx, work: string, lock: LockOptions) 
   }
 
   if (plan.kind === "open-gate") {
+    const folder = `${(await pathsAt(ctx.root)).behavior}/${w.component}`;
+    const areas = [];
+    for (const file of (await readdir(join(worktree, folder)).catch(() => [])).sort()) {
+      if (!file.endsWith(".md") || file === "README.md") continue;
+      const raw = await readFile(join(worktree, folder, file), "utf8");
+      areas.push({ file, entries: parseArea(join(folder, file), folder, raw).entries.length });
+    }
     const opened = await openGate(ctx, st.derived, {
       about: mine.about,
       gate: "G2",
       targets: [{ repo: place.repo, root, branch }],
       what: `accept catalog ${work}: how ${w.component} behaves today, with its tests (merging it records it)`,
       changed: changedSince(st.plain, mine.about, "G2"),
+      details: catalogSummary(
+        folder,
+        areas,
+        candidatesOf(st.plain, work).map((c) => ({
+          case: candidateCaseId(work, c.id),
+          candidate: c,
+        })),
+      ),
     });
     await release(ctx, await loadState(ctx, { ingest: false }), mine);
     return {
@@ -209,9 +228,8 @@ export async function runNextCatalog(ctx: Ctx, work: string, lock: LockOptions) 
 }
 
 /**
- * `run record <catalog>`: the outcome of a phase. Behavior the phase met that was not decided and
- * looks wrong (`findings`) was left out of the catalog; an epic is opened for each before the
- * phase is recorded, and stops at G1.
+ * `run record <catalog>`: the outcome of a phase. Behavior the phase recorded that may not be what
+ * was meant (`candidates`) is kept in the log, and the gate lists it for a person; nothing is filed.
  */
 export async function runRecordCatalog(ctx: Ctx, work: string, raw: unknown) {
   const o = parseOutcome(raw);
@@ -236,17 +254,24 @@ export async function runRecordCatalog(ctx: Ctx, work: string, raw: unknown) {
   if (o.outcome === "needs-resource")
     throw new Error("a catalog phase takes no shared environment");
   if (o.skip) throw new Error("a catalog skips no phase");
-  if (o.findings && o.outcome !== "done" && o.outcome !== "redo")
-    throw new Error("findings come with a finished phase (done or redo)");
+  if (o.candidates && o.outcome !== "done" && o.outcome !== "redo")
+    throw new Error("case candidates come with a finished phase (done or redo)");
   if (o.outcome === "done" || o.outcome === "redo")
     await assertPushed((await placeOf(ctx, w.component)).main, catalogBranch(work));
-  const opened = o.findings ? await openFindings(ctx, work, w.component, w.cases, o.findings) : [];
   const outcome = o.outcome === "redo" ? { kind: "redo", from: o.from } : { kind: o.outcome };
   await appendEvent(ctx, "phase.finished", about, {
     phase,
     outcome,
     ...(o.note ? { note: o.note } : {}),
+    ...(o.candidates?.length ? { candidates: o.candidates } : {}),
   });
+  // Every candidate so far (the decisions' and the phases') is a case in the backlog.
+  const filed = await fileCandidates(
+    ctx,
+    work,
+    w.component,
+    candidatesOf((await loadState(ctx, { ingest: false })).plain, work),
+  );
   let message: string | undefined;
   if (o.outcome === "blocked")
     message = await openBlocked(
@@ -262,7 +287,7 @@ export async function runRecordCatalog(ctx: Ctx, work: string, raw: unknown) {
     work,
     phase,
     outcome: outcome.kind,
-    ...(opened.length > 0 ? { epics: opened } : {}),
+    ...(filed.length > 0 ? { cases: filed } : {}),
     ...(message ? { message } : {}),
     next: next.kind === "phase" ? { kind: "phase", phase: next.phase } : describePlan(next),
   };

@@ -1,6 +1,6 @@
 ---
 name: cupola-catalog
-description: Creates a Cupola catalog for one component - a record of what the component does today, each entry tied to a test, checked with mutations, passing only G2 - and starts its run. Called directly, it first compares the catalog with the code (cupola-phase-reconcile) to know which side is the truth for each difference, opens an epic (stopping at G1) for what should be restored, and never asks. Use as "cupola-catalog <component>", also when an area has no catalog yet or the catalog and the code have drifted apart.
+description: Creates a Cupola catalog for one component - a record of what the component does today, each entry tied to a test, checked with mutations, passing only G2 - and starts its run. Called directly, it first compares the catalog with the code (cupola-phase-reconcile), records every difference as the code does it, files what may not be what was meant as cases in the backlog, and never asks. Use as "cupola-catalog <component>", also when an area has no catalog yet or the catalog and the code have drifted apart.
 ---
 
 # cupola-catalog
@@ -37,15 +37,13 @@ agents read, in English. IDs and keys stay English.
    the file. A component with no catalog yet gives a file with no entries.
 3. `cupola catalog new <component> --decisions <file> --from "<the request in a line>" --json`
    (`--serves <case>` for each case it meets). It creates the work, which runs at once: a catalog passes no G1.
-4. **For every entry decided `epic`**, call `cupola-epic` with the difference as the request (what the catalog or
-   the docs promise, what the code does, why it should be restored). Each epic stops at G1, where a person
-   decides; this run leaves that behavior out of the catalog. Entries decided `nothing` need nothing.
-5. Start the run: follow `cupola-run` for the new work in this same session.
+4. Start the run: follow `cupola-run` for the new work in this same session.
 
 ## Report
 
-- *Done*: the catalog's work id and component, how many decisions it was given (`catalog`, `epic`, `nothing`),
-  and the epics opened for the `epic` ones, each with its G1.
+- *Done*: the catalog's work id and component, how many decisions it was given (`catalog`, `candidate`), and the
+  cases filed in the backlog (each run phase can file more; the G2 lists them all). Cupola creates no epic
+  from a catalog: a person makes a case ready, or withdraws it.
 - *For you to look at*: each decision in a line, and where it came from (the reconcile, or the person's words).
   A decision is fixed when the catalog is created; to change one, hold the catalog (`cupola-talk`), stop it, and
   create it again.

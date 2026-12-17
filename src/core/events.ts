@@ -123,6 +123,26 @@ export type Reading = z.infer<typeof Reading>;
 
 const Option = z.strictObject({ key: id, label: text.optional() });
 
+/**
+ * A case candidate a catalog lists for a person (docs/model.md, "catalog"): behavior it recorded as
+ * the code does it, which may not be what was meant. Cupola never files it; a person may.
+ */
+export const Candidate = z.strictObject({
+  id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "kebab-case"),
+  /** `structure`: code too tangled to check from outside, which no user sees. */
+  kind: z.enum(["behavior", "structure"]).optional(),
+  title: text,
+  /** What the code does today, as recorded. */
+  observed: text,
+  /** Why it may not be what was meant: the evidence (docs, a skipped test, a comment, plain reasoning). */
+  why: text,
+  /** What it may be instead. */
+  expected: text,
+  /** The catalog entries that record it as it is. */
+  entries: z.array(id).optional(),
+});
+export type Candidate = z.infer<typeof Candidate>;
+
 export const EventSchema = z.discriminatedUnion("kind", [
   // Things and links
   event("case.opened", {
@@ -131,6 +151,9 @@ export const EventSchema = z.discriminatedUnion("kind", [
     from: text,
   }),
   // about = the case
+  /** A person decided the case is to be worked on (on GitHub, the `ready` label), or took it back. */
+  event("case.readied", {}),
+  event("case.unreadied", {}),
   event("case.linked", { work: id }),
   event("case.unlinked", { work: id }),
   event("case.resolved", { outcome: z.enum(["met", "not-met", "withdrawn"]), reason: text }),
@@ -156,6 +179,8 @@ export const EventSchema = z.discriminatedUnion("kind", [
     phase: id,
     outcome: Outcome,
     note: text.optional(),
+    /** A catalog's phase: the case candidates it found. */
+    candidates: z.array(Candidate).optional(),
     head: id.optional(),
   }),
   event("outside.created", { id, what: text, cleanup: text.optional() }),
@@ -212,6 +237,8 @@ export const EventSchema = z.discriminatedUnion("kind", [
   }),
   event("change.merged", { change: id }),
   event("change.closed", { change: id }),
+  /** A person held a work with a fixed act on the host (on GitHub, the `hold` label): no reading to confirm. */
+  event("work.held", {}),
   // Exclusive use
   event("lock.requested", {
     id,

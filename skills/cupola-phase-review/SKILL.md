@@ -31,9 +31,13 @@ whether the change goes on, or back. Write notes in English.
    change might break. It reports **drift** too: behavior the
    diff adds that no goal asks for, and a goal the diff does not meet. For a spec it also reads the `## How to try` at the end of `<given.notes>/impl.md` (light:
 the note) as a stranger who will run it: it must exist, every step must be copy-pasteable with its expected
-output, in a throwaway directory, with no internal IDs, no redirect tricks, and it must cover the feature as
+output, in a throwaway directory, with no internal IDs, no redirect or pipe that hides what a command prints (one that sets up a case is fine), and it must cover the feature as
 a whole, including how it combines with what is already there. Run it yourself when you can. A missing or
-unusable one is a finding to fix (`redo` from `impl`).
+unusable one is a finding to fix (`redo` from `impl`). It reads the note's part for the person judging (before
+`<!-- precise layer -->`) against the diff: a point the diff settles that a person might settle differently
+and the part does not list under what was decided, a change users will see that it does not say, or a
+problem it leaves out, is a finding (`redo` from `impl`). When you finish without findings, add one line
+under its "Checked by the AI": the review passed, in how many rounds.
    It also checks the **behavior models** the spec changed (the `.qnt` files and the entries' `model:` in the
    diff): the logic each model states lives in a pure core, not in a handler, a component, or a query, and
    the adapter around it only calls and renders; the conformance test (`@model <area>`) replays the traces on
@@ -44,8 +48,8 @@ unusable one is a finding to fix (`redo` from `impl`).
    failure is a finding (`redo` from `impl`, or from `model` when the model is what is wrong). An entry that
    names a model is tested by the conformance test as well as by the tests tagged with its ID. In a catalog
    run, which changes no production code, logic that is not a pure core is not a finding to fix: report it
-   as a finding of the outcome (`findings`, as the catalog phases do), and the CLI opens an epic to separate
-   it.
+   as a case candidate of `kind` `structure` in the outcome (`candidates`, as the catalog phases do), which
+   the CLI files in the backlog.
 2. Triage each finding, in this order:
    - **Proven?** Run its command yourself, here. Keep it only when the output shows the failure and the
      failure breaks a goal, an entry, or a person's decision; otherwise decline it as unproven, with what the
@@ -78,8 +82,9 @@ unusable one is a finding to fix (`redo` from `impl`).
 When `given` has `catalog` (no `epic` or `spec`), the reviewer reads the catalog's entries against the code and the
 decisions (`given.decisions`) instead of goals: every entry must be true of the code today (not what someone wishes
 it did), precise and testable, tied to a tagged test that a mutation breaking the entry would fail, and not a
-duplicate; behavior the decisions leave out (`epic`, `nothing`) must not be in the catalog; behavior that looks
-wrong and is not in the decisions must not be recorded as right. The diff is the catalog's folder and the tests;
+duplicate; everything the component does is recorded as the code does it, what looks wrong included; behavior
+that looks wrong and has no case candidate yet is reported as one (`candidates` in the outcome), never left
+out or recorded as what someone wishes. The diff is the catalog's folder and the tests;
 production code must not differ from the base at all. Findings go back as `redo` from `pin` (an entry or its test)
 or `draft` (an area is missing or wrong), in the last round too. Notes: `<given.notes>/review.md`.
 

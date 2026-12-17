@@ -1,9 +1,18 @@
 import { stringify } from "yaml";
 import { gh, withBody } from "../host/github.js";
 import { DEFAULT_TRUST, type Trust, trustedBy } from "../trust.js";
-import { type CaseDoc, CaseError, type CaseSummary, parseCase, type Tracker } from "./tracker.js";
+import {
+  type CaseDoc,
+  CaseError,
+  type CaseSummary,
+  parseCase,
+  type Readiness,
+  type Tracker,
+} from "./tracker.js";
 
 export const CASE_LABEL = "type:case";
+/** The label a person puts on a case to say it is to be worked on (docs/model.md, "Case"). */
+export const READY_LABEL = "ready";
 const BLOCKS = /<!-- cupola:case (\{[^\n]*?\}) -->/g;
 
 /**
@@ -112,6 +121,15 @@ interface GhIssue {
   url: string;
   state: "OPEN" | "CLOSED";
   body: string;
+  labels?: { name: string }[];
+}
+
+/** An issue event as GitHub's REST API gives it: only what a label's history needs. */
+interface IssueEvent {
+  id: number;
+  event: string;
+  label?: { name: string };
+  actor?: { login: string } | null;
 }
 
 /**
@@ -145,7 +163,7 @@ export function githubIssues(root: string, hub: string, trust: Trust = DEFAULT_T
       "--limit",
       String(LIMIT),
       "--json",
-      "number,title,url,state,body",
+      "number,title,url,state,body,labels",
     ]);
     const all = JSON.parse(out) as GhIssue[];
     if (all.length >= LIMIT) {
@@ -254,6 +272,61 @@ export function githubIssues(root: string, hub: string, trust: Trust = DEFAULT_T
       await gh(root, ["issue", "close", String(issue.number), "--repo", hub]);
       return true;
     },
+    async mark(id, ready) {
+      const issue = await find(id);
+      if (!issue) throw new CaseError(`no case ${id}`);
+      const edit = () =>
+        gh(root, [
+          "issue",
+          "edit",
+          String(issue.number),
+          "--repo",
+          hub,
+          ready ? "--add-label" : "--remove-label",
+          READY_LABEL,
+        ]);
+      try {
+        await edit();
+      } catch (error) {
+        if (!ready) throw error;
+        // The label does not exist in the repository yet.
+        await gh(root, ["label", "create", READY_LABEL, "--repo", hub, "--force"]);
+        await edit();
+      }
+    },
+    async readiness(cases) {
+      const all = await issues();
+      const out: Readiness[] = [];
+      for (const c of cases) {
+        const issue = all.find((i) => caseIdOf(i) === c.id);
+        if (issue?.state !== "OPEN") continue;
+        const ready = (issue.labels ?? []).some((l) => l.name === READY_LABEL);
+        if (ready === c.ready) continue;
+        // Who put the label on, or took it off, last: the issue's history says.
+        const events = JSON.parse(
+          await gh(root, [
+            "api",
+            "--paginate",
+            "--slurp",
+            `repos/${hub}/issues/${issue.number}/events`,
+          ]),
+        ) as IssueEvent[][];
+        const last = events
+          .flat()
+          .filter((e) => e.label?.name === READY_LABEL && /^(un)?labeled$/.test(e.event))
+          .at(-1);
+        const by = last?.actor?.login;
+        if (!last || !by || (last.event === "labeled") !== ready) continue;
+        out.push({
+          id: c.id,
+          ready,
+          by,
+          association: await associationOf(root, hub, by),
+          hostId: `${hub}#${issue.number}/${READY_LABEL}/${last.id}`,
+        });
+      }
+      return out;
+    },
     async log(id, line) {
       const issue = await find(id);
       if (!issue) throw new CaseError(`no case ${id}`);
@@ -262,4 +335,19 @@ export function githubIssues(root: string, hub: string, trust: Trust = DEFAULT_T
       );
     },
   };
+}
+
+/**
+ * What a person is to the repository, as `trust.associations` names it: an issue event carries no
+ * association, so the person's permission is asked for (write and up is a collaborator).
+ */
+async function associationOf(root: string, hub: string, login: string): Promise<string> {
+  try {
+    const out = JSON.parse(
+      await gh(root, ["api", `repos/${hub}/collaborators/${login}/permission`]),
+    ) as { permission?: string };
+    return ["admin", "maintain", "write"].includes(out.permission ?? "") ? "COLLABORATOR" : "NONE";
+  } catch {
+    return "NONE";
+  }
 }

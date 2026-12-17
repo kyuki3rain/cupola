@@ -1,6 +1,6 @@
 ---
 name: cupola-phase-catalog
-description: Internal phase skill of a catalog run - the survey-and-draft phase (draft the component's catalog entries from the code, as decided beforehand) and the tag-and-pin phase (tie every entry to a test, written if missing), one per fresh agent, given the phase as an argument. Behavior met that was not decided and looks wrong is left out and reported as a finding. Called by cupola-run's catalog runner, never by a person.
+description: Internal phase skill of a catalog run - the survey-and-draft phase (draft the component's catalog entries from the code, as decided beforehand) and the tag-and-pin phase (tie every entry to a test, written if missing), one per fresh agent, given the phase as an argument. Everything is recorded as the code does it; what looks wrong is also reported as a case candidate, which the CLI files in the backlog. Called by cupola-run's catalog runner, never by a person.
 ---
 
 # cupola-phase-catalog
@@ -13,19 +13,20 @@ outcome, and `redoReason` when this is a redo. You never ask anyone anything. Yo
 and you do not run `cupola run`: you do the phase, commit, push, and write your outcome file.
 
 A catalog **records what the component does today**; it changes no behavior and no production code. Write notes
-in English; what humans read (the human layer of an area, the entries' statements) in the configured `language`
+in English, as what is true now: a phase that runs again rewrites its note with today's figures, never adds a
+round to it; what humans read (the human layer of an area, the entries' statements) in the configured `language`
 (`.cupola/config.json`). IDs and keys stay English.
 
 ## Rules
 
-- **Never ask.** What is recorded was decided beforehand (`given.decisions`). For each difference listed there:
-  `catalog` records the behavior as the code does it today; `epic` and `nothing` leave it out of the catalog,
-  and you do nothing else about it (the epic for `epic` is somebody else's; for `nothing` there is none).
-- **Behavior not decided beforehand.** If it looks right, record it as the code does it. If it looks wrong
+- **Never ask.** Every difference listed in `given.decisions` is recorded as the code does it today; a
+  `candidate` one is filed as a case by the CLI already, and you do nothing more about it.
+- **Record everything as the code does it, and pin it.** The catalog is a record of today, not a judgment:
+  behavior left out would be unprotected, and "looks wrong" is only your reading. When behavior looks wrong
   (it contradicts the docs, sits behind a skipped test, is marked as a known problem in the code, or is plainly
-  a bug), **leave it out of the catalog** and report it as a `finding` in your outcome (below); the CLI opens an
-  epic for it that stops at G1, where a person decides. Do not write it as an entry "for now", do not fix it, do
-  not tag or pin it.
+  a bug), record and pin it all the same, and also report it as a case **candidate** in your outcome (below):
+  the CLI files it as a case in the backlog, saying Cupola filed it, where a person withdraws it (it is as
+  intended) or makes it ready. Never fix it, and never decide it is wrong.
 - **Your own draft may be wrong about the code.** Nobody has agreed to the draft yet: when a test or the code
   shows an entry says something the code does not do, correct the entry to the code and say so in the notes.
   (That is different from behavior that looks wrong: that is a finding, not a correction.)
@@ -71,9 +72,9 @@ still true, and change the others only as the decisions say. Do not duplicate an
    property that fails means the model or the entry is wrong about the code, never the code. Then `cupola
    model traces <area>` writes its traces (`<area>.traces/`). `cupola model traces --check` fails until the
    pin phase writes the conformance test that replays them: that is expected here.
-3. Note the findings (behavior left out because it looks wrong) in `<given.notes>/draft.md`, one line each.
+3. Note the candidates (behavior recorded that looks wrong) in `<given.notes>/draft.md`, one line each.
 4. `cupola trace --index`, then `cupola check`; fix what it reports in your files.
-5. Commit and push (`catalog: draft <component>`). Outcome `done`; note: entries drafted, areas, findings.
+5. Commit and push (`catalog: draft <component>`). Outcome `done`; note: entries drafted, areas, candidates.
 
 ## Phase pin
 
@@ -88,20 +89,19 @@ still true, and change the others only as the decisions say. Do not duplicate an
    unpinned for one class, a mutant finds later, one review round at a time.
 3. Run the tests you touched; they must pass (they describe what the code does now). Set each entry's `verified`
    from what is now true. When a test shows an entry says something the code does not do, correct the entry to
-   the code and say so in the notes. When it shows the code does something that looks wrong, take the entry (and
-   its test) out and report a finding.
+   the code and say so in the notes. When it shows the code does something that looks wrong, keep the entry
+   and its test as the code does it, and report a candidate.
 4. **Conformance.** For each area, write its conformance test, tagged `@model <area>`: it reads each trace under
    `<area>.traces/` (or the directory `CUPOLA_TRACES` names, when set), replays it state by state — the action
    taken (`mbt::actionTaken`) with the inputs it chose (`mbt::nondetPicks`) — and compares the state after each
    step with the trace's. A catalog changes no production code, so it calls the code as it is: its pure
    functions where they exist, otherwise its public interface. A trace the code fails means the model is wrong
    about the code: correct the model (and regenerate the traces), never the code; behavior that looks wrong is
-   taken out and reported as a finding. Where the logic is tangled into handlers so that the test must drive
-   the whole component, say so in the notes and report it as a finding (below): the CLI opens an epic to
-   separate it, which stops at G1 like the others.
+   modeled as it is and reported as a candidate. Where the logic is tangled into handlers so that the test must
+   drive the whole component, say so in the notes and report it as a candidate of `kind` `structure` (below).
 5. `cupola trace --index`, then `cupola check` and `cupola model traces --check` must pass. In
    `<given.notes>/pin.md`, list the entries you corrected to the code.
-6. Commit and push. Outcome `done`; note: tests tagged, tests added, entries corrected, findings.
+6. Commit and push. Outcome `done`; note: tests tagged, tests added, entries corrected, candidates.
 
 ## The outcome file
 
@@ -109,15 +109,18 @@ JSON at `given.outcome`:
 
 ```json
 { "outcome": "done", "note": "entries drafted, tests tagged and added" }
-{ "outcome": "done", "note": "...", "findings": [
+{ "outcome": "done", "note": "...", "candidates": [
   { "id": "negative-total", "title": "A negative total is accepted",
     "observed": "An order with a negative total is saved.",
+    "why": "The docs say a total is never negative.",
     "expected": "An order with a negative total is refused.",
-    "verify": "a command or test that shows the expected behavior" } ] }
+    "entries": ["orders.negative-total-saved"] } ] }
 { "outcome": "redo", "from": "draft", "note": "why the draft must be redone" }
 { "outcome": "blocked", "note": "what blocks (a missing tool, a failing build you did not cause), and how to resume" }
 ```
 
-`findings` come with `done` or `redo`: each has a kebab-case `id`, a `title`, what you `observed`, what the
-behavior `expected` should be (your best reading: a person decides at G1), and `verify`. `redo` goes back to an
+`candidates` come with `done` or `redo`: each has a kebab-case `id`, a `title`, what the code does today
+(`observed`), `why` it may not be what was meant (the evidence), what it may be instead (`expected`: your best
+reading; a person decides), and the `entries` that record it; code too tangled to check from outside, which no
+user sees, adds `"kind": "structure"`. The same id reported again replaces the earlier one. `redo` goes back to an
 earlier phase (`draft` from `pin`), never forward.

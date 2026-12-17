@@ -83,11 +83,16 @@ describe("the start gate's description shows what the person judges (H1, H2)", (
     );
     expect(body.match(/full design path = /g)).toHaveLength(1);
     // The paths are defined before the line that uses them, and no jargon is outside the footer.
-    expect(body.indexOf("full design path = ")).toBeLessThan(body.indexOf("Planned as:"));
-    expect(body).toContain("Planned as: Shoppers can rename an item: quick path.");
+    expect(body.indexOf("full design path = ")).toBeLessThan(body.indexOf("- Quick path:"));
+    // The AI's choice of path is its own section, before the epic's words, which may be cut.
+    expect(body).toContain("## How each part is built (the AI chose this)");
+    expect(body).toContain("- Quick path: Shoppers can rename an item");
+    expect(body.indexOf("- Quick path:")).toBeLessThan(
+      body.indexOf("A shopper renames an item and keeps its place."),
+    );
     const visible = body.slice(0, body.indexOf("<details>"));
     expect(visible).not.toMatch(/G1|No-Go|adopted|epic\/w/);
-    expect(visible.startsWith("**Merge this to start Title.**")).toBe(true);
+    expect(visible.startsWith("**Merge this to start:** Title")).toBe(true);
     expect(visible).toContain("Nothing to decide unless you disagree with these:");
     expect(visible).toContain(
       "Names may repeat \u2014 We went with: allowed. Say so if you disagree.",
@@ -161,10 +166,10 @@ describe("a comment that is gone is not a warning (H8)", () => {
   const rest = {
     comments: async () => [],
     account: async () => undefined,
-    reactions: async () => [],
-    closedBy: async () => undefined,
+    reviews: async () => [],
+    events: async () => [],
   };
-  it("skips an edit or a reaction on a comment that vanished, and retries a post once", async () => {
+  it("skips an edit on a comment that vanished, and retries a post once", async () => {
     let posts = 0;
     const gone = () => new Error("gh: Not Found (HTTP 404)");
     const forum = vanishing(
@@ -178,14 +183,10 @@ describe("a comment that is gone is not a warning (H8)", () => {
         edit: async () => {
           throw gone();
         },
-        addReaction: async () => {
-          throw gone();
-        },
       },
       async () => {},
     );
     await expect(forum.edit("1", "x")).resolves.toBeUndefined();
-    await expect(forum.addReaction("1", "eyes")).resolves.toBeUndefined();
     await expect(forum.post(1, "x")).resolves.toBe("7");
     expect(posts).toBe(2);
   });
@@ -197,7 +198,6 @@ describe("a comment that is gone is not a warning (H8)", () => {
       edit: async () => {
         throw new Error("GitHub: rate limit exceeded");
       },
-      addReaction: async () => {},
     });
     await expect(forum.edit("1", "x")).rejects.toThrow("rate limit");
   });
@@ -253,8 +253,8 @@ describe("the pull request does not send a person to a file whose steps it shows
     r.host.files.set("#c3:docs/epics/w/b/notes/impl.md", "## How to try\n\n1. Sort\n");
     await sync(r.log, undefined, r.run);
     const body = r.host.changes.get("#c3")?.body ?? "";
-    expect(body).toContain("**Shoppers can rename an item**");
-    expect(body).toContain("**Shoppers can sort a list**");
+    expect(body).toContain("### Shoppers can rename an item");
+    expect(body).toContain("### Shoppers can sort a list");
     expect(body).not.toContain("How to try it:");
     expect(body).not.toContain("**`docs/");
     expect(body).toContain("- Shoppers can rename an item");

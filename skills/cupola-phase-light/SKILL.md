@@ -11,8 +11,8 @@ the design note, where to write the outcome, and `redoReason` when this is a red
 anything. You do not read or change the log, and you do not run `cupola run`: you do the phase,
 commit, push, and write your outcome file.
 
-Write notes in English. Anything a human will read (code comments, the note's summary) follows the
-project's usual language.
+Write notes in English, except the note's part for the person judging (see note), which is in the
+configured `language`. Anything a human will read (code comments) follows the project's usual language.
 
 ## Rules
 
@@ -91,7 +91,8 @@ your worktree.
 Write the design note at `given.note` (inside the worktree): short, for the spec's component only.
 Read the epic and the code first. It holds: what changes and where, the approach in a few lines, how each
 goal that this spec serves will be verified (the test or command), and what is out of scope. No narrative;
-one fact per line. It ends with the `## How to try` section. The code does not exist yet, so here you
+one fact per line. It starts with the part for the person judging (below) and ends with the `## How to try`
+section. The code does not exist yet, so here you
 only **draft** it from what the note promises (nothing in the text says it is a draft; people never see
 that); the verify phase runs every step and makes it true:
 
@@ -105,12 +106,33 @@ that); the verify phase runs every step and makes it true:
      project folder; say so once, in those words, instead of repeating a `cd` in each step.
    - No internal names: no `E1`, `U1`, task numbers, phase names, or file paths of notes. Say what a person
      would say ("create a list, then rename an item").
-   - No shell tricks to see a result (no redirects, no pipes to hide output): show the plain command and what
-     it prints. When the result is an exit code, say what is shown for it ("the command prints `done` and
+   - No shell tricks to see a result (no redirect or pipe that hides or filters what a command prints): show
+     the plain command and what it prints. Setting up a case is fine (`printf 'not json\n' > list.json` to make
+     a broken file). When the result is an exit code, say what is shown for it ("the command prints `done` and
      succeeds" or "it fails and prints ..."), not `echo $?`.
    - It covers the feature as a whole, including how it works with what is already there (an existing list, an
      existing setting), not only the new part by itself. No corner cases (tests and the catalog hold those).
    - Every step must really run: the verify phase runs them and corrects what they print.
+
+   **For the person judging** is the note's first part, before a line `<!-- precise layer -->` (all that
+   follows is for the AI, in English). The gate shows it first, to a person who decides whether this is right
+   as its users will see it. Write it in the configured `language` (`.cupola/config.json`), in plain words,
+   with no goal IDs, no epic or spec IDs, no phase names and no paths of notes, as five short parts, each under
+   a heading in that language:
+   - **What changes:** what someone who uses it sees now, and what they saw before, in two to four lines.
+     Nothing about how it is built.
+   - **See it yourself:** the one or two things worth a person's own eyes (a screen, a message, what a command
+     prints), and how to reach each, pointing to the numbered steps of `## How to try` where they are the way.
+     Not what the tests already prove.
+   - **Decided:** what people decided, and each point the AI settled that a person might settle differently
+     (a wording, a default, what is kept or dropped, a limit), one line each, saying what was chosen. A person
+     who disagrees asks for a change at the gate.
+   - **Watch out:** what this does not do yet, what is left for later or for the end-to-end check, problems
+     found outside the spec, and risks; say there is nothing when there is nothing.
+   - **Checked by the AI:** one line each: the acceptance tests (how many pass), the project's checks. Later
+     phases add their own line (mutation, review, end to end).
+   `run record` refuses the phase when this part is missing or empty, or names an internal ID. Keep it true
+   on every redo.
 
 Verify must run every step (see verify); the review phase checks that it did. Verify adds, after it, which goals were checked and how, outside `## How to try` (the person does not
 need them). Commit and push. `done`.
@@ -139,7 +161,8 @@ results in one line in the note's outcome, and add to the design note, in a sect
 each. **You MUST run every step of `## How to try` yourself, in a throwaway directory** (the note phase only
 drafted it, before the code existed), and amend the steps and the output they show wherever running them
 proved them wrong; the section must be true when you finish, and you say in the outcome's note that you ran
-every step. Commit and push. If something fails and the cause is the code, `redo` from
+every step. Make the part for the person judging true too: what the code does now, the points the build
+settled, and your line under "Checked by the AI". Commit and push. If something fails and the cause is the code, `redo` from
 `build`; if the cause is the note, from `note`. Anything the environment lacks (a service, a credential) is
 `blocked`. `done` when everything passes.
 
@@ -148,8 +171,9 @@ every step. Commit and push. If something fails and the cause is the code, `redo
 Read the whole change against the base branch (`git diff origin/<given.base>...HEAD`) as a reviewer who
 did not write it. Check it against the epic's goals and the note: missing behavior, behavior beyond the
 goals, broken conventions, risks the tests would not catch, leftovers, and a `## How to try` that is missing, that the verify phase did not run (its outcome says it ran every step; check a few yourself), that a stranger could not
-run (internal IDs, redirect tricks, no expected output, steps that need the author's machine), or that shows
-nothing of what the goals promise or of how the feature combines with what is already there. A missing or
+run (internal IDs, a redirect or pipe that hides what a command prints, no expected output, steps that need the author's machine), or that shows
+nothing of what the goals promise or of how the feature combines with what is already there; and a part for
+the person judging that leaves out a point the diff settles, a change users will see, or a problem. A missing or
 unrunnable one is a `redo` from `build` (or `note`), reported as a finding. A finding that a run could show
 (missing behavior, behavior beyond the goals, a risk) counts only once you have run it: the command, what it
 printed, and what the goals require instead, sent back with the finding so that the build turns it into a

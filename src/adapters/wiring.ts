@@ -1,4 +1,5 @@
 import { openLog } from "../core/log.js";
+import { specsReader } from "../core/state.js";
 import { type Adapter, type AdapterRun, ingestAdapters, reconcileAdapters } from "../core/sync.js";
 import { trustAt } from "../core/trust.js";
 import type { Io } from "../io.js";
@@ -17,6 +18,7 @@ export async function adapterRun(io: Io): Promise<AdapterRun | undefined> {
     return {
       adapters: adapters.map((a) => telling(io, a)),
       trusted: await trustAt(root, io.env),
+      specs: specsReader(root),
       ...(io.now ? { now: io.now } : {}),
     };
   } catch (error) {

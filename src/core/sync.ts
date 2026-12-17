@@ -1,5 +1,11 @@
-import { randomBytes } from "node:crypto";
-import { type Derived, derive, type OpenMessage, type State, whoseTurn } from "./derive.js";
+import {
+  type Derived,
+  type DeriveInput,
+  derive,
+  type OpenMessage,
+  type State,
+  whoseTurn,
+} from "./derive.js";
 import { type About, type Event, type LoggedEvent, METHOD, parseEvent } from "./events.js";
 import type { Log } from "./log.js";
 
@@ -54,17 +60,11 @@ export interface Declares {
 
 // --- what an adapter gives Cupola (in) ------------------------------------------------
 
-/** A host's input in the abstract: the host's own ID makes ingesting it once. */
+/**
+ * A host's input in the abstract: only fixed acts, never words (docs/model.md, "How people talk").
+ * `association` is what the host says the person is to the repository (see `trust.associations`).
+ */
 export type Inbound =
-  | {
-      kind: "words";
-      about: About;
-      author: string;
-      /** What the host says the author is to the repository, when it does (see `trust.associations`). */
-      association?: string;
-      text: string;
-      hostId: string;
-    }
   | {
       kind: "choice";
       message: string;
@@ -73,13 +73,19 @@ export type Inbound =
       association?: string;
       hostId: string;
       why?: string;
-      /**
-       * What to keep as words when the choice cannot count (not open, not an option, not trusted):
-       * a reaction is dropped, but a typed command is still something a person said.
-       */
-      asWords?: string;
     }
-  | { kind: "closed"; change: string; by: string; association?: string; hostId: string };
+  /** A person held a work (on GitHub, the `hold` label on one of its pull requests). */
+  | { kind: "held"; work: string; by: string; association?: string; hostId: string }
+  | { kind: "closed"; change: string; by: string; association?: string; hostId: string }
+  /** A person marked a case ready (on GitHub, the `ready` label), or took that back. */
+  | {
+      kind: "ready";
+      case: string;
+      ready: boolean;
+      by: string;
+      association?: string;
+      hostId: string;
+    };
 
 /** A change as the host presents it: Cupola's id for it, and where a person finds it. */
 export interface HostChange {
@@ -122,6 +128,11 @@ export interface AdapterRun {
   /** Whose choices count: the same judgment the derivation makes. */
   trusted: (person: string) => boolean;
   now?: () => Date;
+  /**
+   * The specs each epic's document lists, for these events: without them an epic whose other
+   * specs have not run yet looks like it has one, and its first G2 would read as the release.
+   */
+  specs?: (events: Event[]) => Promise<(work: string) => string[] | undefined>;
 }
 
 export interface Synced {
@@ -183,6 +194,11 @@ function refused(
  * `cupola choose` (the message is open, the key is one of its options, its author may
  * answer) before it is written: what would not count is not written.
  */
+async function inputOf(run: AdapterRun, events: Event[]): Promise<DeriveInput> {
+  const specs = run.specs ? await run.specs(events).catch(() => undefined) : undefined;
+  return { trusted: run.trusted, ...(specs ? { specs } : {}) };
+}
+
 export async function ingestAdapters(log: Log, run: AdapterRun): Promise<string[]> {
   return (await ingestAdaptersReport(log, run)).warnings;
 }
@@ -200,7 +216,7 @@ export async function ingestAdaptersReport(
     let report: Report & { inbound: Inbound[] };
     try {
       events = (await log.read()).events.map((e) => e.event);
-      report = await adapter.ingest(viewOf(derive(events, { trusted: run.trusted })));
+      report = await adapter.ingest(viewOf(derive(events, await inputOf(run, events))));
     } catch (error) {
       warnings.push(`${adapter.name}: ${(error as Error).message}`);
       continue;
@@ -221,18 +237,9 @@ export async function ingestAdaptersReport(
         about,
         method: METHOD,
       });
-      const words = (about: About, author: string, text: string, association?: string) =>
-        parseEvent({
-          ...envelope(about, author, association),
-          kind: "words.received",
-          id: `words-${randomBytes(3).toString("hex")}`,
-          text,
-        });
       let event: Event | undefined;
-      const current = derive(events, { trusted: run.trusted });
-      if (item.kind === "words") {
-        event = words(item.about, item.author, item.text, item.association);
-      } else if (item.kind === "choice") {
+      const current = derive(events, await inputOf(run, events));
+      if (item.kind === "choice") {
         const open = current.open.find((m) => m.id === item.message);
         if (open) {
           const choice = parseEvent({
@@ -243,8 +250,25 @@ export async function ingestAdaptersReport(
             ...(item.why ? { why: item.why } : {}),
           });
           if (!refused(events, choice, run.trusted)) event = choice;
-          else if (item.asWords !== undefined)
-            event = words(open.about, item.author, item.asWords, item.association);
+        }
+      } else if (item.kind === "held") {
+        const w = current.works[item.work];
+        // Held already, it is recorded all the same: the act is read once, and never holds again.
+        if (w && w.state !== "stopped" && w.state !== "done") {
+          const held = parseEvent({
+            ...envelope({ kind: "work", id: item.work }, item.by, item.association),
+            kind: "work.held",
+          });
+          if (!refused(events, held, run.trusted)) event = held;
+        }
+      } else if (item.kind === "ready") {
+        const c = current.cases[item.case];
+        if (c && c.state === "open" && c.ready !== item.ready) {
+          const marked = parseEvent({
+            ...envelope({ kind: "case", id: item.case }, item.by, item.association),
+            kind: item.ready ? "case.readied" : "case.unreadied",
+          });
+          if (!refused(events, marked, run.trusted)) event = marked;
         }
       } else {
         const change = current.changes[item.change];
@@ -273,7 +297,9 @@ export async function ingestAdaptersReport(
           ? `read ${event.option} on ${event.message} (${adapter.name})`
           : event.kind === "change.closed"
             ? `read that ${event.change} was closed (${adapter.name})`
-            : `read words from ${item.kind === "words" ? item.author : "a person"} (${adapter.name})`,
+            : event.kind === "case.readied" || event.kind === "case.unreadied"
+              ? `read that case ${event.about.kind === "case" ? event.about.id : ""} was ${event.kind === "case.readied" ? "made ready" : "put back in the backlog"} (${adapter.name})`
+              : `read that ${item.kind === "held" ? item.work : "a work"} was held by ${item.kind === "held" ? item.by : "a person"} (${adapter.name})`,
       );
     }
   }
@@ -297,7 +323,7 @@ export async function reconcileAdaptersReport(
   const changes: HostChange[] = [];
   if (run.adapters.length === 0) return { warnings, did, changes };
   const events = (await log.read()).events.map((e) => e.event);
-  const view = viewOf(derive(events, { trusted: run.trusted }));
+  const view = viewOf(derive(events, await inputOf(run, events)));
   for (const adapter of run.adapters) {
     try {
       const report = await adapter.reconcile(view);

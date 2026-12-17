@@ -4,7 +4,7 @@ Cupola follows [Semantic Versioning](https://semver.org/). Before 1.0, a minor v
 behavior; a patch version only fixes. Documents Cupola writes record their format as `method`; a migration moves
 them forward when a second method exists.
 
-## Unreleased
+## 0.3.0-beta.4
 
 ### Added
 
@@ -12,6 +12,12 @@ them forward when a second method exists.
 
 ### Changed
 
+- A gate's change says first what the person decides, then the part of each spec's note written for them, in the configured language: what changes for its users, what to see with their own eyes, what was decided (including the AI's choices they may overrule), what to watch out for, and what the AI checked. The steps of "How to try" are folded under it, since the AI has run each one. Notes start with this part, ended by `<!-- precise layer -->`; `run record` refuses a note without it, and the review, mutation and end-to-end phases keep it true. The English "After you merge" sentence no longer shows on a Japanese pull request, and a spec's goal is no longer said twice.
+- A case is in the **backlog** until a trusted person marks it **ready**: the `ready` label on its GitHub issue (read at every sync, with who put it there), or `cupola case ready|unready <case> --by <person>`. The AI may file cases in the backlog but drafts an epic only for a ready one: `--serves` and `case link` refuse a backlog case unless a person's `--by` is given, which marks it ready. `cupola case new --ready --by <person>` files one ready. A case whose works were only stopped or unlinked is ready again, and so is one judged not met. `cupola status` gives a backlog case no step of the AI's. Events `case.readied` and `case.unreadied`.
+- A catalog records everything a component does, as the code does it, and pins it, what looks wrong too. What looks wrong is a **case candidate**: `run record` files it as a case in the backlog that says Cupola filed it while recording the catalog, what the code does today and the entries that record it, why it may not be what was meant, and what it may be instead; none is filed twice. A catalog no longer opens epics. The decisions file has `catalog` and `candidate` (no longer `epic` and `nothing`); a phase's outcome gives `candidates` (no longer `findings`). The acceptance pull request of a catalog says how many entries it records in which areas, where to read each area's human layer, and lists the cases it filed, which accepting it decides nothing about; it no longer says that merging puts work where users run it.
+- A phase is no longer given `changes_catalog`, which is read and ignored and made agents wonder why a spec that changes the catalog says false. `cupola check` no longer warns about a spec with no goal: that is said when the epic is written, and warning about released epics on every check was noise. "How to try" may use a redirect that sets up a case (writing a broken file); only one that hides or filters what a command prints is a trick.
+- From GitHub Cupola reads only fixed acts, never comments or reactions: free text needs reading, confirming and deciding whose it is, and the host already has acts its own permissions guard. A review that requests changes, submitted after the gate was asked, is the gate's No-Go, its text the reason (no text: the AI asks what was wrong). The `hold` label on a pull request holds its work (new event `work.held`); taking it off once the hold question is asked answers it with go on, and once the work is not held any more the adapter takes the label off. A pull request closed without a merge is still a hold. Answers to questions with options, confirmations included, are given in a session, or with `cupola choose`; every comment of Cupola's says so. `/cupola <option>` comments, 👍/👎 on confirmations, and the 👀 on what was read are gone.
+- A catalog's notes say what is true now: a phase that runs again rewrites its note instead of adding a round. A catalog's mutation phase puts the detail it makes precise into the model and a test, and leaves the entry's statement the one-sentence promise a person reads.
 - `run record` refuses a finished phase (`done` or `redo`) of a spec or a catalog while its worktree has uncommitted changes or commits origin does not have, saying what to do. Every phase skill already said to commit and push first; now the CLI checks it, and the runner asks the same agent once to fix it.
 - Review findings are proven by a run. The reviewer gives each finding the command it ran, what it printed, and what the goals require instead (a finding about the shape of the change gives its file and line); the review phase runs each one again and declines what it cannot show. A finding sent back carries its command, so the implementation turns it into a test. The light spec's review follows the same rule. No findings is a valid result.
 - `run record` refuses a spec's finished phase whose note for people is not fit to show: from the phase that writes it on, its `## How to try` must have a command in backticks, read no exit code with `$?`, and name no goal ID or hyphenated epic or spec ID outside code (a file or command in backticks may carry the work's name).
@@ -19,8 +25,12 @@ them forward when a second method exists.
 - docs/model.md lists, as open points, what the behavior models do not cover: the core is held to a model's properties only on the states its traces reach, and ordering and concurrency across components are not modeled.
 - Attack the premise. When a phase is sent back for a failure an earlier attempt already tried to fix, it writes the premise those fixes shared, tests it, and fixes it where it was set (or is blocked, when the premise is a goal or a person's decision), instead of a third fix of the same kind.
 
+- The start gate says, in a section of its own before the epic's words, that the AI chose how each part is built, one line each (quick path or full design path, by goal), and that a review requesting changes is how to ask for the other way. It was one line at the end, after the epic's words.
+
 ### Fixed
 
+- An epic is no longer said to be released when the first of its specs passes G2 while the others have not started: adapter runs read each epic's spec list from its document, as the rest of Cupola does. The release note is also checked against a fresh read of the comments, so two sessions do not both post it.
+- `cupola model traces --check` no longer counts a markdown file as a conformance test: a note that names `@model <area>` is not one.
 - `cupola model check` and `cupola model traces` run a model's examples on Quint's TypeScript backend, as they already ran its properties. Quint's default for examples, its Rust backend, downloads an evaluator on first use: offline it failed, and checks started at once could fail together.
 
 ## 0.3.0-beta.3

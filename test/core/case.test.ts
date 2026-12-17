@@ -66,10 +66,45 @@ const d = (events: Event[], trusted = (_: string) => true) => derive(events, { t
 const c1 = (x: ReturnType<typeof d>) => x.cases.c1 as CaseState;
 
 describe("where a case stands", () => {
-  it("is open without work, with a next step", () => {
+  const ready = (who = "alice") => ev("case.readied", caseOf("c1"), {}, person(who));
+  const unready = ev("case.unreadied", caseOf("c1"), {}, person("alice"));
+
+  it("is in the backlog until a person makes it ready, and only then is the AI's to work on", () => {
     const x = d([opened]);
-    expect(casePhase(x, c1(x))).toBe("no-work");
-    expect(caseStep(x, c1(x))).toMatchObject({ who: "person", skill: "cupola-epic c1" });
+    expect(caseStep(x, c1(x))).toMatchObject({ phase: "backlog", who: "none" });
+    expect(caseStep(x, c1(x)).skill).toBeUndefined();
+    const r = d([opened, ready()]);
+    expect(caseStep(r, c1(r))).toMatchObject({
+      phase: "ready",
+      who: "ai",
+      skill: "cupola-epic c1",
+    });
+    const back = d([opened, ready(), unready]);
+    expect(casePhase(back, c1(back))).toBe("backlog");
+  });
+
+  it("is made ready by a trusted person only, never by the AI", () => {
+    const ai = d([opened, ev("case.readied", caseOf("c1"), {})]);
+    expect(casePhase(ai, c1(ai))).toBe("backlog");
+    expect(ai.rejected[0]?.reason).toMatch(/trusted person/);
+    const mallory = d([opened, ready("mallory")], (p) => p === "alice");
+    expect(casePhase(mallory, c1(mallory))).toBe("backlog");
+  });
+
+  it("goes back to ready when its works were only stopped or unlinked: there is nothing to judge", () => {
+    const x = d([opened, ready(), created("o1")]);
+    (x.works.o1 as { state: string }).state = "stopped";
+    expect(casePhase(x, c1(x))).toBe("ready");
+    const done = d([opened, ready(), created("o1"), created("o2"), finish("o2")]);
+    (done.works.o1 as { state: string }).state = "stopped";
+    expect(casePhase(done, c1(done))).toBe("awaiting-resolution");
+    const unlinked = d([
+      opened,
+      ready(),
+      created("o1"),
+      ev("case.unlinked", caseOf("c1"), { work: "o1" }),
+    ]);
+    expect(casePhase(unlinked, c1(unlinked))).toBe("ready");
   });
 
   it("is in progress while a work runs, and awaits resolution when all its works ended", () => {
@@ -103,7 +138,7 @@ describe("where a case stands", () => {
     const base = [opened, created("o1"), finish("o1"), judge("not-met")];
     const x = d(base);
     expect(x.cases.c1).toMatchObject({ state: "open", outcome: "not-met" });
-    expect(caseStep(x, c1(x))).toMatchObject({ phase: "no-work", skill: "cupola-epic c1" });
+    expect(caseStep(x, c1(x))).toMatchObject({ phase: "ready", skill: "cupola-epic c1" });
     const more = d([...base, created("o2")]);
     expect(casePhase(more, c1(more))).toBe("in-progress");
     const done = d([...base, created("o2"), finish("o2")]);

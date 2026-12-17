@@ -53,68 +53,15 @@ const mergedOnHost = async (r: Rig, ...branches: string[]) => {
   }
 };
 
-describe("acknowledging what a person did", () => {
-  it("puts a 👀 on a person's comment, once, whether it is words or a command", async () => {
+describe("what a person writes in a comment", () => {
+  it("is never read: no words, no choice, no reaction", async () => {
     const r = rig([...atG1(), question("q1", W)]);
     await sync(r.log, undefined, r.run);
-    const words = sayOnPr(r, "alice", "why is this needed?");
-    const command = sayOnPr(r, "bob", "/cupola b because");
+    const before = r.log.all.length;
+    sayOnPr(r, "alice", "why is this needed?");
+    sayOnPr(r, "bob", "/cupola b because");
     await sync(r.log, undefined, r.run);
-    expect(r.forum.reacted).toEqual([`${words}:eyes`, `${command}:eyes`]);
-    await sync(r.log, undefined, r.run);
-    expect(r.forum.reacted).toHaveLength(2);
-  });
-
-  it("skips what the account already reacted to, and its own comments and a bot's", async () => {
-    const r = rig(atG1());
-    await sync(r.log, undefined, r.run);
-    r.forum.comment(1, "ci", "build passed", true);
-    const seen = sayOnPr(r, "alice", "hello");
-    r.forum.react(seen, "cupola-account", "eyes");
-    await sync(r.log, undefined, r.run);
-    expect(r.forum.reacted).toEqual([]);
-  });
-
-  it("reacts when only someone else has a 👀 there", async () => {
-    const r = rig(atG1());
-    await sync(r.log, undefined, r.run);
-    const c = sayOnPr(r, "alice", "hello");
-    r.forum.react(c, "bob", "eyes");
-    await sync(r.log, undefined, r.run);
-    expect(r.forum.reacted).toEqual([`${c}:eyes`]);
-  });
-
-  it("marks a confirmation's comment when a 👍 on it is read", async () => {
-    const r = rig([
-      createEpic("w"),
-      ev("words.received", W, { id: "w1", text: "wait" }, person("alice")),
-      ev("words.interpreted", W, { words: "w1", reading: { kind: "hold" } }),
-      ev("message.opened", W, {
-        id: "c1",
-        messageKind: "confirmation",
-        text: "hold?",
-        blocking: true,
-        options: [{ key: "confirm" }, { key: "cancel" }],
-        proposal: { kind: "hold" },
-      }),
-      gateMessage("g1", W, "G1"),
-      openChange("ch", W, "G1"),
-    ]);
-    await sync(r.log, undefined, r.run);
-    const c = (r.forum.comments_.get(1) ?? []).find((x) => x.body.includes("message c1"));
-    r.forum.react(c?.id ?? "", "alice", "+1");
-    await sync(r.log, undefined, r.run);
-    expect(r.forum.reacted).toEqual([`${c?.id}:eyes`]);
-  });
-
-  it("is a warning, never fatal, when the reaction fails", async () => {
-    const r = rig(atG1());
-    await sync(r.log, undefined, r.run);
-    sayOnPr(r, "alice", "hello");
-    r.forum.reactFails = true;
-    const synced = await sync(r.log, undefined, r.run);
-    expect(synced.warnings.join("\n")).toContain("could not mark a comment as read");
-    expect(derive(r.log.all, { trusted: () => true }).words.map((w) => w.text)).toEqual(["hello"]);
+    expect(r.log.all.slice(before).filter((e) => e.by.kind === "person")).toEqual([]);
   });
 });
 
@@ -318,6 +265,7 @@ describe("the words of Cupola's comments", () => {
     renderMessage({
       id: "m",
       seq: 0,
+      at: "2026-12-07T00:00:00Z",
       about: W,
       messageKind: "question",
       text: "which?",
@@ -327,24 +275,22 @@ describe("the words of Cupola's comments", () => {
     });
 
   it("gives the reason line only when there is a recommendation or a stop", () => {
-    expect(message({})).not.toContain("with a reason after it");
-    expect(message({ recommendation: "a" })).toContain("with a reason after it");
-    expect(message({ options: [{ key: "go-on" }, { key: "stop" }] })).toContain(
-      "with a reason after it",
-    );
+    expect(message({})).not.toContain("with a reason (");
+    expect(message({ recommendation: "a" })).toContain("with a reason (");
+    expect(message({ options: [{ key: "go-on" }, { key: "stop" }] })).toContain("with a reason (");
     expect(
       message({ messageKind: "gate", gate: "G1", options: [{ key: "reject" }] }),
-    ).not.toContain("with a reason after it");
+    ).not.toContain("with a reason (");
   });
 
-  it("asks a confirmation only for a 👍, a 👎, or words", () => {
+  it("asks for a confirmation in a session", () => {
     const text = message({
       messageKind: "confirmation",
       options: [{ key: "confirm" }, { key: "cancel" }],
       recommendation: "confirm",
     });
-    expect(text).toContain("👍 to confirm, 👎 to cancel, or just write what you meant");
-    expect(text).not.toContain("with a reason after it");
+    expect(text).toContain("Confirm or cancel in your session with the AI.");
+    expect(text).not.toContain("with a reason (");
     expect(text).not.toContain("Nothing is waiting for this");
     expect(text).toContain("Waiting for you: ");
   });
@@ -358,6 +304,7 @@ describe("the words of Cupola's comments", () => {
     expect(text).toContain("`go-on` — the pull request is ready again");
     expect(text).toContain("`rethink` ✅ recommended");
     expect(text).toContain("`stop` — the work ends for good");
+    expect(text).toContain("Or take the `hold` label off this pull request to go on.");
     expect(text).toContain("Waiting for you: ");
   });
 
@@ -412,8 +359,8 @@ describe("the words of Cupola's comments", () => {
       recommendation: "same-hours",
     });
     it("says each thing once, and how to answer once", () => {
-      expect(q.split("`/cupola ").length - 1).toBe(1);
-      expect(q.split("Any other comment").length - 1).toBe(1);
+      expect(q.split("`cupola choose ").length - 1).toBe(1);
+      expect(q.split("Comments here are not read").length - 1).toBe(1);
       expect(q).toContain("- `same-hours` ✅ recommended — one opening time for every day");
       expect(q).toContain("- `by-weekday` — a time for each weekday, or several in a day");
       expect(q).toContain(

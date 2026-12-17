@@ -1,17 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { githubAdapter } from "../../src/adapters/github.js";
-import {
-  capped,
-  renderClosed,
-  renderMessage,
-  sectionOf,
-  textsOf,
-} from "../../src/adapters/github-text.js";
+import { capped, renderMessage, sectionOf, textsOf } from "../../src/adapters/github-text.js";
 import type { Event } from "../../src/core/events.js";
 import { sync } from "../../src/core/sync.js";
 import { trustFrom } from "../../src/core/trust.js";
 import { webUrlOf } from "../../src/host/github.js";
 import {
+  choice,
   createEpic,
   ev,
   gateMessage,
@@ -96,16 +91,34 @@ describe("how to try, in the description of a gate's pull request (A1)", () => {
     );
   });
 
+  it("leads with the note's part for the person judging, and folds the steps", async () => {
+    const r = rig([createEpic("w"), gate2(), openChange("ca", A, "G2")]);
+    r.host.files.set(
+      "#ca:docs/epics/w/a/note.md",
+      "## What changes\n\nA broken list file now gives one line.\n\n## Decided\n\n- The file is kept as it was.\n\n<!-- precise layer -->\n\n# Impl: a\n\nInternal detail.\n\n## How to try\n\n1. run: `x` -> you see: y\n",
+    );
+    await sync(r.log, undefined, r.run);
+    const body = r.host.changes.get("#ca")?.body ?? "";
+    expect(body).toContain("**What you decide:**");
+    expect(body).toContain("## What to look at");
+    expect(body).toContain("#### What changes");
+    expect(body).toContain("- The file is kept as it was.");
+    expect(body).not.toContain("Internal detail.");
+    expect(body.indexOf("A broken list file")).toBeLessThan(body.indexOf("<details>"));
+    expect(body).toContain("<summary>Every step to try it (the AI has run each one)</summary>");
+    expect(body).not.toContain("After you merge:");
+  });
+
   it("is cut to a sensible length at a line, and says so", async () => {
-    const long = `## How to try\n\n${Array.from({ length: 400 }, (_, i) => `step ${i}`).join("\n")}\n`;
+    const long = `## How to try\n\n${Array.from({ length: 900 }, (_, i) => `step ${i}`).join("\n")}\n`;
     const r = rig([createEpic("w"), gate2(), openChange("ca", A, "G2")]);
     r.host.files.set("#ca:docs/epics/w/a/note.md", long);
     await sync(r.log, undefined, r.run);
     const body = r.host.changes.get("#ca")?.body ?? "";
     expect(body).toContain("…see the file");
-    expect(body.length).toBeLessThan(4000);
+    expect(body.length).toBeLessThan(7000);
     expect(body).toContain("step 0");
-    expect(body).not.toContain("step 399");
+    expect(body).not.toContain("step 899");
   });
 
   it("says nothing extra when the file, the section or the host's answer is missing", async () => {
@@ -167,7 +180,7 @@ describe("a gate is not said twice (A2)", () => {
     expect(r.host.changes.get("#ca")?.body).toContain("accept spec a of epic w");
     const comment = bodies(r).find((b) => b.includes("cupola:message g2-a")) ?? "";
     expect(comment).toContain(
-      "Waiting for you: merge this pull request to accept, or comment `/cupola reject <what to change>`.",
+      "Waiting for you: merge this pull request to accept, or request changes in a review, saying what to change.",
     );
     expect(comment).not.toContain("accept spec a of epic w");
     expect(comment.length).toBeLessThan(250);
@@ -177,6 +190,7 @@ describe("a gate is not said twice (A2)", () => {
     const m = {
       id: "g",
       seq: 0,
+      at: "2026-12-07T00:00:00Z",
       about: W,
       messageKind: "gate" as const,
       text: "the whole text",
@@ -227,7 +241,7 @@ describe("plain words for people (A3)", () => {
     const g2 = rig([createEpic("w"), gate2(), openChange("ca", A, "G2")]);
     await sync(g2.log, undefined, g2.run);
     const line = (body: string | undefined) =>
-      (body ?? "").split("\n").find((l) => l.includes("/cupola reject")) ?? "";
+      (body ?? "").split("\n").find((l) => l.includes("Request changes in a review")) ?? "";
     const a = line(g1.host.changes.get("#c1")?.body);
     const b = line(g2.host.changes.get("#ca")?.body);
     expect(a).toContain("= no, or change this first");
@@ -239,6 +253,7 @@ describe("plain words for people (A3)", () => {
     const m = renderMessage({
       id: "m",
       seq: 0,
+      at: "2026-12-07T00:00:00Z",
       about: W,
       messageKind: "blocked",
       text: "x",
@@ -418,7 +433,7 @@ describe("a draft says why (A6)", () => {
     expect(r.host.changes.get("#c1")?.draft).toBe(true);
     const note = said(r, "This pull request is a draft for now")[0] ?? "";
     expect(note).toContain("“Which store?”");
-    expect(note).toContain("`/cupola a` or `/cupola b`");
+    expect(note).toContain("`cupola choose q1 <option> --by <you>`");
     await sync(r.log, undefined, r.run);
     expect(said(r, "This pull request is a draft for now")).toHaveLength(1);
     await r.log.append(choose("q1", "a"));
@@ -429,7 +444,7 @@ describe("a draft says why (A6)", () => {
     expect(r.host.changes.get("#c1")?.draft).toBe(false);
   });
 
-  it("asks for a 👍 or 👎 when it is a confirmation", async () => {
+  it("asks for the answer in a session when it is a confirmation", async () => {
     const r = rig([
       ...atG1(),
       ev("message.opened", W, {
@@ -442,7 +457,9 @@ describe("a draft says why (A6)", () => {
       }),
     ]);
     await sync(r.log, undefined, r.run);
-    expect(said(r, "This pull request is a draft for now")[0]).toContain("👍");
+    expect(said(r, "This pull request is a draft for now")[0]).toContain(
+      "Answer it in a session with the AI",
+    );
   });
 
   it("is not said for a question that does not block", async () => {
@@ -452,103 +469,22 @@ describe("a draft says why (A6)", () => {
   });
 });
 
-describe("answers are acknowledged on the comment (A7)", () => {
+describe("an answer is said on its comment (A7)", () => {
   const messageComment = (r: Rig, id: string) =>
     (r.forum.comments_.get(1) ?? []).find((c) => c.body.includes(`cupola:message ${id} `));
 
   it.each([
-    ["go-on", ""],
-    ["rethink", ""],
+    ["go-on", undefined],
+    ["rethink", undefined],
     ["stop", "no longer needed"],
-  ])("a `/cupola %s` command gets a 👀 and closes the hold question", async (option, why) => {
+  ])("a hold question answered %s in a session is closed on the host", async (option, why) => {
     const r = rig([...atG1(), ...hold("w", "alice")]);
     await sync(r.log, undefined, r.run);
-    const id = r.forum.comment(1, "alice", `/cupola ${option} ${why}`.trim());
-    await sync(r.log, undefined, r.run);
-    expect(r.forum.reacted).toContain(`${id}:eyes`);
-    expect(r.log.all.find((e) => e.kind === "choice.made" && e.message === "h1")).toMatchObject({
-      option,
-    });
+    await r.log.append(choice("h1", option, "alice", why));
     await sync(r.log, undefined, r.run);
     expect(messageComment(r, "h1")?.body).toContain(
       `**Resolved.** Answered \`${option}\` by @alice`,
     );
-  });
-
-  it("a 👍 on a confirmation gets a 👀 and the comment is closed", async () => {
-    const r = rig([
-      ...atG1(),
-      ev("message.opened", W, {
-        id: "c9",
-        messageKind: "confirmation",
-        text: "hold the work?",
-        blocking: true,
-        options: [{ key: "confirm" }, { key: "cancel" }],
-        proposal: { kind: "hold" },
-      }),
-    ]);
-    await sync(r.log, undefined, r.run);
-    const c = messageComment(r, "c9");
-    r.forum.react(c?.id ?? "", "alice", "-1");
-    await sync(r.log, undefined, r.run);
-    expect(r.forum.reacted).toContain(`${c?.id}:eyes`);
-    await sync(r.log, undefined, r.run);
-    expect(messageComment(r, "c9")?.body).toContain("**Resolved.** Answered `cancel` by @alice");
-  });
-
-  it("answers a command that names nothing that can be answered, listing what can", async () => {
-    const r = rig([...atG1(), question("q1", W, { recommendation: "a" })]);
-    await sync(r.log, undefined, r.run);
-    const id = r.forum.comment(1, "alice", "/cupola maybe later");
-    await sync(r.log, undefined, r.run);
-    const reply = said(r, "could not read")[0] ?? "";
-    expect(reply).toContain("`/cupola maybe later`");
-    expect(reply).toContain("`/cupola g1 reject`");
-    expect(reply).toContain("`/cupola q1 a`");
-    expect(reply).toContain("`/cupola q1 b`");
-    expect(r.forum.reacted).toContain(`${id}:eyes`);
-    await sync(r.log, undefined, r.run);
-    await sync(r.log, undefined, r.run);
-    expect(said(r, "could not read")).toHaveLength(1);
-    // It is still read as words.
-    expect(r.log.all.filter((e) => e.kind === "words.received")).toHaveLength(1);
-  });
-
-  it("does not answer a command that counted, even after its message closed", async () => {
-    const r = rig([...atG1(), question("q1", W, { recommendation: "a" })]);
-    await sync(r.log, undefined, r.run);
-    r.forum.comment(1, "alice", "/cupola b the second is simpler");
-    await sync(r.log, undefined, r.run);
-    await sync(r.log, undefined, r.run);
-    expect(said(r, "could not read")).toHaveLength(0);
-    expect(said(r, "was not counted")).toHaveLength(0);
-  });
-
-  it("says that a departure from the recommendation takes a reason", async () => {
-    const r = rig([...atG1(), question("q1", W, { recommendation: "a" })]);
-    await sync(r.log, undefined, r.run);
-    r.forum.comment(1, "alice", "/cupola b");
-    await sync(r.log, undefined, r.run);
-    expect(said(r, "was not counted")[0]).toContain("`/cupola b <reason>`");
-    await sync(r.log, undefined, r.run);
-    expect(said(r, "was not counted")).toHaveLength(1);
-  });
-
-  it("says nothing is waiting when nothing is open on the pull request's gate", async () => {
-    const r = rig([createEpic("w"), openChange("ca", A, "G2")]);
-    await sync(r.log, undefined, r.run);
-    r.forum.comment(1, "alice", "/cupola reject because");
-    await sync(r.log, undefined, r.run);
-    expect(said(r, "Nothing here is waiting for an answer now")).toHaveLength(1);
-  });
-
-  it("renders a closed message with who answered it", () => {
-    expect(
-      renderClosed("m", "x\n<!-- cupola:text -->\nask\n<!-- /cupola:text -->", {
-        option: "stop",
-        by: "alice",
-      }),
-    ).toContain("Answered `stop` by @alice");
   });
 });
 
@@ -667,65 +603,42 @@ describe("trust by association (A10)", () => {
   const only = (login: string, associations: string[]) => (p: string, a?: string) =>
     p === login || (a !== undefined && associations.includes(a));
 
-  it("counts a command from someone whose association is trusted, though not listed", async () => {
-    const r = rig([...atG1(), question("q1", W, { recommendation: "a" })]);
+  it("counts a review from someone whose association is trusted, though not listed", async () => {
+    const r = rig(atG1());
     const run = configured(r, only("alice", ["MEMBER"]));
     await sync(r.log, undefined, run);
-    r.forum.comment(1, "newcomer", "/cupola b prefers b", false, "MEMBER");
-    r.forum.comment(1, "stranger", "/cupola a", false, "NONE");
+    r.forum.review(1, "stranger", "CHANGES_REQUESTED", "no", { association: "NONE" });
+    r.forum.review(1, "newcomer", "CHANGES_REQUESTED", "missing a header", {
+      association: "MEMBER",
+    });
     await sync(r.log, undefined, run);
     const choices = r.log.all.filter((e) => e.kind === "choice.made");
     expect(choices).toHaveLength(1);
     expect(choices[0]).toMatchObject({
       by: { kind: "person", id: "newcomer", association: "MEMBER" },
-      option: "b",
+      option: "reject",
     });
   });
 
-  it("does not count an association that is not trusted, and keeps listed logins working", async () => {
-    const r = rig([...atG1(), question("q1", W, { recommendation: "a" })]);
-    const run = configured(r, only("alice", ["OWNER"]));
-    await sync(r.log, undefined, run);
-    r.forum.comment(1, "mallory", "/cupola b because", false, "CONTRIBUTOR");
-    r.forum.comment(1, "alice", "/cupola b because", false, "NONE");
-    await sync(r.log, undefined, run);
-    const choices = r.log.all.filter((e) => e.kind === "choice.made");
-    expect(choices.map((c) => (c.by.kind === "person" ? c.by.id : ""))).toEqual(["alice"]);
-  });
-
-  it("asks the host what a reactor or closer is, since those carry no association", async () => {
-    const r = rig([
-      createEpic("w"),
-      ev("message.opened", W, {
-        id: "c1",
-        messageKind: "confirmation",
-        text: "ok?",
-        blocking: true,
-        options: [{ key: "confirm" }, { key: "cancel" }],
-      }),
-      gateMessage("g1", W, "G1"),
-      openChange("ch", W, "G1"),
-    ]);
+  it("asks the host what a labeler or closer is, since those carry no association", async () => {
+    const r = rig(atG1());
     const run = configured(r, only("nobody", ["COLLABORATOR"]));
     await sync(r.log, undefined, run);
-    const id = (r.forum.comments_.get(1) ?? []).find((c) => c.body.includes("message c1"))?.id;
-    r.forum.react(id ?? "", "bob", "+1");
-    r.forum.react(id ?? "", "eve", "-1");
     r.forum.associations.set("bob", "COLLABORATOR");
     r.forum.associations.set("eve", "NONE");
+    r.forum.label(1, "eve", "hold");
     await sync(r.log, undefined, run);
-    const choice = r.log.all.find((e) => e.kind === "choice.made");
-    expect(choice).toMatchObject({ by: { id: "bob", association: "COLLABORATOR" } });
-    expect(r.log.all.filter((e) => e.kind === "choice.made")).toHaveLength(1);
-    // A closed pull request is judged the same way.
-    const pr = r.host.changes.get("#ch");
+    expect(r.log.all.some((e) => e.kind === "work.held")).toBe(false);
+    const pr = r.host.changes.get("#c1");
     if (pr) pr.state = "closed";
     r.forum.closers.set(1, "eve");
     await sync(r.log, undefined, run);
     expect(r.log.all.some((e) => e.kind === "change.closed")).toBe(false);
     r.forum.closers.set(1, "bob");
     await sync(r.log, undefined, run);
-    expect(r.log.all.some((e) => e.kind === "change.closed")).toBe(true);
+    expect(r.log.all.find((e) => e.kind === "change.closed")).toMatchObject({
+      by: { id: "bob", association: "COLLABORATOR" },
+    });
   });
 });
 

@@ -105,7 +105,9 @@ upgrading a dependency are all epics.
    the epic and opens G1 again.
 4. **Run.** `cupola-run <epic>` moves it to the next gate: each spec runs its phases, each in a fresh
    agent, in the order the CLI gives. You can leave; any session can pick the work up again.
-5. **G2 (acceptance).** Each spec stops at a change with what it does differently, a **How to try**
+5. **G2 (acceptance).** Each spec stops at a change that starts with what you decide and what to look at:
+   what changes for its users, what to see yourself, what was decided (including the AI's choices you may
+   overrule), what to watch out for, and what the AI checked. Under it, folded, a **How to try**
    (short steps to copy in a throwaway directory, each with what it prints; it covers the feature as a
    whole, including how it combines with what is there) and how each goal was verified. Merge it to
    accept. A No-Go sends the spec back to the phase your reason names.
@@ -155,7 +157,8 @@ they get), not by corner cases: those belong to the tests and the catalog.
 
 ## Talking to the AI
 
-People never give IDs or structure. Say what you mean, in a session or on the host.
+People never give IDs or structure. Say what you mean, in a session. On the host Cupola reads no
+comments: there you act only by merging, requesting changes in a review, the `hold` label, and closing.
 
 - **Free words.** A question, a remark, a request that changes nothing (try two variants and compare
   them) is answered and recorded at once.
@@ -191,11 +194,16 @@ need was met, or when the solution is not known yet.
 - `cupola-case` writes one. `cupola-epic <case>` makes an epic for it. A case can be met by any number
   of works of any kind (an epic writes a runbook, an operation follows it, and only then is the need
   met), and a work can serve several cases.
-- Creating and resolving are not gates; nothing waits on them. The AI may open cases. Only a trusted
-  person judges.
+- A case starts in the **backlog**: nobody has decided yet that it is to be worked on. You decide by
+  marking it **ready**: the `ready` label on its GitHub issue, or `cupola case ready <case> --by <you>`
+  (remove the label, or `cupola case unready`, to take that back). The AI may put cases in the backlog
+  (what it noticed, a catalog's case candidates), but drafts an epic only for a ready case, or when you
+  ask for one: asking for an epic for a case in the backlog makes it ready. Nothing waits on any of this.
+  Only a trusted person makes a case ready or judges it.
 - Once every work serving a case has ended, the case awaits resolution. `cupola-resolve <case>` shows
   the "solved when" criteria with the evidence and records your judgment: **met**, **not solved yet**
-  (it stays open, with the reason), or **withdrawn**.
+  (it is ready again, with the reason, for new work), or **withdrawn**. A case you do not want worked on
+  at all is withdrawn too, from the backlog or ready. A case whose works were all stopped is ready again.
 
 ## Catalogs
 
@@ -205,13 +213,17 @@ behavior, so it passes only G2.
 
 - `cupola-catalog <component>` creates one and `cupola-run <catalog>` runs it. A run never asks: what is
   recorded is decided beforehand.
-- When it is unclear which side is the truth for a difference between the catalog and the code, `cupola`
-  first compares them and proposes, for each difference, a catalog (record it as it is), an epic (restore
-  what was intended), or nothing.
-- Behavior the run meets that was not decided and looks wrong is left out; the AI creates a small epic
-  for it, which stops at G1.
-- A component's catalog is used by one work at a time, so a catalog and a spec that changes the same
-  catalog never record over each other. It is freed when the work ends.
+- A catalog records **everything** the component does, as the code does it, and pins it with tests, what
+  looks wrong too: what is left out is unprotected, and "looks wrong" is only the AI's reading.
+- What looks wrong becomes a **case candidate**: a case in the backlog that says Cupola filed it while
+  recording the catalog, what the code does today, why it may not be what was meant, and what it may be
+  instead. You withdraw it (it is as intended) or mark it ready. Accepting the catalog decides none of
+  them, and a catalog never creates an epic.
+- When the catalog and the code already differ, `cupola` first compares them: each difference is
+  recorded as the code does it, and one where the other side may be what was meant is a case candidate
+  too.
+- The catalog is not locked: epics that change the same component run alongside a catalog, and the
+  entries are checked again before each merge.
 - `cupola trace [<area>]` lists requirements, their tests, and the latest results.
 
 ### Behavior models
@@ -289,18 +301,20 @@ decide how to show it.
 
 - **GitHub.** Each change is a pull request, a draft exactly while a blocking question about its work
   is open (the gate's own wait for the merge does not count). Each open message is a comment listing its
-  options: a 👍 is `confirm`, a 👎 `cancel`, and any option is a comment `/cupola <option> [reason]`
-  (`/cupola <message> <option> [reason]` when several are open). Other comments are words. A pull request
-  closed without a merge by a trusted person is a hold, and its hold question goes to them. The adapter
+  options, answered in a session (or with `cupola choose`). Comments and reactions are not read. A review
+  that requests changes is a No-Go on the gate, its text the reason. The `hold` label on a pull request
+  holds its work, and taking it off once the hold question is asked is go on; when the work goes on
+  (answered in a session too), the AI takes the label off. A pull request closed
+  without a merge by a trusted person is a hold too, and its hold question goes to them. The adapter
   reconciles GitHub to the current state each time it syncs, so a missed run corrects itself. Cases may be
   GitHub issues.
 - **Plain git.** There is no adapter output: `cupola status` is the window. It lists what is open, who
   holds it, and the one next step. You merge changes yourself, and answer in a session. Cases are files in
   the hub.
 
-There is no server, so GitHub shows only what the AI last synced. A comment, a reaction or a merge of
+There is no server, so GitHub shows only what the AI last synced. A merge, a review or a label of
 yours is read, and answered on GitHub, the next time the AI runs (it always runs `cupola sync`); the AI's
-reports say so; every pull request says it, and the AI's comments start with a bold label ("Cupola (the AI) says:") because they come from the same account as yours. `cupola status` and `cupola sync` print "talking to GitHub..." when the host is slow (they read it in one call). Texts shown to people use plain words: no gate IDs, phase names or internal IDs outside a small collapsed "Details" footer. A gate's pull request starts with one sentence ("Merge this to start / accept / release <title>"), then what you judge (the epic's own words, or what the spec or release delivers with how to try it), and ends with a short "How to answer" block: merge is yes; `/cupola reject <what to change>` is no or change this first; any other comment is read by the AI. You can
+reports say so; every pull request says it, and the AI's comments start with a bold label ("Cupola (the AI) says:") because they come from the same account as yours. `cupola status` and `cupola sync` print "talking to GitHub..." when the host is slow (they read it in one call). Texts shown to people use plain words: no gate IDs, phase names or internal IDs outside a small collapsed "Details" footer. A gate's pull request starts with one sentence ("Merge this to start / accept / release <title>"), then what you judge (the epic's own words, or what the spec or release delivers with how to try it), and ends with a short "How to answer" block: merge is yes; requesting changes in a review, saying what to change, is no or change this first; comments are not read. You can
 delete the branches `epic/<id>` and `spec/<id>/*` on the host once an epic is released, or let the host
 delete them. Merge commits are the plainest way to merge a gate; squash and rebase are read too, except a
 squash of a change whose files also changed on the default branch meanwhile and were merged with a mix of
@@ -409,7 +423,7 @@ change the configuration and run it again. A worker you name takes only what you
 `"operator": { "model": "sonnet" }` drops the default compaction too.
 
 Unknown keys are rejected, so a configuration from the earlier method (`review`, `run`, `models`,
-`board`, `engine`) must drop them. `trust.associations` applies to what the host reports about a person: who may write case text on GitHub issues (the `github-issues` tracker), and the comments, reactions and closes the GitHub adapter reads (it records the association with the person). A merge is read from git and is not judged by who merged it. A person in a session has no association to look up, so there only `trust.logins` counts.
+`board`, `engine`) must drop them. `trust.associations` applies to what the host reports about a person: who may write case text on GitHub issues (the `github-issues` tracker), and the reviews, labels and closes the GitHub adapter reads (it records the association with the person). A merge is read from git and is not judged by who merged it. A person in a session has no association to look up, so there only `trust.logins` counts.
 
 ## Commands
 

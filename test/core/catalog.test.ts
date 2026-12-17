@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { catalogId, findingEpic, parseDecisions } from "../../src/core/catalog.js";
+import { parseCaseDoc } from "../../src/core/case-doc.js";
+import { candidatesOf, catalogId, catalogSummary, parseDecisions } from "../../src/core/catalog.js";
 import { catalogRequestsOf, catalogsLeft } from "../../src/core/catalog-locks.js";
+import { candidateCase } from "../../src/core/cli-case.js";
 import { derive } from "../../src/core/derive.js";
 import { type EpicDoc, parseEpicDoc } from "../../src/core/epic-doc.js";
 import { type Event, METHOD } from "../../src/core/events.js";
@@ -216,23 +218,26 @@ component: api
 - why: the code is the truth
 
 ### D2 old form
-- decision: epic
+- catalog says: the old form is gone
+- code does: the old form is still accepted
+- decision: candidate
 ${extra}`;
 
-  it("reads the front matter and the decision of each entry, and nothing else", () => {
-    expect(parseDecisions(text())).toEqual({
+  it("reads the front matter and the decision of each entry, with its fields", () => {
+    expect(parseDecisions(text())).toMatchObject({
       component: "api",
       entries: [
         { id: "D1", title: "export header", decision: "catalog" },
-        { id: "D2", title: "old form", decision: "epic" },
+        { id: "D2", title: "old form", decision: "candidate" },
       ],
     });
   });
 
-  it("refuses an entry whose decision is not one of catalog, epic, nothing", () => {
-    expect(() => parseDecisions(text().replace("decision: epic", "decision: maybe"))).toThrow(
-      /maybe/,
-    );
+  it("refuses an entry whose decision is not catalog or candidate (epic and nothing are gone)", () => {
+    for (const d of ["maybe", "epic", "nothing"])
+      expect(() => parseDecisions(text().replace("decision: candidate", `decision: ${d}`))).toThrow(
+        new RegExp(d),
+      );
     expect(() => parseDecisions(text().replace("kind: catalog-decisions", "kind: epic"))).toThrow(
       /kind/,
     );
@@ -244,23 +249,111 @@ ${extra}`;
   });
 });
 
-describe("a finding becomes an epic that stops at G1", () => {
-  it("is a valid minimal epic of the catalog's component, with one goal and the finding as the point to judge", () => {
-    const { id, text } = findingEpic("api-catalog", "api", {
-      id: "negative-total",
-      title: "A negative total is accepted",
-      observed: "An order with a negative total is saved.",
-      expected: "An order with a negative total is refused with an error.",
-      verify: "npm test -- orders",
-    });
-    expect(id).toBe("api-catalog-negative-total");
-    const doc = parseEpicDoc(text);
-    expect(doc.id).toBe(id);
-    expect(doc.specs).toMatchObject([
-      { id: "check", component: "api", mode: "light", delivery: "deploy" },
+const CANDIDATE = {
+  id: "negative-total",
+  title: "A negative total is accepted",
+  observed: "An order with a negative total is saved.",
+  why: "The docs say totals are never negative.",
+  expected: "An order with a negative total is refused with an error.",
+  entries: ["orders.negative-total-saved"],
+};
+
+describe("a case candidate is a case in the backlog, which says Cupola filed it", () => {
+  it("is a valid case: who filed it and that nothing is decided, today, why, and what it may be", () => {
+    const text = candidateCase("api-catalog", "api", CANDIDATE);
+    const doc = parseCaseDoc(text);
+    expect(doc).toMatchObject({ id: "api-catalog-negative-total", title: CANDIDATE.title });
+    expect(doc.criteria).toEqual([
+      { id: "C1", text: "An order with a negative total is refused with an error." },
     ]);
-    expect(text).toMatch(/### E1 An order with a negative total is refused/);
-    expect(text).toMatch(/verify: npm test -- orders/);
-    expect(text).toMatch(/To judge at G1/);
+    expect(text).toMatch(
+      /Filed by Cupola while recording the catalog api-catalog of api: a case candidate, in the backlog\. Nobody has decided anything about it yet\./,
+    );
+    expect(text).toMatch(/if it is as intended|If what it describes is as intended, withdraw it/);
+    expect(text).toContain("Today: An order with a negative total is saved.");
+    expect(text).toContain("records it as it is: orders.negative-total-saved");
+    expect(text).toContain(
+      "Why it may not be what was meant: The docs say totals are never negative.",
+    );
+  });
+
+  it("says a structure candidate is nothing users see", () => {
+    const text = candidateCase("api-catalog", "api", { ...CANDIDATE, kind: "structure" });
+    expect(text).toMatch(/Users of api see nothing of this: it is how the code is built/);
+  });
+});
+
+describe("the catalog's acceptance gate says what it records", () => {
+  it("counts the entries, points to each area's human layer, and lists the cases it filed", () => {
+    const [records, intro, line] = catalogSummary(
+      ".cupola/behavior/api",
+      [
+        { file: "orders.md", entries: 3 },
+        { file: "users.md", entries: 1 },
+      ],
+      [{ case: "api-catalog-negative-total", candidate: CANDIDATE }],
+    );
+    expect(records).toMatch(/^It records 4 entries in 2 areas, each as the code does it today\./);
+    expect(records).toContain(
+      ".cupola/behavior/api/orders.md (3), .cupola/behavior/api/users.md (1)",
+    );
+    expect(records).toContain(".cupola/behavior/api/README.md");
+    expect(intro).toMatch(/filed as a case in the backlog, where nobody has decided anything yet/);
+    expect(intro).toMatch(/Accepting this catalog decides none of them\./);
+    expect(line).toMatch(/^- api-catalog-negative-total: A negative total is accepted\. Today:/);
+    expect(catalogSummary("b", [{ file: "a.md", entries: 1 }], [])).toHaveLength(1);
+  });
+
+  it("takes the candidates from the decisions and the phases, a later report of an id replacing an earlier one", () => {
+    const decisions = `---
+kind: catalog-decisions
+method: ${METHOD}
+component: api
+---
+
+### D1 old form
+- where: forms.old
+- catalog says: the old form is gone
+- code does: the old form is still accepted
+- decision: candidate
+- why: an agreed entry says so
+
+### D2 header
+- decision: catalog
+`;
+    const events = [
+      {
+        kind: "work.created",
+        about: { kind: "work", id: "api-catalog" },
+        work: "api-catalog",
+        decisions,
+      },
+      {
+        kind: "phase.finished",
+        about: { kind: "work", id: "api-catalog" },
+        candidates: [{ ...CANDIDATE, why: "first" }],
+      },
+      {
+        kind: "phase.finished",
+        about: { kind: "work", id: "other-catalog" },
+        candidates: [{ ...CANDIDATE, id: "elsewhere" }],
+      },
+      {
+        kind: "phase.finished",
+        about: { kind: "work", id: "api-catalog" },
+        candidates: [{ ...CANDIDATE, why: "second" }],
+      },
+    ] as never as Event[];
+    expect(candidatesOf(events, "api-catalog")).toEqual([
+      {
+        id: "d1",
+        title: "old form",
+        observed: "the old form is still accepted",
+        why: "an agreed entry says so",
+        expected: "the old form is gone",
+        entries: ["forms.old"],
+      },
+      { ...CANDIDATE, why: "second" },
+    ]);
   });
 });

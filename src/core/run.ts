@@ -15,6 +15,7 @@ import {
   ACCEPTANCE_CHANGED,
   acceptanceChanges,
   howToTryProblems,
+  judgeLayerProblems,
   unlistedChanges,
 } from "./checks.js";
 import { appendEvent, type Ctx } from "./ctx.js";
@@ -30,7 +31,7 @@ import {
   unknownNeeds,
 } from "./e2e-locks.js";
 import { type EpicDoc, type EpicSpec, goalOf, hasEpicBranch } from "./epic-doc.js";
-import { type About, aboutKey, type Event } from "./events.js";
+import { type About, aboutKey, Candidate, type Event } from "./events.js";
 import { CAME_IN, CAME_IN_END, changedSince, openGate } from "./gates.js";
 import { reconcileHolder, whereIAm } from "./holders.js";
 import { fetchDefaultBranch, pushedBranch } from "./merges.js";
@@ -770,7 +771,8 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
     (LOCKING_PHASES.includes(plan.phase) ? await profileOf(ctx, worktree) : undefined);
   const given: PhaseGiven = {
     epic: { id: work, title: doc.title, path: epicDocPath(paths, work) },
-    spec,
+    // A field that is read and ignored is not shown: a phase would wonder what it means.
+    spec: { ...spec, changes_catalog: undefined },
     repo: place.repo,
     base: base.name,
     branch,
@@ -1061,7 +1063,7 @@ export async function runRecordAccept(ctx: Ctx, work: string, raw: unknown) {
   if (o.outcome === "blocked" && !o.note?.trim())
     throw new Error("a blocked phase says what blocks it (note)");
   if (o.skip) throw new Error("the accept phase skips nothing");
-  if (o.findings) throw new Error("only a catalog's phase gives findings");
+  if (o.candidates) throw new Error("only a catalog's phase gives case candidates");
   const redone = (o.specs ?? []).map((r) => {
     const found = doc.specs.find((s) => s.id === r.spec);
     if (!found) throw new Error(`epic ${work} has no spec ${r.spec}`);
@@ -1350,20 +1352,10 @@ export const PhaseOutcome = z.strictObject({
   /** For done: later phases that do not apply here, and are passed over. */
   skip: z.array(z.string().min(1)).optional(),
   /**
-   * For a catalog's phase, done: behavior met that was not decided beforehand and looks wrong. It
-   * is left out of the catalog, and an epic is opened to check it (it stops at G1).
+   * For a catalog's phase, done or redo: behavior it recorded as the code does it that may not be
+   * what was meant. The gate lists them for a person; Cupola files nothing.
    */
-  findings: z
-    .array(
-      z.strictObject({
-        id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "kebab-case"),
-        title: z.string().min(1),
-        observed: z.string().min(1),
-        expected: z.string().min(1),
-        verify: z.string().min(1),
-      }),
-    )
-    .optional(),
+  candidates: z.array(Candidate).optional(),
   /** For the epic's accept phase, a redo: the specs to send back, and from where. */
   specs: z
     .array(
@@ -1441,7 +1433,7 @@ export async function runRecord(ctx: Ctx, work: string, specId: string, raw: unk
   }
   if (o.outcome === "blocked" && !o.note?.trim())
     throw new Error("a blocked phase says what blocks it (note)");
-  if (o.findings) throw new Error("only a catalog's phase gives findings");
+  if (o.candidates) throw new Error("only a catalog's phase gives case candidates");
   for (const s of o.skip ?? []) {
     if (o.outcome !== "done") throw new Error("only a finished phase says what does not apply");
     if (!SKIPPABLE.includes(s) || phases.indexOf(s) <= at)
@@ -1528,7 +1520,9 @@ async function checkRecorded(
   if (at >= phases.indexOf(writer)) {
     const file = noteFile(paths, work, spec);
     const ids = [work, ...(st.docs.get(work)?.specs.map((s) => s.id) ?? [])];
-    const found = howToTryProblems(await readIn(tree, file), ids);
+    const note = await readIn(tree, file);
+    const found = howToTryProblems(note, ids);
+    found.push(...judgeLayerProblems(note, ids));
     if (found.length > 0) problems.push(`${file}: ${found.join("; ")}`);
   }
   const range = phases.includes("acceptance")

@@ -77,7 +77,8 @@ describe("a case in the files tracker", () => {
       from: "seen in a review",
       tracker: { adapter: "files" },
     });
-    expect(await caseStatus(w)).toMatchObject({ phase: "no-work", who: "person" });
+    // Filed by the AI, it is in the backlog: nobody decided it is to be worked on.
+    expect(await caseStatus(w)).toMatchObject({ phase: "backlog", who: "none" });
     expect((await cupola(w, ["case", "new", "--file", file])).out).toMatch(/open already/);
 
     // An open case with no work is a state with a next step; work that is running is not a turn.
@@ -148,7 +149,8 @@ describe("a case in the files tracker", () => {
     );
     expect(notYet.code, notYet.err).toBe(0);
     expect(notYet.json.state).toBe("open");
-    expect(await caseStatus(w)).toMatchObject({ phase: "no-work" });
+    // Still needed: it is ready, for new work.
+    expect(await caseStatus(w)).toMatchObject({ phase: "ready", who: "ai" });
     const tracker = filesTracker(w.hub);
     expect((await tracker.show("lists-cannot-be-shared"))?.text).toMatch(
       /not solved yet: Sam still cannot edit/,
@@ -193,7 +195,8 @@ describe("a case in the files tracker", () => {
       /already/,
     );
     expect((await cupola(w, ["case", "unlink", "lists-cannot-be-shared", "op1"])).code).toBe(0);
-    expect(await caseStatus(w)).toMatchObject({ phase: "no-work" });
+    // The person's asking made it ready: unlinked, it is ready again, not back in the backlog.
+    expect(await caseStatus(w)).toMatchObject({ phase: "ready" });
     expect((await cupola(w, ["case", "link", "lists-cannot-be-shared", "nope"])).out).toMatch(
       /no work/,
     );
@@ -212,6 +215,29 @@ describe("a case in the files tracker", () => {
       "nope",
     ]);
     expect(refused.out).toMatch(/no case nope/);
+    // The AI drafts epics only for a ready case.
+    const backlog = await cupola(w, [
+      "epic",
+      "new",
+      "csv-export",
+      "--file",
+      w.epicFile,
+      "--serves",
+      "lists-cannot-be-shared",
+    ]);
+    expect(backlog.code).toBe(1);
+    expect(backlog.out).toMatch(/is in the backlog: a person marks it ready first/);
+    expect((await cupola(w, ["status"])).json.works["csv-export"]).toBeUndefined();
+    expect((await cupola(w, ["case", "ready", "lists-cannot-be-shared"])).out).toMatch(
+      /--by <person>/,
+    );
+    const ready = await cupola(w, ["case", "ready", "lists-cannot-be-shared", "--by", "alice"]);
+    expect(ready.code, ready.err).toBe(0);
+    expect(await caseStatus(w)).toMatchObject({
+      phase: "ready",
+      who: "ai",
+      skill: "cupola-epic lists-cannot-be-shared",
+    });
     const made = await cupola(w, [
       "epic",
       "new",
@@ -228,6 +254,35 @@ describe("a case in the files tracker", () => {
     });
     const status = await cupola(w, ["status", "work:csv-export"]);
     expect(status.json.caseSteps).toHaveLength(1);
+  }, 30_000);
+
+  it("is made ready by a person, taken back to the backlog, or filed ready by the person who asked", async () => {
+    const w = world();
+    await cupola(w, ["case", "new", "--file", caseFile(w)]);
+    const trusted = { env: { CUPOLA_TRUSTED: "alice" } };
+    const stranger = await cupola(
+      w,
+      ["case", "ready", "lists-cannot-be-shared", "--by", "mallory"],
+      trusted,
+    );
+    expect(stranger.code).toBe(1);
+    expect(stranger.out).toMatch(/trusted person/);
+    await cupola(w, ["case", "ready", "lists-cannot-be-shared", "--by", "alice"], trusted);
+    expect(await caseStatus(w)).toMatchObject({ phase: "ready" });
+    await cupola(w, ["case", "unready", "lists-cannot-be-shared", "--by", "alice"], trusted);
+    expect(await caseStatus(w)).toMatchObject({ phase: "backlog" });
+
+    const other = join(w.base, "other.md");
+    writeFileSync(other, CASE.replace("lists-cannot-be-shared", "lists-are-slow"));
+    expect((await cupola(w, ["case", "new", "--file", other, "--ready"])).out).toMatch(
+      /--ready takes --by/,
+    );
+    const filed = await cupola(w, ["case", "new", "--file", other, "--ready", "--by", "alice"]);
+    expect(filed.code, filed.err).toBe(0);
+    const st = await cupola(w, ["status"]);
+    expect(
+      st.json.caseSteps.find((c: { case: string }) => c.case === "lists-are-slow"),
+    ).toMatchObject({ phase: "ready" });
   }, 30_000);
 });
 

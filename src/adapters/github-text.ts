@@ -9,14 +9,16 @@ export { sectionOf } from "../core/sections.js";
  *
  * - a comment of Cupola's carries a hidden marker with its message's id, at its end (some views
  *   of GitHub show the start of a comment as it is): that is how it finds its comments again (it keeps no list), and how it tells them from everyone's;
- * - `confirm` is a 👍 on the comment and `cancel` a 👎;
- * - every option is also a comment starting with `/cupola <option> [reason]`, and when several
- *   messages are open on the pull request, `/cupola <message> <option> [reason]`;
- * - any other comment is words, which the AI reads; one the adapter has read gets a 👀.
+ * - people's comments and reactions are never read: a person acts on GitHub with the merge, a
+ *   review that requests changes (No-Go), the `hold` label, and closing; anything else, answering
+ *   a question with options included, is said in a session.
  *
  * Everything a person reads is in `Texts`, in the configured language (English when the
  * language is not one of those below).
  */
+
+/** The label a person puts on a pull request to hold its work; taking it off answers the hold question with go on. */
+export const HOLD_LABEL = "hold";
 
 /** Every comment of Cupola's has this in it; nobody else's does. */
 export const OWN = "<!-- cupola:";
@@ -24,11 +26,6 @@ const MESSAGE = (id: string) => `<!-- cupola:message ${id} -->`;
 const CLOSED = "<!-- cupola:closed -->";
 const TEXT_START = "<!-- cupola:text -->";
 const TEXT_END = "<!-- /cupola:text -->";
-
-export const THUMBS_UP = "+1";
-export const THUMBS_DOWN = "-1";
-/** GitHub's name for 👀: what a person sees on a comment that was read. */
-export const EYES = "eyes";
 
 export const isOwn = (body: string): boolean => body.includes(OWN);
 
@@ -61,12 +58,14 @@ export interface Texts {
   gateWaiting(gate: Gate): string;
   options: string;
   recommended: string;
-  reactUp: string;
-  reactDown: string;
   /** What choosing each option of the hold question does to the pull request and the work. */
   holdHints: Record<string, string>;
-  /** How to answer a message by comment, said once; with the reason clause where a reason can be needed. */
-  answerHow(withReason: boolean): string;
+  /** How to answer a message in a session, said once; with the reason clause where a reason can be needed. */
+  answerHow(id: string, withReason: boolean): string;
+  /** Under the hold question: taking the label off is go on. */
+  holdLabel: string;
+  /** The reason a go on read from the label carries, when one is needed. */
+  holdLabelRemoved: string;
   /** A line under the kind of message: what it is waiting for, as a quotation. */
   recommendedTag: string;
   confirmFooter: string;
@@ -81,6 +80,14 @@ export interface Texts {
   howToTry: string;
   seeFile: string;
   fullNote(path: string, url: string | undefined): string;
+  /** The heading over what the notes say for the person judging. */
+  judgeHeading: string;
+  /** The first line of a gate that judges a spec: what the person decides. */
+  judgeLead(gate: Gate): string;
+  /** The summary of the folded steps, when the note has a part for the person judging. */
+  stepsSummary: string;
+  /** Where a spec's merge goes when it is not yet the release. */
+  intoEpic(base: string): string;
   /** The start gate's pull request: the heading above the epic's own words, and the link to the whole document. */
   epicHeading: string;
   fullEpic(path: string, url: string | undefined): string;
@@ -96,8 +103,11 @@ export interface Texts {
   choicesHeading: string;
   choicesLead: string;
   wentWith(choice: string): string;
-  /** What each spec is planned as, in goals: `items` are `[goal, "quick" | "full"]`. */
-  plannedAs(items: [string, "quick" | "full"][]): string;
+  /** The start gate's section on how each spec is built: its heading and lead, then one line for each. */
+  plannedHeading: string;
+  plannedLead: string;
+  /** What each spec is planned as, in goals, one line each: `items` are `[goal, "quick" | "full"]`. */
+  plannedAs(items: [string, "quick" | "full"][]): string[];
   /** Where "How to try" is when the pull request cannot show it. */
   followNote(path: string): string;
   /** The block of how to answer, and its first lines. */
@@ -137,10 +147,8 @@ export interface Texts {
   started(attempt: number | undefined): string;
   conflict: string;
   draftBecause(question: string, how: string): string;
-  /** How to answer a message, in a sentence: by its option keys, or with a 👍 or 👎. */
-  answerWith(keys: string[], confirmation: boolean): string;
-  unrecognized(command: string, valid: string[]): string;
-  needsReason(command: string, example: string): string;
+  /** How to answer a message, in a sentence: in a session; a hold question, also by the label. */
+  answerWith(id: string, hold: boolean): string;
   /** What a notice says of itself once its reason is over; `release` is where the release pull request is. */
   noticeClosed(
     reason:
@@ -208,23 +216,23 @@ const EN: Texts = {
   },
   noWait: "Nothing is waiting for this. If nobody answers, the recommendation is taken.",
   gateWaiting: (gate) =>
-    `Waiting for you: merge this pull request to ${{ G1: "start", G2: "accept", G3: "release" }[gate]}, or comment ${code("/cupola reject <what to change>")}.`,
+    `Waiting for you: merge this pull request to ${{ G1: "start", G2: "accept", G3: "release" }[gate]}, or request changes in a review, saying what to change.`,
   options: "**Options**",
   recommended: "recommended",
   recommendedTag: "✅",
-  reactUp: "react with 👍 to this comment",
-  reactDown: "react with 👎 to this comment",
   holdHints: {
     "go-on": "the pull request is ready again and the work continues",
     rethink:
       "the plan is rewritten and you are asked to start it again; anything you asked to remove is dropped and its pull request closed",
     stop: "the work ends for good (a reason is needed)",
   },
-  answerHow: (withReason) =>
-    `**To answer:** comment ${code("/cupola <option>")}${withReason ? ", with a reason after it (needed to choose anything but the recommendation, or to stop)" : ""}. Any other comment is read by the AI.`,
-  confirmFooter: "👍 to confirm, 👎 to cancel, or just write what you meant.",
+  answerHow: (id, withReason) =>
+    `**To answer:** tell the AI in a session which option you take${withReason ? ", with a reason (needed to choose anything but the recommendation, or to stop)" : ""}, or run ${code(`cupola choose ${id} <option> --by <you>${withReason ? ' --why "<reason>"' : ""}`)}. Comments here are not read.`,
+  holdLabel: `Or take the ${code(HOLD_LABEL)} label off this pull request to go on.`,
+  holdLabelRemoved: "took the hold label off",
+  confirmFooter: "Confirm or cancel in your session with the AI. Comments here are not read.",
   gateFooter: "To accept, merge the pull request. Approving it is not an answer.",
-  otherComments: "Any other comment is read by the AI.",
+  otherComments: `Comments here are not read: to pause the work, add the label ${code(HOLD_LABEL)}; to say anything else, talk to the AI in a session.`,
   answered: (option, by) => `**Resolved.** Answered ${code(option)} by @${by}.`,
   notOpen: "**Resolved.** Done.",
   mergedInto: (base) => `**Resolved.** Accepted: merged into ${code(base)}.`,
@@ -233,6 +241,14 @@ const EN: Texts = {
   seeFile: "…see the file",
   fullNote: (path, url) =>
     url ? `Full note: [read it in full](${url})` : `Full note: ${code(path)}`,
+  judgeHeading: "What to look at",
+  judgeLead: (gate) =>
+    gate === "G3"
+      ? "**What you decide:** whether all of this goes to users now."
+      : "**What you decide:** whether this is right, as the people who use it will see it.",
+  stepsSummary: "Every step to try it (the AI has run each one)",
+  intoEpic: (base) =>
+    `Merging puts it into ${code(base)}; nothing reaches users yet (once every spec is accepted, the release is a separate pull request).`,
   epicHeading: "What you are judging",
   fullEpic: (path, url) =>
     url ? `Full document: [read it in full](${url})` : `Full document: ${code(path)}`,
@@ -241,14 +257,18 @@ const EN: Texts = {
   prSpecsPending:
     "- If another part of this epic is merged first, this pull request may show a conflict; the AI resolves it, you do not need to.",
   prLead: (gate, subject) =>
-    `**Merge this to ${{ G1: "start", G2: "accept", G3: "release" }[gate]} ${subject}.**`,
+    `**Merge this to ${{ G1: "start", G2: "accept", G3: "release" }[gate]}:** ${subject}`,
   deliversSpec: "This spec delivers",
   deliversRelease: "This release delivers",
   choicesHeading: "Choices already made",
   choicesLead: "Nothing to decide unless you disagree with these:",
   wentWith: (choice) => `We went with: ${choice}. Say so if you disagree.`,
+  plannedHeading: "How each part is built (the AI chose this)",
+  plannedLead: "If a part needs the other way, request changes in a review and say so.",
   plannedAs: (items) =>
-    `Planned as: ${items.map(([goal, path]) => `${goal}: ${path === "full" ? "full design path" : "quick path"}`).join("; ")}.`,
+    items.map(
+      ([goal, path]) => `- ${path === "full" ? "Full design path" : "Quick path"}: ${goal}`,
+    ),
   followNote: (path) =>
     `To judge it, follow "How to try" in ${code(path)} (on this pull request's branch).`,
   howToAnswer: "How to answer",
@@ -262,16 +282,16 @@ const EN: Texts = {
   prSync:
     "- Cupola reacts here the next time the AI runs (usually within minutes of your action; you can ask the AI to sync).",
   prReject: () =>
-    "- `/cupola reject <what to change>` = no, or change this first. It is not a hard stop: the AI revises and asks again.",
+    "- Request changes in a review, saying what to change = no, or change this first. It is not a hard stop: the AI revises and asks again.",
   prDraft:
     "- It is a draft because Cupola waits for a person about something else (see the comments); it is made ready once that is answered.",
-  prOther: "- Any other comment is read by the AI.",
+  prOther: `- Comments are not read. To pause the work, add the label ${code(HOLD_LABEL)}; to say anything else, talk to the AI in a session.`,
   prGlossary: (gate) => (gate === "G1" ? ["G1 = the start request."] : []),
   detailsSummary: "Details",
   prDetails: (gate, name, label, base) =>
     `${gate} (${name}) of ${code(label)}; merging puts it into ${code(base)}.`,
   prConflict:
-    "- If GitHub says this cannot be merged because of conflicts, say so in a comment: the AI will update the branch.",
+    "- If GitHub says this cannot be merged because of conflicts, nothing is needed from you: the AI updates the branch the next time it runs.",
   gateNames: { G1: "start", G2: "acceptance", G3: "release" },
   attempt: (ordinal) => ` (${ordinal} attempt)`,
   held: "Paused at your request; the pull request is a draft until you answer below.",
@@ -293,18 +313,8 @@ const EN: Texts = {
     "This pull request now conflicts with the branch it merges into: the base moved, for example because another part of this epic was merged first. Nothing for you to do: the AI takes the base in the next time it runs, and then it can be merged again.",
   draftBecause: (question, how) =>
     `This pull request is a draft for now: the AI is waiting for your answer to ${question ? `“${question}”` : "a question on this work (see the comments)"}. ${how} It is ready again once that is answered.`,
-  answerWith: (keys, confirmation) =>
-    confirmation
-      ? "React with 👍 on its comment to confirm, or 👎 to cancel."
-      : `Answer by commenting ${keys.map((k) => code(`/cupola ${k}`)).join(" or ")}.`,
-  unrecognized: (command, valid) =>
-    `I could not read ${code(command)} as an answer.${
-      valid.length > 0
-        ? ` What can be answered here now: ${valid.map(code).join(", ")}.`
-        : " Nothing here is waiting for an answer now; your comment was passed on as words for the AI to read."
-    }`,
-  needsReason: (command, example) =>
-    `${code(command)} was not counted: choosing anything but the recommendation takes a reason. Comment again as ${code(example)}.`,
+  answerWith: (id, hold) =>
+    `Answer it in a session with the AI (or ${code(`cupola choose ${id} <option> --by <you>`)})${hold ? `, or take the ${code(HOLD_LABEL)} label off to go on` : ""}.`,
   updating:
     "The AI is updating this (the base moved / the work was sent back); it becomes ready again with a new note when it is ready for you. Nothing to do now.",
   dropped:
@@ -372,24 +382,25 @@ const JA: Texts = {
   },
   noWait: "待っている作業はありません。誰も答えなければ、推奨が採用されます。",
   gateWaiting: (gate) =>
-    `あなたを待っています: このプルリクエストをマージして${{ G1: "開始", G2: "受け入れ", G3: "リリース" }[gate]}するか、${code("/cupola reject <何を変えてほしいか>")} とコメントしてください。`,
+    `あなたを待っています: このプルリクエストをマージして${{ G1: "開始", G2: "受け入れ", G3: "リリース" }[gate]}するか、レビューで変更を求め（Request changes）、何を変えてほしいかを書いてください。`,
   options: "**選択肢**",
   recommended: "推奨",
   recommendedTag: "✅",
-  reactUp: "このコメントに 👍 でリアクション",
-  reactDown: "このコメントに 👎 でリアクション",
   holdHints: {
     "go-on": "プルリクエストは再び ready になり、作業は続きます",
     rethink:
       "計画を書き直し、もう一度開始の承認をお願いします。外してほしいとお伝えのものは取りやめ、そのプルリクエストは閉じます",
     stop: "作業を完全に終えます（理由が必要です）",
   },
-  answerHow: (withReason) =>
-    `**答え方:** ${code("/cupola <選択肢>")} とコメントします${withReason ? "。選択肢の後に理由を添えます（推奨以外を選ぶとき、または中止するときは必要です）" : ""}。それ以外のコメントは AI が読みます。`,
-  confirmFooter: "👍 で確認、👎 で取り消し。意図が違えば、そのまま書いてください。",
+  answerHow: (id, withReason) =>
+    `**答え方:** セッションで AI に、どの選択肢にするかを伝えます${withReason ? "。理由も添えます（推奨以外を選ぶとき、または中止するときは必要です）" : ""}。${code(`cupola choose ${id} <選択肢> --by <あなた>${withReason ? ' --why "<理由>"' : ""}`)} でも答えられます。ここのコメントは読みません。`,
+  holdLabel: `このプルリクエストから ${code(HOLD_LABEL)} ラベルを外しても、続けることになります。`,
+  holdLabelRemoved: "hold ラベルを外した",
+  confirmFooter:
+    "AI とのセッションで、確認か取り消しを伝えてください。ここのコメントは読みません。",
   gateFooter:
     "受け入れるには、プルリクエストをマージしてください。承認（Approve）は答えになりません。",
-  otherComments: "それ以外のコメントは AI が読みます。",
+  otherComments: `ここのコメントは読みません。作業を止めるにはラベル ${code(HOLD_LABEL)} を付け、それ以外はセッションで AI に話してください。`,
   answered: (option, by) => `**解決済み。** @${by} が ${code(option)} と答えました。`,
   notOpen: "**解決済み。** 完了しました。",
   mergedInto: (base) => `**解決済み。** 受け入れました: ${code(base)} にマージされました。`,
@@ -397,6 +408,14 @@ const JA: Texts = {
   howToTry: "試し方",
   seeFile: "…続きはファイルを見てください",
   fullNote: (path, url) => (url ? `ノート全文: [全文を読む](${url})` : `ノート全文: ${code(path)}`),
+  judgeHeading: "見ていただくこと",
+  judgeLead: (gate) =>
+    gate === "G3"
+      ? "**判断すること：** これをまとめて、いま利用者に届けてよいか。"
+      : "**判断すること：** 使う人から見て、これでよいか。",
+  stepsSummary: "試すための全手順（AI はすべて実行済み）",
+  intoEpic: (base) =>
+    `マージすると ${code(base)} に入ります。まだ利用者には届きません（すべてのスペックを受け入れたあと、別のプルリクエストでリリースします）。`,
   epicHeading: "判断していただく内容",
   fullEpic: (path, url) =>
     url ? `ドキュメント全文: [全文を読む](${url})` : `ドキュメント全文: ${code(path)}`,
@@ -405,14 +424,18 @@ const JA: Texts = {
   prSpecsPending:
     "- このエピックの別の部分が先にマージされると、このプルリクエストにコンフリクトが表示されることがあります。AI が解消するので、あなたは何もしなくて大丈夫です。",
   prLead: (gate, subject) =>
-    `**マージすると、${subject}を${{ G1: "開始", G2: "受け入れ", G3: "リリース" }[gate]}します。**`,
+    `**マージで${{ G1: "開始", G2: "受け入れ", G3: "リリース" }[gate]}：** ${subject}`,
   deliversSpec: "このスペックで得られるもの",
   deliversRelease: "このリリースで得られるもの",
   choicesHeading: "すでに決めたこと",
   choicesLead: "次の点は、ご異論がなければ決めていただくことはありません。",
   wentWith: (choice) => `こう進めます: ${choice}。ご異論があればお知らせください。`,
+  plannedHeading: "進め方（AI が決めました）",
+  plannedLead: "別の進め方がよい部分があれば、レビューで変更を求めて、そう書いてください。",
   plannedAs: (items) =>
-    `進め方: ${items.map(([goal, path]) => `${goal}: ${path === "full" ? "フルデザインパス" : "クイックパス"}`).join("; ")}。`,
+    items.map(
+      ([goal, path]) => `- ${path === "full" ? "フルデザインパス" : "クイックパス"}: ${goal}`,
+    ),
   followNote: (path) =>
     `確認するには、このプルリクエストのブランチにある ${code(path)} の「試し方」に従ってください。`,
   howToAnswer: "答え方",
@@ -427,16 +450,16 @@ const JA: Texts = {
   prSync:
     "- Cupola がここで反応するのは、次に AI が動くときです（操作から通常は数分以内。AI に同期を頼むこともできます）。",
   prReject: () =>
-    "- `/cupola reject <何を変えてほしいか>` = いいえ、または先に変更してほしい。完全な停止ではありません。AI が直して、あらためて確認を求めます。",
+    "- レビューで変更を求め（Request changes）、何を変えてほしいかを書く = いいえ、または先に変更してほしい。完全な停止ではありません。AI が直して、あらためて確認を求めます。",
   prDraft:
     "- 別の件で Cupola が人を待っているため、ドラフトです（コメントを参照）。答えが出ると ready に戻ります。",
-  prOther: "- それ以外のコメントは AI が読みます。",
+  prOther: `- コメントは読みません。作業を止めるにはラベル ${code(HOLD_LABEL)} を付け、それ以外はセッションで AI に話してください。`,
   prGlossary: (gate) => (gate === "G1" ? ["G1 = 開始の依頼。"] : []),
   detailsSummary: "詳細",
   prDetails: (gate, name, label, base) =>
     `${code(label)} の ${gate}（${name}）。マージすると ${code(base)} に入ります。`,
   prConflict:
-    "- GitHub が「コンフリクトのためマージできない」と表示したら、コメントでそう伝えてください。AI がブランチを更新します。",
+    "- GitHub が「コンフリクトのためマージできない」と表示しても、あなたがすることはありません。AI が次に動くときにブランチを更新します。",
   gateNames: { G1: "開始", G2: "受け入れ", G3: "リリース" },
   attempt: (ordinal) => `（${ordinal}回目）`,
   held: "ご依頼により一時停止しました。下の質問に答えるまで、このプルリクエストはドラフトです。",
@@ -458,18 +481,8 @@ const JA: Texts = {
     "このプルリクエストは、マージ先のブランチとコンフリクトしています。マージ先が進んだためです（たとえば、このエピックの別の部分が先にマージされたなど）。あなたがすることはありません。AI が次に動くときにマージ先を取り込み、再びマージできる状態になります。",
   draftBecause: (question, how) =>
     `このプルリクエストはいまドラフトです: AI が${question ? `「${question}」` : "この作業への質問（コメントを見てください）"}への答えを待っています。${how} 答えが出ると ready に戻ります。`,
-  answerWith: (keys, confirmation) =>
-    confirmation
-      ? "コメントに 👍 で確認、👎 で取り消しができます。"
-      : `${keys.map((k) => code(`/cupola ${k}`)).join(" または ")} とコメントして答えてください。`,
-  unrecognized: (command, valid) =>
-    `${code(command)} を答えとして読み取れませんでした。${
-      valid.length > 0
-        ? ` 今ここで答えられるもの: ${valid.map(code).join("、")}。`
-        : " 今ここには答えを待っているものがありません。コメントは AI が読む言葉として渡しました。"
-    }`,
-  needsReason: (command, example) =>
-    `${code(command)} は数えられませんでした。推奨以外を選ぶには理由が必要です。${code(example)} の形でもう一度コメントしてください。`,
+  answerWith: (id, hold) =>
+    `AI とのセッションで答えてください（${code(`cupola choose ${id} <選択肢> --by <あなた>`)} でも答えられます）${hold ? `。${code(HOLD_LABEL)} ラベルを外すと、続けることになります` : ""}。`,
   updating:
     "AI がこれを更新しています（マージ先が動いた／作業が差し戻された）。準備ができたら新しいメモとともに再び ready になります。今は何もする必要はありません。",
   dropped:
@@ -620,12 +633,11 @@ function aboutText(m: OpenMessage, t: Texts): string {
 
 /**
  * One option: its key, whether it is the recommended one, and what choosing it means. How to answer is
- * said once under the list; only a reaction (a confirmation) is said on its option's line.
+ * said once under the list.
  */
 function optionLine(m: OpenMessage, key: string, label: string | undefined, t: Texts): string {
   const hint = m.messageKind === "hold-question" ? t.holdHints[key] : undefined;
-  const reaction = key === "confirm" ? t.reactUp : key === "cancel" ? t.reactDown : undefined;
-  const means = [label, hint, reaction].filter((x) => x !== undefined && x !== "").join("; ");
+  const means = [label, hint].filter((x) => x !== undefined && x !== "").join("; ");
   const mark = key === m.recommendation ? ` ${t.recommendedTag} ${t.recommended}` : "";
   return `- ${code(key)}${mark}${means ? ` — ${means}` : ""}`;
 }
@@ -674,7 +686,10 @@ export function renderMessage(
     m.messageKind === "confirmation"
       ? t.confirmFooter
       : m.options.length > 0 && m.messageKind !== "gate"
-        ? t.answerHow(withReason)
+        ? [
+            t.answerHow(m.id, withReason),
+            ...(m.messageKind === "hold-question" ? [t.holdLabel] : []),
+          ].join(" ")
         : t.otherComments,
     "",
     MESSAGE(m.id),
@@ -704,18 +719,4 @@ export function renderClosed(
     MESSAGE(id),
     CLOSED,
   ].join("\n");
-}
-
-/** What a comment says as a command: `/cupola [<message>] <option> [reason]`. */
-export interface Command {
-  /** The first words after `/cupola` (at most two on the first line). */
-  head: string[];
-  /** Whatever follows them, as the reason. */
-  rest: string;
-}
-
-export function parseCommand(body: string): Command | undefined {
-  const m = /^\s*\/cupola[ \t]+(\S+)(?:[ \t]+(\S+))?([\s\S]*)$/.exec(body);
-  if (!m?.[1]) return undefined;
-  return { head: [m[1], ...(m[2] ? [m[2]] : [])], rest: (m[3] ?? "").trim() };
 }

@@ -40,6 +40,8 @@ export interface OpenMessage {
   id: string;
   /** Position in the log: the order of asking. */
   seq: number;
+  /** When it was asked: an act on a host counts for it only when it came later. */
+  at: string;
   about: About;
   messageKind: MessageKind;
   text: string;
@@ -144,6 +146,8 @@ export interface SpecState {
 export interface CaseState {
   id: string;
   state: "open" | "resolved";
+  /** A person marked it ready to be worked on; until then it is in the backlog. */
+  ready: boolean;
   /**
    * The last judgment. "not-met" leaves the case open: it is judged again once more work is linked.
    */
@@ -427,9 +431,52 @@ export function derive(events: Event[], input: DeriveInput): Derived {
     switch (event.kind) {
       case "case.opened":
         if (event.about.kind === "case" && !cases[event.about.id])
-          cases[event.about.id] = { id: event.about.id, state: "open", works: [], judged: [] };
+          cases[event.about.id] = {
+            id: event.about.id,
+            state: "open",
+            ready: false,
+            works: [],
+            judged: [],
+          };
         else reject(seq, event, "a case is opened about itself, once");
         break;
+      case "case.readied":
+      case "case.unreadied": {
+        const c = event.about.kind === "case" ? cases[event.about.id] : undefined;
+        if (!c) {
+          reject(seq, event, "there is no such case");
+          break;
+        }
+        // Only a person decides that a case is to be worked on (docs/model.md, "Case").
+        if (event.by.kind !== "person" || !input.trusted(event.by.id, event.by.association)) {
+          reject(seq, event, "only a trusted person makes a case ready, or takes it back");
+          break;
+        }
+        if (c.state === "resolved") {
+          reject(seq, event, "the case is resolved already");
+          break;
+        }
+        c.ready = event.kind === "case.readied";
+        break;
+      }
+      case "work.held": {
+        const w = works[workIdOf(event.about) ?? ""];
+        if (!w) {
+          reject(seq, event, "there is no such work");
+          break;
+        }
+        if (event.by.kind !== "person" || !input.trusted(event.by.id, event.by.association)) {
+          reject(seq, event, "only a trusted person holds a work");
+          break;
+        }
+        // Held already (by words confirmed, or another act): nothing more; a work that ended stays ended.
+        if (w.state === "running" || w.state === "before-g1") {
+          w.heldFrom = w.state;
+          w.heldBy = event.by.id;
+          w.state = "held";
+        } else if (w.state !== "held") reject(seq, event, "the work has ended");
+        break;
+      }
       case "case.linked":
       case "case.unlinked": {
         const c = event.about.kind === "case" ? cases[event.about.id] : undefined;
@@ -463,8 +510,9 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         }
         c.outcome = event.outcome;
         if (event.outcome === "not-met") {
-          // Not solved yet: the case stays open, and waits for work that was not judged.
+          // Not solved yet: the case stays open and ready, and waits for work that was not judged.
           c.judged = [...c.works];
+          c.ready = true;
           break;
         }
         c.state = "resolved";
@@ -605,6 +653,7 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         messages.set(event.id, {
           id: event.id,
           seq,
+          at: event.at,
           about: event.about,
           messageKind: event.messageKind,
           text: event.text,

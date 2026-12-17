@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { dirtyPaths, howToTryProblems, linesGone } from "../../src/core/checks.js";
+import {
+  dirtyPaths,
+  howToTryProblems,
+  judgeLayerProblems,
+  linesGone,
+} from "../../src/core/checks.js";
 
 describe("howToTryProblems", () => {
   const ok = (body: string) =>
@@ -57,5 +62,18 @@ describe("dirtyPaths", () => {
       "new.txt",
       "new.ts",
     ]);
+  });
+});
+
+describe("the part of a note for the person judging", () => {
+  const ids = ["csv-export"];
+  it("is required, ends at the precise layer, and names no internal IDs", () => {
+    expect(judgeLayerProblems(undefined, ids)[0]).toMatch(/no part for the person judging/);
+    expect(judgeLayerProblems("# note\n\n## How to try\n", ids)[0]).toMatch(/no part/);
+    expect(judgeLayerProblems("<!-- precise layer -->\n# note\n", ids)[0]).toMatch(/is empty/);
+    expect(judgeLayerProblems("E2 of csv-export\n<!-- precise layer -->\n", ids)[0]).toMatch(
+      /internal IDs \(E2, csv-export\)/,
+    );
+    expect(judgeLayerProblems("Lists export as CSV.\n\n<!-- precise layer -->\n", ids)).toEqual([]);
   });
 });

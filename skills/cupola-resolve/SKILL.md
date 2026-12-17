@@ -24,7 +24,8 @@ met is not something the AI can know. Argument: the case id. The AI never record
 ## Steps
 
 1. `cupola case show <case> --json`. Its `phase` is `awaiting-resolution` (every linked work has ended),
-   or `no-work` (nothing serves it: the person says it needs none, or has just told you the need is gone).
+   or `backlog` or `ready` (nothing serves it: the person says it needs none, or has just told you the need is
+   gone, or a case Cupola filed from a catalog describes what was intended: withdraw it).
    For `in-progress` or `resolved`, report the state and `next`, and stop.
 2. **Read** `text` (the need and the criteria `C#`), and each work in `works`: its `kind`, `state`, `from`,
    and `evidence` (the phases, steps, and merges its log recorded; a step's checks say how it was verified).

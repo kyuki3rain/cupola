@@ -67,6 +67,8 @@ export interface FlowOptions {
   resolved?: boolean | undefined;
   notSolved?: boolean | undefined;
   withdrawn?: boolean | undefined;
+  /** `case new --ready`: the person who asked for it decided it is to be worked on. */
+  ready?: boolean | undefined;
   /** `run record --with-next`: start the next phase and return what it is given. */
   withNext?: boolean | undefined;
   /** The cases an epic or a catalog serves (`epic new`, `catalog new`), one flag each. */
@@ -106,12 +108,13 @@ export const FLOW_USAGE = `  append [--file <file>] [--by <person>]   An event a
   choose <message> <option> --by <person> [--why <text>]
                                            A person's choice; a departure from the recommendation, and a stop, take --why
   case template                            The case template
-  case new [--file <case.md>] [--from <text>] [--by <person>]
-                                           File a case in the tracker and open it (the AI may; --by: a person did)
+  case new [--file <case.md>] [--from <text>] [--by <person> [--ready]]
+                                           File a case in the backlog (the AI may; --by: a person did; --ready: and decided it is to be worked on)
+  case ready|unready <case> --by <person>  A person decides the case is to be worked on, or takes it back (on GitHub: the ready label)
   case show <case>                         The case's text, state, works, and what they delivered (the evidence)
   case list                                Every case and where it stands
   case link|unlink <case> <work> [--by <person>]
-                                           Tie a work to a case, or untie it
+                                           Tie a work to a case, or untie it (a backlog case only with --by: the person's asking makes it ready)
   case resolve <case> --by <person> --resolved|--not-solved|--withdrawn [--why <text>]
                                            A person's judgment (not solved and withdrawn take --why)
   epic new <id> [--file <epic.md>] [--from <text> | --from-file <words.txt>] [--serves <case>]...

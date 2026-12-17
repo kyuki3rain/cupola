@@ -6,9 +6,11 @@ import { epicBranch, epicDocPath } from "../core/names.js";
 import type { Adapter } from "../core/sync.js";
 import { git } from "../git.js";
 import { github } from "../host/github.js";
+import { githubIssues } from "../tracker/github-issues.js";
 import { identifyRepo, workspaceAt } from "../workspace.js";
 import { githubAdapter } from "./github.js";
 import { ghForum } from "./github-forum.js";
+import { trackerAdapter } from "./tracker.js";
 
 /**
  * The adapters of a project, by its configuration: one per kind of host in use. A `git` host has
@@ -26,9 +28,14 @@ export async function adaptersFor(root: string, say?: (line: string) => void): P
     if (error instanceof ConfigError) return [];
     throw error;
   }
+  // Cases on GitHub issues: what a person marks there (the ready label) is read at every sync.
+  const tracker =
+    config.tracker.kind === "github-issues"
+      ? [trackerAdapter("github-issues", githubIssues(root, config.hub, config.trust))]
+      : [];
   const hubSlug = (await identifyRepo(root, config)) ?? config.hub;
   const onGithub = (slug: string) => hostKindOf(config, slug) === "github";
-  if (!onGithub(hubSlug)) return [];
+  if (!onGithub(hubSlug)) return tracker;
   const defaultBranch = new Map<string, Promise<string>>();
   // The other repositories of the project that are on GitHub, found where the workspace has cloned
   // them; one that is not cloned here shows nothing (its changes read as not merged, too).
@@ -46,6 +53,7 @@ export async function adaptersFor(root: string, say?: (line: string) => void): P
     // not a workspace of several repositories: the hub is all there is
   }
   return [
+    ...tracker,
     githubAdapter({
       language: config.language,
       ...(say ? { say } : {}),

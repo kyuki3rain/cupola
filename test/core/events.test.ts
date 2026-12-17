@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { aboutKey, EVENT_KINDS, parseAboutKey, parseEvent } from "../../src/core/events.js";
-import { ai, caseOf, ev, project, spec, work } from "./builders.js";
+import { ai, caseOf, ev, person, project, spec, work } from "./builders.js";
 
 /** One valid event of every kind. */
 const SAMPLES = [
   ev("case.opened", caseOf("c1"), { tracker: { adapter: "files", ref: "c1" }, from: "a person" }),
+  ev("case.readied", caseOf("c1"), {}, person("alice")),
+  ev("case.unreadied", caseOf("c1"), {}, person("alice")),
   ev("case.linked", caseOf("c1"), { work: "e1" }),
+  ev("work.held", work("e1"), {}, person("alice")),
   ev("case.unlinked", caseOf("c1"), { work: "e1" }),
   ev("case.resolved", caseOf("c1"), { outcome: "met", reason: "seen" }),
   ev("work.created", work("o1"), {
@@ -51,7 +54,7 @@ const SAMPLES = [
 describe("event schema", () => {
   it("accepts one event of every kind, and the samples cover all kinds", () => {
     expect(SAMPLES.map((e) => e.kind).sort()).toEqual([...EVENT_KINDS].sort());
-    expect(EVENT_KINDS).toHaveLength(21);
+    expect(EVENT_KINDS).toHaveLength(24);
     for (const e of SAMPLES) expect(parseEvent(JSON.parse(JSON.stringify(e)))).toEqual(e);
   });
 
