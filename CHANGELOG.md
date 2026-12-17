@@ -4,7 +4,7 @@ Cupola follows [Semantic Versioning](https://semver.org/). Before 1.0, a minor v
 behavior; a patch version only fixes. Documents Cupola writes record their format as `method`; a migration moves
 them forward when a second method exists.
 
-## Unreleased
+## 0.3.0-beta.4
 
 ### Added
 
