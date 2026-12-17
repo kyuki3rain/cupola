@@ -191,11 +191,16 @@ need was met, or when the solution is not known yet.
 - `cupola-case` writes one. `cupola-epic <case>` makes an epic for it. A case can be met by any number
   of works of any kind (an epic writes a runbook, an operation follows it, and only then is the need
   met), and a work can serve several cases.
-- Creating and resolving are not gates; nothing waits on them. The AI may open cases. Only a trusted
-  person judges.
+- A case starts in the **backlog**: nobody has decided yet that it is to be worked on. You decide by
+  marking it **ready**: the `ready` label on its GitHub issue, or `cupola case ready <case> --by <you>`
+  (remove the label, or `cupola case unready`, to take that back). The AI may put cases in the backlog
+  (what it noticed, a catalog's case candidates), but drafts an epic only for a ready case, or when you
+  ask for one: asking for an epic for a case in the backlog makes it ready. Nothing waits on any of this.
+  Only a trusted person makes a case ready or judges it.
 - Once every work serving a case has ended, the case awaits resolution. `cupola-resolve <case>` shows
   the "solved when" criteria with the evidence and records your judgment: **met**, **not solved yet**
-  (it stays open, with the reason), or **withdrawn**.
+  (it is ready again, with the reason, for new work), or **withdrawn**. A case you do not want worked on
+  at all is withdrawn too, from the backlog or ready. A case whose works were all stopped is ready again.
 
 ## Catalogs
 
@@ -205,13 +210,17 @@ behavior, so it passes only G2.
 
 - `cupola-catalog <component>` creates one and `cupola-run <catalog>` runs it. A run never asks: what is
   recorded is decided beforehand.
-- When it is unclear which side is the truth for a difference between the catalog and the code, `cupola`
-  first compares them and proposes, for each difference, a catalog (record it as it is), an epic (restore
-  what was intended), or nothing.
-- Behavior the run meets that was not decided and looks wrong is left out; the AI creates a small epic
-  for it, which stops at G1.
-- A component's catalog is used by one work at a time, so a catalog and a spec that changes the same
-  catalog never record over each other. It is freed when the work ends.
+- A catalog records **everything** the component does, as the code does it, and pins it with tests, what
+  looks wrong too: what is left out is unprotected, and "looks wrong" is only the AI's reading.
+- What looks wrong becomes a **case candidate**: a case in the backlog that says Cupola filed it while
+  recording the catalog, what the code does today, why it may not be what was meant, and what it may be
+  instead. You withdraw it (it is as intended) or mark it ready. Accepting the catalog decides none of
+  them, and a catalog never creates an epic.
+- When the catalog and the code already differ, `cupola` first compares them: each difference is
+  recorded as the code does it, and one where the other side may be what was meant is a case candidate
+  too.
+- The catalog is not locked: epics that change the same component run alongside a catalog, and the
+  entries are checked again before each merge.
 - `cupola trace [<area>]` lists requirements, their tests, and the latest results.
 
 ### Behavior models

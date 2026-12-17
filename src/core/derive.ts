@@ -144,6 +144,8 @@ export interface SpecState {
 export interface CaseState {
   id: string;
   state: "open" | "resolved";
+  /** A person marked it ready to be worked on; until then it is in the backlog. */
+  ready: boolean;
   /**
    * The last judgment. "not-met" leaves the case open: it is judged again once more work is linked.
    */
@@ -427,9 +429,34 @@ export function derive(events: Event[], input: DeriveInput): Derived {
     switch (event.kind) {
       case "case.opened":
         if (event.about.kind === "case" && !cases[event.about.id])
-          cases[event.about.id] = { id: event.about.id, state: "open", works: [], judged: [] };
+          cases[event.about.id] = {
+            id: event.about.id,
+            state: "open",
+            ready: false,
+            works: [],
+            judged: [],
+          };
         else reject(seq, event, "a case is opened about itself, once");
         break;
+      case "case.readied":
+      case "case.unreadied": {
+        const c = event.about.kind === "case" ? cases[event.about.id] : undefined;
+        if (!c) {
+          reject(seq, event, "there is no such case");
+          break;
+        }
+        // Only a person decides that a case is to be worked on (docs/model.md, "Case").
+        if (event.by.kind !== "person" || !input.trusted(event.by.id, event.by.association)) {
+          reject(seq, event, "only a trusted person makes a case ready, or takes it back");
+          break;
+        }
+        if (c.state === "resolved") {
+          reject(seq, event, "the case is resolved already");
+          break;
+        }
+        c.ready = event.kind === "case.readied";
+        break;
+      }
       case "case.linked":
       case "case.unlinked": {
         const c = event.about.kind === "case" ? cases[event.about.id] : undefined;
@@ -463,8 +490,9 @@ export function derive(events: Event[], input: DeriveInput): Derived {
         }
         c.outcome = event.outcome;
         if (event.outcome === "not-met") {
-          // Not solved yet: the case stays open, and waits for work that was not judged.
+          // Not solved yet: the case stays open and ready, and waits for work that was not judged.
           c.judged = [...c.works];
+          c.ready = true;
           break;
         }
         c.state = "resolved";

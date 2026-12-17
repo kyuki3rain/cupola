@@ -69,7 +69,7 @@ check it. There is no goal to call unclear: an entry too loose to say what its t
 to what the code does (a catalog records the present; nobody has agreed to the draft yet), and noted: the detail
 goes into the area's model and a tagged test, and the statement stays the promise in one sentence a person reads. A survivor
 that breaks what an entry promises means the entry is **not pinned yet**: add a tagged test of the current
-behavior, never of the mutation or the code's structure. Behavior that looks wrong is not pinned: take its entry and test out, and report it as a `finding` in the outcome, as the catalog's draft and pin phases do (`cupola-phase-catalog` has the shape). The entries a check could not be run on keep `verified: none`, and the
+behavior, never of the mutation or the code's structure. Behavior that looks wrong is pinned as it is all the same, and also reported as a case candidate (`candidates` in the outcome, as the catalog's draft and pin phases do: `cupola-phase-catalog` has the shape). The entries a check could not be run on keep `verified: none`, and the
 notes say why. The models of the areas the run wrote are mutated as in step 5, against the code as it is.
 `cupola trace --index`, then `cupola check` and `cupola model traces --check` must pass. Notes: `<given.notes>/mutation.md`.
 

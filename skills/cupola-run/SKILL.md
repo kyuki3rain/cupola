@@ -54,9 +54,10 @@ for the epic.
   branch moved and either side changed catalog entries, `run next` takes it in (before a phase, and at G2)
   and sends the catalog back to its mutation check with a `redoReason` that lists the entries; a
   `kind: "conflict"` is resolved as in 3.1 and finished with `cupola run sync <catalog> --session <name>`.
-- A phase's outcome may carry `findings`: behavior it met that was not decided beforehand and looks wrong. It is
-  left out of the catalog, and `run record` opens an epic for each (`epics` in its result); the epic stops at G1,
-  where a person decides. Report each epic with its G1 (step 7). Never ask about it.
+- A phase's outcome may carry `candidates`: behavior it recorded as the code does it that may not be what was
+  meant. `run record` files each as a case in the backlog (`cases` in its result, the decisions' candidates
+  included, none twice); no epic is created. Report the cases (step 7): a person makes each ready or withdraws
+  it. Never ask about them.
 - A catalog never asks and never decides what to record: it was decided beforehand (`cupola-catalog`). At the
   gate the person merges its branch (`catalog/<id>`) into the default branch to accept G2, which records the
   catalog; to refuse, `reject` with the reason (the CLI sends it back to `pin`).

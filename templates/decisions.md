@@ -8,11 +8,12 @@ component: {{component}}
 FORMAT NOTES (for agents; delete nothing above the first heading)
 - Written by `cupola-phase-reconcile` (and amended by whoever chooses the work) BEFORE a catalog run, and given to
   the run, which never asks. One ID-led entry per difference between the catalog and the code of the component.
-- `decision`: `catalog` records the behavior as the code does it today; `epic` leaves it out of the catalog and an
-  epic restores what was intended (it stops at G1, where a person decides); `nothing` leaves it out and does
-  nothing (neither side changes). Behavior the run meets that is not listed here and looks wrong is left out and
-  gets an epic as well; behavior that looks right is recorded as it is.
-- The CLI reads only the front matter and the `decision` bullet of each entry.
+- Every behavior is recorded as the code does it today. `decision`: `catalog` records it, and that is all;
+  `candidate` records it too, and the CLI files it as a case in the backlog (it may not be what was meant), for a
+  person to make ready or withdraw. For a `candidate`, `code does` is what it does today, `catalog says` what it
+  may be instead, and `why` why it may not be what was meant. Behavior the run meets that is not listed here and
+  looks wrong becomes a candidate as well.
+- The CLI reads only the front matter and the bullets of each entry.
 -->
 
 # Decisions for the catalog of {{component}}

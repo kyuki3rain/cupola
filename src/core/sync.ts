@@ -79,7 +79,16 @@ export type Inbound =
        */
       asWords?: string;
     }
-  | { kind: "closed"; change: string; by: string; association?: string; hostId: string };
+  | { kind: "closed"; change: string; by: string; association?: string; hostId: string }
+  /** A person marked a case ready (on GitHub, the `ready` label), or took that back. */
+  | {
+      kind: "ready";
+      case: string;
+      ready: boolean;
+      by: string;
+      association?: string;
+      hostId: string;
+    };
 
 /** A change as the host presents it: Cupola's id for it, and where a person finds it. */
 export interface HostChange {
@@ -246,6 +255,15 @@ export async function ingestAdaptersReport(
           else if (item.asWords !== undefined)
             event = words(open.about, item.author, item.asWords, item.association);
         }
+      } else if (item.kind === "ready") {
+        const c = current.cases[item.case];
+        if (c && c.state === "open" && c.ready !== item.ready) {
+          const marked = parseEvent({
+            ...envelope({ kind: "case", id: item.case }, item.by, item.association),
+            kind: item.ready ? "case.readied" : "case.unreadied",
+          });
+          if (!refused(events, marked, run.trusted)) event = marked;
+        }
       } else {
         const change = current.changes[item.change];
         if (change?.status === "open") {
@@ -273,7 +291,9 @@ export async function ingestAdaptersReport(
           ? `read ${event.option} on ${event.message} (${adapter.name})`
           : event.kind === "change.closed"
             ? `read that ${event.change} was closed (${adapter.name})`
-            : `read words from ${item.kind === "words" ? item.author : "a person"} (${adapter.name})`,
+            : event.kind === "case.readied" || event.kind === "case.unreadied"
+              ? `read that case ${event.about.kind === "case" ? event.about.id : ""} was ${event.kind === "case.readied" ? "made ready" : "put back in the backlog"} (${adapter.name})`
+              : `read words from ${item.kind === "words" ? item.author : "a person"} (${adapter.name})`,
       );
     }
   }

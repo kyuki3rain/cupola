@@ -58,10 +58,10 @@ whatever language the request was written in; the person may write in any langua
 - **The catalog is not locked.** Specs that change their component's catalog run alongside catalog runs and
   other epics; their entries are checked again when the default branch is taken in before the merge. Do
   not write `changes_catalog` in a new epic: it is still read, and does nothing.
-- **An epic that comes from a finding.** `cupola-phase-reconcile`, a catalog run, and `cupola-catalog` ask
-  for an epic when behavior looks wrong or has drifted from what was intended: the request is the finding (what
-  the catalog or the docs promise, what the code does). Write it as any epic; it stops at G1 like every epic,
-  where a person decides whether the behavior is wrong at all. Never decide it yourself.
+- **Only for a ready case, or a person's request.** A case in the backlog is not yours to work on yet: the CLI
+  refuses `--serves` for it unless the person asking gives `--by <person>`, which marks it ready. A case filed
+  by Cupola while recording a catalog is one of these: it says what the code does today and why it may not be
+  what was meant; once ready, write the epic from it as from any case.
 - **Option keys are plain words.** What a person reads on the host (the question, each option's key, the
   recommendation) is for someone who has not seen the code: a key is a short phrase in ordinary words, in the
   `language` of the project, never an identifier, flag, path or abbreviation of the code. Good:
@@ -124,7 +124,8 @@ whatever language the request was written in; the person may write in any langua
    in the epic's text. When the request has quotes or backticks, put the words verbatim in a file outside the
    repository and give `--from-file <file>` instead (the two are alternatives): a shell eats backticks and
    mangles quotes. `--serves` ties the epic to each case it meets, for example `--serves
-   shoppers-cannot-reorder`; a case is optional). It writes the
+   shoppers-cannot-reorder`; a case is optional, and must be ready: when the person asked you to work on a case in
+   the backlog, add `--by <person>`, which marks it ready). It writes the
    document on branch `epic/<id>`, pushes it, and opens G1. Rewrite after a No-Go:
    `cupola epic revise <id> --file <file> --note "<what changed, in plain words>" --json` (the reason is
    `answers` in `cupola status --json`, under the gate's message; after a rethink it is in the `words` of that

@@ -7,11 +7,13 @@ import type { Event } from "./events.js";
  * for follows from its works.
  */
 export type CasePhase =
-  /** Open and no work serves it (or the last judgment was "not met" and nothing new was linked). */
-  | "no-work"
+  /** Open, and no person has decided it is to be worked on. */
+  | "backlog"
+  /** A person decided it is to be worked on, and no work serves it now. */
+  | "ready"
   /** Some linked work has not ended. */
   | "in-progress"
-  /** Every linked work has ended: a person judges whether the need is met. */
+  /** Every linked work has ended, one of them done: a person judges whether the need is met. */
   | "awaiting-resolution"
   | "resolved";
 
@@ -19,8 +21,8 @@ export interface CaseStep {
   case: string;
   phase: CasePhase;
   works: { id: string; kind: WorkState["kind"]; state: WorkState["state"] }[];
-  /** Whose turn it is. */
-  who: "person" | "none";
+  /** Whose turn it is: a person's, the AI's (a ready case gets an epic drafted), or no one's. */
+  who: "person" | "ai" | "none";
   do: string;
   skill?: string;
 }
@@ -33,8 +35,10 @@ export function casePhase(d: Derived, c: CaseState): CasePhase {
   if (c.state === "resolved") return "resolved";
   // Work judged "not met" once is not judged again: only work linked after that counts.
   const fresh = c.works.filter((id) => !c.judged.includes(id));
-  if (fresh.length === 0) return "no-work";
-  return fresh.every((id) => ended(d.works[id])) ? "awaiting-resolution" : "in-progress";
+  if (fresh.some((id) => !ended(d.works[id]))) return "in-progress";
+  // Work that was only stopped gave nothing to judge: the case waits for new work.
+  if (fresh.some((id) => d.works[id]?.state === "done")) return "awaiting-resolution";
+  return c.ready ? "ready" : "backlog";
 }
 
 export function caseStep(d: Derived, c: CaseState): CaseStep {
@@ -60,15 +64,21 @@ export function caseStep(d: Derived, c: CaseState): CaseStep {
         do: `Every work of case ${c.id} has ended: judge whether the need is met`,
         skill: `cupola-resolve ${c.id}`,
       };
-    case "no-work":
+    case "ready":
       return {
         ...base,
-        who: "person",
+        who: "ai",
         do:
           c.outcome === "not-met"
-            ? `Case ${c.id} was judged not met and no work serves it now: have an epic made for it (cupola-epic ${c.id}), or judge it again (withdraw it)`
-            : `Case ${c.id} has no work: have an epic made for it (cupola-epic ${c.id}), or, if it needs none, judge it`,
+            ? `Case ${c.id} was judged not met and no work serves it now: draft an epic for it`
+            : `Case ${c.id} is ready and no work serves it: draft an epic for it`,
         skill: `cupola-epic ${c.id}`,
+      };
+    case "backlog":
+      return {
+        ...base,
+        who: "none",
+        do: `Case ${c.id} is in the backlog: a person marks it ready to have it worked on (the \`ready\` label, or \`cupola case ready ${c.id}\`), or withdraws it`,
       };
   }
 }

@@ -28,6 +28,26 @@ export interface Tracker {
    * A case already closed is left as it is, and the answer is false.
    */
   close(id: string, line: string, day: string): Promise<boolean>;
+  /**
+   * Shows whether a person made the case ready (on GitHub, the `ready` label), so that the tracker
+   * agrees with the log. Optional: a tracker with no such mark shows it nowhere.
+   */
+  mark?(id: string, ready: boolean): Promise<void>;
+  /**
+   * Of the cases given with whether the log says they are ready, those a person marked otherwise on
+   * the tracker since: who did it, and the tracker's ID of the act (it is read once).
+   */
+  readiness?(cases: { id: string; ready: boolean }[]): Promise<Readiness[]>;
+}
+
+/** A person's mark on a case in the tracker: ready or not. */
+export interface Readiness {
+  id: string;
+  ready: boolean;
+  by: string;
+  /** What the tracker says the person is to the repository (see `trust.associations`). */
+  association?: string;
+  hostId: string;
 }
 
 export class CaseError extends Error {}

@@ -6,7 +6,7 @@ import { acceptEpic, commitWork, cupola, EPIC, git, merge, runPhases, S1, world 
 
 /**
  * A catalog end to end on a bare origin, with a scripted agent for each phase: its decisions given
- * beforehand, behavior that looks wrong left out and an epic opened for it (stopping at G1), the
+ * beforehand, behavior that looks wrong recorded as it is and filed as a case in the backlog, the
  * catalog not locked (a spec that changes the same component runs at once), the entries checked
  * again when the default branch moved before the merge, and G2 by merge.
  */
@@ -20,7 +20,10 @@ component: api
 ---
 
 ### D1 the legacy form
-- decision: epic
+- where: forms.legacy
+- catalog says: the legacy form is gone
+- code does: the legacy form is still accepted
+- decision: candidate
 - why: it was meant to be removed
 `;
 
@@ -48,16 +51,16 @@ When a list is exported, api writes a header row first, so that columns have nam
 - verified: test
 `;
 
-const FINDING = {
+const CANDIDATE = {
   id: "negative-total",
   title: "A negative total is accepted",
   observed: "An order with a negative total is saved.",
+  why: "The docs say a total is never negative.",
   expected: "An order with a negative total is refused.",
-  verify: "npm test -- orders",
 };
 
 describe("a catalog of one component", () => {
-  it("runs draft, pin, mutation and review, leaves out what looks wrong, and checks its entries again when an epic merged meanwhile", async () => {
+  it("runs draft, pin, mutation and review, files what looks wrong in the backlog, and checks its entries again when an epic merged meanwhile", async () => {
     const w = world();
     // A spec of another epic that changes the same catalog; its G1 is merged.
     const changing = join(w.base, "changing.md");
@@ -106,30 +109,27 @@ describe("a catalog of one component", () => {
         commitWork(worktree, branch, "test/export.test.txt", "// @req export.header\n");
       return cupola(w, ["run", "record", "api-catalog", ...S1], { stdin: outcome });
     };
-    // Behavior met that was not decided and looks wrong: left out, and an epic is opened for it.
-    const drafted = await step({ outcome: "done", note: "1 entry", findings: [FINDING] });
+    // Behavior that looks wrong is recorded as it is, and filed as a case in the backlog: the
+    // decisions' candidate and the phase's, each once. No epic is created.
+    const drafted = await step({ outcome: "done", note: "1 entry", candidates: [CANDIDATE] });
     expect(drafted.code, drafted.err).toBe(0);
-    expect(drafted.json.epics).toEqual(["api-catalog-negative-total"]);
+    expect(drafted.json.cases).toEqual(["api-catalog-d1", "api-catalog-negative-total"]);
     st = await cupola(w, ["status"]);
-    expect(st.json.works["api-catalog-negative-total"]).toMatchObject({
-      kind: "epic",
-      state: "before-g1",
-    });
+    expect(Object.keys(st.json.works).sort()).toEqual(["api-catalog", "csv-export"]);
+    for (const id of ["api-catalog-d1", "api-catalog-negative-total"])
+      expect(st.json.caseSteps.find((c: { case: string }) => c.case === id)).toMatchObject({
+        phase: "backlog",
+        who: "none",
+      });
+    const filed = await cupola(w, ["case", "show", "api-catalog-negative-total"]);
+    expect(filed.json.text).toMatch(/Filed by Cupola while recording the catalog api-catalog/);
+    // The same candidate met again is not filed twice.
+    expect((await step({ outcome: "done", candidates: [CANDIDATE, CANDIDATE] })).code).toBe(0);
     expect(
-      st.json.turn.persons.map((m: { gate: string; about: { id: string } }) => [
-        m.gate,
-        m.about.id,
-      ]),
-    ).toContainEqual(["G1", "api-catalog-negative-total"]);
-    expect(
-      git(
-        w.remote,
-        "show",
-        "epic/api-catalog-negative-total:.cupola/epics/api-catalog-negative-total/epic.md",
+      (await cupola(w, ["status"])).json.caseSteps.filter((c: { case: string }) =>
+        c.case.startsWith("api-catalog-"),
       ),
-    ).toMatch(/### E1 An order with a negative total is refused/);
-    // The same finding met again is not opened twice.
-    expect((await step({ outcome: "done", findings: [FINDING, FINDING] })).code).toBe(0);
+    ).toHaveLength(2);
 
     await step(); // mutation
     await step(); // review

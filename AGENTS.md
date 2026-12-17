@@ -32,7 +32,13 @@ workflow on top of cc-sdd. See [README.md](README.md) and the user guide in
   catalog (records what one component does today), and an operation (follows a
   released runbook). A case, a need with how to tell it is met, is the optional
   layer above them: any work can serve several cases, and a case can be met by
-  several works.
+  several works. A case is backlog until a person marks it ready (on GitHub, the
+  `ready` label); anyone, the AI included, may add to the backlog, and the AI
+  drafts epics only for ready cases.
+- A catalog records everything a component does, as the code does it, and pins
+  it with tests. What looks wrong is not left out: it becomes a case candidate,
+  filed in the backlog for a person to make ready or withdraw. A catalog never
+  creates an epic.
 - An epic is made of specs. A spec has a mode (full through cc-sdd, or light) and a
   delivery (deploy, or operation, which writes a runbook). The AI proposes the
   mode and a person sees it at G1; light moves to full when it is not enough.
@@ -60,7 +66,10 @@ workflow on top of cc-sdd. See [README.md](README.md) and the user guide in
   it is, gates passed, who holds what. Agreements (epics, specs, runbooks,
   catalogs, ADRs) stay in the repositories as documents.
 - Code hosts and trackers are reached only through adapters, in abstract terms
-  (presentations out; words and choices in). The log and the merges read from
+  (presentations out; choices in). From a host Cupola reads only its fixed
+  actions (merges, reviews that request changes, labels, closes), never comments
+  or reactions; words, and answers to questions with options, are given in a
+  session. The log and the merges read from
   git are enough for the gates, so a plain git server works with `cupola status`
   as its window. There is no server; unattended runs are out of scope.
 - Exclusive use (shared e2e environments, a component's catalog, the right to

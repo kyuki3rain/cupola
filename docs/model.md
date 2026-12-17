@@ -53,15 +53,35 @@ A case is a need a person brings, with how they will know it is met. It names no
 - A case can exist on its own (the need is known, the solution is not), and it can be met by any number
   of works of any kind; a work can serve several cases. For example, an epic writes a runbook, an
   operation follows it, and only then is the case met.
-- Creating and resolving a case are not gates: nothing waits on them. A person or the AI creates a case;
-  a person judges whether it is resolved, using the works' logs as evidence.
+- A case is **backlog** until a trusted person marks it **ready**: that is the decision that it is to be
+  worked on. Anyone may put a case in the backlog, the AI included (what it noticed, a catalog's case
+  candidates); only a person makes it ready, and a person may take that back (it is backlog again).
+  Nothing waits on either. On GitHub issues a person marks it with the `ready` label (removing the label
+  takes it back); elsewhere with `cupola case ready` in a session. Cupola never sets the label itself.
+- The AI drafts an epic only for a ready case. A person who asks for an epic for a backlog case decides
+  by asking: the case is made ready first, then the epic is linked.
 - A case's text (the need, how to tell it is met) lives in the tracker; its history and state live in
   the [log](#state). The tracker is reached through an [adapter](#adapters): GitHub issues, or files in
   the hub.
-- A case is judged once every work serving it has ended (done or stopped); that is its "awaiting
-  resolution" state, derived. Only a trusted person records the judgment. Judged **not met**, the case
-  stays open (with the reason) and is judged again after work linked later has ended; **met** and
-  **withdrawn** end it, and close it in the tracker.
+- Its states, all derived from the log:
+
+  ```mermaid
+  stateDiagram-v2
+    Backlog --> Ready: a person marks it ready
+    Ready --> Backlog: a person takes that back
+    Ready --> InProgress: a work is linked
+    InProgress --> Review: every linked work has ended, one of them done
+    InProgress --> Ready: every linked work was stopped, or unlinked
+    Review --> Done: judged met
+    Review --> Ready: judged not met (its works are not judged again)
+    Backlog --> Withdrawn: withdrawn
+    Ready --> Withdrawn: withdrawn
+    Review --> Withdrawn: withdrawn
+  ```
+
+  Only a trusted person records a judgment (met, not met, withdrawn). **Met** and **withdrawn** end the
+  case and close it in the tracker; **not met** keeps it ready, with the reason, so that new work can
+  be linked.
 
 A case is not a work; it is the layer above the works.
 
@@ -110,11 +130,17 @@ A catalog writes down what one component does today as catalog entries, ties eac
 if missing), and checks with mutations that the tests would catch a change. It changes no production
 behavior, so it passes only G2.
 
-- What is recorded is decided before the catalog starts. Which side is the truth for each difference
-  between the catalog and the implementation (record it as it is: a catalog; restore what was
-  intended: an epic) is decided where work is chosen (see [Skills](#skills)). A catalog run never asks.
-- Behavior the run meets that was not decided beforehand and looks wrong is left out of the catalog.
-  The AI creates an epic to check it; the epic stops at G1, where a person decides.
+- A catalog records **everything** the component does, as the code does it, and pins it with tests: what
+  looks wrong too. Leaving behavior out would leave it unprotected (a later refactoring could change it
+  unnoticed), and "looks wrong" is only the AI's reading.
+- What looks wrong, and code too tangled to check from outside, becomes a **case candidate**: a case the
+  AI files in the backlog, saying that Cupola filed it while recording a catalog, what the code does
+  today (and the entries that record it), why it may not be what was meant, and what it may be instead.
+  A person reads it and either withdraws it (it is as intended) or marks it ready. A catalog never
+  creates an epic, and never decides what is wrong.
+- Differences between the catalog and the code found before the catalog starts are decided the same
+  way: each is recorded as the code does it, and one where the other side (an agreed entry, the docs) may
+  be what was meant is also a case candidate. A catalog run never asks.
 - One catalog covers one component; several components are several catalogs.
 - While pinning, the AI may find its own draft wrong about the code. Nobody has agreed to the draft yet,
   so it corrects the draft to the code.
@@ -142,8 +168,9 @@ follows a released runbook with the parameters it is given.
 
 ### Who may create work
 
-The AI may create anything whose effect stops at a later gate, without asking: cases, epics (they stop
-at G1), catalogs (they stop at G2). Examples: the case that removes a form kept for compatibility, a
+The AI may create anything whose effect stops at a later gate or waits for a person, without asking:
+cases in the backlog (they wait to be made ready), epics for ready cases or at a person's request (they
+stop at G1), catalogs (they stop at G2). Examples: the case that removes a form kept for compatibility, a
 difference found while comparing the catalog with the code, a problem a spec ran into. Each records
 where it came from. Starting an operation is the one thing only a person does, since nothing stands
 between it and production.
@@ -292,9 +319,12 @@ stateDiagram-v2
 ```
 
 - **Gates**: accept is the merge; No-Go sends the spec or catalog back to the phase its reason names
-  (the AI asks its author when the reason does not say).
-- **Hold** is the only way a person stops a work. A person says "wait" in any words; the AI shows it
-  back as a hold, and the hold is recorded only when the person confirms. Until then, and once it is
+  (the AI asks its author when the reason does not say). On GitHub a No-Go is a review that requests
+  changes, its text the reason.
+- **Hold** is the only way a person stops a work. In a session a person says "wait" in any words; the AI
+  shows it back as a hold, and the hold is recorded only when the person confirms. On GitHub the `hold`
+  label on the work's pull request is the hold, confirmed by being a fixed choice; removing it answers the
+  hold question with go on. Until then, and once it is
   held, no new phase starts: a phase already running may finish and be recorded, and `run next` waits
   (with a reason that says so). A pause is per work: words about one spec pause the whole epic, which
   the confirmation says in plain words, together with what stops, what stays (nothing already merged is
@@ -322,9 +352,16 @@ Whose turn it is follows from the log:
 
 ### How people talk
 
-People never give IDs or structure. They say what they mean, in a session or on the host, and the AI
-interprets it against the open messages and the state of the work: which message it answers (if any;
-otherwise it starts a new one), and whether it is a hold or an answer.
+People never give IDs or structure. In a session they say what they mean, and the AI interprets it
+against the open messages and the state of the work: which message it answers (if any; otherwise it
+starts a new one), and whether it is a hold or an answer.
+
+On a code host or tracker Cupola reads no words: no comments and no reactions. Free text there needs
+reading, confirming and deciding whose it is, and the host already has fixed actions that its own
+permissions guard. So a person acts there only through them: the merge (accept a gate), a review that
+requests changes (No-Go, its text the reason), a label (`hold` on a work's pull request, `ready` on a
+case), and a close (of a pull request: a hold; of a case: withdrawn). Anything else, answering a question
+with options included, is said in a session; the host shows the question and says so.
 
 - Input with no effect (a question, a remark, a request that changes nothing, such as trying two
   variants and comparing them) is answered and recorded at once.
@@ -359,7 +396,7 @@ in the wrong place.
 | Decision card during a run | A blocking AI → person message. |
 | Blocked run | A blocking AI → person message whose answer is a fix in the world, not a choice. |
 | Change closed by hand | Taken as a hold by whoever closed it: the hold question goes to them. |
-| Comment, question | A person → AI message with no effect; the AI replies. |
+| Comment, question | In a session, a person → AI message with no effect; the AI replies. Comments on the host are not read. |
 | Try | A person → AI message with no effect; the reply is the comparison. Taking a variant in is a No-Go that says so. |
 | Revising an epic | Before G1, rewriting the draft. After G1, a hold answered with rethink. |
 | Abort | A hold answered with stop. |
@@ -477,7 +514,7 @@ flowchart LR
     LOG[(event log)] --> DER[derived: open messages, whose turn, next step, who holds what]
   end
   S[sessions and skills] -->|append through the CLI| LOG
-  AD[adapters] -->|words, choices| LOG
+  AD[adapters] -->|choices| LOG
   DER -->|presentations, derived state| AD
   AD <-->|host-specific| H[GitHub, tracker, ...]
   DER --> ST[cupola status]
@@ -507,6 +544,7 @@ Every event has the same envelope: its place in the order (one file, ordered by 
 | Group | Event | What it records |
 |---|---|---|
 | Things and links | `case.opened` | Where its text lives in the tracker, and where it came from. |
+| | `case.readied`, `case.unreadied` | A person marked a case ready to be worked on, or took that back. |
 | | `case.linked`, `case.unlinked` | A case tied to a work, or untied. |
 | | `case.resolved` | Met, not met, or withdrawn, with the reason. |
 | | `work.created` | Kind, component, where it came from, its cases; for an operation, its runbook and parameters. Operations the release creates are this event too. |
@@ -516,7 +554,7 @@ Every event has the same envelope: its place in the order (one file, ordered by 
 | | `phase.finished` | The outcome (done, redo from a named phase, blocked, needs a resource, later phases skipped) and a note. |
 | | `outside.created`, `outside.cleaned` | Something made outside the repositories (a cloud resource, say), and its cleanup. |
 | | `step.recorded` | One runbook step of an operation: its result, its checks, any stop or undo, any departure with the reason, and whether it was the last step. |
-| Talk | `words.received` | A person's words as written: author, text, target, host ID. |
+| Talk | `words.received` | A person's words as written in a session: author, text, target. |
 | | `words.interpreted` | How the AI read them: a reply only, a proposed answer to a message, or a proposed hold. |
 | | `message.opened` | An AI → person message: its kind (gate, question, blocked, hold question, confirmation of a reading, follow-up to a No-Go, reply), blocking, addressee, options, recommendation. |
 | | `choice.made` | The option chosen on a message, by whom, and why. |
@@ -599,10 +637,10 @@ once every spec is accepted, so that a person is never left guessing what is goi
 
 ### Adapters
 
-There is no server, so a code host shows only what the CLI last synced. A person's comment, reaction or
-merge is read, and answered on the host, at the AI's next run, which always runs `cupola sync`; the
-skills' reports say so after any person's action. On GitHub a person answers with a comment `/cupola
-<option> [reason]`, or 👍/👎 on a confirmation.
+There is no server, so a code host shows only what the CLI last synced. A person's merge, review, label
+or close is read, and answered on the host, at the AI's next run, which always runs `cupola sync`; the
+skills' reports say so after any person's action. Comments and reactions are not read (see
+[How people talk](#how-people-talk)).
 
 Cupola depends on git and cc-sdd, and on nothing else. Cupola keeps the events; adapters connect them
 to the code host and the tracker. The coupling is loose: Cupola speaks only in abstract terms, and how a host shows and captures them is the adapter's
@@ -611,12 +649,12 @@ own business.
 - **Out, from Cupola**: *presentations* (a message and its options as abstract keys, such as `confirm`
   and `cancel`) and the *derived state* of each work (whether a blocking message is open, whose turn
   it is, what is open). Cupola never says how to render them.
-- **In, to Cupola**: *words* (author, target, text, host ID), raw input for the AI to interpret, and
-  *choices* (author, message, option key). A person's words in a session reach the log through the CLI
-  the same way. Host input is ingested once, deduplicated by host ID, with where it came from; after
-  that its origin makes no difference.
-- **Inside the adapter**: everything host-specific. For example, the GitHub adapter shows a `confirm`
-  option as a comment asking for a 👍, turns a 👍 on it into the choice `confirm`, and keeps a change a
+- **In, to Cupola**: from a host, *choices* only (author, message, option key, and a reason where the
+  option takes one), read from its fixed actions: merges, reviews that request changes, labels, closes.
+  *Words* (author, target, text) come only from a session, through the CLI. Host input is ingested once,
+  deduplicated by host ID, with where it came from; after that its origin makes no difference.
+- **Inside the adapter**: everything host-specific. For example, the GitHub adapter turns a review that
+  requests changes into the choice `reject` with the review's text as the reason, and keeps a change a
   draft exactly while a blocking message is open (the change's own gate message, which waits for the
   merge, does not count) or while the AI is redoing the work behind it (its gate message is closed, the
   base moved or a No-Go sent it back, and no new one is open yet: the pull request says "The AI is
@@ -627,9 +665,8 @@ own business.
   of reacting to single events, so a missed or repeated run corrects itself.
 - **For a person who only sees GitHub.** From derived state alone (and the host), the GitHub adapter also
   shows, so that nobody is left guessing:
-  (1) *Reading is acknowledged.* Every comment of a person's it ingests as words or a command, and every
-  message comment a 👍/👎 on which it read as a choice, gets a 👀 from the account Cupola runs as, once
-  (not again if that account already reacted; a failed reaction is a warning). (2) *Moves are said.* A short
+  (1) *Comments are said to be unread.* Every message comment says that comments are not read and how to
+  act instead (the merge, a review, a label, or a session). (2) *Moves are said.* A short
   comment, once per occurrence (its own marker): a hold took effect ("Paused at your request; the pull
   request is a draft until you answer below"); a go-on made the pull request ready again ("Resumed ...");
   the last spec of an epic with two or more specs was accepted and the release gate is not open yet ("Both
@@ -649,15 +686,16 @@ own business.
   revision of it. After a No-Go `cupola status` says what to do about it ("Rewrite the plan to answer the
   refusal: ..." for G1, "Redo what was refused: ..." for G2 and G3). (5) *Plain wording.* The reason
   line ("Add a reason after the option ...") appears only on a message that has a recommendation or a stop
-  option; a confirmation says only "👍 to confirm, 👎 to cancel, or just write what you meant"; the hold
-  question says what each option does to the pull request; a confirmation or hold question a person raised
-  says what it waits for ("Waiting for you: ...") rather than a bare "The work waits for an answer"; whom a
+  option; the hold
+  question says what each option does to the pull request and that it is answered in a session (removing
+  the `hold` label is go on); a question a person raised says what it waits for ("Waiting for you: ...")
+  rather than a bare "The work waits for an answer"; whom a
   message is asked of is left out when it is the pull request's author or the only person who has taken part. The description of
   every gate's pull request carries, once, a short glossary (what the gate is for: "G1: do we start
   this?", "G2: is this piece good?", "G3: release everything"; "No-Go = refuse") and what to do about
   conflicts; it mentions being a draft only when it is one. It says, in the same words at all three gates
-  except the gate's noun, that `/cupola reject <what to change>` is also how to ask for a change before the
-  start, acceptance or release: it is not a hard stop, the AI revises and asks again. G1 says in plain words
+  except the gate's noun, that a review that requests changes, saying what to change, is also how to ask for
+  a change before the start, acceptance or release: it is not a hard stop, the AI revises and asks again. G1 says in plain words
   how each spec is planned ("Planned as: api: quick path; ui: full design path"), built in core from the
   epic's specs, never the names of the modes. (6) *No silence.* An open change that still has no pull request after
   reconcile, or whose host call failed, is a warning that names the change; "a pull request already exists
@@ -669,7 +707,7 @@ own business.
   together with the `## How to try` section of each note the gate text points to (read from the head
   branch with git, cut at a sensible length with "…see the file", and a link to the file on the host); a
   missing file or section adds nothing. The gate's comment is only a short line ("Waiting for your answer:
-  merge to accept, or comment `/cupola reject <what was wrong, and where to restart>`"). (9) *Conflicts are
+  merge to accept, or request changes in a review, saying what was wrong and where to restart"). (9) *Conflicts are
   explained.* When the host says a G2 or G3 pull request conflicts, one notice per state of its branch says
   why (the base moved, e.g. another part of the epic was merged first) and that the AI takes it in the next
   time it runs; a G2 description says in advance that this may happen while other specs of the epic are
@@ -679,9 +717,9 @@ own business.
   ..." and the release note adds that the branches `epic/<id>` and `spec/<id>/*` can be deleted on the host
   when they still exist (nothing is deleted). A notice whose reason is over is edited to "Closed" with its
   old text quoted (the pause, the "all accepted" note, a conflict, a draft). Whenever a pull request is made a
-  draft for a question, a notice names it and says how to answer. (11) *A command that did not count gets a
-  reply*, once: an unrecognized `/cupola ...` lists what can be answered here; an answer that needs a reason
-  and has none says so.
+  draft for a question, a notice names it and says how to answer. (11) *A No-Go without a reason gets a
+  reply*, once: a review that requests changes with no text is asked about in a session, and the pull
+  request says so.
 - **Cupola still judges.** It checks every choice (the message is open, the key is one of its options,
   the author may answer) and counts only trusted authors, decided at derivation so that changing the
   trust settings needs no re-ingesting. Adapters declare what they can do; where none can capture a

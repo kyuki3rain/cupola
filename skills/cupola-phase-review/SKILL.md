@@ -39,8 +39,8 @@ unusable one is a finding to fix (`redo` from `impl`).
    failure is a finding (`redo` from `impl`, or from `model` when the model is what is wrong). An entry that
    names a model is tested by the conformance test as well as by the tests tagged with its ID. In a catalog
    run, which changes no production code, logic that is not a pure core is not a finding to fix: report it
-   as a finding of the outcome (`findings`, as the catalog phases do), and the CLI opens an epic to separate
-   it.
+   as a case candidate of `kind` `structure` in the outcome (`candidates`, as the catalog phases do), which
+   the CLI files in the backlog.
 2. Triage each finding, in this order:
    - Already answered by the work (the requirements, the design, the tests)? Note where, and drop it.
    - Would it change a goal or a contract, conflict with a person's decision, or need a person to change the
@@ -68,8 +68,9 @@ unusable one is a finding to fix (`redo` from `impl`).
 When `given` has `catalog` (no `epic` or `spec`), the reviewer reads the catalog's entries against the code and the
 decisions (`given.decisions`) instead of goals: every entry must be true of the code today (not what someone wishes
 it did), precise and testable, tied to a tagged test that a mutation breaking the entry would fail, and not a
-duplicate; behavior the decisions leave out (`epic`, `nothing`) must not be in the catalog; behavior that looks
-wrong and is not in the decisions must not be recorded as right. The diff is the catalog's folder and the tests;
+duplicate; everything the component does is recorded as the code does it, what looks wrong included; behavior
+that looks wrong and has no case candidate yet is reported as one (`candidates` in the outcome), never left
+out or recorded as what someone wishes. The diff is the catalog's folder and the tests;
 production code must not differ from the base at all. Findings go back as `redo` from `pin` (an entry or its test)
 or `draft` (an area is missing or wrong), in the last round too. Notes: `<given.notes>/review.md`.
 
