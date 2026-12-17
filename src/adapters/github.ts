@@ -396,9 +396,19 @@ export function describeChange(
   const paths = [...new Set(gateText?.match(NOTE_PATH) ?? [])];
   const judged: string[] = [];
   if (c.gate === "G1") {
-    if (extras.epicLayer && extras.epicLayer.length > 0) judged.push("", ...extras.epicLayer);
+    // How each spec is built is a choice the AI made: said before the epic's words, which may be cut.
     if (parts.plannedAs.length > 0)
-      judged.push("", t.pathsDefined, "", t.plannedAs(parts.plannedAs));
+      judged.push(
+        "",
+        `## ${t.plannedHeading}`,
+        "",
+        t.pathsDefined,
+        "",
+        ...t.plannedAs(parts.plannedAs),
+        "",
+        t.plannedLead,
+      );
+    if (extras.epicLayer && extras.epicLayer.length > 0) judged.push("", ...extras.epicLayer);
   } else {
     // A spec's goal is the lead already: said again it only pushes what to look at down.
     if (parts.delivers.length > 0 && !(c.gate === "G2" && parts.delivers.length === 1))

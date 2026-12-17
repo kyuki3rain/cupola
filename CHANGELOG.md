@@ -25,6 +25,8 @@ them forward when a second method exists.
 - docs/model.md lists, as open points, what the behavior models do not cover: the core is held to a model's properties only on the states its traces reach, and ordering and concurrency across components are not modeled.
 - Attack the premise. When a phase is sent back for a failure an earlier attempt already tried to fix, it writes the premise those fixes shared, tests it, and fixes it where it was set (or is blocked, when the premise is a goal or a person's decision), instead of a third fix of the same kind.
 
+- The start gate says, in a section of its own before the epic's words, that the AI chose how each part is built, one line each (quick path or full design path, by goal), and that a review requesting changes is how to ask for the other way. It was one line at the end, after the epic's words.
+
 ### Fixed
 
 - An epic is no longer said to be released when the first of its specs passes G2 while the others have not started: adapter runs read each epic's spec list from its document, as the rest of Cupola does. The release note is also checked against a fresh read of the comments, so two sessions do not both post it.

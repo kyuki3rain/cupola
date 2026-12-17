@@ -500,8 +500,8 @@ in the wrong place.
   blocking `blocked` message, and an operation can propose a runbook change (a non-blocking message).
 - **A catalog's decisions travel with the work.** The decisions made beforehand are written into
   `work.created` as the decisions file. The run reads them and never asks. Behavior it meets that was not
-  decided and looks wrong is left out, and a minimal epic (one spec, one goal) is created for it, from the
-  finding, and stops at G1; it is linked to the same cases.
+  decided and looks wrong is recorded as the code does it, and filed as a case candidate in the backlog
+  (see [catalog](#catalog)); a catalog never creates an epic.
 - **The catalog is not locked.** Two works that change one component's catalog run together. A git
   merge catches a textual conflict but not a semantic one (an entry recorded for behavior the other side
   changed, in lines git merges cleanly); the tests tied to the entries catch it instead, at the re-check
@@ -517,8 +517,6 @@ in the wrong place.
 - **A failed epic accept** redoes the specs it names or opens a blocking message about the epic.
 - **An ADR names its message** (`from: message <id>`); whether one exists is read from the ADR files,
   not from the log.
-- A catalog finding becomes a thin epic (one check spec, one goal whose verification the agent
-  supplies) that stops at G1.
 - **Trust** is a list of logins in the configuration; with none, or with no adapter that can judge host
   accounts, everyone counts.
 
@@ -715,9 +713,9 @@ own business.
   this?", "G2: is this piece good?", "G3: release everything"; "No-Go = refuse") and what to do about
   conflicts; it mentions being a draft only when it is one. It says, in the same words at all three gates
   except the gate's noun, that a review that requests changes, saying what to change, is also how to ask for
-  a change before the start, acceptance or release: it is not a hard stop, the AI revises and asks again. G1 says in plain words
-  how each spec is planned ("Planned as: api: quick path; ui: full design path"), built in core from the
-  epic's specs, never the names of the modes. (6) *No silence.* An open change that still has no pull request after
+  a change before the start, acceptance or release: it is not a hard stop, the AI revises and asks again. G1 says, in a section
+  of its own before the epic's words, that the AI chose how each spec is built, one line each ("Quick path:
+  <goal>", "Full design path: <goal>"), built in core from the epic's specs, never the names of the modes. (6) *No silence.* An open change that still has no pull request after
   reconcile, or whose host call failed, is a warning that names the change; "a pull request already exists
   for that branch" from the host's create call is success (the existing one is used). (7) *Language.* All of
   this is written in the configured language (English and Japanese are provided; any other falls back to

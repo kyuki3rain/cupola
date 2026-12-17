@@ -103,8 +103,11 @@ export interface Texts {
   choicesHeading: string;
   choicesLead: string;
   wentWith(choice: string): string;
-  /** What each spec is planned as, in goals: `items` are `[goal, "quick" | "full"]`. */
-  plannedAs(items: [string, "quick" | "full"][]): string;
+  /** The start gate's section on how each spec is built: its heading and lead, then one line for each. */
+  plannedHeading: string;
+  plannedLead: string;
+  /** What each spec is planned as, in goals, one line each: `items` are `[goal, "quick" | "full"]`. */
+  plannedAs(items: [string, "quick" | "full"][]): string[];
   /** Where "How to try" is when the pull request cannot show it. */
   followNote(path: string): string;
   /** The block of how to answer, and its first lines. */
@@ -260,8 +263,12 @@ const EN: Texts = {
   choicesHeading: "Choices already made",
   choicesLead: "Nothing to decide unless you disagree with these:",
   wentWith: (choice) => `We went with: ${choice}. Say so if you disagree.`,
+  plannedHeading: "How each part is built (the AI chose this)",
+  plannedLead: "If a part needs the other way, request changes in a review and say so.",
   plannedAs: (items) =>
-    `Planned as: ${items.map(([goal, path]) => `${goal}: ${path === "full" ? "full design path" : "quick path"}`).join("; ")}.`,
+    items.map(
+      ([goal, path]) => `- ${path === "full" ? "Full design path" : "Quick path"}: ${goal}`,
+    ),
   followNote: (path) =>
     `To judge it, follow "How to try" in ${code(path)} (on this pull request's branch).`,
   howToAnswer: "How to answer",
@@ -423,8 +430,12 @@ const JA: Texts = {
   choicesHeading: "すでに決めたこと",
   choicesLead: "次の点は、ご異論がなければ決めていただくことはありません。",
   wentWith: (choice) => `こう進めます: ${choice}。ご異論があればお知らせください。`,
+  plannedHeading: "進め方（AI が決めました）",
+  plannedLead: "別の進め方がよい部分があれば、レビューで変更を求めて、そう書いてください。",
   plannedAs: (items) =>
-    `進め方: ${items.map(([goal, path]) => `${goal}: ${path === "full" ? "フルデザインパス" : "クイックパス"}`).join("; ")}。`,
+    items.map(
+      ([goal, path]) => `- ${path === "full" ? "フルデザインパス" : "クイックパス"}: ${goal}`,
+    ),
   followNote: (path) =>
     `確認するには、このプルリクエストのブランチにある ${code(path)} の「試し方」に従ってください。`,
   howToAnswer: "答え方",
