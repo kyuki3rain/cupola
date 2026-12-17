@@ -120,6 +120,10 @@ export function commitWork(worktree: string, branch: string, file: string, text:
 
 export const S1 = ["--session", "s1"];
 
+/** A note for people as a phase writes it: its "How to try" is what `run record` checks. */
+export const NOTE =
+  "# note\n\n## How to try\n\n1. run: `cupola --version` -> you see: the version.\n";
+
 /** Runs the four light phases as the spec runner and its fresh agents do; returns the phases in the order given. */
 export async function runPhases(
   w: World,
@@ -135,7 +139,9 @@ export async function runPhases(
     expect(next.json.kind, next.out).toBe("phase");
     seen.push(next.json.phase);
     const { worktree, branch, note } = next.json.given;
-    if (next.json.phase === "note") commitWork(worktree, branch, note, "# note\n");
+    if (next.json.phase === "note") commitWork(worktree, branch, note, NOTE);
+    if (next.json.phase === "impl")
+      commitWork(worktree, branch, `${next.json.given.notes}/impl.md`, NOTE);
     if (next.json.phase === "build" || next.json.phase === "impl")
       for (const [file, text] of Object.entries(files)) commitWork(worktree, branch, file, text);
     const rec = await cupola(w, ["run", "record", target, ...S1], {

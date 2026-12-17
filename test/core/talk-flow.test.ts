@@ -2,7 +2,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { forgetRemotes } from "../../src/git.js";
-import { commitWork, cupola, EPIC, git, merge, S1, type World, world } from "./world.js";
+import { commitWork, cupola, EPIC, git, merge, NOTE, S1, type World, world } from "./world.js";
 
 /**
  * Talk and hold on a bare origin: words are recorded and moved nothing; the AI's reading is
@@ -73,7 +73,7 @@ describe("hold, the hold question, and what follows", () => {
 
     // A phase is in flight when alice says wait: it finishes and is recorded normally.
     const note = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
-    commitWork(note.json.given.worktree, note.json.given.branch, note.json.given.note, "# note\n");
+    commitWork(note.json.given.worktree, note.json.given.branch, note.json.given.note, NOTE);
     expect(note.json.phase).toBe("note");
     await holdByWords(w);
     // While the confirmation was open the run was blocked; held, it stops at the boundary.
@@ -162,7 +162,7 @@ describe("hold, the hold question, and what follows", () => {
     const w = world();
     await started(w);
     const note = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
-    commitWork(note.json.given.worktree, note.json.given.branch, note.json.given.note, "# note\n");
+    commitWork(note.json.given.worktree, note.json.given.branch, note.json.given.note, NOTE);
     await cupola(w, ["run", "record", "csv-export/api", ...S1], { stdin: { outcome: "done" } });
 
     await holdByWords(w);

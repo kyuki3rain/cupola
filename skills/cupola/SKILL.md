@@ -97,6 +97,7 @@ the person wrote in; they may write in any language and you read it.
      words and who said them. Do not interpret them yourself.
    - **A choice that departed from the recommendation**, or a decision made outside Cupola: `cupola-adr`.
    - **Setting the project up** or its steering (the operations profile, the design principles): `cupola-init`;
+     learning from the runs so far (a mistake they keep making): `cupola-init lessons`;
      a component's end-to-end environments: `cupola-e2e-setup <component>`.
    - **Anything else**: say so, and name the closest route.
 2. Never route two things at once. If the request holds several changes, say how you split it and route

@@ -1,14 +1,22 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { existingWorktree } from "../commands/worktree.js";
 import { type Paths, pathsAt } from "../config.js";
 import { E2E_PROFILE } from "../e2e.js";
 import { fetchBranches, git } from "../git.js";
 import { abortTakeIn, baseAhead, ensureEpicBranch, type TakeIn, takeIn } from "./branches.js";
 import { catalogsLeft, releaseCatalogs } from "./catalog-locks.js";
 import { type CatalogOverlap, catalogOverlap, overlapNote } from "./catalog-overlap.js";
+import {
+  ACCEPTANCE_CHANGED,
+  acceptanceChanges,
+  howToTryProblems,
+  unlistedChanges,
+} from "./checks.js";
 import { appendEvent, type Ctx } from "./ctx.js";
 import type { OpenMessage, Request } from "./derive.js";
 import {
@@ -22,7 +30,7 @@ import {
   unknownNeeds,
 } from "./e2e-locks.js";
 import { type EpicDoc, type EpicSpec, goalOf, hasEpicBranch } from "./epic-doc.js";
-import { type About, aboutKey } from "./events.js";
+import { type About, aboutKey, type Event } from "./events.js";
 import { CAME_IN, CAME_IN_END, changedSince, openGate } from "./gates.js";
 import { reconcileHolder, whereIAm } from "./holders.js";
 import { fetchDefaultBranch, pushedBranch } from "./merges.js";
@@ -55,7 +63,7 @@ import {
 import { type Place, placeOf, placesOfEpic, rootOfPlace } from "./places.js";
 import { type EpicPlan, type Plan, planCatalog, planEpic, planSpec, specAbout } from "./plan.js";
 import { loadState, type State } from "./state.js";
-import { ensureWorktree, removeTree, treeLeft } from "./trees.js";
+import { assertPushed, ensureWorktree, removeTree, treeLeft } from "./trees.js";
 import { waitUntil } from "./wait.js";
 
 /**
@@ -751,7 +759,11 @@ export async function runNextSpec(ctx: Ctx, work: string, specId: string, lock: 
   }
 
   const paths = await pathsAt(ctx.root);
-  await appendEvent(ctx, "phase.started", about, { phase: plan.phase, session: ctx.session });
+  await appendEvent(ctx, "phase.started", about, {
+    phase: plan.phase,
+    session: ctx.session,
+    head: await git(worktree, ["rev-parse", "HEAD"]),
+  });
   // A phase that may need environments is told where the profile is, whether or not it needs one yet.
   const e2e =
     granted?.profile ??
@@ -1435,6 +1447,12 @@ export async function runRecord(ctx: Ctx, work: string, specId: string, raw: unk
     if (!SKIPPABLE.includes(s) || phases.indexOf(s) <= at)
       throw new Error(`${s} cannot be skipped from ${phase} (${SKIPPABLE.join(", ")}, after it)`);
   }
+  let head: string | undefined;
+  if (o.outcome === "done" || o.outcome === "redo") {
+    const main = (await placeOf(ctx, spec.component)).main;
+    await assertPushed(main, specBranch(work, specId));
+    if (o.outcome === "done") head = await checkRecorded(ctx, st, work, spec, phase, phases, main);
+  }
   let resources: string[] = [];
   if (o.outcome === "needs-resource") {
     const place = await placeOf(ctx, spec.component);
@@ -1455,6 +1473,7 @@ export async function runRecord(ctx: Ctx, work: string, specId: string, raw: unk
     phase,
     outcome,
     ...(o.note ? { note: o.note } : {}),
+    ...(head ? { head } : {}),
   });
   if (o.skip && o.skip.length > 0)
     await appendEvent(ctx, "phase.finished", about, {
@@ -1482,6 +1501,86 @@ export async function runRecord(ctx: Ctx, work: string, specId: string, raw: unk
     ...(blockedMessage ? { message: blockedMessage } : {}),
     next: next.kind === "phase" ? { kind: "phase", phase: next.phase } : describePlan(next),
   };
+}
+
+/**
+ * The checks of a finished phase's work (docs/model.md, "Checks on recorded work"): from the phase
+ * that writes the note for people on, its `## How to try` is fit to show; after a full spec's
+ * acceptance phase, the tests it wrote blind are kept, or listed in the implementation note with why.
+ * Returns the commit the work stands at, which the log keeps.
+ */
+async function checkRecorded(
+  ctx: Ctx,
+  st: State,
+  work: string,
+  spec: EpicSpec,
+  phase: string,
+  phases: readonly string[],
+  main: string,
+): Promise<string | undefined> {
+  const tree = await existingWorktree(main, specBranch(work, spec.id));
+  if (!tree) return undefined;
+  const head = await git(tree, ["rev-parse", "HEAD"]);
+  const paths = await pathsAt(ctx.root);
+  const at = phases.indexOf(phase);
+  const problems: string[] = [];
+  const writer = phases.includes("note") ? "note" : "impl";
+  if (at >= phases.indexOf(writer)) {
+    const file = noteFile(paths, work, spec);
+    const ids = [work, ...(st.docs.get(work)?.specs.map((s) => s.id) ?? [])];
+    const found = howToTryProblems(await readIn(tree, file), ids);
+    if (found.length > 0) problems.push(`${file}: ${found.join("; ")}`);
+  }
+  const range = phases.includes("acceptance")
+    ? at > phases.indexOf("acceptance")
+      ? acceptanceRange(st.plain, specAbout(work, spec.id))
+      : undefined
+    : undefined;
+  if (range) {
+    const own = `${specDir(paths, work, spec.id)}/`;
+    const epicDir = `${paths.epics}/${work}/`;
+    const changed = await acceptanceChanges(tree, range, head, (p) => p.startsWith(epicDir));
+    const impl = `${own}notes/impl.md`;
+    const unlisted = unlistedChanges(changed, await readIn(tree, impl));
+    if (unlisted.length > 0)
+      problems.push(
+        `the acceptance tests written blind changed after they were written (${unlisted.join(", ")}): put them back, or, only when a test is wrong (never when a goal is inconvenient), list each file under \`## ${ACCEPTANCE_CHANGED}\` in ${impl} with why`,
+      );
+  }
+  if (problems.length > 0)
+    throw new Error(
+      `${problems.join(". ")}. Fix it, commit and push, then record the outcome again`,
+    );
+  return head;
+}
+
+/** The commits the latest finished acceptance phase of a spec ran between, when the log has them. */
+function acceptanceRange(events: Event[], about: About): { from: string; to: string } | undefined {
+  const key = aboutKey(about);
+  let from: string | undefined;
+  let range: { from: string; to: string } | undefined;
+  for (const e of events) {
+    if (aboutKey(e.about) !== key) continue;
+    if (e.kind === "phase.started" && e.phase === "acceptance") from = e.head;
+    else if (
+      e.kind === "phase.finished" &&
+      e.phase === "acceptance" &&
+      e.outcome.kind === "done" &&
+      from &&
+      e.head
+    )
+      range = { from, to: e.head };
+  }
+  return range;
+}
+
+/** A file in a worktree, or undefined when it is not there. */
+async function readIn(tree: string, file: string): Promise<string | undefined> {
+  try {
+    return await readFile(join(tree, file), "utf8");
+  } catch {
+    return undefined;
+  }
 }
 
 // --- run finish -----------------------------------------------------------

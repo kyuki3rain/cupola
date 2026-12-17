@@ -6,6 +6,19 @@ them forward when a second method exists.
 
 ## Unreleased
 
+### Added
+
+- `cupola-init lessons`. It reads what the runs left (review rounds, redo reasons, tests added after a mutation survived, changed acceptance tests, ADRs, reverts), groups what went wrong into classes that happened at least twice, and proposes for each the highest fix that works: a check in the project that fails on the past instance (created as an epic, which stops at G1), a design principle only where judgment is needed, or nothing. A class the method itself made easy is reported, generalized, to bring back to Cupola.
+
+### Changed
+
+- `run record` refuses a finished phase (`done` or `redo`) of a spec or a catalog while its worktree has uncommitted changes or commits origin does not have, saying what to do. Every phase skill already said to commit and push first; now the CLI checks it, and the runner asks the same agent once to fix it.
+- Review findings are proven by a run. The reviewer gives each finding the command it ran, what it printed, and what the goals require instead (a finding about the shape of the change gives its file and line); the review phase runs each one again and declines what it cannot show. A finding sent back carries its command, so the implementation turns it into a test. The light spec's review follows the same rule. No findings is a valid result.
+- `run record` refuses a spec's finished phase whose note for people is not fit to show: from the phase that writes it on, its `## How to try` must have a command in backticks, read no exit code with `$?`, and name no goal ID or hyphenated epic or spec ID outside code (a file or command in backticks may carry the work's name).
+- `run record` refuses a full spec's phase after the acceptance phase when a line of the tests written blind changed or went, unless the file is listed, with why, under `## Acceptance tests changed` in the implementation note. Tests added around them are fine, and so is what a formatter rewrites (wrapping, quotes, commas, merged imports). `phase.started` and `phase.finished` record the commit the phase started and ended at, which is how the CLI knows what the acceptance phase wrote.
+- docs/model.md lists, as open points, what the behavior models do not cover: the core is held to a model's properties only on the states its traces reach, and ordering and concurrency across components are not modeled.
+- Attack the premise. When a phase is sent back for a failure an earlier attempt already tried to fix, it writes the premise those fixes shared, tests it, and fixes it where it was set (or is blocked, when the premise is a goal or a person's decision), instead of a third fix of the same kind.
+
 ### Fixed
 
 - `cupola model check` and `cupola model traces` run a model's examples on Quint's TypeScript backend, as they already ran its properties. Quint's default for examples, its Rust backend, downloads an evaluator on first use: offline it failed, and checks started at once could fail together.
