@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { forgetRemotes } from "../../src/git.js";
 import { main } from "../../src/main.js";
-import { commitWork, cupola, EPIC, git, merge, runPhases, S1, world } from "./world.js";
+import { commitWork, cupola, EPIC, git, merge, NOTE, runPhases, S1, world } from "./world.js";
 
 /**
  * The whole flow of one epic with one light spec, on a bare origin: the test
@@ -254,6 +254,7 @@ describe("one epic with one light spec, from its creation to its release", () =>
       { question: "Where is the file kept?", chose: "home", departed: true, why: "many dirs" },
     ]);
     expect(first.json.given.refused).toBeUndefined();
+    commitWork(first.json.given.worktree, first.json.given.branch, first.json.given.note, NOTE);
     await cupola(w, ["run", "record", "csv-export/api", ...S1], { stdin: { outcome: "done" } });
     expect(await runPhases(w, ["build", "verify", "review"])).toEqual([
       "build",
@@ -301,6 +302,70 @@ describe("one epic with one light spec, from its creation to its release", () =>
       stdin: { outcome: "redo", from: "review" },
     });
     expect(bad.code).toBe(1);
+  }, 60_000);
+
+  it("a finished phase is recorded only once its work is committed and pushed", async () => {
+    const w = world();
+    await cupola(w, ["epic", "new", "csv-export", "--file", w.epicFile]);
+    merge(w, "epic/csv-export", "squash");
+    await cupola(w, ["sync"]);
+    await runPhases(w, ["note"]);
+    const build = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
+    const { worktree, branch } = build.json.given;
+    const record = () =>
+      cupola(w, ["run", "record", "csv-export/api", ...S1], { stdin: { outcome: "done" } });
+
+    // A committed file changed and left: refused, naming that file.
+    const note = build.json.given.note as string;
+    writeFileSync(join(worktree, note), "# changed\n");
+    const changed = await record();
+    expect(changed.code).toBe(1);
+    expect(changed.out).toContain(`e.g. ${note}): commit and push`);
+    git(worktree, "checkout", "--", note);
+    // Left uncommitted: refused, saying what to do.
+    writeFileSync(join(worktree, "export.txt"), "csv\n");
+    const dirty = await record();
+    expect(dirty.code).toBe(1);
+    expect(dirty.out).toMatch(/uncommitted changes .*export\.txt.*commit and push/);
+    // Committed but not pushed: refused too.
+    git(worktree, "add", "-A");
+    git(worktree, "commit", "-qm", "export");
+    const unpushed = await record();
+    expect(unpushed.code).toBe(1);
+    expect(unpushed.out).toMatch(/1 commit\(s\) origin does not have: push them/);
+    // Pushed: recorded, and nothing was recorded before.
+    git(worktree, "push", "-q", "origin", `HEAD:refs/heads/${branch}`);
+    const ok = await record();
+    expect(ok.code, ok.err).toBe(0);
+    expect(ok.json.next).toMatchObject({ kind: "phase", phase: "verify" });
+  }, 60_000);
+
+  it("a note's How to try is recorded only once it is fit to show a person", async () => {
+    const w = world();
+    await cupola(w, ["epic", "new", "csv-export", "--file", w.epicFile]);
+    merge(w, "epic/csv-export", "squash");
+    await cupola(w, ["sync"]);
+    const note = await cupola(w, ["run", "next", "csv-export/api", ...S1]);
+    expect(note.json.phase).toBe("note");
+    const { worktree, branch } = note.json.given;
+    const write = (text: string) => commitWork(worktree, branch, note.json.given.note, text);
+    const record = () =>
+      cupola(w, ["run", "record", "csv-export/api", ...S1], { stdin: { outcome: "done" } });
+
+    write("# note\n\nThe design.\n");
+    const missing = await record();
+    expect(missing.code).toBe(1);
+    expect(missing.out).toMatch(/no `## How to try` section.*record the outcome again/);
+    write("# note\n\n## How to try\n\nRun the export for E1 of csv-export and check $?.\n");
+    const shown = await record();
+    expect(shown.code).toBe(1);
+    expect(shown.out).toMatch(/no command to copy/);
+    expect(shown.out).toMatch(/exit code with `\$\?`/);
+    expect(shown.out).toMatch(/internal IDs \(E1, csv-export\)/);
+    write(NOTE);
+    const ok = await record();
+    expect(ok.code, ok.err).toBe(0);
+    expect(ok.json.next).toMatchObject({ kind: "phase", phase: "build" });
   }, 60_000);
 
   it("a blocked phase opens a blocking message, and waits for a person's fix", async () => {

@@ -286,6 +286,7 @@ Cupola はコンポーネント単位で動くので、1 つのリポジトリ�
 | 必要が満たされたか判断する | `cupola-resolve <case>` |
 | おすすめに反して選んだ理由を残す | `cupola-adr` |
 | プロジェクトを整える、ステアリングを変える | `cupola-init` |
+| 実行が繰り返す失敗を起こせなくする | `cupola-init lessons` |
 | e2e 検証を整える | `cupola-e2e-setup <component>` |
 
 フェーズ（`cupola-phase-spec`、`-light`、`-catalog`、`-mutation`、`-doc`、`-review`、`-e2e`、`-accept`、`-reconcile`）は、エージェントが走らせるもので、人は呼びません。

@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { forgetRemotes } from "../../src/git.js";
-import { commitWork, cupola, EPIC, git, merge, runPhases, S1, world } from "./world.js";
+import { commitWork, cupola, EPIC, git, merge, NOTE, runPhases, S1, world } from "./world.js";
 
 /**
  * One full spec on a bare origin: the cc-sdd route, the shared phases (a review that sends it back
@@ -59,6 +59,7 @@ describe("one epic with one full spec", () => {
       if (next.json.phase === "impl") {
         const { worktree, branch } = next.json.given;
         commitWork(worktree, branch, "src/export.txt", `csv ${order.length}\n`);
+        commitWork(worktree, branch, `${next.json.given.notes}/impl.md`, NOTE);
       }
       const rec = await cupola(w, ["run", "record", T, ...S1, "--with-next"], { stdin: outcome });
       expect(rec.code, rec.err).toBe(0);
@@ -226,5 +227,48 @@ describe("one epic with one full spec", () => {
     });
     expect(bad.code).toBe(1);
     expect(bad.out + bad.err).toMatch(/cannot be skipped/);
+  }, 60_000);
+
+  it("refuses a change to the tests written blind unless the implementation note says why", async () => {
+    const w = await started();
+    const next = async (phase: string) => {
+      const n = await cupola(w, ["run", "next", T, ...S1]);
+      expect(n.json.phase, n.out + n.err).toBe(phase);
+      return n.json.given;
+    };
+    const record = () => cupola(w, ["run", "record", T, ...S1], { stdin: { outcome: "done" } });
+    const TEST = "test/export.test.txt";
+
+    const acc = await next("acceptance");
+    commitWork(acc.worktree, acc.branch, TEST, "it exports csv\n  expect header\n");
+    commitWork(acc.worktree, acc.branch, `${acc.notes}/acceptance.md`, "# Acceptance\n");
+    expect((await record()).code).toBe(0);
+    await next("model");
+    expect((await record()).code).toBe(0);
+    await next("design");
+    expect((await record()).code).toBe(0);
+
+    const impl = await next("impl");
+    commitWork(impl.worktree, impl.branch, "src/export.txt", "csv\n");
+    commitWork(impl.worktree, impl.branch, `${impl.notes}/impl.md`, NOTE);
+    commitWork(impl.worktree, impl.branch, TEST, "it exports csv\n  expect no header\n");
+    const changed = await record();
+    expect(changed.code).toBe(1);
+    expect(changed.out).toMatch(
+      /tests written blind changed .*test\/export\.test\.txt.*Acceptance tests changed/,
+    );
+    const why = `${NOTE}\n## Acceptance tests changed\n\n- ${TEST}: the goal has no header line; the test assumed one.\n`;
+    commitWork(impl.worktree, impl.branch, `${impl.notes}/impl.md`, why);
+    expect((await record()).code).toBe(0);
+
+    // Tests added around the blind ones change nothing: the mutation phase records as usual.
+    const mutation = await next("mutation");
+    commitWork(
+      mutation.worktree,
+      mutation.branch,
+      TEST,
+      "it exports csv\n  expect no header\nit exports tsv\n",
+    );
+    expect((await record()).code).toBe(0);
   }, 60_000);
 });

@@ -173,13 +173,15 @@ export const EventSchema = z.discriminatedUnion("kind", [
   /** A rethink ended the spec: what it did is not wanted, and the revised epic no longer lists it. */
   event("spec.dropped", { reason: text }),
   // Progress
-  event("phase.started", { phase: id, session: id }),
+  /** `head`: the commit the phase's worktree stood at, when it has one (where its work starts and ends). */
+  event("phase.started", { phase: id, session: id, head: id.optional() }),
   event("phase.finished", {
     phase: id,
     outcome: Outcome,
     note: text.optional(),
     /** A catalog's phase: the case candidates it found. */
     candidates: z.array(Candidate).optional(),
+    head: id.optional(),
   }),
   event("outside.created", { id, what: text, cleanup: text.optional() }),
   event("outside.cleaned", { outside: id }),

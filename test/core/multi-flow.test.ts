@@ -10,6 +10,7 @@ import {
   git,
   merge,
   mergeIn,
+  NOTE,
   runPhases,
   S1,
   world,
@@ -111,6 +112,7 @@ describe("two specs in one repository, through G3", () => {
     expect(phase.json).toMatchObject({ kind: "phase", phase: "note" });
     expect(phase.json.given).toMatchObject({ base: "epic/shop", repo: "origin" });
     expect(existsSync(join(phase.json.given.worktree, "src/pay.txt"))).toBe(true);
+    commitWork(phase.json.given.worktree, phase.json.given.branch, phase.json.given.note, NOTE);
     await cupola(w, ["run", "record", "shop/migrate", ...S1], { stdin: { outcome: "done" } });
     await runPhases(w, ["build", "verify", "review"], "shop/migrate", {
       ".cupola/runbooks/migrate.md": "# Migrate\n",

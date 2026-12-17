@@ -436,6 +436,7 @@ You mostly give **skills** in Claude Code; they call the CLI themselves.
 | Judge whether a need was met | `cupola-resolve <case>` |
 | Record why you chose against a recommendation | `cupola-adr` |
 | Set the project up, or change its steering | `cupola-init` |
+| Make mistakes the runs repeat impossible | `cupola-init lessons` |
 | Set up e2e verification | `cupola-e2e-setup <component>` |
 
 Phases (`cupola-phase-spec`, `-light`, `-catalog`, `-mutation`, `-doc`, `-review`, `-e2e`, `-accept`,
