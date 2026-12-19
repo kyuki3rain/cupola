@@ -173,5 +173,6 @@ export async function show(ctx: Ctx, f: Facts, waiting: "review" | "merge" | und
     brief: await briefAt(ctx, f),
     status: statusText(f.stage, waiting, f.epic.id),
     ready: waiting === "merge",
+    merged: f.stage === "merged",
   });
 }

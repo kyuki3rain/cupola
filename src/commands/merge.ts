@@ -23,6 +23,7 @@ export async function mergeCommand(ctx: Ctx, epicArg: string | undefined): Promi
   f = await factsOf(ctx, epic);
   if (f.stage !== "merged")
     throw new Error(`${epic.id} をマージしたはずが、${ctx.base} に入っていません`);
+  await show(ctx, f, undefined);
   if (await isClean(wt)) await git(ctx.root, ["worktree", "remove", wt]);
   await fetch(ctx.root);
   console.log(`${epic.id} を ${ctx.base} にマージしました`);

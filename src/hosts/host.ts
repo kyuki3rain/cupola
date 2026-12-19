@@ -12,6 +12,8 @@ export interface EpicView {
   status: string;
   /** Out of draft: refactored, green and waiting for the go-ahead to merge. */
   ready: boolean;
+  /** Already in the base: only the status is brought up to date. */
+  merged: boolean;
 }
 
 /**

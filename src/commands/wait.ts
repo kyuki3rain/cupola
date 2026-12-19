@@ -1,6 +1,6 @@
 import { missingBriefHeadings } from "../core/epic.ts";
 import { closingOf, describeRound, roundOf } from "../core/review.ts";
-import { briefAt, type Ctx, factsOf, resolveEpic, show, worktreeOf } from "../epics.ts";
+import { briefAt, type Ctx, type Facts, factsOf, resolveEpic, show, worktreeOf } from "../epics.ts";
 import { git, hasOrigin, isClean } from "../git.ts";
 import { describeResult, green } from "../runner/run.ts";
 import { testCheckout } from "./test.ts";
@@ -21,7 +21,7 @@ export async function waitCommand(ctx: Ctx, epicArg: string | undefined, timeout
   let f = await factsOf(ctx, epic);
   if (f.stage === "creating")
     throw new Error(`${epic.id} はまだエピックではありません（cupola epic）`);
-  if (f.stage === "merged") return done("マージされています");
+  if (f.stage === "merged") return merged(ctx, f, "マージされています");
   if (f.stage === "fixing") {
     // The round is read again from the record, so whoever picks the fix up sees the same words.
     const last = closingOf(f.reviews, f.head);
@@ -42,7 +42,7 @@ export async function waitCommand(ctx: Ctx, epicArg: string | undefined, timeout
     for (;;) {
       const closing = closingOf(f.reviews, head);
       if (closing) return done(describeRound(roundOf(f.reviews, closing)));
-      if (f.stage === "merged") return done("マージされています");
+      if (f.stage === "merged") return merged(ctx, f, "マージされています");
       if (Date.now() > until) return later();
       await sleep(interval);
       f = await factsOf(ctx, epic);
@@ -58,7 +58,7 @@ export async function waitCommand(ctx: Ctx, epicArg: string | undefined, timeout
   const url = await show(ctx, f, "merge");
   console.log(`マージの合図を待っています${url ? `: ${url}` : ""}`);
   for (;;) {
-    if (f.stage === "merged") return done("マージされました");
+    if (f.stage === "merged") return merged(ctx, f, "マージされました");
     if (Date.now() > until) return later();
     await sleep(interval);
     f = await factsOf(ctx, epic);
@@ -66,6 +66,11 @@ export async function waitCommand(ctx: Ctx, epicArg: string | undefined, timeout
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** The epic is in the base: its window says so, then the wait is over. */
+const merged = async (ctx: Ctx, f: Facts, text: string) => {
+  await show(ctx, f, undefined);
+  return done(text);
+};
 const done = (text: string) => {
   console.log(text);
   return 0;

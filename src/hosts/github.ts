@@ -195,6 +195,7 @@ export async function githubHost(root: string): Promise<Host> {
     async show(view) {
       const body = `${view.brief?.trim() || "（ブリーフはまだありません）"}\n\n${MARK("brief")}`;
       let pr = await pullOf(view.epic);
+      if (!pr && view.merged) return undefined;
       if (!pr) {
         const create = (draft: boolean) =>
           api<Pull>(root, "POST", `${repo}/pulls`, {
@@ -214,7 +215,6 @@ export async function githubHost(root: string): Promise<Host> {
       } else if (pr.state === "open" && (pr.body ?? "").trim() !== body.trim()) {
         await api(root, "PATCH", `${repo}/pulls/${pr.number}`, { body });
       }
-      if (pr.state !== "open") return pr.html_url;
       // One status comment per pull request, edited only when what it says changes.
       const status = `${view.status}\n\n${MARK("status")}`;
       const comments = await all<CommentJson>(root, `${repo}/issues/${pr.number}/comments`);
@@ -223,7 +223,7 @@ export async function githubHost(root: string): Promise<Host> {
       else if (String(mine.body).trim() !== status.trim()) {
         await api(root, "PATCH", `${repo}/issues/comments/${mine.id}`, { body: status });
       }
-      if (view.ready && pr.draft) {
+      if (view.ready && pr.state === "open" && pr.draft) {
         // Leaving draft has no REST endpoint; gh's own command does it.
         const r = await run("gh", ["pr", "ready", String(pr.number), "--repo", slug], {
           cwd: root,
