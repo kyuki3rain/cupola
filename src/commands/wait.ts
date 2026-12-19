@@ -22,7 +22,12 @@ export async function waitCommand(ctx: Ctx, epicArg: string | undefined, timeout
   if (f.stage === "creating")
     throw new Error(`${epic.id} はまだエピックではありません（cupola epic）`);
   if (f.stage === "merged") return done("マージされています");
-  if (f.stage === "fixing") throw new Error("request changes の後、まだ直しをコミットしていません");
+  if (f.stage === "fixing") {
+    // The round is read again from the record, so whoever picks the fix up sees the same words.
+    const last = closingOf(f.reviews, f.head);
+    if (last) console.log(describeRound(roundOf(f.reviews, last)));
+    return done("\n直しをコミットしてから、もう一度 cupola wait でレビューに出します");
+  }
   const until = Date.now() + timeoutSec * 1000;
   const interval = ctx.config.mode === "github" ? 20000 : 2000;
 

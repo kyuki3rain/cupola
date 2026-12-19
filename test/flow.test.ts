@@ -71,6 +71,25 @@ test("one epic from a case to the base branch, in local mode", async () => {
   await git(wt, "add", "-A");
   await git(wt, "commit", "-qm", "prototype");
 
+  // A request for changes comes back to the waiting AI, and is read again by whoever picks it up.
+  const first = cupola(wt, "wait", "--timeout", "30");
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(
+    (await cupola(repo, "review", "1", "-c", "もっと丁寧に", "--scenario", "1")).code,
+    0,
+  );
+  assert.equal((await cupola(repo, "review", "1", "-r")).code, 0);
+  assert.match((await first).stdout, /request changes[\s\S]*\[シナリオ 1\] もっと丁寧に/);
+  assert.match(
+    (await cupola(wt, "wait", "--timeout", "1")).stdout,
+    /もっと丁寧に[\s\S]*直しをコミットしてから/,
+  );
+
+  await write(
+    join(wt, ".cupola/epics/1-no-name/brief.md"),
+    "## AI が決めた所\n\nなし\n\n## シナリオで通らない振る舞い\n\nなし\n\n## レビューコメントの振り分け\n\n- 「もっと丁寧に」: ケースの言葉の外。\n",
+  );
+  await git(wt, "commit", "-qam", "fix");
   const waiting = cupola(wt, "wait", "--timeout", "30");
   await new Promise((r) => setTimeout(r, 1500));
   assert.equal((await cupola(repo, "review", "1", "-c", "いいね", "--scenario", "1")).code, 0);
@@ -78,6 +97,7 @@ test("one epic from a case to the base branch, in local mode", async () => {
   const answered = await waiting;
   assert.equal(answered.code, 0, answered.stderr);
   assert.match(answered.stdout, /approve[\s\S]*\[シナリオ 1\] いいね/);
+  assert.doesNotMatch(answered.stdout, /もっと丁寧に/);
 
   assert.equal((await cupola(repo, "merge", "1")).code, 0);
   await git(repo, "fetch", "-q", "origin");
