@@ -1,7 +1,7 @@
 {
   "name": "@kyuki3rain/cupola",
-  "version": "0.3.0-beta.4",
-  "description": "Skills and a small CLI for an AI-native development workflow on top of cc-sdd",
+  "version": "0.4.0-alpha.0",
+  "description": "A CLI for a UX-driven development flow: cases, epics, prototypes and reviews on git",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -12,33 +12,28 @@
     "cupola": "dist/cli.js"
   },
   "files": [
-    "dist",
-    "templates",
-    "skills",
-    "npm-shrinkwrap.json",
-    "CHANGELOG.md"
+    "dist"
   ],
   "engines": {
-    "node": ">=24"
+    "node": ">=22.18"
   },
   "scripts": {
     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "node --test \"test/**/*.test.ts\"",
     "lint": "biome check .",
     "format": "biome check --write .",
     "prepare": "npm run build"
   },
   "dependencies": {
-    "@informalsystems/quint": "^0.35.0",
-    "fast-xml-parser": "^5.12.1",
-    "yaml": "^2.9.1",
-    "zod": "^4.6.7"
+    "yaml": "^2.9.1"
+  },
+  "optionalDependencies": {
+    "playwright": "^1.66.1"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.8",
     "@types/node": "^24.19.2",
-    "typescript": "^7.0.2",
-    "vitest": "^5.1.0"
+    "typescript": "^7.1.2"
   }
 }

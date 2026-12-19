@@ -1,0 +1,135 @@
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Config } from "../config.ts";
+import { BEHAVIORS, type Behavior, parseBehavior } from "../core/behavior.ts";
+import type { Scenario } from "../core/scenario.ts";
+import { type Driver, SetupError } from "./driver.ts";
+import { httpDriver } from "./http.ts";
+import { stdioDriver } from "./stdio.ts";
+import { webDriver } from "./web.ts";
+
+export function driverFor(config: Config, cwd: string): Driver {
+  if (config.driver === "http") return httpDriver(config.start, cwd);
+  if (config.driver === "stdio") return stdioDriver(config.start, cwd);
+  return webDriver(config.start, cwd);
+}
+
+/** Every behavior in a checkout, in path order. */
+export async function loadBehaviors(cwd: string): Promise<Behavior[]> {
+  const out: Behavior[] = [];
+  const dir = join(cwd, BEHAVIORS);
+  const entrances = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  for (const e of entrances
+    .filter((x) => x.isDirectory())
+    .sort((a, b) => a.name.localeCompare(b.name))) {
+    const files = (await readdir(join(dir, e.name))).filter((f) => /\.ya?ml$/.test(f)).sort();
+    for (const f of files) {
+      const id = `${e.name}/${f.replace(/\.ya?ml$/, "")}`;
+      out.push(parseBehavior(id, await readFile(join(dir, e.name, f), "utf8")));
+    }
+  }
+  return out;
+}
+
+export interface Failure {
+  /** The behavior, or the scenario's step. */
+  where: string;
+  why: string;
+}
+
+export interface Result {
+  behaviors: { id: string; label: string; failures: Failure[] }[];
+  scenarios: { number: number; name: string; failure?: Failure }[];
+}
+
+export const green = (r: Result) =>
+  r.behaviors.every((b) => b.failures.length === 0) && r.scenarios.every((s) => !s.failure);
+
+const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Runs each behavior's examples, each on a fresh component, then each scenario on one component. */
+export async function runAll(
+  driver: Driver,
+  behaviors: Behavior[],
+  scenarios: Scenario[],
+): Promise<Result> {
+  const result: Result = { behaviors: [], scenarios: [] };
+  try {
+    for (const b of behaviors) {
+      const failures: Failure[] = [];
+      for (const ex of b.examples) {
+        const session = await driver.open().catch((e) => e as Error);
+        if (session instanceof SetupError) throw session;
+        if (session instanceof Error) {
+          failures.push({ where: `${b.id}: ${ex.name}`, why: session.message });
+          continue;
+        }
+        try {
+          for (const input of ex.before) await session.send(input);
+          const why = await session.check(ex.output, await session.send(ex.input));
+          if (why) failures.push({ where: `${b.id}: ${ex.name}`, why });
+        } catch (e) {
+          failures.push({ where: `${b.id}: ${ex.name}`, why: reason(e) });
+        } finally {
+          await session.close();
+        }
+      }
+      result.behaviors.push({ id: b.id, label: b.label, failures });
+    }
+    const byId = new Map(behaviors.map((b) => [b.id, b]));
+    for (const s of scenarios) {
+      result.scenarios.push({
+        number: s.number,
+        name: s.name,
+        ...(await runScenario(driver, byId, s)),
+      });
+    }
+  } finally {
+    await driver.dispose();
+  }
+  return result;
+}
+
+async function runScenario(driver: Driver, byId: Map<string, Behavior>, s: Scenario) {
+  const session = await driver.open().catch((e) => e as Error);
+  if (session instanceof SetupError) throw session;
+  if (session instanceof Error)
+    return { failure: { where: `シナリオ ${s.number}`, why: session.message } };
+  try {
+    for (const step of s.steps) {
+      const where = `${step.behavior}: ${step.example}`;
+      const ex = byId.get(step.behavior)?.examples.find((e) => e.name === step.example);
+      if (!ex) return { failure: { where, why: "その振る舞いか例がありません" } };
+      const why = await session
+        .send(ex.input)
+        .then((out) => session.check(ex.output, out))
+        .catch(reason);
+      if (why) return { failure: { where, why } };
+    }
+    return {};
+  } catch (e) {
+    return { failure: { where: `シナリオ ${s.number}`, why: reason(e) } };
+  } finally {
+    await session.close();
+  }
+}
+
+export function describeResult(r: Result): string {
+  const lines: string[] = [];
+  for (const b of r.behaviors) {
+    lines.push(`${b.failures.length === 0 ? "green" : "red  "} ${b.id}（${b.label}）`);
+    for (const f of b.failures) lines.push(`        ${f.where}\n${indent(f.why, 10)}`);
+  }
+  for (const s of r.scenarios) {
+    lines.push(`${s.failure ? "red  " : "green"} シナリオ ${s.number}. ${s.name}`);
+    if (s.failure) lines.push(`        ${s.failure.where}\n${indent(s.failure.why, 10)}`);
+  }
+  if (lines.length === 0) lines.push("振る舞いがまだありません");
+  return lines.join("\n");
+}
+
+const indent = (text: string, n: number) =>
+  text
+    .split("\n")
+    .map((l) => " ".repeat(n) + l)
+    .join("\n");

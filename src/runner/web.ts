@@ -1,0 +1,112 @@
+import type { Browser, Locator, Page } from "playwright";
+import { asRecord } from "./compare.ts";
+import { type Driver, type Session, SetupError } from "./driver.ts";
+import { startServer } from "./process.ts";
+
+// Playwright is an optional dependency: only a web component needs it.
+async function launch(): Promise<Browser> {
+  let pw: typeof import("playwright");
+  try {
+    pw = await import("playwright");
+  } catch {
+    throw new SetupError("web の振る舞いを流すには playwright が要ります（npm i -D playwright）");
+  }
+  try {
+    return await pw.chromium.launch();
+  } catch (e) {
+    const first = (e instanceof Error ? e.message : String(e)).split("\n")[0];
+    throw new SetupError(`ブラウザを起動できません（npx playwright install chromium）: ${first}`);
+  }
+}
+
+type Role = Parameters<Page["getByRole"]>[0];
+
+async function find(page: Page, text: string, kinds: string[]): Promise<Locator> {
+  for (const kind of kinds) {
+    const loc =
+      kind === "label"
+        ? page.getByLabel(text, { exact: true })
+        : kind === "placeholder"
+          ? page.getByPlaceholder(text, { exact: true })
+          : kind === "text"
+            ? page.getByText(text, { exact: true })
+            : page.getByRole(kind as Role, { name: text, exact: true });
+    if ((await loc.count()) > 0) return loc.first();
+  }
+  throw new Error(`画面に「${text}」が見つかりません`);
+}
+
+async function act(page: Page, action: Record<string, unknown>): Promise<void> {
+  const [verb, arg] = Object.entries(action)[0] ?? [];
+  if (verb === "click") return (await find(page, String(arg), ["button", "link", "text"])).click();
+  if (verb === "check") return (await find(page, String(arg), ["checkbox", "label"])).check();
+  if (verb === "uncheck") return (await find(page, String(arg), ["checkbox", "label"])).uncheck();
+  if (verb === "fill") {
+    const [field, value] = Array.isArray(arg) ? arg : [];
+    return (await find(page, String(field), ["label", "placeholder", "textbox"])).fill(
+      String(value ?? ""),
+    );
+  }
+  if (verb === "press") return page.keyboard.press(String(arg));
+  throw new Error(`知らない操作 ${verb}（click / fill / check / uncheck / press）`);
+}
+
+/**
+ * A web page through a browser: input is where to go and what to do there, output what can and
+ * cannot be seen afterwards. A session is one browser context, so storage carries over.
+ */
+export function webDriver(command: string, cwd: string): Driver {
+  let browser: Browser | undefined;
+  return {
+    async open(): Promise<Session> {
+      browser ??= await launch();
+      const server = await startServer(command, cwd);
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      let opened = false;
+      return {
+        async send(input) {
+          const x = asRecord(input, "input");
+          if (typeof x.goto === "string" || !opened) {
+            await page.goto(server.url + (typeof x.goto === "string" ? x.goto : "/"));
+            opened = true;
+          }
+          for (const a of (x.do ?? []) as unknown[])
+            await act(page, asRecord(a, "input.do の操作"));
+          return page;
+        },
+        async check(expected) {
+          const want = asRecord(expected, "output");
+          const unknown = Object.keys(want).filter((k) => !["see", "not_see"].includes(k));
+          if (unknown.length > 0)
+            return `output に知らない項目 ${unknown.join(", ")}（see / not_see）`;
+          const out: string[] = [];
+          for (const t of (want.see ?? []) as string[]) {
+            const loc = page.getByText(String(t), { exact: true }).first();
+            try {
+              await loc.waitFor({ state: "visible", timeout: 3000 });
+            } catch {
+              out.push(`見えるはずの「${t}」が見えません`);
+            }
+          }
+          for (const t of (want.not_see ?? []) as string[]) {
+            const loc = page.getByText(String(t), { exact: true });
+            try {
+              await loc.first().waitFor({ state: "hidden", timeout: 3000 });
+            } catch {
+              out.push(`見えないはずの「${t}」が見えています`);
+            }
+          }
+          return out.length > 0 ? out.join("\n") : undefined;
+        },
+        async close() {
+          await context.close();
+          await server.stop();
+        },
+      };
+    },
+    async dispose() {
+      await browser?.close();
+    },
+  };
+}

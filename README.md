@@ -1,44 +1,119 @@
 # Cupola
 
-> **Status: beta.**
+> **0.4 を作り直している途中です（alpha）。**
 
-Cupola is a development flow for working with AI agents: a harness and a software factory in which
-**requirements define intent, tests define and verify behavior, and AI implements**. People agree on use
-cases; the AI writes the tests and the code, works through to the next gate, and shows what changed in
-behavior and how it was verified. You don't review code.
+Cupola は、ころにとって気持ちのいい開発フローを定式化したものです。人の言葉はケースとして受け、AI がエピック（振る舞いの差分とテスト）に解釈し、プロトタイプを手元で触ってレビューし、リファクターしてからメインに入れます。
 
-It runs in [Claude Code](https://claude.com/claude-code) as `cupola-*` skills and a small CLI, on top of
-[cc-sdd](https://github.com/gotalab/cc-sdd).
+0.4 の Cupola は小さな CLI です。常設するのは人が立てた Claude Code のセッションで、セッションがファイルとブランチを読んでコマンドを選びます。CLI がセッションを起こすことはありません。
 
-```sh
-npx @kyuki3rain/cupola init   # in your repository
+## コマンド
+
+| コマンド | すること |
+|---|---|
+| `cupola case "<言葉>"` | ケースを置く。言葉は書き換えない（省くと標準入力から） |
+| `cupola epic <ケース番号> <短い名前>` | エピックのブランチ `epic/<番号>-<名前>` とワークツリーを作る。push が先に通った方だけが成功する（ほかが先なら終了コード 3） |
+| `cupola epic` | ワークツリーで打つ。振る舞いの差分・`epic.md`・`scenarios.md` を最初のコミットにしてエピックにし、下書き PR を開く |
+| `cupola test [エピック]` | 振る舞いの examples とエピックのシナリオを流し、red / green を出す |
+| `cupola try [エピック] [--port N]` | エピックのワークツリーでプロトタイプを立てる |
+| `cupola review [エピック] -c "…" [--scenario N]` | レビューコメントを積む |
+| `cupola review [エピック] -a` / `-r` | approve / request changes でレビューを閉じる（`-c` で言葉を添えられる） |
+| `cupola wait [エピック] [--timeout 秒]` | プロトタイプならレビューが閉じるまで、approve 済みなら green を確かめて下書きを外し、マージまで待つ。時間切れは終了コード 2 |
+| `cupola merge [エピック]` | approve 済みで green のエピックをベースブランチにマージする。マージの時機は人が決める |
+
+エピックはワークツリーの中では省けます。`3-todo-filter`、`epic/3-todo-filter`、ケース番号 `3` のどれでも指せます。
+
+## 流れ
+
+1. 人の言葉を `cupola case` でケースにする。ローカルモードでは `.cupola/queue.md` の最後に並び、AI が並べ替える。
+2. セッションが `cupola epic <ケース> <名前>` でブランチを取り、そのワークツリーで振る舞いの差分と `scenarios.md` を書いて `cupola epic` を打つ。このコミットがエピックで、以後書き換えない。
+3. AI がプロトタイプを作り、`cupola test` で green にし、`brief.md` を書いてコミットし、`cupola wait` で待つ。
+4. 人が `cupola try` で触り、ブリーフを読み、`cupola review` で返す（GitHub モードでは PR のレビューでもよい）。
+5. request changes なら、`wait` が出したレビューコメントを AI が振り分けて直し、ブリーフに振り分けを書いて、もう一度 `wait`。
+6. approve なら、AI が同じブランチでリファクターし、`cupola wait` で green を確かめて下書きを外し、マージの合図を待つ。
+7. 人の合図で `cupola merge`。
+
+## 設定
+
+`.cupola/config.yaml`:
+
+```yaml
+mode: local          # local か github
+base: develop        # エピックが始まり、入るブランチ。省くと origin の既定ブランチ（無ければ main）
+driver: http         # http / stdio / web
+start: node server.js   # 立ち上げ方。http と web には PORT を渡す。stdio は examples の args を後ろに付ける
+try: npm run dev     # cupola try で立てるもの。省くと start
 ```
 
-Then, in Claude Code: `cupola-init`, and `cupola` to say what you want.
+## ファイル
 
-- **Three gates, nothing in between.** People judge at start (G1), acceptance (G2), and release (G3).
-  The AI otherwise stops only when a person says "wait"; its own questions come with a recommendation
-  and do not hold the work up.
-- **A behavior catalog.** What the system promises, one line per behavior, traced to the tests that
-  check it and their latest results.
-- **Epics, catalogs, operations, and cases.** Change the system, record what it does today, follow a
-  released runbook, and judge whether a need was met.
-- **Any shape of system.** One repository, a monorepo, or several, in components; GitHub or plain git.
-- **Nothing to keep in your head.** `cupola` always names whose turn it is and the one thing to do next.
+Cupola のファイルはすべて `.cupola/` にあります。
 
-Read the **[guide](docs/guide.md)** to set up a project and take a first epic to its release. The
-[model](docs/model.md) describes the design.
+```
+.cupola/
+  config.yaml
+  cases/<番号>.md          ローカルモードのケース（ベースブランチ）
+  queue.md                 ローカルモードの着手順（ベースブランチ）
+  behaviors/<入口>/<名前>.yaml
+  epics/<番号>-<名前>/
+    epic.md                元のケースと予約した入口（Cupola が書く）
+    scenarios.md           シナリオの一覧
+    brief.md               ブリーフ
+    reviews/               ローカルモードのレビュー（エピックのブランチ）
+  worktrees/<番号>-<名前>/   エピックごとのワークツリー（git には入らない）
+```
 
-## 日本語
+人が出すもの（ケース・着手順・レビュー）はモードに従います。GitHub モードでは Issue と PR のレビューが正本です。AI が書くもの（epic.md・brief.md・scenarios.md・振る舞い）はモードに関わらずエピックのブランチに置きます。状態はファイルとブランチから毎回計算し、どこにも保存しません。
 
-> **ベータ版です。**
+### 振る舞い
 
-Cupola は、AI エージェントと働くための開発フロー（ハーネスであり、ソフトウェアファクトリー）です。**要件が意図を定め、テストが振る舞いを定めて確かめ、実装は AI が行います。** 人はユースケースについて合意します。AI はテストとコードを書き、次のゲートまで進み、振る舞いの何が変わったか、どう確かめたかを見せます。人はコードをレビューしません。
+「条件 → 結果」の組で、examples がそのテストです。`before` はその前に与える入力の列です。
 
-[Claude Code](https://claude.com/claude-code) の上で、`cupola-*` スキルと小さな CLI として動きます。土台は [cc-sdd](https://github.com/gotalab/cc-sdd) です。
+```yaml
+label: タスクを完了にする
+condition: ある番号のタスクに done を送ったとき
+result: そのタスクの done を送った値にして返す
+examples:
+  - name: 牛乳を完了にする
+    before:
+      - { method: POST, path: /todos, body: { title: 牛乳 } }
+    input: { method: PATCH, path: /todos/1, body: { done: true } }
+    output: { status: 200, body: { id: 1, title: 牛乳, done: true } }
+```
 
-使い方は **[ガイド](docs/guide.ja.md)** を見てください。
-設計は [モデル](docs/model.ja.md) にあります。
+| driver | input | output |
+|---|---|---|
+| http | `method`・`path`・`body`・`headers` | `status`・`body`・`headers`（書いた項目だけ比べる） |
+| stdio | `args`・`stdin` | `stdout`・`stderr`・`exit`（前後の空白は除いて比べる）。HOME は例ごとに空のディレクトリ |
+| web | `goto`・`do`（`click` / `fill: [欄, 値]` / `check` / `uncheck` / `press`） | `see`・`not_see`（Playwright で確かめる） |
+
+例はそれぞれ新しく立てたコンポーネントで流します。
+
+### シナリオ
+
+`scenarios.md` は番号付きの行と、字下げした手順の行です。手順は振る舞いの例で、一つのコンポーネントの上で順に流します。
+
+```markdown
+1. 足したタスクを完了にする
+   - post-todos/add: 牛乳を足す
+   - patch-todo/complete: 牛乳を完了にする
+```
+
+### ブリーフ
+
+`brief.md` には「AI が決めた所」「シナリオで通らない振る舞い」「レビューコメントの振り分け」の三つの見出しを置きます。GitHub モードでは PR の本文に映ります。
+
+## GitHub モード
+
+`gh`（`gh auth login` 済み）を使います。ケースは Issue、レビューは PR のレビューです。PR には状態コメントを一つだけ置き、段が変わったときだけ書き換えます。自分の PR は GitHub の決まりで approve / request changes できないので、`cupola review -a` / `-r` はその印を付けたコメントのレビューで代わりにします。
+
+## 開発
+
+```sh
+npm install
+npm test          # node --test（Node 22.18 以上）
+npm run typecheck
+npm run lint
+```
 
 ## License
 

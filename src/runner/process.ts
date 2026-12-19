@@ -1,0 +1,86 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { connect, createServer } from "node:net";
+
+/** A free TCP port on this machine. */
+export function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const address = s.address();
+      s.close(() => (typeof address === "object" && address ? resolve(address.port) : reject()));
+    });
+  });
+}
+
+const accepts = (port: number) =>
+  new Promise<boolean>((resolve) => {
+    const c = connect(port, "127.0.0.1");
+    c.once("connect", () => {
+      c.destroy();
+      resolve(true);
+    });
+    c.once("error", () => resolve(false));
+  });
+
+export interface Started {
+  port: number;
+  url: string;
+  stop(): Promise<void>;
+  output(): string;
+}
+
+/**
+ * Starts a component's command through the shell with PORT set, in its own process group so that
+ * stopping it stops everything it started, and waits until the port accepts connections.
+ */
+export async function startServer(
+  command: string,
+  cwd: string,
+  opts: { port?: number; inherit?: boolean; timeoutMs?: number } = {},
+): Promise<Started> {
+  const port = opts.port ?? (await freePort());
+  const child: ChildProcess = spawn("sh", ["-c", command], {
+    cwd,
+    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1" },
+    stdio: opts.inherit ? "inherit" : ["ignore", "pipe", "pipe"],
+    detached: true,
+  });
+  let log = "";
+  child.stdout?.on("data", (d) => {
+    log += d;
+  });
+  child.stderr?.on("data", (d) => {
+    log += d;
+  });
+  let exited = false;
+  child.once("exit", () => {
+    exited = true;
+  });
+  const stop = async () => {
+    if (exited || child.pid === undefined) return;
+    const gone = new Promise((r) => child.once("exit", r));
+    try {
+      process.kill(-child.pid, "SIGTERM");
+    } catch {
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+      } catch {}
+    }, 3000);
+    await gone;
+    clearTimeout(timer);
+  };
+  const deadline = Date.now() + (opts.timeoutMs ?? 20000);
+  while (!(await accepts(port))) {
+    if (exited) throw new Error(`「${command}」が立ち上がる前に終わりました\n${log.trim()}`);
+    if (Date.now() > deadline) {
+      await stop();
+      throw new Error(`「${command}」がポート ${port} で待ち受けませんでした\n${log.trim()}`);
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return { port, url: `http://127.0.0.1:${port}`, stop, output: () => log };
+}

@@ -1,479 +1,237 @@
-import { execFile, spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { promisify } from "node:util";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { must, run } from "./exec.ts";
 
-const exec = promisify(execFile);
+const ZERO = "0000000000000000000000000000000000000000";
 
-/** Subcommands that talk to a remote, which can hang on a stalled connection. */
-const NETWORK = new Set(["fetch", "ls-remote", "push", "pull", "clone"]);
-/**
- * How long a network call may take: a first try that is short, since a stalled
- * connection (an ssh session that never answers) is far more common than a
- * transfer this slow, and a longer second try.
- */
-const NETWORK_TIMEOUTS_MS = [30_000, 90_000];
+export const git = (cwd: string, args: string[], input?: string) =>
+  must("git", args, input === undefined ? { cwd } : { cwd, input });
 
-/**
- * How a network call is bounded. A diagnosis (`cupola doctor`) waits less and
- * does not retry: a remote that does not answer is reported, not waited out.
- */
-export interface NetworkLimits {
-  timeoutMs?: number;
-  retry?: boolean;
+/** The root of the checkout `cwd` is in (possibly a worktree). */
+export const rootOf = (cwd: string) => git(cwd, ["rev-parse", "--show-toplevel"]);
+
+/** The main checkout of the repository, whichever worktree `cwd` is in. */
+export async function mainCheckout(cwd: string): Promise<string> {
+  const common = await git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  return basename(common) === ".git" ? dirname(common) : rootOf(cwd);
 }
 
-export async function git(
-  cwd: string,
-  args: string[],
-  limits: NetworkLimits = {},
-): Promise<string> {
-  if (!NETWORK.has(args[0] ?? "")) {
-    const { stdout } = await exec("git", args, { cwd, maxBuffer: 256 * 1024 * 1024 });
-    return stdout.trim();
-  }
-  if (args[0] === "push") {
-    // Forgotten when the push starts and again when it ends, so that nothing
-    // asked while it ran is kept; a failed push may have moved refs too.
-    remoteCache.clear();
-    try {
-      return await network(cwd, args, limits);
-    } finally {
-      remoteCache.clear();
-    }
-  }
-  const heads = headsQuery(args);
-  if (heads) return answerHeads(cwd, heads, limits);
-  const specs = fetchSpecs(args);
-  if (specs) return fetchEach(cwd, args, specs, limits);
-  return network(cwd, args, limits);
+export async function hasOrigin(cwd: string): Promise<boolean> {
+  return (await git(cwd, ["remote"])).split("\n").includes("origin");
 }
 
-/** Runs a network call, bounded; a stalled try is stopped with everything it started. */
-async function network(cwd: string, args: string[], limits: NetworkLimits): Promise<string> {
-  const timeouts =
-    limits.timeoutMs !== undefined ? [limits.timeoutMs, limits.timeoutMs] : NETWORK_TIMEOUTS_MS;
-  const attempts = limits.retry === false ? 1 : 2;
-  for (let attempt = 0; ; attempt++) {
-    const timeout = timeouts[attempt] ?? NETWORK_TIMEOUTS_MS[1] ?? 90_000;
-    const result = await runBounded(cwd, args, timeout);
-    if (!result.stalled) return result.stdout;
-    // A stalled connection is tried once more; a second stall is the caller's to handle.
-    if (attempt + 1 >= attempts) {
-      const waited = timeouts.slice(0, attempts).map((t) => `${t / 1000}s`);
-      throw new Error(
-        `git ${args[0]} did not answer within ${
-          attempts > 1 && waited[0] === waited[1] ? `${waited[0]} twice` : waited.join(", then ")
-        }; check the connection to origin and run again`,
-      );
-    }
-  }
+/** A ref's commit, or undefined when it does not exist. */
+export async function sha(cwd: string, ref: string): Promise<string | undefined> {
+  const r = await run("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd });
+  return r.code === 0 ? r.stdout.trim() : undefined;
+}
+
+export async function isAncestor(cwd: string, a: string, b: string): Promise<boolean> {
+  return (await run("git", ["merge-base", "--is-ancestor", a, b], { cwd })).code === 0;
+}
+
+/** Brings origin's branches up to date; a repository without origin has nothing to fetch. */
+export async function fetch(cwd: string): Promise<void> {
+  if (await hasOrigin(cwd)) await git(cwd, ["fetch", "--quiet", "--prune", "origin"]);
 }
 
 /**
- * Runs git bounded: a stalled try is stopped with everything it started (its
- * transport: ssh, a credential helper), since killing git alone leaves ssh
- * connected. git stays in the terminal's session, so ssh can still prompt and
- * Ctrl-C still reaches it.
- * Fails as `execFile` does, with `code` (the exit code) and `stderr`.
+ * Where a branch stands: origin's copy when there is an origin (everyone writes there), else the
+ * local branch. Fetch first.
  */
-function runBounded(
-  cwd: string,
-  args: string[],
-  timeout: number,
-): Promise<{ stalled: false; stdout: string } | { stalled: true }> {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn("git", args, {
-      cwd,
-      env: noPrompts(),
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
+export async function tip(cwd: string, branch: string): Promise<string | undefined> {
+  if (await hasOrigin(cwd)) {
+    const remote = await sha(cwd, `refs/remotes/origin/${branch}`);
+    const local = await sha(cwd, `refs/heads/${branch}`);
+    // Unpushed commits of this checkout are still the newest word on the branch.
+    if (remote && local && local !== remote && (await isAncestor(cwd, remote, local))) return local;
+    return remote ?? local;
+  }
+  return sha(cwd, `refs/heads/${branch}`);
+}
+
+/** origin's default branch, when it can be told. */
+export async function originDefault(cwd: string): Promise<string | undefined> {
+  if (!(await hasOrigin(cwd))) return undefined;
+  const head = await run("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd });
+  if (head.code === 0) return head.stdout.trim().replace(/^origin\//, "");
+  const ls = await run("git", ["ls-remote", "--symref", "origin", "HEAD"], { cwd });
+  return /^ref: refs\/heads\/(\S+)\s+HEAD/m.exec(ls.stdout)?.[1];
+}
+
+export async function currentBranch(cwd: string): Promise<string | undefined> {
+  const r = await run("git", ["symbolic-ref", "--short", "HEAD"], { cwd });
+  return r.code === 0 ? r.stdout.trim() : undefined;
+}
+
+export async function userName(cwd: string): Promise<string> {
+  const r = await run("git", ["config", "user.name"], { cwd });
+  return r.stdout.trim() || "unknown";
+}
+
+interface Worktree {
+  path: string;
+  branch?: string;
+}
+
+export async function worktrees(cwd: string): Promise<Worktree[]> {
+  const out = await git(cwd, ["worktree", "list", "--porcelain"]);
+  return out
+    .split("\n\n")
+    .filter((b) => b.trim() !== "")
+    .map((block) => {
+      const path = /^worktree (.+)$/m.exec(block)?.[1] ?? "";
+      const branch = /^branch refs\/heads\/(.+)$/m.exec(block)?.[1];
+      return branch ? { path, branch } : { path };
     });
-    child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-    let stdout = "";
-    let stderr = "";
-    let stalled = false;
-    child.stdout?.on("data", (d) => {
-      stdout += d;
-    });
-    child.stderr?.on("data", (d) => {
-      stderr += d;
-    });
-    const timer = setTimeout(() => {
-      stalled = true;
-      killTree(child.pid);
-    }, timeout);
-    // Once stopped, git's exit is the answer: a process that escaped the kill
-    // may still hold its output open, and is not waited for.
-    child.on("exit", () => {
-      if (!stalled) return;
-      child.stdout?.destroy();
-      child.stderr?.destroy();
-      resolvePromise({ stalled: true });
-    });
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (stalled) resolvePromise({ stalled: true });
-      else if (code === 0) resolvePromise({ stalled: false, stdout: stdout.trim() });
-      else
-        reject(
-          Object.assign(new Error(`git ${args[0]} failed: ${stderr.trim()}`), {
-            code,
-            stdout,
-            stderr,
-          }),
-        );
-    });
-  });
 }
 
-/** Kills a process and its descendants, deepest first. */
-function killTree(pid: number | undefined): void {
-  if (pid === undefined) return;
-  if (process.platform === "win32") {
-    spawnSync("taskkill", ["/pid", String(pid), "/t", "/f"], { windowsHide: true });
-    return;
-  }
-  const signal = (p: number, s: NodeJS.Signals) => {
-    try {
-      process.kill(p, s);
-    } catch {
-      // already gone
-    }
-  };
-  // Stop each process before listing its children, so that none starts a
-  // child after the listing and is left running (holding git's output open).
-  const stopped = new Set<number>();
-  const order: number[] = [];
-  let found = [pid];
-  while (found.length > 0) {
-    for (const p of found) {
-      signal(p, "SIGSTOP");
-      stopped.add(p);
-      order.unshift(p);
-    }
-    const ps = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
-    found = [];
-    for (const line of (ps.stdout ?? "").split("\n")) {
-      const [child, parent] = line.trim().split(/\s+/).map(Number);
-      if (child && parent !== undefined && stopped.has(parent) && !stopped.has(child))
-        found.push(child);
-    }
-  }
-  for (const p of order) signal(p, "SIGKILL");
+export async function isClean(cwd: string): Promise<boolean> {
+  return (await git(cwd, ["status", "--porcelain"])) === "";
 }
 
 /**
- * What one command already learned from each origin: the branches on it, and
- * the fetches into tracking refs it made. A command asks origin about each
- * repository once, not once per question (worktrees share their repository's).
- * A push forgets it all, since origin has changed.
+ * Moves a branch to `commit`, a descendant of `from` (where the writer saw it). With an origin the
+ * push decides, and fails when someone moved the branch first; without one, the local ref does.
+ * A checkout that has the branch is fast-forwarded when it is clean. False: it moved under us.
  */
-const remoteCache = new Map<string, Promise<string>>();
-
-/** Starts a command afresh: what origin held for an earlier one may have changed since. */
-export function forgetRemotes(): void {
-  remoteCache.clear();
-}
-
-const repoKeys = new Map<string, Promise<string>>();
-
-/** Where a checkout's repository lives never changes in a run, and the answer was asked for dozens of times. */
-function repoKey(cwd: string): Promise<string> {
-  let key = repoKeys.get(cwd);
-  if (!key) {
-    key = git(cwd, ["rev-parse", "--git-common-dir"]).then((dir) => resolve(cwd, dir));
-    key.catch(() => repoKeys.delete(cwd));
-    repoKeys.set(cwd, key);
-  }
-  return key;
-}
-
-/** `ls-remote [--exit-code] --heads origin <refs/heads/…>`: answered from one listing of origin's branches. */
-function headsQuery(args: string[]): { pattern: string; exitCode: boolean } | undefined {
-  const rest = args.slice(1);
-  const exitCode = rest[0] === "--exit-code";
-  if (exitCode) rest.shift();
-  if (rest.length !== 3 || rest[0] !== "--heads" || rest[1] !== "origin") return undefined;
-  const pattern = rest[2] ?? "";
-  if (!pattern.startsWith("refs/heads/") || /[?[\\]/.test(pattern)) return undefined;
-  return { pattern, exitCode };
-}
-
-async function answerHeads(
-  cwd: string,
-  query: { pattern: string; exitCode: boolean },
-  limits: NetworkLimits,
-): Promise<string> {
-  const key = `${await repoKey(cwd)}\0heads`;
-  let listing = remoteCache.get(key);
-  if (!listing) {
-    listing = network(cwd, ["ls-remote", "--heads", "origin"], limits);
-    remoteCache.set(key, listing);
-    listing.catch(() => remoteCache.delete(key));
-  }
-  const all = await listing;
-  const match = new RegExp(
-    `^${query.pattern
-      .split("*")
-      .map((part) => part.replace(/[.+^${}()|]/g, "\\$&"))
-      .join(".*")}$`,
-  );
-  const lines = all.split("\n").filter((line) => match.test(line.split("\t")[1] ?? ""));
-  if (lines.length === 0 && query.exitCode) {
-    throw Object.assign(new Error(`git ls-remote: ${query.pattern} is not on origin`), {
-      code: 2,
-      stderr: "",
-    });
-  }
-  return lines.join("\n");
-}
-
-/**
- * The refspecs of a fetch into tracking refs (every refspec names its destination), which is
- * made once per command. A fetch read through FETCH_HEAD is always made: the next fetch would
- * overwrite what it read.
- */
-function fetchSpecs(args: string[]): string[] | undefined {
-  if (args[0] !== "fetch") return undefined;
-  const refspecs = args.slice(1).filter((a) => !a.startsWith("-") && a !== "origin");
-  return refspecs.length > 0 && refspecs.every((r) => r.includes(":")) ? refspecs : undefined;
-}
-
-/**
- * Fetches each refspec once per command: those not yet asked for go to origin in one call (one
- * round trip however many branches), the others wait for the call that has them.
- */
-async function fetchEach(
-  cwd: string,
-  args: string[],
-  specs: string[],
-  limits: NetworkLimits,
-): Promise<string> {
-  const repo = await repoKey(cwd);
-  const key = (spec: string) => `${repo}\0fetch\0${spec}`;
-  const fresh = specs.filter((spec) => !remoteCache.has(key(spec)));
-  if (fresh.length > 0) {
-    const flags = args.slice(1).filter((a) => a.startsWith("-"));
-    const pending = network(cwd, ["fetch", ...flags, "origin", ...fresh], limits);
-    for (const spec of fresh) {
-      remoteCache.set(key(spec), pending);
-      pending.catch(() => remoteCache.delete(key(spec)));
-    }
-  }
-  const answers = await Promise.all(specs.map((spec) => remoteCache.get(key(spec))));
-  return answers[0] ?? "";
-}
-
-/**
- * Fetches branches of origin into tracking refs (`refs/remotes/origin/<name>`) together: the ones
- * origin has are fetched in one call, and returned. Asking origin which exist is shared with every
- * other such question of the command.
- */
-export async function fetchBranches(
-  cwd: string,
-  names: string[],
-  limits: NetworkLimits = {},
-): Promise<Set<string>> {
-  const there = new Set<string>();
-  await Promise.all(
-    [...new Set(names)].map(async (name) => {
-      try {
-        if (await git(cwd, ["ls-remote", "--heads", "origin", `refs/heads/${name}`], limits))
-          there.add(name);
-      } catch {
-        // cannot tell: the fetch below tries it alone
-        there.add(name);
-      }
-    }),
-  );
-  const wanted = [...there];
-  if (wanted.length === 0) return there;
-  const spec = (name: string) => `+refs/heads/${name}:refs/remotes/origin/${name}`;
-  try {
-    await git(cwd, ["fetch", "--quiet", "origin", ...wanted.map(spec)], limits);
-    return there;
-  } catch {
-    // one that vanished (or a failure) is told apart by asking for each alone
-    const got = new Set<string>();
-    for (const name of wanted) {
-      try {
-        await git(cwd, ["fetch", "--quiet", "origin", spec(name)], limits);
-        got.add(name);
-      } catch {
-        // not there
-      }
-    }
-    return got;
-  }
-}
-
-/**
- * A remote call never waits on git's own prompt for a user name or password:
- * it fails at once instead, and the caller reports it. An ssh prompt is left to
- * the user's ssh setup (`core.sshCommand`, an agent) and stopped by the timeout.
- */
-function noPrompts(): NodeJS.ProcessEnv {
-  return { ...process.env, GIT_TERMINAL_PROMPT: "0", ...sharedSsh() };
-}
-
-let sshShare: { GIT_SSH_COMMAND?: string } | undefined;
-
-/**
- * Each git call to an ssh remote opens its own connection, and the handshake is most of the
- * time a call takes (about 2 s of 2.5). Ssh calls of one run share one connection kept for a
- * short while, but only when asked for with `CUPOLA_SSH_SHARING=1`: the ssh that stays behind keeps
- * the pipes git's output comes through open, so a command can wait for them to close (up to the 120 s
- * it stays) with no output, on some systems (OpenSSH 10.5, no terminal). A user's own ssh command
- * (`GIT_SSH`, `GIT_SSH_COMMAND`, `core.sshCommand`) is left alone. Windows' ssh has no sharing.
- */
-function sharedSsh(): { GIT_SSH_COMMAND?: string } {
-  if (sshShare) return sshShare;
-  sshShare = {};
-  if (process.platform === "win32" || process.env.CUPOLA_SSH_SHARING !== "1") return sshShare;
-  if (process.env.GIT_SSH || process.env.GIT_SSH_COMMAND) return sshShare;
-  const own = spawnSync("git", ["config", "--get", "core.sshCommand"], { encoding: "utf8" });
-  if (own.status === 0 && own.stdout.trim()) return sshShare;
-  try {
-    // Under the user's own home, never in a shared directory: whoever can make the socket
-    // can speak for this connection. (A short path: a socket's path is limited to about 100.)
-    const dir = join(homedir(), ".cache", "cupola", "ssh");
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    chmodSync(dir, 0o700);
-    sshShare = {
-      GIT_SSH_COMMAND: `ssh -o ControlMaster=auto -o ControlPath=${dir}/%C -o ControlPersist=120`,
-    };
-  } catch {
-    // No place for the socket: connect as before.
-  }
-  return sshShare;
-}
-
-/** Like `git`, but keeps the output exactly, leading and trailing blank lines included. */
-export async function gitRaw(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await exec("git", args, { cwd, maxBuffer: 256 * 1024 * 1024 });
-  return stdout;
-}
-
-export async function head(cwd: string): Promise<string> {
-  return git(cwd, ["rev-parse", "--short", "HEAD"]);
-}
-
-async function hasRemote(cwd: string, name: string): Promise<boolean> {
-  return (await git(cwd, ["remote"])).split("\n").includes(name);
-}
-
-const defaultBranches = new Map<string, Promise<string | undefined>>();
-
-/** origin's default branch, or undefined when it cannot be told. */
-export function originDefaultBranch(
-  cwd: string,
-  limits: NetworkLimits = {},
-): Promise<string | undefined> {
-  // Asked once per work and per spec, and the answer does not change within a run.
-  let known = defaultBranches.get(cwd);
-  if (!known) {
-    known = askDefaultBranch(cwd, limits);
-    defaultBranches.set(cwd, known);
-  }
-  return known;
-}
-
-async function askDefaultBranch(cwd: string, limits: NetworkLimits): Promise<string | undefined> {
-  try {
-    return (await git(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])).replace(
-      /^origin\//,
-      "",
+async function advance(cwd: string, branch: string, from: string | undefined, commit: string) {
+  const origin = await hasOrigin(cwd);
+  if (origin) {
+    const lease = `--force-with-lease=refs/heads/${branch}:${from ?? ""}`;
+    const pushed = await run(
+      "git",
+      ["push", "--quiet", lease, "origin", `${commit}:refs/heads/${branch}`],
+      { cwd },
     );
-  } catch {
-    // origin/HEAD is set by clone only; ask origin itself when it is missing.
-    try {
-      const head = await git(cwd, ["ls-remote", "--symref", "origin", "HEAD"], limits);
-      return /^ref: refs\/heads\/(\S+)\s+HEAD/m.exec(head)?.[1];
-    } catch {
-      return undefined;
+    if (pushed.code !== 0) {
+      if (/stale info|rejected|fetch first|non-fast-forward/i.test(pushed.stderr)) return false;
+      throw new Error(`git push: ${pushed.stderr.trim()}`);
     }
+    await run("git", ["fetch", "--quiet", "origin", branch], { cwd });
   }
+  const local = await sha(cwd, `refs/heads/${branch}`);
+  if (local === commit) return true;
+  const ff = !local || (await isAncestor(cwd, local, commit));
+  const holder = (await worktrees(cwd)).find((w) => w.branch === branch);
+  if (!ff || (holder && !(await isClean(holder.path)))) {
+    // Origin has it; this checkout catches up when it is clean again.
+    if (origin) return true;
+    if (!ff) return false;
+    throw new Error(`${holder?.path} に未コミットの変更があるため ${branch} を進められません`);
+  }
+  if (holder) {
+    return (
+      (await run("git", ["merge", "--quiet", "--ff-only", commit], { cwd: holder.path })).code === 0
+    );
+  }
+  const moved = await run("git", ["update-ref", `refs/heads/${branch}`, commit, local ?? ZERO], {
+    cwd,
+  });
+  return moved.code === 0 || origin;
+}
+
+export interface FileChange {
+  path: string;
+  content: string;
 }
 
 /**
- * Commits the given paths only, and pushes the branch to origin under its own
- * name, so that anyone can pick the work up. A failed push is an
- * error: the commit stays local, and a later run pushes it once resolved.
+ * Commits files onto a branch without touching any checkout's files, retrying on top of whatever
+ * landed first. The callback sees the branch's current tree and returns what to write, so a
+ * number chosen from the tree is chosen again on a retry.
  */
-export async function commitPaths(
+export async function commitOnto(
   cwd: string,
   branch: string,
-  paths: string[],
   message: string,
-): Promise<{ committed: boolean; pushed: boolean }> {
-  await git(cwd, ["add", "--all", "--", ...paths]);
-  const staged = await git(cwd, ["diff", "--cached", "--name-only", "--", ...paths]);
-  if (staged !== "") {
-    await git(cwd, ["commit", "--quiet", "--only", "-m", message, "--", ...paths]);
+  build: (
+    read: (path: string) => Promise<string | undefined>,
+    list: (dir: string) => Promise<string[]>,
+  ) => Promise<FileChange[]>,
+): Promise<{ commit: string; files: FileChange[] }> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await fetch(cwd);
+    const parent = await tip(cwd, branch);
+    if (!parent) throw new Error(`ブランチ ${branch} がありません`);
+    const read = async (path: string) => {
+      const r = await run("git", ["show", `${parent}:${path}`], { cwd });
+      return r.code === 0 ? r.stdout : undefined;
+    };
+    const list = async (dir: string) => {
+      const r = await run("git", ["ls-tree", "--name-only", `${parent}:${dir}`], { cwd });
+      return r.code === 0 ? r.stdout.split("\n").filter((x) => x !== "") : [];
+    };
+    const files = await build(read, list);
+    const commit = await commitFiles(cwd, parent, files, message);
+    if (await moveBranch(cwd, branch, parent, commit)) return { commit, files };
   }
-  return { committed: staged !== "", pushed: await pushBranch(cwd, branch) };
+  throw new Error(`${branch} への書き込みが何度もぶつかりました。少し待ってからやり直してください`);
+}
+
+/** Builds a commit of `parent` plus the given files, through a scratch index. */
+async function commitFiles(cwd: string, parent: string, files: FileChange[], message: string) {
+  const dir = await mkdtemp(join(tmpdir(), "cupola-index-"));
+  try {
+    const env = { GIT_INDEX_FILE: join(dir, "index") };
+    const g = (args: string[], input?: string) =>
+      must("git", args, input === undefined ? { cwd, env } : { cwd, env, input });
+    await g(["read-tree", parent]);
+    for (const f of files) {
+      const blob = await g(["hash-object", "-w", "--stdin"], f.content);
+      await g(["update-index", "--add", "--cacheinfo", `100644,${blob},${f.path}`]);
+    }
+    const tree = await g(["write-tree"]);
+    return await g(["commit-tree", tree, "-p", parent, "-F", "-"], message);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 /**
- * Pushes the branch to origin under its own name; false when there is no
- * origin. A failed push is an error: the commits stay local until resolved.
+ * Creates a branch at `start` only if it does not exist anywhere yet. Of two sessions that try at
+ * once, exactly one succeeds: the push with an empty lease, or the local update-ref, decides.
  */
-export async function pushBranch(cwd: string, branch: string): Promise<boolean> {
-  if (!(await hasRemote(cwd, "origin"))) return false;
-  try {
-    await git(cwd, ["push", "--quiet", "-u", "origin", `HEAD:refs/heads/${branch}`]);
-  } catch (error) {
-    const lines = ((error as { stderr?: string }).stderr ?? "").split("\n").map((l) => l.trim());
-    const detail =
-      lines.filter((l) => /^(!|error:|fatal:)/.test(l)).join("; ") ||
-      lines.filter((l) => l !== "" && !l.startsWith("hint:")).at(-1) ||
-      "unknown reason";
-    throw new Error(
-      `committed on ${branch} but could not push it (${detail}). Nobody else can see this progress ` +
-        `until it is pushed: pull origin ${branch}, resolve, push, and run again`,
+export async function claimBranch(cwd: string, branch: string, start: string): Promise<boolean> {
+  await fetch(cwd);
+  if (await sha(cwd, `refs/heads/${branch}`)) return false;
+  if (await hasOrigin(cwd)) {
+    const r = await run(
+      "git",
+      [
+        "push",
+        "--porcelain",
+        `--force-with-lease=refs/heads/${branch}:`,
+        "origin",
+        `${start}:refs/heads/${branch}`,
+      ],
+      { cwd },
     );
+    // Only a newly made ref ("*") is ours: a push that finds the ref already at the same commit
+    // reports it up to date ("=") without asking the lease.
+    const made = r.stdout.split("\n").some((l) => l.startsWith("*\t"));
+    if (r.code !== 0 || !made) {
+      if (r.code === 0 || /stale info|rejected|already exists/i.test(r.stdout + r.stderr))
+        return false;
+      throw new Error(`git push: ${r.stderr.trim()}`);
+    }
+    await git(cwd, ["fetch", "--quiet", "origin", branch]);
   }
-  return true;
+  const r = await run("git", ["update-ref", `refs/heads/${branch}`, start, ZERO], { cwd });
+  return r.code === 0;
 }
 
-/** Runs git with extra environment and standard input, for plumbing that needs them. */
-export function gitWith(
-  cwd: string,
-  args: string[],
-  opts: { env?: NodeJS.ProcessEnv; input?: string } = {},
-): Promise<string> {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn("git", args, {
-      cwd,
-      env: { ...process.env, ...opts.env },
-      stdio: [opts.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout?.on("data", (d) => {
-      stdout += d;
-    });
-    child.stderr?.on("data", (d) => {
-      stderr += d;
-    });
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code === 0) resolvePromise(stdout.trim());
-      else
-        reject(
-          Object.assign(new Error(`git ${args[0]} failed: ${stderr.trim()}`), { code, stderr }),
-        );
-    });
-    if (opts.input !== undefined && child.stdin) {
-      child.stdin.on("error", () => {}); // git may exit before reading all of it; its exit code says why
-      child.stdin.end(opts.input);
-    }
-  });
+/** A merge commit of `theirs` into `ours`, or undefined when they conflict. */
+export async function mergeCommit(cwd: string, ours: string, theirs: string, message: string) {
+  const r = await run("git", ["merge-tree", "--write-tree", ours, theirs], { cwd });
+  if (r.code !== 0) return undefined;
+  const tree = r.stdout.split("\n")[0]?.trim() ?? "";
+  return git(cwd, ["commit-tree", tree, "-p", ours, "-p", theirs, "-F", "-"], message);
+}
+
+/** Moves `branch` to `commit`, a descendant of `parent` (its tip as last read). */
+export async function moveBranch(cwd: string, branch: string, parent: string, commit: string) {
+  const seen = (await hasOrigin(cwd)) ? await sha(cwd, `refs/remotes/origin/${branch}`) : parent;
+  return advance(cwd, branch, seen, commit);
 }

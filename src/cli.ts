@@ -1,9 +1,90 @@
 #!/usr/bin/env node
-import { main } from "./main.js";
+import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
+import { caseCommand } from "./commands/case.ts";
+import { epicCommand } from "./commands/epic.ts";
+import { mergeCommand } from "./commands/merge.ts";
+import { reviewCommand } from "./commands/review.ts";
+import { testCommand } from "./commands/test.ts";
+import { tryCommand } from "./commands/try.ts";
+import { waitCommand } from "./commands/wait.ts";
+import { context } from "./epics.ts";
 
-process.exitCode = await main(process.argv.slice(2), {
-  env: process.env,
-  out: (line) => console.log(line),
-  err: (line) => console.error(line),
-  cwd: process.cwd(),
-});
+const USAGE = `cupola <command>
+
+  case "<言葉>"                      ケースを置く（言葉は書き換えない。省くと標準入力から）
+  epic <ケース番号> <短い名前>          エピックのブランチとワークツリーを作る
+  epic                               （ワークツリーで）振る舞いの差分をエピックにし、下書き PR を開く
+  test [エピック]                      振る舞いとシナリオを流す（red / green）
+  try [エピック] [--port N]            プロトタイプを手元で立てる
+  review [エピック] -c "…" [--scenario N]   レビューコメントを積む
+  review [エピック] -a | -r [-c "…"]        approve / request changes でレビューを閉じる
+  wait [エピック] [--timeout 秒]        レビューかマージを待つ（時間切れは終了コード 2）
+  merge [エピック]                     approve 済みのエピックをベースブランチにマージする`;
+
+async function main(argv: string[]): Promise<number> {
+  const [command, ...rest] = argv;
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      comment: { type: "string", short: "c" },
+      scenario: { type: "string" },
+      approve: { type: "boolean", short: "a" },
+      "request-changes": { type: "boolean", short: "r" },
+      timeout: { type: "string" },
+      port: { type: "string" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (!command || values.help || command === "help") {
+    console.log(USAGE);
+    return command ? 0 : 1;
+  }
+  const num = (v: string | undefined, name: string) => {
+    if (v === undefined) return undefined;
+    if (!/^\d+$/.test(v)) throw new Error(`${name} は数です: ${v}`);
+    return Number(v);
+  };
+  const ctx = await context(process.cwd());
+  switch (command) {
+    case "case": {
+      const text = positionals.length > 0 ? positionals.join(" ") : readFileSync(0, "utf8");
+      await caseCommand(ctx, text);
+      return 0;
+    }
+    case "epic":
+      return epicCommand(ctx, positionals);
+    case "test":
+      return testCommand(ctx, positionals[0]);
+    case "try":
+      return tryCommand(ctx, positionals[0], num(values.port, "--port"));
+    case "review":
+      await reviewCommand(ctx, {
+        epic: positionals[0],
+        comment: values.comment,
+        scenario: num(values.scenario, "--scenario"),
+        approve: values.approve ?? false,
+        requestChanges: values["request-changes"] ?? false,
+      });
+      return 0;
+    case "wait":
+      return waitCommand(ctx, positionals[0], num(values.timeout, "--timeout") ?? 540);
+    case "merge":
+      await mergeCommand(ctx, positionals[0]);
+      return 0;
+    default:
+      console.error(`知らないコマンド: ${command}\n\n${USAGE}`);
+      return 1;
+  }
+}
+
+main(process.argv.slice(2)).then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (e: unknown) => {
+    console.error(`cupola: ${e instanceof Error ? e.message : String(e)}`);
+    process.exitCode = 1;
+  },
+);
