@@ -13,7 +13,7 @@ Cupola は、ころにとって気持ちのいい開発フローを定式化し�
 | `cupola case "<言葉>"` | ケースを置く。言葉は書き換えない（省くと標準入力から） |
 | `cupola epic <ケース番号> <短い名前>` | エピックのブランチ `epic/<番号>-<名前>` とワークツリーを作る。push が先に通った方だけが成功する（ほかが先なら終了コード 3） |
 | `cupola epic` | ワークツリーで打つ。振る舞いの差分・`epic.md`・`scenarios.md` を最初のコミットにしてエピックにし、下書き PR を開く |
-| `cupola test [エピック]` | 振る舞いの examples とエピックのシナリオを流し、red / green を出す |
+| `cupola test [エピック]` | 振る舞いの examples・エピックのシナリオ・製品自身のテスト（設定の `test`）を流し、red / green を出す |
 | `cupola try [エピック] [--port N]` | エピックのワークツリーでプロトタイプを立てる |
 | `cupola review [エピック] -c "…" [--scenario N]` | レビューコメントを積む |
 | `cupola review [エピック] -a` / `-r` | approve / request changes でレビューを閉じる（`-c` で言葉を添えられる） |
@@ -53,6 +53,7 @@ base: develop        # エピックが始まり、入るブランチ。省くと
 driver: http         # http / stdio / web
 start: node server.js   # 立ち上げ方。http と web には PORT を渡す。stdio は examples の args を後ろに付ける
 try: npm run dev     # cupola try で立てるもの。省くと start
+test: npm test       # 製品自身のテスト。cupola test が振る舞いの例と一緒に流し、終了コード 0 で通ったとみる
 ```
 
 ## ファイル

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Config } from "../config.ts";
 import { BEHAVIORS, type Behavior, parseBehavior } from "../core/behavior.ts";
 import type { Scenario } from "../core/scenario.ts";
+import { run } from "../exec.ts";
 import { type Driver, SetupError } from "./driver.ts";
 import { httpDriver } from "./http.ts";
 import { stdioDriver } from "./stdio.ts";
@@ -40,10 +41,26 @@ export interface Failure {
 export interface Result {
   behaviors: { id: string; label: string; failures: Failure[] }[];
   scenarios: { number: number; name: string; failure?: Failure }[];
+  /** The product's own tests, when the configuration names them. */
+  product?: ProductResult;
+}
+
+export interface ProductResult {
+  command: string;
+  passed: boolean;
+  output: string;
 }
 
 export const green = (r: Result) =>
-  r.behaviors.every((b) => b.failures.length === 0) && r.scenarios.every((s) => !s.failure);
+  r.behaviors.every((b) => b.failures.length === 0) &&
+  r.scenarios.every((s) => !s.failure) &&
+  r.product?.passed !== false;
+
+/** Runs the product's own tests in a checkout; only their exit code counts. */
+export async function runProductTests(command: string, cwd: string): Promise<ProductResult> {
+  const r = await run("sh", ["-c", command], { cwd });
+  return { command, passed: r.code === 0, output: `${r.stdout}${r.stderr}` };
+}
 
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -124,9 +141,16 @@ export function describeResult(r: Result): string {
     lines.push(`${s.failure ? "red  " : "green"} シナリオ ${s.number}. ${s.name}`);
     if (s.failure) lines.push(`        ${s.failure.where}\n${indent(s.failure.why, 10)}`);
   }
+  if (r.product) {
+    lines.push(`${r.product.passed ? "green" : "red  "} 製品のテスト（${r.product.command}）`);
+    if (!r.product.passed) lines.push(indent(lastLines(r.product.output, 40), 10));
+  }
   if (lines.length === 0) lines.push("振る舞いがまだありません");
   return lines.join("\n");
 }
+
+/** The end of a long output, where test runners put what failed. */
+const lastLines = (text: string, n: number) => text.trimEnd().split("\n").slice(-n).join("\n");
 
 const indent = (text: string, n: number) =>
   text

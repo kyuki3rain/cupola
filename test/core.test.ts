@@ -131,6 +131,7 @@ test("a round is the comments since the last closing review", () => {
 test("the configuration sets the base branch apart from git's", () => {
   const c = parseConfig("mode: github\nbase: develop\ndriver: http\nstart: node server.js\n");
   assert.equal(c.base, "develop");
+  assert.equal(parseConfig("driver: http\nstart: x\ntest: npm test\n").test, "npm test");
   assert.equal(parseConfig("driver: stdio\nstart: node cli.js\n").mode, "local");
   assert.throws(() => parseConfig("driver: grpc\nstart: x\n"), /driver/);
   assert.throws(() => parseConfig("driver: http\nstart: x\nports: 3\n"), /ports/);

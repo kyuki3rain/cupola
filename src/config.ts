@@ -17,6 +17,8 @@ export interface Config {
   start: string;
   /** What `cupola try` runs; `start` when unset. */
   try?: string;
+  /** The product's own tests (`npm test`), run by `cupola test` with the behaviors. */
+  test?: string;
 }
 
 const oneOf = <T extends string>(v: unknown, xs: readonly T[], key: string): T => {
@@ -31,7 +33,7 @@ const text = (v: unknown, key: string): string => {
 
 export function parseConfig(source: string): Config {
   const raw = (parse(source) ?? {}) as Record<string, unknown>;
-  const known = ["mode", "base", "driver", "start", "try"];
+  const known = ["mode", "base", "driver", "start", "try", "test"];
   const unknown = Object.keys(raw).filter((k) => !known.includes(k));
   if (unknown.length > 0) throw new Error(`${CONFIG}: 知らない項目 ${unknown.join(", ")}`);
   const config: Config = {
@@ -41,6 +43,7 @@ export function parseConfig(source: string): Config {
   };
   if (raw.base !== undefined) config.base = text(raw.base, "base");
   if (raw.try !== undefined) config.try = text(raw.try, "try");
+  if (raw.test !== undefined) config.test = text(raw.test, "test");
   return config;
 }
 

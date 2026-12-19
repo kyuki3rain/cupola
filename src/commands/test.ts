@@ -11,9 +11,13 @@ import {
   loadBehaviors,
   type Result,
   runAll,
+  runProductTests,
 } from "../runner/run.ts";
 
-/** Runs the behaviors (and the epic's scenarios) of a checkout. Green or red is never stored. */
+/**
+ * Runs the behaviors, the epic's scenarios and the product's own tests of a checkout. Green or red
+ * is never stored.
+ */
 export async function testCheckout(ctx: Ctx, checkout: string): Promise<Result> {
   const config = await configAt(ctx, checkout);
   const branch = await currentBranch(checkout);
@@ -21,7 +25,13 @@ export async function testCheckout(ctx: Ctx, checkout: string): Promise<Result> 
   const scenarios = epic
     ? parseScenarios(await readFile(join(checkout, scenariosFile(epic)), "utf8").catch(() => ""))
     : [];
-  return runAll(driverFor(config, checkout), await loadBehaviors(checkout), scenarios);
+  const result = await runAll(
+    driverFor(config, checkout),
+    await loadBehaviors(checkout),
+    scenarios,
+  );
+  if (config.test) result.product = await runProductTests(config.test, checkout);
+  return result;
 }
 
 export async function testCommand(ctx: Ctx, epicArg: string | undefined): Promise<number> {
