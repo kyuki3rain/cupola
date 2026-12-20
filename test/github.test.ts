@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { epicOf } from "../src/core/epic.ts";
 import type { Review } from "../src/core/review.ts";
+import { workAt } from "../src/epics.ts";
 import { run } from "../src/exec.ts";
 import { githubHost } from "../src/hosts/github.ts";
 import { readReviews, recordReviews } from "../src/reviews.ts";
@@ -145,4 +146,11 @@ test("a review taken in twice is recorded once", async () => {
   const read = await readReviews(repo, epicOf(1, "x"), at);
   assert.equal(read.length, 1);
   assert.equal(read[0]?.ref, "review-1");
+
+  // A review given on the pull request after reviews were taken in is about the work before them.
+  const work = (await g("rev-parse", "HEAD~1")).stdout.trim();
+  assert.equal(await workAt(repo, epicOf(1, "x"), at), work);
+  await g("commit", "-q", "--allow-empty", "-m", "refactor: 直す所なし");
+  const empty = (await g("rev-parse", "HEAD")).stdout.trim();
+  assert.equal(await workAt(repo, epicOf(1, "x"), empty), empty);
 });

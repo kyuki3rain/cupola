@@ -21,7 +21,7 @@ const USAGE = `cupola <command>
   try [エピック] [--port N]            プロトタイプを手元で立てる
   review [エピック] -c "…" [--scenario N]   レビューコメントを積む
   review [エピック] -a | -r [-c "…"]        approve / request changes でレビューを閉じる
-  wait [エピック] [--timeout 秒]        レビューかマージを待つ（時間切れは終了コード 2）
+  wait [エピック]                      レビューかマージを待つ（時間切れは終了コード 2）
   merge [エピック]                     approve 済みのエピックをベースブランチにマージする`;
 
 async function main(argv: string[]): Promise<number> {
@@ -34,7 +34,6 @@ async function main(argv: string[]): Promise<number> {
       scenario: { type: "string" },
       approve: { type: "boolean", short: "a" },
       "request-changes": { type: "boolean", short: "r" },
-      timeout: { type: "string" },
       port: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
@@ -78,7 +77,7 @@ async function main(argv: string[]): Promise<number> {
       });
       return 0;
     case "wait":
-      return waitCommand(ctx, positionals[0], num(values.timeout, "--timeout") ?? limit / 1000);
+      return waitCommand(ctx, positionals[0], limit);
     case "merge":
       await mergeCommand(ctx, positionals[0]);
       return 0;

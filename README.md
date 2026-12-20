@@ -17,7 +17,7 @@ Cupola は、ころにとって気持ちのいい開発フローを定式化し�
 | `cupola try [エピック] [--port N]` | エピックのワークツリーでプロトタイプを立てる |
 | `cupola review [エピック] -c "…" [--scenario N]` | レビューコメントを積む |
 | `cupola review [エピック] -a` / `-r` | approve / request changes でレビューを閉じる（`-c` で言葉を添えられる） |
-| `cupola wait [エピック] [--timeout 秒]` | プロトタイプならレビューが閉じるまで、approve 済みなら green を確かめて下書きを外し、マージまで待つ。時間の制限が来たら終了コード 2 |
+| `cupola wait [エピック]` | 今の作りに閉じたレビューがあれば、そのラウンドをすぐ出す。無ければ例が全部通ることを確かめ、プロトタイプならレビューが閉じるまで、リファクター後なら下書きを外してマージまで待つ。時間の制限（`timeouts.wait`）が来たら終了コード 2 |
 | `cupola merge [エピック]` | approve 済みで green のエピックをベースブランチにマージする。マージの時機は人が決める |
 
 エピックはワークツリーの中では省けます。`3-todo-filter`、`epic/3-todo-filter`、ケース番号 `3` のどれでも指せます。
@@ -119,7 +119,7 @@ examples:
 
 ## GitHub モード
 
-`gh`（`gh auth login` 済み）を使います。ケースは Issue です。PR はブリーフを本文に映す窓で、状態コメントを一つだけ置き、段が変わったときだけ書き換えます。PR に付いた人のレビュー（コメント・approve・request changes、行へのコメント）は `cupola wait`・`cupola review`・`cupola merge` が見つけ次第 `reviews/` に取り込みます。`cupola review` は `reviews/` に書くだけで PR には書きません。
+`gh`（`gh auth login` 済み）を使います。ケースは Issue です。PR はブリーフを本文に映す窓で、状態コメントを一つだけ置き、段が変わったときだけ書き換えます。PR に付いた人のレビュー（コメント・approve・request changes、行へのコメント）は `cupola wait`・`cupola review`・`cupola merge` が見つけ次第 `reviews/` に取り込みます。`cupola review` は `reviews/` に書くだけで PR には書きません。自分の PR には GitHub が approve / request changes をさせないので、一人のときにレビューを閉じるのは `cupola review -a` / `-r` です。
 
 ## 開発
 

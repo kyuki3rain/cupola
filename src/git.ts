@@ -164,6 +164,7 @@ export async function commitOnto(
       return r.code === 0 ? r.stdout.split("\n").filter((x) => x !== "") : [];
     };
     const files = await build(read, list);
+    if (files.length === 0) return { commit: parent, files };
     const commit = await commitFiles(cwd, parent, files, message);
     if (await moveBranch(cwd, branch, parent, commit)) return { commit, files };
   }

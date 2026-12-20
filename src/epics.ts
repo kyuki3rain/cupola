@@ -94,15 +94,7 @@ export async function factsOf(ctx: Ctx, epic: EpicRef): Promise<Facts> {
   const at = await tip(ctx.root, branch);
   if (!at) throw new Error(`${branch} がありません`);
   const sealed = await exists(ctx.root, `${at}:${epicFile(epic)}`);
-  const head = await git(ctx.root, [
-    "log",
-    "-1",
-    "--format=%H",
-    at,
-    "--",
-    ".",
-    `:(exclude)${reviewsDir(epic)}`,
-  ]);
+  const head = await workAt(ctx.root, epic, at);
   const baseTip = await tip(ctx.root, ctx.base);
   const merged =
     sealed &&
@@ -113,6 +105,20 @@ export async function factsOf(ctx: Ctx, epic: EpicRef): Promise<Facts> {
   return { ...facts, epic, branch, tip: at, stage: stageOf(facts) };
 }
 
+/**
+ * The last commit of the epic's own work at `rev`: the newest that is not only a review file.
+ * A review is of the work, so this is also the commit a review given at `rev` is about.
+ */
+export async function workAt(root: string, epic: EpicRef, rev: string): Promise<string> {
+  const log = await git(root, ["log", "--format=%x00%H", "--name-only", rev]);
+  const reviews = `${reviewsDir(epic)}/`;
+  for (const entry of log.split("\0").slice(1)) {
+    const [hash = "", ...files] = entry.split("\n").filter((x) => x !== "");
+    if (!files.every((file) => file.startsWith(reviews)) || files.length === 0) return hash;
+  }
+  return rev;
+}
+
 /** Takes in reviews given on the host, then reads the epic: what wait, review and merge go by. */
 export async function syncedFacts(ctx: Ctx, epic: EpicRef): Promise<Facts> {
   const f = await factsOf(ctx, epic);
@@ -120,7 +126,14 @@ export async function syncedFacts(ctx: Ctx, epic: EpicRef): Promise<Facts> {
   const known = new Set(f.reviews.map((r) => r.ref).filter((x) => x !== undefined));
   const fresh = (await ctx.host.incoming(epic)).filter((r) => r.ref && !known.has(r.ref));
   if (fresh.length === 0) return f;
-  await recordReviews(ctx.root, epic, fresh);
+  const anchored = await Promise.all(
+    fresh.map(async (r) =>
+      (await exists(ctx.root, `${r.commit}^{commit}`))
+        ? { ...r, commit: await workAt(ctx.root, epic, r.commit) }
+        : r,
+    ),
+  );
+  await recordReviews(ctx.root, epic, anchored);
   return factsOf(ctx, epic);
 }
 
@@ -136,11 +149,16 @@ export async function scenariosAt(ctx: Ctx, f: Facts): Promise<Scenario[]> {
 
 export const briefAt = (ctx: Ctx, f: Facts) => readAt(ctx, f.tip, briefFile(f.epic));
 
+/** The epic's worktree, if it has one. */
+export async function foundWorktree(ctx: Ctx, epic: EpicRef): Promise<string | undefined> {
+  return (await worktrees(ctx.root)).find((w) => w.branch === branchOf(epic))?.path;
+}
+
 /** The epic's worktree, made when it has none; worktrees stay out of git's sight. */
 export async function worktreeOf(ctx: Ctx, epic: EpicRef): Promise<string> {
   const branch = branchOf(epic);
-  const found = (await worktrees(ctx.root)).find((w) => w.branch === branch);
-  if (found) return found.path;
+  const found = await foundWorktree(ctx, epic);
+  if (found) return found;
   const common = await git(ctx.root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   const exclude = join(common, "info", "exclude");
   const line = `/${WORKTREES}/`;

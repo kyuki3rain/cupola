@@ -83,7 +83,7 @@ git add -A && git commit -m "prototype: 2-done-at"   # エピックの名前を�
 cupola wait
 ```
 
-`wait` はブランチを push し、レビューが閉じるまで待つ。終了コード 2 は時間切れなので、もう一度 `cupola wait` する。閉じたら、出力されたレビューを持って次へ:
+`wait` はブランチを push し、例が全部通ることを確かめてから、レビューが閉じるまで待つ（通らなければ人に渡さずに止まる）。終了コード 2 は時間切れなので、もう一度 `cupola wait` する。閉じたら、出力されたレビューを持って次へ:
 
 - **request changes:** cupola-fix
 - **approve:** cupola-refactor

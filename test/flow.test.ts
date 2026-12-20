@@ -26,7 +26,10 @@ async function project(): Promise<string> {
   await git(repo, "config", "user.name", "tester");
   await git(repo, "config", "user.email", "t@example.invalid");
   await write(join(repo, "hello.js"), 'console.log("hello " + (process.argv[2] ?? "world"));\n');
-  await write(join(repo, ".cupola/config.yaml"), "driver: stdio\nstart: node hello.js\n");
+  await write(
+    join(repo, ".cupola/config.yaml"),
+    "driver: stdio\nstart: node hello.js\ntimeouts:\n  wait: 30s\n",
+  );
   await write(
     join(repo, ".cupola/behaviors/hello/name.yaml"),
     "label: 名前に挨拶する\ncondition: 名前を渡したとき\nresult: hello と名前を出す\nexamples:\n  - name: ころ\n    input: { args: [ころ] }\n    output: { stdout: hello ころ }\n",
@@ -60,6 +63,9 @@ test("one epic from a case to the base branch, in local mode", async () => {
   );
   assert.equal((await cupola(wt, "epic")).code, 0);
   assert.equal((await cupola(wt, "test")).code, 1, "red before the prototype");
+  const red = await cupola(wt, "wait");
+  assert.equal(red.code, 1, "a red prototype is not handed to people");
+  assert.match(red.stderr, /通らない例/);
 
   // The prototype makes it green, and the brief goes with it.
   await write(join(wt, "hello.js"), 'console.log("hello " + (process.argv[2] ?? "名無し"));\n');
@@ -72,7 +78,7 @@ test("one epic from a case to the base branch, in local mode", async () => {
   await git(wt, "commit", "-qm", "prototype");
 
   // A request for changes comes back to the waiting AI, and is read again by whoever picks it up.
-  const first = cupola(wt, "wait", "--timeout", "30");
+  const first = cupola(wt, "wait");
   await new Promise((r) => setTimeout(r, 1500));
   assert.equal(
     (await cupola(repo, "review", "1", "-c", "もっと丁寧に", "--scenario", "1")).code,
@@ -80,17 +86,14 @@ test("one epic from a case to the base branch, in local mode", async () => {
   );
   assert.equal((await cupola(repo, "review", "1", "-r")).code, 0);
   assert.match((await first).stdout, /request changes[\s\S]*\[シナリオ 1\] もっと丁寧に/);
-  assert.match(
-    (await cupola(wt, "wait", "--timeout", "1")).stdout,
-    /もっと丁寧に[\s\S]*直しをコミットしてから/,
-  );
+  assert.match((await cupola(wt, "wait")).stdout, /もっと丁寧に[\s\S]*直しをコミットしてから/);
 
   await write(
     join(wt, ".cupola/epics/1-no-name/brief.md"),
     "## AI が決めた所\n\nなし\n\n## シナリオで通らない振る舞い\n\nなし\n\n## レビューコメントの振り分け\n\n- 「もっと丁寧に」: ケースの言葉の外。\n",
   );
   await git(wt, "commit", "-qam", "fix");
-  const waiting = cupola(wt, "wait", "--timeout", "30");
+  const waiting = cupola(wt, "wait");
   await new Promise((r) => setTimeout(r, 1500));
   assert.equal((await cupola(repo, "review", "1", "-c", "いいね", "--scenario", "1")).code, 0);
   assert.equal((await cupola(repo, "review", "1", "-a")).code, 0);
@@ -99,7 +102,25 @@ test("one epic from a case to the base branch, in local mode", async () => {
   assert.match(answered.stdout, /approve[\s\S]*\[シナリオ 1\] いいね/);
   assert.doesNotMatch(answered.stdout, /もっと丁寧に/);
 
+  // Whoever waits next, before any refactoring, gets the same round: nothing is skipped.
+  const again = await cupola(wt, "wait");
+  assert.equal(again.code, 0, again.stderr);
+  assert.match(again.stdout, /いいね[\s\S]*リファクターをコミットしてから/);
+
+  // Nothing to refactor still leaves a commit; then the wait is for the merge.
+  await git(wt, "commit", "-q", "--allow-empty", "-m", "refactor: 直す所なし");
+  const toMerge = cupola(wt, "wait");
+  await new Promise((r) => setTimeout(r, 2500));
   assert.equal((await cupola(repo, "merge", "1")).code, 0);
+  const mergedWait = await toMerge;
+  assert.equal(mergedWait.code, 0, mergedWait.stderr);
+  assert.match(mergedWait.stdout, /マージの合図を待っています[\s\S]*マージされました/);
+
+  // After the merge, waiting again says so and makes no worktree.
+  const after = await cupola(repo, "wait", "1");
+  assert.equal(after.code, 0, after.stderr);
+  assert.match(after.stdout, /マージされています/);
+  assert.doesNotMatch(await git(repo, "worktree", "list"), /1-no-name/);
   await git(repo, "fetch", "-q", "origin");
   assert.match(await git(repo, "log", "-1", "--format=%s", "origin/main"), /Merge epic\/1-no-name/);
   assert.equal((await cupola(repo, "test")).code, 0);
