@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import {
   CASES,
   casePath,
@@ -8,10 +7,9 @@ import {
   QUEUE,
   renderCase,
 } from "../core/case.ts";
-import { branchOf, reviewsDir } from "../core/epic.ts";
-import { parseReview, type Review, renderReview } from "../core/review.ts";
+import { branchOf } from "../core/epic.ts";
 import { run } from "../exec.ts";
-import { commitOnto, fetch, git, mergeCommit, moveBranch, tip, userName } from "../git.ts";
+import { commitOnto, fetch, mergeCommit, moveBranch, tip, userName } from "../git.ts";
 import type { Host } from "./host.ts";
 
 /** Local mode: cases, the queue and reviews are files in git under .cupola/. */
@@ -37,20 +35,7 @@ export function localHost(root: string, base: string): Host {
       if (r.code !== 0) throw new Error(`ケース ${n} がありません`);
       return parseCase(r.stdout).text;
     },
-    async reviews(epic, at) {
-      const dir = reviewsDir(epic);
-      const r = await run("git", ["ls-tree", "--name-only", `${at}:${dir}`], { cwd: root });
-      const files = r.code === 0 ? r.stdout.split("\n").filter((f) => f.endsWith(".yaml")) : [];
-      return Promise.all(
-        files.map(async (f) => parseReview(await git(root, ["show", `${at}:${dir}/${f}`]))),
-      );
-    },
-    async addReview(epic, review: Review) {
-      const name = `${review.at.replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}.yaml`;
-      await commitOnto(root, branchOf(epic), `cupola: review ${review.kind}`, async () => [
-        { path: `${reviewsDir(epic)}/${name}`, content: renderReview(review) },
-      ]);
-    },
+    incoming: async () => [],
     show: async () => undefined,
     merged: async () => false,
     async merge(epic, at, baseName) {

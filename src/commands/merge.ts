@@ -1,4 +1,4 @@
-import { type Ctx, factsOf, resolveEpic, show, worktreeOf } from "../epics.ts";
+import { type Ctx, factsOf, resolveEpic, show, syncedFacts, worktreeOf } from "../epics.ts";
 import { fetch, git, isClean } from "../git.ts";
 import { describeResult, green } from "../runner/run.ts";
 import { testCheckout } from "./test.ts";
@@ -9,7 +9,7 @@ import { testCheckout } from "./test.ts";
  */
 export async function mergeCommand(ctx: Ctx, epicArg: string | undefined): Promise<void> {
   const epic = await resolveEpic(ctx, epicArg);
-  let f = await factsOf(ctx, epic);
+  let f = await syncedFacts(ctx, epic);
   if (f.stage === "merged") return console.log(`${epic.id} はもうマージされています`);
   if (f.stage !== "refactor") throw new Error(`${epic.id} はまだ approve されていません`);
   const wt = await worktreeOf(ctx, epic);

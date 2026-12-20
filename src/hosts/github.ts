@@ -1,11 +1,10 @@
 import { branchOf, type EpicRef } from "../core/epic.ts";
-import { closes, type Review, type ReviewKind } from "../core/review.ts";
+import type { Review, ReviewKind } from "../core/review.ts";
 import { run } from "../exec.ts";
 import { git } from "../git.ts";
 import type { Host } from "./host.ts";
 
 const MARK = (key: string) => `<!-- cupola:${key} -->`;
-const MARKS = /\n*<!-- cupola:[^>]*-->/g;
 
 /** owner/name of a remote URL of any form (https, ssh, scp-like). */
 export function slugOf(url: string): string | undefined {
@@ -23,6 +22,7 @@ interface Pull {
   merged_at: string | null;
 }
 interface ReviewJson {
+  id: number;
   state: string;
   body: string | null;
   commit_id: string;
@@ -93,30 +93,24 @@ const KINDS: Record<string, ReviewKind> = {
   COMMENTED: "comment",
 };
 
-/** A review as Cupola reads it; the marker stands in for approve on one's own pull request. */
+/** A review given on the pull request, as a review in the record. */
 function readReview(r: ReviewJson): Review | undefined {
-  let kind = KINDS[r.state];
+  const kind = KINDS[r.state];
   if (!kind) return undefined;
-  const body = String(r.body ?? "");
-  const marked = /<!-- cupola:(approve|request-changes) -->/.exec(body)?.[1] as
-    | ReviewKind
-    | undefined;
-  if (marked) kind = marked;
-  const scenario = /<!-- cupola:scenario=(\d+) -->/.exec(body)?.[1];
-  // The words Cupola writes in place of an empty review are no person's comment.
-  const text = body.includes(MARK("no-text")) ? "" : body.replace(MARKS, "").trim();
+  const text = String(r.body ?? "").trim();
   if (kind === "comment" && text === "") return undefined; // the shell of inline comments
   return {
     kind,
     text,
-    ...(scenario ? { scenario: Number(scenario) } : {}),
     commit: r.commit_id,
     by: r.user?.login ?? "unknown",
     at: r.submitted_at,
+    via: "github",
+    ref: `review-${r.id}`,
   };
 }
 
-/** GitHub mode: cases are Issues, reviews are pull request reviews. */
+/** GitHub mode: cases are Issues; reviews given on the pull request are taken in. */
 export async function githubHost(root: string): Promise<Host> {
   const slug = slugOf(await git(root, ["remote", "get-url", "origin"]));
   if (!slug) throw new Error("origin から GitHub のリポジトリがわかりません");
@@ -152,13 +146,12 @@ export async function githubHost(root: string): Promise<Host> {
       if (issue.pull_request) throw new Error(`#${n} は Issue ではなく PR です`);
       return String(issue.body ?? "").trim() || String(issue.title);
     },
-    async reviews(epic) {
+    async incoming(epic) {
       const pr = await pullOf(epic);
       if (!pr) return [];
       const reviews = (await all<ReviewJson>(root, `${repo}/pulls/${pr.number}/reviews`))
         .map(readReview)
         .filter((r): r is Review => r !== undefined);
-      // Inline comments belong to the review round they were written in.
       const inline = (await all<CommentJson>(root, `${repo}/pulls/${pr.number}/comments`)).map(
         (c): Review => ({
           kind: "comment",
@@ -166,34 +159,11 @@ export async function githubHost(root: string): Promise<Host> {
           commit: c.commit_id ?? "",
           by: c.user?.login ?? "unknown",
           at: c.created_at,
+          via: "github",
+          ref: `comment-${c.id}`,
         }),
       );
       return [...reviews, ...inline];
-    },
-    async addReview(epic, review) {
-      const pr = await mustPull(epic);
-      const marks =
-        review.scenario === undefined ? "" : `\n\n${MARK(`scenario=${review.scenario}`)}`;
-      const event = {
-        comment: "COMMENT",
-        approve: "APPROVE",
-        "request-changes": "REQUEST_CHANGES",
-      }[review.kind];
-      const post = (ev: string, body: string) =>
-        api(root, "POST", `${repo}/pulls/${pr.number}/reviews`, {
-          commit_id: review.commit,
-          event: ev,
-          body,
-        });
-      // GitHub wants words with a review; an empty one gets a line that Cupola reads as none.
-      const words = review.text || `${review.kind}（cupola）\n\n${MARK("no-text")}`;
-      try {
-        await post(event, words + marks);
-      } catch (e) {
-        // GitHub refuses approve and request changes on one's own pull request: say it in a comment.
-        if (!(e instanceof GhError) || e.status !== 422 || !closes(review)) throw e;
-        await post("COMMENT", `${words}\n\n${MARK(review.kind)}${marks}`);
-      }
     },
     async show(view) {
       const body = `${view.brief?.trim() || "（ブリーフはまだありません）"}\n\n${MARK("brief")}`;

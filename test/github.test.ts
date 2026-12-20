@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { epicOf } from "../src/core/epic.ts";
-import { closingOf, describeRound, type Review, roundOf } from "../src/core/review.ts";
+import type { Review } from "../src/core/review.ts";
 import { run } from "../src/exec.ts";
 import { githubHost } from "../src/hosts/github.ts";
+import { readReviews, recordReviews } from "../src/reviews.ts";
 
 /** A stand-in for gh that answers from a table and writes down every call. */
 async function fakeGh(answers: Record<string, unknown>): Promise<{ dir: string; log: string }> {
@@ -72,55 +73,76 @@ test("a merged pull request's status comment says it was merged", async () => {
   assert.ok(!calls.some((c) => c.args[2] === "POST"), "nothing new is opened");
 });
 
-test("the line Cupola writes for an empty request for changes is no comment", async () => {
+test("reviews given on the pull request come in with their ids, empty shells left out", async () => {
   const repo = await mkdtemp(join(tmpdir(), "cupola-repo-"));
   await run("git", ["init", "-q", repo]);
   await run("git", ["remote", "add", "origin", "https://github.com/o/r.git"], { cwd: repo });
   const head = encodeURIComponent("o:epic/1-x");
-  const at = (m: number) => `2026-12-20T00:0${m}:00Z`;
   const user = { login: "koro" };
   const gh = await fakeGh({
     [`GET repos/o/r/pulls?state=all&head=${head}`]: [
       { number: 5, html_url: "u", body: "b", state: "open", draft: true, merged_at: null },
     ],
     "GET repos/o/r/pulls/5/reviews": [
-      { state: "COMMENTED", body: "ボタンが小さい", commit_id: "h1", submitted_at: at(1), user },
       {
+        id: 1,
         state: "COMMENTED",
-        body: "request-changes（cupola）\n\n<!-- cupola:no-text -->\n\n<!-- cupola:request-changes -->",
+        body: "ボタンが小さい",
         commit_id: "h1",
-        submitted_at: at(2),
+        submitted_at: "t1",
+        user,
+      },
+      { id: 2, state: "COMMENTED", body: "", commit_id: "h1", submitted_at: "t2", user },
+      {
+        id: 3,
+        state: "CHANGES_REQUESTED",
+        body: "直して",
+        commit_id: "h1",
+        submitted_at: "t3",
         user,
       },
     ],
-    "GET repos/o/r/pulls/5/comments": [],
+    "GET repos/o/r/pulls/5/comments": [
+      { id: 7, body: "ここ", path: "a.js", line: 3, commit_id: "h1", created_at: "t2", user },
+    ],
   });
   const path = process.env.PATH;
   process.env.PATH = `${gh.dir}:${path}`;
   try {
-    const host = await githubHost(repo);
-    const reviews = await host.reviews(epicOf(1, "x"), "h1");
-    const closing = closingOf(reviews, "h1");
-    assert.equal(closing?.kind, "request-changes");
-    const round = describeRound(roundOf(reviews, closing as Review));
-    assert.match(round, /- ボタンが小さい/);
-    assert.doesNotMatch(round, /cupola）/);
-
-    await host.addReview(epicOf(1, "x"), {
-      kind: "request-changes",
-      text: "",
-      commit: "h1",
-      by: "koro",
-      at: at(3),
-    });
+    const got = await (await githubHost(repo)).incoming(epicOf(1, "x"));
+    assert.deepEqual(
+      got.map((r) => [r.kind, r.text, r.ref, r.via]),
+      [
+        ["comment", "ボタンが小さい", "review-1", "github"],
+        ["request-changes", "直して", "review-3", "github"],
+        ["comment", "a.js:3: ここ", "comment-7", "github"],
+      ],
+    );
   } finally {
     process.env.PATH = path;
   }
-  const posted = (await readFile(gh.log, "utf8"))
-    .trim()
-    .split("\n")
-    .map((l) => JSON.parse(l) as { args: string[]; input: string })
-    .find((c) => c.args[2] === "POST" && c.args[3] === "repos/o/r/pulls/5/reviews");
-  assert.ok(posted);
-  assert.match(JSON.parse(posted.input).body, /<!-- cupola:no-text -->/);
+});
+
+test("a review taken in twice is recorded once", async () => {
+  const repo = await mkdtemp(join(tmpdir(), "cupola-rec-"));
+  const g = (...args: string[]) => run("git", args, { cwd: repo });
+  await run("git", ["init", "-q", "-b", "epic/1-x", repo]);
+  await g("config", "user.name", "t");
+  await g("config", "user.email", "t@example.invalid");
+  await g("commit", "-q", "--allow-empty", "-m", "start");
+  const review: Review = {
+    kind: "comment",
+    text: "ボタンが小さい",
+    commit: "h1",
+    by: "koro",
+    at: "2026-12-20T01:00:00Z",
+    via: "github",
+    ref: "review-1",
+  };
+  await recordReviews(repo, epicOf(1, "x"), [review]);
+  await recordReviews(repo, epicOf(1, "x"), [review]);
+  const at = (await g("rev-parse", "HEAD")).stdout.trim();
+  const read = await readReviews(repo, epicOf(1, "x"), at);
+  assert.equal(read.length, 1);
+  assert.equal(read[0]?.ref, "review-1");
 });

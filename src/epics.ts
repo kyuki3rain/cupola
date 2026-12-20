@@ -29,6 +29,7 @@ import {
 import { githubHost } from "./hosts/github.ts";
 import type { Host } from "./hosts/host.ts";
 import { localHost } from "./hosts/local.ts";
+import { readReviews, recordReviews } from "./reviews.ts";
 
 export interface Ctx {
   /** The checkout the command runs in. */
@@ -107,9 +108,20 @@ export async function factsOf(ctx: Ctx, epic: EpicRef): Promise<Facts> {
     sealed &&
     ((baseTip !== undefined && (await isAncestor(ctx.root, head, baseTip))) ||
       (await ctx.host.merged(epic)));
-  const reviews: Review[] = sealed ? await ctx.host.reviews(epic, at) : [];
+  const reviews: Review[] = sealed ? await readReviews(ctx.root, epic, at) : [];
   const facts = { sealed, merged, head, reviews };
   return { ...facts, epic, branch, tip: at, stage: stageOf(facts) };
+}
+
+/** Takes in reviews given on the host, then reads the epic: what wait, review and merge go by. */
+export async function syncedFacts(ctx: Ctx, epic: EpicRef): Promise<Facts> {
+  const f = await factsOf(ctx, epic);
+  if (!f.sealed || f.stage === "merged") return f;
+  const known = new Set(f.reviews.map((r) => r.ref).filter((x) => x !== undefined));
+  const fresh = (await ctx.host.incoming(epic)).filter((r) => r.ref && !known.has(r.ref));
+  if (fresh.length === 0) return f;
+  await recordReviews(ctx.root, epic, fresh);
+  return factsOf(ctx, epic);
 }
 
 /** A file of the epic as it stands on its branch. */

@@ -73,11 +73,11 @@ Cupola のファイルはすべて `.cupola/` にあります。
     epic.md                元のケースと予約した入口（Cupola が書く）
     scenarios.md           シナリオの一覧
     brief.md               ブリーフ
-    reviews/               ローカルモードのレビュー（エピックのブランチ）
+    reviews/               レビュー（一件ずつ言葉のまま。入口を問わない）
   worktrees/<番号>-<名前>/   エピックごとのワークツリー（git には入らない）
 ```
 
-人が出すもの（ケース・着手順・レビュー）はモードに従います。GitHub モードでは Issue と PR のレビューが正本です。AI が書くもの（epic.md・brief.md・scenarios.md・振る舞い）はモードに関わらずエピックのブランチに置きます。状態はファイルとブランチから毎回計算し、どこにも保存しません。
+人が出すケースと着手順はモードに従います。GitHub モードでは Issue とボードが正本です。レビューはモードに関わらずエピックのブランチの `reviews/` が正本で、`cupola review` も PR のレビューもそこへの入口です。AI が書くもの（epic.md・brief.md・scenarios.md・振る舞い）はモードに関わらずエピックのブランチに置きます。状態はファイルとブランチから毎回計算し、どこにも保存しません。
 
 ### 振る舞い
 
@@ -119,7 +119,7 @@ examples:
 
 ## GitHub モード
 
-`gh`（`gh auth login` 済み）を使います。ケースは Issue、レビューは PR のレビューです。PR には状態コメントを一つだけ置き、段が変わったときだけ書き換えます。自分の PR は GitHub の決まりで approve / request changes できないので、`cupola review -a` / `-r` はその印を付けたコメントのレビューで代わりにします。
+`gh`（`gh auth login` 済み）を使います。ケースは Issue です。PR はブリーフを本文に映す窓で、状態コメントを一つだけ置き、段が変わったときだけ書き換えます。PR に付いた人のレビュー（コメント・approve・request changes、行へのコメント）は `cupola wait`・`cupola review`・`cupola merge` が見つけ次第 `reviews/` に取り込みます。`cupola review` は `reviews/` に書くだけで PR には書きません。
 
 ## 開発
 

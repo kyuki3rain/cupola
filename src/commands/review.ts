@@ -1,6 +1,7 @@
 import type { ReviewKind } from "../core/review.ts";
-import { type Ctx, factsOf, resolveEpic, scenariosAt } from "../epics.ts";
+import { type Ctx, resolveEpic, scenariosAt, syncedFacts } from "../epics.ts";
 import { userName } from "../git.ts";
+import { recordReviews } from "../reviews.ts";
 
 export interface ReviewArgs {
   epic: string | undefined;
@@ -11,8 +12,9 @@ export interface ReviewArgs {
 }
 
 /**
- * Records a review word for word: a comment, or the approve / request changes that closes the
- * review of the epic's current commit. The same command in either mode.
+ * Records a review word for word on the epic's branch: a comment, or the approve / request
+ * changes that closes the review of the epic's current commit. The same in either mode; nothing
+ * is written on the pull request.
  */
 export async function reviewCommand(ctx: Ctx, a: ReviewArgs): Promise<void> {
   if (a.approve && a.requestChanges)
@@ -21,7 +23,7 @@ export async function reviewCommand(ctx: Ctx, a: ReviewArgs): Promise<void> {
   if (kind === "comment" && (a.comment ?? "").trim() === "") {
     throw new Error('cupola review --comment "…" か --approve / --request-changes');
   }
-  const f = await factsOf(ctx, await resolveEpic(ctx, a.epic));
+  const f = await syncedFacts(ctx, await resolveEpic(ctx, a.epic));
   if (f.stage === "creating") throw new Error(`${f.epic.id} はまだエピックになっていません`);
   if (f.stage === "merged") throw new Error(`${f.epic.id} はもうマージされています`);
   if (
@@ -30,14 +32,17 @@ export async function reviewCommand(ctx: Ctx, a: ReviewArgs): Promise<void> {
   ) {
     throw new Error(`シナリオ ${a.scenario} はありません`);
   }
-  await ctx.host.addReview(f.epic, {
-    kind,
-    text: a.comment ?? "",
-    ...(a.scenario === undefined ? {} : { scenario: a.scenario }),
-    commit: f.head,
-    by: await userName(ctx.root),
-    at: new Date().toISOString(),
-  });
+  await recordReviews(ctx.root, f.epic, [
+    {
+      kind,
+      text: a.comment ?? "",
+      ...(a.scenario === undefined ? {} : { scenario: a.scenario }),
+      commit: f.head,
+      by: await userName(ctx.root),
+      at: new Date().toISOString(),
+      via: "cli",
+    },
+  ]);
   const said = {
     comment: "レビューコメントを記録しました",
     approve: "approve しました",

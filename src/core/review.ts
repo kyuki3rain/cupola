@@ -11,6 +11,10 @@ export interface Review {
   commit: string;
   by: string;
   at: string;
+  /** The way it came in: the CLI, or the pull request's own review. */
+  via: "cli" | "github";
+  /** Its id where it came from, so that it is taken in once. */
+  ref?: string;
 }
 
 export const closes = (r: Review) => r.kind !== "comment";
@@ -24,7 +28,7 @@ export function parseReview(source: string): Review {
   if (!r || !["comment", "approve", "request-changes"].includes(r.kind)) {
     throw new Error("レビューのファイルの形が違います");
   }
-  return { ...r, text: r.text ?? "" };
+  return { ...r, text: r.text ?? "", via: r.via ?? "cli" };
 }
 
 const byTime = (a: Review, b: Review) => a.at.localeCompare(b.at);

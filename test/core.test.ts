@@ -13,6 +13,7 @@ const review = (kind: Review["kind"], at: string, commit = "h1", text = ""): Rev
   commit,
   by: "ころ",
   at,
+  via: "cli",
 });
 
 test("a case keeps the words exactly", () => {

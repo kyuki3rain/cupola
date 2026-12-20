@@ -1,6 +1,14 @@
 import { missingBriefHeadings } from "../core/epic.ts";
 import { closingOf, describeRound, roundOf } from "../core/review.ts";
-import { briefAt, type Ctx, type Facts, factsOf, resolveEpic, show, worktreeOf } from "../epics.ts";
+import {
+  briefAt,
+  type Ctx,
+  type Facts,
+  resolveEpic,
+  show,
+  syncedFacts,
+  worktreeOf,
+} from "../epics.ts";
 import { git, hasOrigin, isClean } from "../git.ts";
 import { describeResult, green } from "../runner/run.ts";
 import { testCheckout } from "./test.ts";
@@ -18,7 +26,7 @@ export async function waitCommand(ctx: Ctx, epicArg: string | undefined, timeout
   if (!(await isClean(wt)))
     throw new Error(`${wt} に未コミットの変更があります。コミットしてから待ってください`);
   if (await hasOrigin(wt)) await git(wt, ["push", "--quiet", "origin", "HEAD"]);
-  let f = await factsOf(ctx, epic);
+  let f = await syncedFacts(ctx, epic);
   if (f.stage === "creating")
     throw new Error(`${epic.id} はまだエピックではありません（cupola epic）`);
   if (f.stage === "merged") return merged(ctx, f, "マージされています");
@@ -45,7 +53,7 @@ export async function waitCommand(ctx: Ctx, epicArg: string | undefined, timeout
       if (f.stage === "merged") return merged(ctx, f, "マージされています");
       if (Date.now() > until) return later();
       await sleep(interval);
-      f = await factsOf(ctx, epic);
+      f = await syncedFacts(ctx, epic);
     }
   }
 
@@ -61,7 +69,7 @@ export async function waitCommand(ctx: Ctx, epicArg: string | undefined, timeout
     if (f.stage === "merged") return merged(ctx, f, "マージされました");
     if (Date.now() > until) return later();
     await sleep(interval);
-    f = await factsOf(ctx, epic);
+    f = await syncedFacts(ctx, epic);
   }
 }
 

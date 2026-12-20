@@ -17,14 +17,15 @@ export interface EpicView {
 }
 
 /**
- * Where people's words live: cases, the queue and reviews. The core never knows which one it
- * talks to. What the AI writes always lives on the epic's branch, whatever the mode.
+ * Where people's words come in: cases and the queue live there; reviews are only taken in from
+ * it, since the record of reviews is on the epic's branch. The core never knows which one it talks
+ * to. What the AI writes always lives on the epic's branch, whatever the mode.
  */
 export interface Host {
   addCase(text: string): Promise<number>;
   readCase(n: number): Promise<string>;
-  reviews(epic: EpicRef, tip: string): Promise<Review[]>;
-  addReview(epic: EpicRef, review: Review): Promise<void>;
+  /** Reviews given on the host itself (the pull request), to be taken into the record. */
+  incoming(epic: EpicRef): Promise<Review[]>;
   /** Makes the epic's window show the view; returns its address, if it has one. */
   show(view: EpicView): Promise<string | undefined>;
   /** Whether the host says the epic was merged (git is asked separately). */
