@@ -84,6 +84,6 @@ const done = (text: string) => {
   return 0;
 };
 const later = () => {
-  console.log("まだ待っています。もう一度 cupola wait で待ち続けます");
+  console.log("時間切れで止めました。まだ待つなら、もう一度 cupola wait を打ちます");
   return WAITING;
 };

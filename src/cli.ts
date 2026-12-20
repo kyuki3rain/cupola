@@ -39,7 +39,7 @@ async function main(argv: string[]): Promise<number> {
       help: { type: "boolean", short: "h" },
     },
   });
-  if (!command || values.help || command === "help") {
+  if (!command || values.help || command === "help" || command === "--help" || command === "-h") {
     console.log(USAGE);
     return command ? 0 : 1;
   }
@@ -48,11 +48,11 @@ async function main(argv: string[]): Promise<number> {
     if (!/^\d+$/.test(v)) throw new Error(`${name} は数です: ${v}`);
     return Number(v);
   };
-  const ctx = await context(process.cwd());
   if (!(COMMANDS as readonly string[]).includes(command)) {
     console.error(`知らないコマンド: ${command}\n\n${USAGE}`);
     return 1;
   }
+  const ctx = await context(process.cwd());
   const limit = limitOf(ctx.config, command as Command);
   // wait keeps its own time and says when it is up; every other command is stopped here.
   if (command !== "wait") stopAfter(limit, command === "try");

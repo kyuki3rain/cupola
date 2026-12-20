@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { BEHAVIORS } from "../core/behavior.ts";
 import {
   branchOf,
+  briefFile,
   epicFile,
   epicOf,
   folderOf,
@@ -39,7 +40,7 @@ export async function epicCommand(ctx: Ctx, args: string[]): Promise<number> {
     [
       `${branchOf(epic)} を作りました`,
       `ワークツリー: ${path}`,
-      `そこで振る舞いの差分（${BEHAVIORS}/<入口>/<名前>.yaml）と ${scenariosFile(epic)} を書き、`,
+      `そこで振る舞いの差分（${BEHAVIORS}/<入口>/<名前>.yaml）・${scenariosFile(epic)}・${briefFile(epic)} を書き、`,
       "そのワークツリーで cupola epic を打つとエピックになります。",
     ].join("\n"),
   );
