@@ -58,7 +58,7 @@ export const green = (r: Result) =>
 
 /** Runs the product's own tests in a checkout; only their exit code counts. */
 export async function runProductTests(command: string, cwd: string): Promise<ProductResult> {
-  const r = await run("sh", ["-c", command], { cwd });
+  const r = await run("sh", ["-c", command], { cwd, group: true });
   return { command, passed: r.code === 0, output: `${r.stdout}${r.stderr}` };
 }
 

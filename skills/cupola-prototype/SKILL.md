@@ -46,10 +46,10 @@ cupola test
 ### 3. 触る
 
 ```sh
-timeout 60 cupola try --port <空いているポート>   # http と web。止まらないので時間で切る
+cupola try --port <空いているポート>   # http と web
 ```
 
-その間に curl やブラウザで触り、シナリオの流れが体験として成り立っているかを見る。stdio なら `cupola try` が使い方を出すので、そのとおりに打つ（HOME は使い捨ての場所になっている）。例は通るのに体験が変なら、それもブリーフに書く。
+`cupola try` は時間の制限（`.cupola/config.yaml` の `timeout`、`try` だけ変えるなら `timeouts.try`）が来ると自分で止まる。バックグラウンドで立て、その間に curl やブラウザで触り、シナリオの流れが体験として成り立っているかを見る。stdio なら `cupola try` が使い方を出すので、そのとおりに打つ（HOME は使い捨ての場所になっている）。例は通るのに体験が変なら、それもブリーフに書く。
 
 ### 4. ブリーフ
 

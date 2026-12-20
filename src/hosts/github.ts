@@ -103,7 +103,8 @@ function readReview(r: ReviewJson): Review | undefined {
     | undefined;
   if (marked) kind = marked;
   const scenario = /<!-- cupola:scenario=(\d+) -->/.exec(body)?.[1];
-  const text = body.replace(MARKS, "").trim();
+  // The words Cupola writes in place of an empty review are no person's comment.
+  const text = body.includes(MARK("no-text")) ? "" : body.replace(MARKS, "").trim();
   if (kind === "comment" && text === "") return undefined; // the shell of inline comments
   return {
     kind,
@@ -184,12 +185,14 @@ export async function githubHost(root: string): Promise<Host> {
           event: ev,
           body,
         });
+      // GitHub wants words with a review; an empty one gets a line that Cupola reads as none.
+      const words = review.text || `${review.kind}（cupola）\n\n${MARK("no-text")}`;
       try {
-        await post(event, (review.text || (closes(review) ? "" : "（空）")) + marks);
+        await post(event, words + marks);
       } catch (e) {
         // GitHub refuses approve and request changes on one's own pull request: say it in a comment.
         if (!(e instanceof GhError) || e.status !== 422 || !closes(review)) throw e;
-        await post("COMMENT", `${review.text || review.kind}\n\n${MARK(review.kind)}${marks}`);
+        await post("COMMENT", `${words}\n\n${MARK(review.kind)}${marks}`);
       }
     },
     async show(view) {

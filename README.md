@@ -17,7 +17,7 @@ Cupola は、ころにとって気持ちのいい開発フローを定式化し�
 | `cupola try [エピック] [--port N]` | エピックのワークツリーでプロトタイプを立てる |
 | `cupola review [エピック] -c "…" [--scenario N]` | レビューコメントを積む |
 | `cupola review [エピック] -a` / `-r` | approve / request changes でレビューを閉じる（`-c` で言葉を添えられる） |
-| `cupola wait [エピック] [--timeout 秒]` | プロトタイプならレビューが閉じるまで、approve 済みなら green を確かめて下書きを外し、マージまで待つ。時間切れは終了コード 2 |
+| `cupola wait [エピック] [--timeout 秒]` | プロトタイプならレビューが閉じるまで、approve 済みなら green を確かめて下書きを外し、マージまで待つ。時間の制限が来たら終了コード 2 |
 | `cupola merge [エピック]` | approve 済みで green のエピックをベースブランチにマージする。マージの時機は人が決める |
 
 エピックはワークツリーの中では省けます。`3-todo-filter`、`epic/3-todo-filter`、ケース番号 `3` のどれでも指せます。
@@ -54,6 +54,9 @@ driver: http         # http / stdio / web
 start: node server.js   # 立ち上げ方。http と web には PORT を渡す。stdio は examples の args を後ろに付ける
 try: npm run dev     # cupola try で立てるもの。省くと start
 test: npm test       # 製品自身のテスト。cupola test が振る舞いの例と一緒に流し、終了コード 0 で通ったとみる
+timeout: 10m         # どのコマンドもこの時間で止まる（省くと 10m）。try は止まるだけ、wait は終了コード 2
+timeouts:            # コマンドごとに変えたいときだけ書く
+  test: 30m
 ```
 
 ## ファイル

@@ -28,6 +28,7 @@ export function stdioDriver(command: string, cwd: string): Driver {
             env: { HOME: home, CUPOLA_HOME: home },
             input: typeof x.stdin === "string" ? x.stdin : "",
             timeoutMs: 20000,
+            group: true,
           });
           return { stdout: r.stdout, stderr: r.stderr, exit: r.code };
         },

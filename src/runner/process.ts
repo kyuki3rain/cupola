@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { connect, createServer } from "node:net";
+import { track } from "../exec.ts";
 
 /** A free TCP port on this machine. */
 export function freePort(): Promise<number> {
@@ -46,6 +47,7 @@ export async function startServer(
     stdio: opts.inherit ? "inherit" : ["ignore", "pipe", "pipe"],
     detached: true,
   });
+  track(child, true);
   let log = "";
   child.stdout?.on("data", (d) => {
     log += d;

@@ -19,7 +19,27 @@ export interface Config {
   try?: string;
   /** The product's own tests (`npm test`), run by `cupola test` with the behaviors. */
   test?: string;
+  /** How long any command may run before Cupola stops it. */
+  timeout: number;
+  /** How long a command may run, where it differs from `timeout`. */
+  timeouts: Partial<Record<Command, number>>;
 }
+
+export const COMMANDS = ["case", "epic", "test", "try", "review", "wait", "merge"] as const;
+export type Command = (typeof COMMANDS)[number];
+
+const DEFAULT_TIMEOUT = "10m";
+
+/** Milliseconds of a duration such as 90s, 10m or 1h. */
+export function parseDuration(v: unknown, key: string): number {
+  const m = /^(\d+)\s*(s|m|h)$/.exec(String(v).trim());
+  if (!m?.[1] || !m[2]) throw new Error(`${CONFIG}: ${key} は 90s・10m・1h のように書いてください`);
+  return Number(m[1]) * { s: 1000, m: 60_000, h: 3_600_000 }[m[2] as "s" | "m" | "h"];
+}
+
+/** The time limit of one command. */
+export const limitOf = (config: Config, command: Command): number =>
+  config.timeouts[command] ?? config.timeout;
 
 const oneOf = <T extends string>(v: unknown, xs: readonly T[], key: string): T => {
   if (typeof v === "string" && (xs as readonly string[]).includes(v)) return v as T;
@@ -33,14 +53,29 @@ const text = (v: unknown, key: string): string => {
 
 export function parseConfig(source: string): Config {
   const raw = (parse(source) ?? {}) as Record<string, unknown>;
-  const known = ["mode", "base", "driver", "start", "try", "test"];
+  const known = ["mode", "base", "driver", "start", "try", "test", "timeout", "timeouts"];
   const unknown = Object.keys(raw).filter((k) => !known.includes(k));
   if (unknown.length > 0) throw new Error(`${CONFIG}: 知らない項目 ${unknown.join(", ")}`);
   const config: Config = {
     mode: oneOf(raw.mode ?? "local", ["local", "github"] as const, "mode"),
     driver: oneOf(raw.driver, ["http", "stdio", "web"] as const, "driver"),
     start: text(raw.start, "start"),
+    timeout: parseDuration(raw.timeout ?? DEFAULT_TIMEOUT, "timeout"),
+    timeouts: {},
   };
+  if (raw.timeouts !== undefined) {
+    if (!raw.timeouts || typeof raw.timeouts !== "object" || Array.isArray(raw.timeouts)) {
+      throw new Error(`${CONFIG}: timeouts はコマンドの名前と時間の組です（例: test: 30m）`);
+    }
+    for (const [command, v] of Object.entries(raw.timeouts)) {
+      if (!(COMMANDS as readonly string[]).includes(command)) {
+        throw new Error(
+          `${CONFIG}: timeouts に知らないコマンド ${command}（${COMMANDS.join(" / ")}）`,
+        );
+      }
+      config.timeouts[command as Command] = parseDuration(v, `timeouts.${command}`);
+    }
+  }
   if (raw.base !== undefined) config.base = text(raw.base, "base");
   if (raw.try !== undefined) config.try = text(raw.try, "try");
   if (raw.test !== undefined) config.test = text(raw.test, "test");

@@ -8,7 +8,9 @@ import { reviewCommand } from "./commands/review.ts";
 import { testCommand } from "./commands/test.ts";
 import { tryCommand } from "./commands/try.ts";
 import { waitCommand } from "./commands/wait.ts";
+import { COMMANDS, type Command, limitOf } from "./config.ts";
 import { context } from "./epics.ts";
+import { stopAll } from "./exec.ts";
 
 const USAGE = `cupola <command>
 
@@ -47,6 +49,13 @@ async function main(argv: string[]): Promise<number> {
     return Number(v);
   };
   const ctx = await context(process.cwd());
+  if (!(COMMANDS as readonly string[]).includes(command)) {
+    console.error(`知らないコマンド: ${command}\n\n${USAGE}`);
+    return 1;
+  }
+  const limit = limitOf(ctx.config, command as Command);
+  // wait keeps its own time and says when it is up; every other command is stopped here.
+  if (command !== "wait") stopAfter(limit, command === "try");
   switch (command) {
     case "case": {
       const text = positionals.length > 0 ? positionals.join(" ") : readFileSync(0, "utf8");
@@ -69,7 +78,7 @@ async function main(argv: string[]): Promise<number> {
       });
       return 0;
     case "wait":
-      return waitCommand(ctx, positionals[0], num(values.timeout, "--timeout") ?? 540);
+      return waitCommand(ctx, positionals[0], num(values.timeout, "--timeout") ?? limit / 1000);
     case "merge":
       await mergeCommand(ctx, positionals[0]);
       return 0;
@@ -78,6 +87,26 @@ async function main(argv: string[]): Promise<number> {
       return 1;
   }
 }
+
+/** Stops the command and everything it started once its time limit has passed. */
+function stopAfter(ms: number, expected: boolean): void {
+  const timer = setTimeout(() => {
+    const said = `時間の制限（${describeDuration(ms)}）を過ぎたので止めました`;
+    if (expected) console.log(said);
+    else
+      console.error(`cupola: ${said}（.cupola/config.yaml の timeout / timeouts で変えられます）`);
+    stopAll();
+    process.exit(expected ? 0 : 1);
+  }, ms);
+  timer.unref();
+}
+
+const describeDuration = (ms: number) =>
+  ms % 3_600_000 === 0
+    ? `${ms / 3_600_000}h`
+    : ms % 60_000 === 0
+      ? `${ms / 60_000}m`
+      : `${ms / 1000}s`;
 
 main(process.argv.slice(2)).then(
   (code) => {

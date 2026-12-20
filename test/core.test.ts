@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseConfig } from "../src/config.ts";
+import { limitOf, parseConfig } from "../src/config.ts";
 import { behaviorIdOf, parseBehavior } from "../src/core/behavior.ts";
 import { enqueue, nextNumber, parseCase, renderCase } from "../src/core/case.ts";
 import { epicOf, missingBriefHeadings, renderEpic, reservations } from "../src/core/epic.ts";
@@ -133,6 +133,12 @@ test("the configuration sets the base branch apart from git's", () => {
   assert.equal(c.base, "develop");
   assert.equal(parseConfig("driver: http\nstart: x\ntest: npm test\n").test, "npm test");
   assert.equal(parseConfig("driver: stdio\nstart: node cli.js\n").mode, "local");
+  const timed = parseConfig("driver: http\nstart: x\ntimeout: 90s\ntimeouts:\n  test: 30m\n");
+  assert.equal(limitOf(timed, "test"), 30 * 60_000);
+  assert.equal(limitOf(timed, "wait"), 90_000);
+  assert.equal(limitOf(parseConfig("driver: http\nstart: x\n"), "try"), 10 * 60_000);
+  assert.throws(() => parseConfig("driver: http\nstart: x\ntimeouts:\n  deploy: 1m\n"), /deploy/);
+  assert.throws(() => parseConfig("driver: http\nstart: x\ntimeout: soon\n"), /timeout/);
   assert.throws(() => parseConfig("driver: grpc\nstart: x\n"), /driver/);
   assert.throws(() => parseConfig("driver: http\nstart: x\nports: 3\n"), /ports/);
 });
