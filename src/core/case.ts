@@ -29,6 +29,16 @@ export function parseCase(source: string): Case {
   return { number: head.case, text: (m[2] ?? "").trimEnd() };
 }
 
+/** An Issue title for a case: its first line of content, past the headings. */
+export function titleOf(text: string): string {
+  const line =
+    text
+      .split("\n")
+      .map((l) => l.replace(/^>\s?/, "").trim())
+      .find((l) => l !== "" && !l.startsWith("#")) ?? "";
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}
+
 /** Adds a case to the end of the queue; the AI reorders it, people only cut in. */
 export function enqueue(queue: string | undefined, n: number): string {
   const base = queue ?? "# 着手順\n\n上から着手する。\n\n";

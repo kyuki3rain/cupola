@@ -9,6 +9,6 @@ describes what the CLI does.
   Cupola is used in. Lessons from using it come back generalized.
 - Keep the core small: commands do one thing for one stage. Helpers come later, as cases.
 - State is computed from git and the host every time and never stored.
-- People's inputs follow the mode (files in local mode; Issues and pull request reviews on GitHub).
-  What the AI writes always lives on the epic's branch.
+- Cases and the queue follow the mode (files in local mode; Issues and the board on GitHub).
+  Reviews and what the AI writes always live on the epic's branch.
 - Run TypeScript directly in development (`node src/cli.ts`); `npm run build` makes `dist/` for npm.

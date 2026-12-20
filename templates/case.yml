@@ -1,0 +1,19 @@
+name: ケース
+description: 欲しいことを書く。どの欄も任意で、埋められる所だけでよい
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 何をしたいか
+  - type: textarea
+    id: who
+    attributes:
+      label: 誰がどこで使うか
+  - type: textarea
+    id: pain
+    attributes:
+      label: 今どう困っているか
+  - type: textarea
+    id: done
+    attributes:
+      label: どうなれば解決か

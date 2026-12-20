@@ -1,3 +1,4 @@
+import { titleOf } from "../core/case.ts";
 import { branchOf, type EpicRef } from "../core/epic.ts";
 import type { Review, ReviewKind } from "../core/review.ts";
 import { run } from "../exec.ts";
@@ -129,8 +130,7 @@ export async function githubHost(root: string): Promise<Host> {
 
   return {
     async addCase(text) {
-      const first = text.trim().split("\n")[0] ?? "";
-      const title = first.length > 80 ? `${first.slice(0, 79)}…` : first;
+      const title = titleOf(text);
       const issue = await api<{ number: number }>(root, "POST", `${repo}/issues`, {
         title,
         body: text,

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { limitOf, parseConfig } from "../src/config.ts";
 import { behaviorIdOf, parseBehavior } from "../src/core/behavior.ts";
-import { enqueue, nextNumber, parseCase, renderCase } from "../src/core/case.ts";
+import { enqueue, nextNumber, parseCase, renderCase, titleOf } from "../src/core/case.ts";
 import { epicOf, missingBriefHeadings, renderEpic, reservations } from "../src/core/epic.ts";
 import { closingOf, type Review, roundOf, stageOf } from "../src/core/review.ts";
 import { parseScenarios } from "../src/core/scenario.ts";
@@ -142,4 +142,10 @@ test("the configuration sets the base branch apart from git's", () => {
   assert.throws(() => parseConfig("driver: http\nstart: x\ntimeout: soon\n"), /timeout/);
   assert.throws(() => parseConfig("driver: grpc\nstart: x\n"), /driver/);
   assert.throws(() => parseConfig("driver: http\nstart: x\nports: 3\n"), /ports/);
+});
+
+test("a case's Issue title is its first line of content", () => {
+  assert.equal(titleOf("## 何をしたいか\n\n期限切れを目立たせたい\n"), "期限切れを目立たせたい");
+  assert.equal(titleOf("## 元の一言\n\n> 一言だけ"), "一言だけ");
+  assert.equal(titleOf("そのままの一言"), "そのままの一言");
 });
