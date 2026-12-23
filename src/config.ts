@@ -37,9 +37,19 @@ export function parseDuration(v: unknown, key: string): number {
   return Number(m[1]) * { s: 1000, m: 60_000, h: 3_600_000 }[m[2] as "s" | "m" | "h"];
 }
 
-/** The time limit of one command. */
-export const limitOf = (config: Config, command: Command): number =>
-  config.timeouts[command] ?? config.timeout;
+export const describeDuration = (ms: number): string =>
+  ms % 3_600_000 === 0
+    ? `${ms / 3_600_000}h`
+    : ms % 60_000 === 0
+      ? `${ms / 60_000}m`
+      : `${ms / 1000}s`;
+
+/**
+ * The time limit of one command. `try` has none unless it is given its own: a prototype stays up
+ * for as long as people may want to look at it.
+ */
+export const limitOf = (config: Config, command: Command): number | undefined =>
+  config.timeouts[command] ?? (command === "try" ? undefined : config.timeout);
 
 const oneOf = <T extends string>(v: unknown, xs: readonly T[], key: string): T => {
   if (typeof v === "string" && (xs as readonly string[]).includes(v)) return v as T;

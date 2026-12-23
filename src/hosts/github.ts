@@ -1,5 +1,4 @@
 import { titleOf } from "../core/case.ts";
-import { branchOf, type EpicRef } from "../core/epic.ts";
 import type { Review, ReviewKind } from "../core/review.ts";
 import { run } from "../exec.ts";
 import { git } from "../git.ts";
@@ -118,14 +117,27 @@ export async function githubHost(root: string): Promise<Host> {
   const repo = `repos/${slug}`;
   const owner = slug.split("/")[0];
 
-  const pullOf = async (epic: EpicRef): Promise<Pull | undefined> => {
-    const head = encodeURIComponent(`${owner}:${branchOf(epic)}`);
-    return (await api<Pull[]>(root, "GET", `${repo}/pulls?state=all&head=${head}`))[0];
+  const pullOf = async (branch: string): Promise<Pull | undefined> => {
+    const head = encodeURIComponent(`${owner}:${branch}`);
+    const pulls = await api<Pull[]>(root, "GET", `${repo}/pulls?state=all&head=${head}`);
+    // One closed without merging was given up: the branch made again gets a new one.
+    return pulls.find((p) => p.state === "open") ?? pulls.find((p) => p.merged_at);
   };
-  const mustPull = async (epic: EpicRef) => {
-    const pr = await pullOf(epic);
-    if (!pr) throw new Error(`${branchOf(epic)} の PR がありません（cupola wait で開きます）`);
+  const mustPull = async (branch: string) => {
+    const pr = await pullOf(branch);
+    if (!pr) throw new Error(`${branch} の PR がありません（cupola wait で開きます）`);
     return pr;
+  };
+
+  /** One status comment per pull request, edited only when what it says changes. */
+  const say = async (pr: Pull, text: string) => {
+    const status = `${text}\n\n${MARK("status")}`;
+    const comments = await all<CommentJson>(root, `${repo}/issues/${pr.number}/comments`);
+    const mine = comments.find((c) => String(c.body).includes(MARK("status")));
+    if (!mine) await api(root, "POST", `${repo}/issues/${pr.number}/comments`, { body: status });
+    else if (String(mine.body).trim() !== status.trim()) {
+      await api(root, "PATCH", `${repo}/issues/comments/${mine.id}`, { body: status });
+    }
   };
 
   return {
@@ -146,8 +158,8 @@ export async function githubHost(root: string): Promise<Host> {
       if (issue.pull_request) throw new Error(`#${n} は Issue ではなく PR です`);
       return String(issue.body ?? "").trim() || String(issue.title);
     },
-    async incoming(epic) {
-      const pr = await pullOf(epic);
+    async incoming(branch) {
+      const pr = await pullOf(branch);
       if (!pr) return [];
       const reviews = (await all<ReviewJson>(root, `${repo}/pulls/${pr.number}/reviews`))
         .map(readReview)
@@ -167,7 +179,7 @@ export async function githubHost(root: string): Promise<Host> {
     },
     async show(view) {
       const body = `${view.brief?.trim() || "（ブリーフはまだありません）"}\n\n${MARK("brief")}`;
-      let pr = await pullOf(view.epic);
+      let pr = await pullOf(view.branch);
       if (!pr && view.merged) return undefined;
       if (!pr) {
         const create = (draft: boolean) =>
@@ -188,14 +200,7 @@ export async function githubHost(root: string): Promise<Host> {
       } else if (pr.state === "open" && (pr.body ?? "").trim() !== body.trim()) {
         await api(root, "PATCH", `${repo}/pulls/${pr.number}`, { body });
       }
-      // One status comment per pull request, edited only when what it says changes.
-      const status = `${view.status}\n\n${MARK("status")}`;
-      const comments = await all<CommentJson>(root, `${repo}/issues/${pr.number}/comments`);
-      const mine = comments.find((c) => String(c.body).includes(MARK("status")));
-      if (!mine) await api(root, "POST", `${repo}/issues/${pr.number}/comments`, { body: status });
-      else if (String(mine.body).trim() !== status.trim()) {
-        await api(root, "PATCH", `${repo}/issues/comments/${mine.id}`, { body: status });
-      }
+      await say(pr, view.status);
       if (view.ready && pr.state === "open" && pr.draft) {
         // Leaving draft has no REST endpoint; gh's own command does it.
         const r = await run("gh", ["pr", "ready", String(pr.number), "--repo", slug], {
@@ -206,11 +211,17 @@ export async function githubHost(root: string): Promise<Host> {
       }
       return pr.html_url;
     },
-    async merged(epic) {
-      return Boolean((await pullOf(epic))?.merged_at);
+    async retire(branch, status) {
+      const pr = await pullOf(branch);
+      if (pr?.state !== "open") return;
+      await say(pr, status);
+      await api(root, "PATCH", `${repo}/pulls/${pr.number}`, { state: "closed" });
     },
-    async merge(epic, tip) {
-      const pr = await mustPull(epic);
+    async merged(branch) {
+      return Boolean((await pullOf(branch))?.merged_at);
+    },
+    async merge(branch, tip) {
+      const pr = await mustPull(branch);
       await api(root, "PUT", `${repo}/pulls/${pr.number}/merge`, {
         sha: tip,
         merge_method: "merge",

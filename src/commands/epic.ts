@@ -7,19 +7,20 @@ import {
   epicFile,
   epicOf,
   folderOf,
+  prototypeOf,
   renderEpic,
-  reservations,
   scenariosFile,
 } from "../core/epic.ts";
 import { parseScenarios } from "../core/scenario.ts";
-import { type Ctx, factsOf, resolveEpic, show, worktreeOf } from "../epics.ts";
-import { claimBranch, fetch, git, hasOrigin, tip } from "../git.ts";
+import { type Ctx, factsOf, resolveEpic, worktreeOf } from "../epics.ts";
+import { claimBranches, currentBranch, fetch, git, hasOrigin, tip } from "../git.ts";
 import { loadBehaviors } from "../runner/run.ts";
 
 /**
- * `cupola epic <case> <name>` makes the epic's branch and worktree; the branch's push decides
- * which session gets it. `cupola epic` in that worktree then seals the epic: the behavior diff,
- * epic.md and scenarios.md in its first commit, and the draft pull request.
+ * `cupola epic <case> <name>` makes the epic's two branches, whose push decides which session gets
+ * it, and the prototype's worktree. `cupola epic` in that worktree then seals the epic: the behavior
+ * diff, epic.md and scenarios.md in its first commit. The epic's own branch stays empty until the
+ * documents are agreed on.
  */
 export async function epicCommand(ctx: Ctx, args: string[]): Promise<number> {
   if (args.length === 0) return seal(ctx);
@@ -31,14 +32,14 @@ export async function epicCommand(ctx: Ctx, args: string[]): Promise<number> {
   await fetch(ctx.root);
   const start = await tip(ctx.root, ctx.base);
   if (!start) throw new Error(`ベースブランチ ${ctx.base} がありません`);
-  if (!(await claimBranch(ctx.root, branchOf(epic), start))) {
-    console.log(`${branchOf(epic)} はもうあります（ほかのセッションが先に作りました）`);
+  if (!(await claimBranches(ctx.root, [branchOf(epic), prototypeOf(epic)], start))) {
+    console.log(`${epic.id} のブランチはもうあります（ほかのセッションが先に作りました）`);
     return 3;
   }
-  const path = await worktreeOf(ctx, epic);
+  const path = await worktreeOf(ctx, epic, prototypeOf(epic));
   console.log(
     [
-      `${branchOf(epic)} を作りました`,
+      `${prototypeOf(epic)} を作りました（合意した文書の行き先は ${branchOf(epic)}）`,
       `ワークツリー: ${path}`,
       `そこで振る舞いの差分（${BEHAVIORS}/<入口>/<名前>.yaml）・${scenariosFile(epic)}・${briefFile(epic)} を書き、`,
       "そのワークツリーで cupola epic を打つとエピックになります。",
@@ -50,25 +51,13 @@ export async function epicCommand(ctx: Ctx, args: string[]): Promise<number> {
 async function seal(ctx: Ctx): Promise<number> {
   const epic = await resolveEpic(ctx, undefined);
   const facts = await factsOf(ctx, epic);
-  if (facts.sealed) throw new Error(`${epic.id} はもうエピックです。エピックは書き換えません`);
+  if (facts.sealed)
+    throw new Error(`${epic.id} はもうエピックです。文書の直しは、ふつうにコミットしてください`);
+  if ((await currentBranch(ctx.here)) !== facts.branch)
+    throw new Error(`${facts.branch} のワークツリーで打ってください`);
   const wt = ctx.here;
   await git(wt, ["add", "--all", "--", BEHAVIORS]);
-  const changed = (
-    await git(wt, [
-      "-c",
-      "core.quotePath=false",
-      "diff",
-      "--cached",
-      "--name-only",
-      "--no-renames",
-      "-z",
-      "--",
-      BEHAVIORS,
-    ])
-  )
-    .split("\0")
-    .filter((l) => l !== "");
-  if (changed.length === 0)
+  if ((await git(wt, ["diff", "--cached", "--name-only", "--", BEHAVIORS])) === "")
     throw new Error("振る舞いの差分がありません。エピックは振る舞いの差分から始まります");
   const behaviors = await loadBehaviors(wt);
   const source = await readFile(join(wt, scenariosFile(epic)), "utf8").catch(() => "");
@@ -86,7 +75,7 @@ async function seal(ctx: Ctx): Promise<number> {
     }
   }
   const text = await ctx.host.readCase(epic.case);
-  await writeFile(join(wt, epicFile(epic)), renderEpic(epic, text, reservations(changed)));
+  await writeFile(join(wt, epicFile(epic)), renderEpic(epic, text));
   await git(wt, ["add", "--all", "--", BEHAVIORS, folderOf(epic)]);
   await git(wt, ["commit", "--quiet", "-m", `epic: ${epic.id}`, "--", BEHAVIORS, folderOf(epic)]);
   if (await hasOrigin(wt)) {
@@ -98,7 +87,12 @@ async function seal(ctx: Ctx): Promise<number> {
       `HEAD:refs/heads/${facts.branch}`,
     ]);
   }
-  const url = await show(ctx, await factsOf(ctx, epic), undefined);
-  console.log([`エピック ${epic.id} を作りました`, ...(url ? [url] : [])].join("\n"));
+  console.log(
+    [
+      `エピック ${epic.id} を作りました`,
+      "このワークツリーで、続けてプロトタイプを作ります。",
+      "文書への意見は、プロトタイプをレビューに出すまでは、このセッションで伝えてください。",
+    ].join("\n"),
+  );
   return 0;
 }

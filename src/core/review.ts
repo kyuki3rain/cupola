@@ -24,11 +24,11 @@ export function renderReview(r: Review): string {
 }
 
 export function parseReview(source: string): Review {
-  const r = parse(source) as Review;
+  const r = parse(source) as Review | null;
   if (!r || !["comment", "approve", "request-changes"].includes(r.kind)) {
     throw new Error("レビューのファイルの形が違います");
   }
-  return { ...r, text: r.text ?? "", via: r.via ?? "cli" };
+  return r;
 }
 
 const byTime = (a: Review, b: Review) => a.at.localeCompare(b.at);
@@ -49,28 +49,32 @@ export function roundOf(reviews: Review[], closing: Review): Review[] {
   return sorted.slice(start, end + 1);
 }
 
-export type Stage = "creating" | "prototype" | "fixing" | "refactor" | "merged";
+export type Stage =
+  "creating" | "prototype" | "fixing" | "approved" | "building" | "reworking" | "merged";
 
 export interface EpicFacts {
   sealed: boolean;
   merged: boolean;
-  /** The last commit of the epic's own work (not a review file). */
+  /** The agreed documents are on the epic's branch, so the work goes on there. */
+  agreed: boolean;
+  /** The last commit of the work (not a review file) on the branch the work is on now. */
   head: string;
   reviews: Review[];
 }
 
 /**
- * Where an epic stands, from facts alone. Before any review it is a prototype; a request for
- * changes on its head sends it back to be fixed, and the next review round starts once the fix is
- * pushed; an approve moves it to refactoring until it is merged.
+ * Where an epic stands, from facts alone. Until the documents are agreed on, the work is a
+ * prototype: a request for changes on its head sends it back, an approve of its head is the
+ * agreement. From then on it is built from the documents until it is merged; a request for changes
+ * on what was built sends that back.
  */
 export function stageOf(f: EpicFacts): Stage {
   if (f.merged) return "merged";
   if (!f.sealed) return "creating";
-  const last = f.reviews.filter(closes).sort(byTime).at(-1);
-  if (last?.kind === "approve") return "refactor";
-  if (last?.kind === "request-changes" && last.commit === f.head) return "fixing";
-  return "prototype";
+  const closing = closingOf(f.reviews, f.head)?.kind;
+  if (f.agreed) return closing === "request-changes" ? "reworking" : "building";
+  if (closing === "approve") return "approved";
+  return closing === "request-changes" ? "fixing" : "prototype";
 }
 
 /** What the AI does after waiting: read the round and act on it. */

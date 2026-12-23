@@ -31,9 +31,34 @@ export async function isAncestor(cwd: string, a: string, b: string): Promise<boo
   return (await run("git", ["merge-base", "--is-ancestor", a, b], { cwd })).code === 0;
 }
 
-/** Brings origin's branches up to date; a repository without origin has nothing to fetch. */
+/**
+ * Brings origin's branches up to date; a repository without origin has nothing to fetch. Another
+ * command here (a wait, while a person reviews) may be fetching too: whoever loses a ref tries again.
+ */
 export async function fetch(cwd: string): Promise<void> {
-  if (await hasOrigin(cwd)) await git(cwd, ["fetch", "--quiet", "--prune", "origin"]);
+  if (!(await hasOrigin(cwd))) return;
+  for (let attempt = 1; ; attempt++) {
+    const r = await run("git", ["fetch", "--quiet", "--prune", "origin"], { cwd });
+    if (r.code === 0) return;
+    if (attempt === 5 || !/cannot lock ref/i.test(r.stderr))
+      throw new Error(`git fetch: ${r.stderr.trim()}`);
+    await new Promise((resolve) => setTimeout(resolve, 100 * attempt));
+  }
+}
+
+/** Pushes a checkout's branch. Origin having gone past it already, with a review on top, is fine. */
+export async function publish(cwd: string): Promise<void> {
+  if (!(await hasOrigin(cwd))) return;
+  const branch = await currentBranch(cwd);
+  const head = await git(cwd, ["rev-parse", "HEAD"]);
+  const r = await run("git", ["push", "--quiet", "origin", `${head}:refs/heads/${branch}`], {
+    cwd,
+  });
+  if (r.code === 0) return;
+  await fetch(cwd);
+  const there = await sha(cwd, `refs/remotes/origin/${branch}`);
+  if (!there || !(await isAncestor(cwd, head, there)))
+    throw new Error(`git push: ${r.stderr.trim()}`);
 }
 
 /**
@@ -191,36 +216,77 @@ async function commitFiles(cwd: string, parent: string, files: FileChange[], mes
 }
 
 /**
- * Creates a branch at `start` only if it does not exist anywhere yet. Of two sessions that try at
- * once, exactly one succeeds: the push with an empty lease, or the local update-ref, decides.
+ * Creates branches at `start`, all or none, only if none of them exists anywhere yet. Of two
+ * sessions that try at once, exactly one succeeds: the push with empty leases, or the local
+ * update-ref, decides.
  */
-export async function claimBranch(cwd: string, branch: string, start: string): Promise<boolean> {
+export async function claimBranches(cwd: string, branches: string[], start: string) {
   await fetch(cwd);
-  if (await sha(cwd, `refs/heads/${branch}`)) return false;
+  for (const b of branches) if (await tip(cwd, b)) return false;
   if (await hasOrigin(cwd)) {
-    const r = await run(
-      "git",
-      [
-        "push",
-        "--porcelain",
-        `--force-with-lease=refs/heads/${branch}:`,
-        "origin",
-        `${start}:refs/heads/${branch}`,
-      ],
-      { cwd },
-    );
-    // Only a newly made ref ("*") is ours: a push that finds the ref already at the same commit
+    const leases = branches.map((b) => `--force-with-lease=refs/heads/${b}:`);
+    const refs = branches.map((b) => `${start}:refs/heads/${b}`);
+    const r = await run("git", ["push", "--porcelain", "--atomic", ...leases, "origin", ...refs], {
+      cwd,
+    });
+    // Only newly made refs ("*") are ours: a push that finds a ref already at the same commit
     // reports it up to date ("=") without asking the lease.
-    const made = r.stdout.split("\n").some((l) => l.startsWith("*\t"));
-    if (r.code !== 0 || !made) {
+    const made = r.stdout.split("\n").filter((l) => l.startsWith("*\t")).length;
+    if (r.code !== 0 || made !== branches.length) {
       if (r.code === 0 || /stale info|rejected|already exists/i.test(r.stdout + r.stderr))
         return false;
       throw new Error(`git push: ${r.stderr.trim()}`);
     }
-    await git(cwd, ["fetch", "--quiet", "origin", branch]);
+    await fetch(cwd);
   }
-  const r = await run("git", ["update-ref", `refs/heads/${branch}`, start, ZERO], { cwd });
-  return r.code === 0;
+  const updates = branches.map((b) => `create refs/heads/${b} ${start}\n`).join("");
+  return (await run("git", ["update-ref", "--stdin"], { cwd, input: updates })).code === 0;
+}
+
+/**
+ * A commit on `onto` whose files under `paths` are exactly those of `from`, everything else as it
+ * was: how documents go from one branch to another without the code beside them.
+ */
+export async function carryPaths(
+  cwd: string,
+  onto: string,
+  from: string,
+  paths: string[],
+  message: string,
+): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "cupola-index-"));
+  try {
+    const env = { GIT_INDEX_FILE: join(dir, "index") };
+    const g = (args: string[], input?: string) =>
+      must("git", args, input === undefined ? { cwd, env } : { cwd, env, input });
+    await g(["read-tree", onto]);
+    for (const path of paths) {
+      const old = await g(["ls-files", "-z", "--", path]);
+      if (old !== "") await g(["update-index", "--force-remove", "-z", "--stdin"], old);
+      const there = await run("git", ["cat-file", "-e", `${from}:${path}`], { cwd });
+      if (there.code === 0) await g(["read-tree", `--prefix=${path}/`, `${from}:${path}`]);
+    }
+    return await g(["commit-tree", await g(["write-tree"]), "-p", onto, "-F", "-"], message);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** The newest commit both have, if any. */
+export async function mergeBase(cwd: string, a: string, b: string): Promise<string | undefined> {
+  const r = await run("git", ["merge-base", a, b], { cwd });
+  return r.code === 0 ? r.stdout.trim() : undefined;
+}
+
+/** Deletes a branch here and at origin, if both are still where they were seen. */
+export async function dropBranch(cwd: string, branch: string): Promise<void> {
+  const remote = await sha(cwd, `refs/remotes/origin/${branch}`);
+  if (remote) {
+    const lease = `--force-with-lease=refs/heads/${branch}:${remote}`;
+    await git(cwd, ["push", "--quiet", lease, "origin", `:refs/heads/${branch}`]);
+  }
+  const local = await sha(cwd, `refs/heads/${branch}`);
+  if (local) await git(cwd, ["update-ref", "-d", `refs/heads/${branch}`, local]);
 }
 
 /** A merge commit of `theirs` into `ours`, or undefined when they conflict. */

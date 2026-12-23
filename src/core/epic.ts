@@ -1,5 +1,4 @@
 import { stringify } from "yaml";
-import { behaviorIdOf, entranceOf } from "./behavior.ts";
 
 export const EPICS = ".cupola/epics";
 export const WORKTREES = ".cupola/worktrees";
@@ -23,32 +22,30 @@ export function parseEpicId(id: string): EpicRef | undefined {
   return m?.[1] ? { id, case: Number(m[1]) } : undefined;
 }
 
+/** Empty until the agreement; then the agreed documents and the implementation. It is merged. */
 export const branchOf = (e: EpicRef) => `epic/${e.id}`;
+/** Where the epic is written and reviewed by touching it; thrown away, never merged. */
+export const prototypeOf = (e: EpicRef) => `prototype/${e.id}`;
+/** The epic either of its two branches belongs to. */
+export const epicOfBranch = (branch: string | undefined): EpicRef | undefined =>
+  parseEpicId(/^(?:epic|prototype)\/(.+)$/.exec(branch ?? "")?.[1] ?? "");
 export const folderOf = (e: EpicRef) => `${EPICS}/${e.id}`;
 export const epicFile = (e: EpicRef) => `${folderOf(e)}/epic.md`;
 export const briefFile = (e: EpicRef) => `${folderOf(e)}/brief.md`;
 export const scenariosFile = (e: EpicRef) => `${folderOf(e)}/scenarios.md`;
 export const reviewsDir = (e: EpicRef) => `${folderOf(e)}/reviews`;
 
-/** The entrances whose behaviors a change touches: what the epic reserves. */
-export function reservations(changedPaths: string[]): string[] {
-  const ids = changedPaths.map(behaviorIdOf).filter((x): x is string => x !== undefined);
-  return [...new Set(ids.map(entranceOf))].sort();
-}
-
-/** epic.md: the case it came from, word for word, and the entrances it reserves. */
-export function renderEpic(e: EpicRef, caseText: string, entrances: string[]): string {
+/** epic.md: the case it came from, word for word. */
+export function renderEpic(e: EpicRef, caseText: string): string {
   const quoted = caseText
     .split("\n")
     .map((l) => (l === "" ? ">" : `> ${l}`))
     .join("\n");
   return [
-    `---\n${stringify({ epic: e.id, case: e.case, reserves: entrances }).trimEnd()}\n---`,
+    `---\n${stringify({ epic: e.id, case: e.case }).trimEnd()}\n---`,
     `# エピック ${e.id}`,
     "## ケース",
     quoted,
-    "## 予約した入口",
-    entrances.map((x) => `- ${x}`).join("\n"),
     "",
   ].join("\n\n");
 }
@@ -58,6 +55,19 @@ export const BRIEF_HEADINGS = [
   "シナリオで通らない振る舞い",
   "レビューコメントの振り分け",
 ];
+
+/** Where the brief says why documents were changed after they were agreed on. */
+export const AFTER_AGREEMENT = "合意のあとに直した所";
+
+/** What the brief says under one heading. */
+export function briefSection(brief: string, heading: string): string {
+  const lines = brief.split("\n");
+  const start = lines.findIndex((l) => l.trim() === `## ${heading}`);
+  if (start < 0) return "";
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((l) => /^##?\s/.test(l));
+  return (end < 0 ? rest : rest.slice(0, end)).join("\n");
+}
 
 /** The headings brief.md lacks; the AI writes the brief, Cupola only checks its shape. */
 export function missingBriefHeadings(brief: string): string[] {

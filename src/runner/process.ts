@@ -28,6 +28,8 @@ export interface Started {
   port: number;
   url: string;
   stop(): Promise<void>;
+  /** Settles when the component ends, by itself or stopped. */
+  ended: Promise<void>;
   output(): string;
 }
 
@@ -56,8 +58,11 @@ export async function startServer(
     log += d;
   });
   let exited = false;
-  child.once("exit", () => {
-    exited = true;
+  const ended = new Promise<void>((resolve) => {
+    child.once("exit", () => {
+      exited = true;
+      resolve();
+    });
   });
   const stop = async () => {
     if (exited || child.pid === undefined) return;
@@ -84,5 +89,5 @@ export async function startServer(
     }
     await new Promise((r) => setTimeout(r, 100));
   }
-  return { port, url: `http://127.0.0.1:${port}`, stop, output: () => log };
+  return { port, url: `http://127.0.0.1:${port}`, stop, ended, output: () => log };
 }

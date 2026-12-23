@@ -2,16 +2,28 @@ import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { baseOf, type Config, loadConfig } from "./config.ts";
 import {
+  BEHAVIORS,
+  type Behavior,
+  behaviorIdOf,
+  type Change,
+  changesOf,
+  parseBehavior,
+} from "./core/behavior.ts";
+import {
+  AFTER_AGREEMENT,
   branchOf,
   briefFile,
+  briefSection,
   type EpicRef,
   epicFile,
+  epicOfBranch,
   parseEpicId,
+  prototypeOf,
   reviewsDir,
   scenariosFile,
   WORKTREES,
 } from "./core/epic.ts";
-import { type EpicFacts, type Review, type Stage, stageOf } from "./core/review.ts";
+import { type EpicFacts, type Stage, stageOf } from "./core/review.ts";
 import { parseScenarios, type Scenario } from "./core/scenario.ts";
 import { statusText } from "./core/status.ts";
 import { run } from "./exec.ts";
@@ -22,6 +34,8 @@ import {
   hasOrigin,
   isAncestor,
   mainCheckout,
+  mergeBase,
+  moveBranch,
   rootOf,
   tip,
   worktrees,
@@ -53,12 +67,11 @@ export async function context(cwd: string): Promise<Ctx> {
 /** The epic an argument names (`3-todo-filter`, `epic/3-todo-filter`, or a case number), else the checkout's. */
 export async function resolveEpic(ctx: Ctx, arg: string | undefined): Promise<EpicRef> {
   if (arg === undefined) {
-    const branch = await currentBranch(ctx.here);
-    const epic = branch?.startsWith("epic/") ? parseEpicId(branch.slice(5)) : undefined;
+    const epic = epicOfBranch(await currentBranch(ctx.here));
     if (!epic) throw new Error("どのエピックか指定してください（例: 3-todo-filter）");
     return epic;
   }
-  const named = parseEpicId(arg.replace(/^epic\//, ""));
+  const named = parseEpicId(arg.replace(/^(?:epic|prototype)\//, ""));
   if (named) return named;
   if (/^\d+$/.test(arg)) {
     await fetch(ctx.root);
@@ -82,27 +95,73 @@ const exists = async (cwd: string, spec: string) =>
 
 export interface Facts extends EpicFacts {
   epic: EpicRef;
+  /** The branch the work is on now: the prototype's until its documents are agreed on. */
   branch: string;
   tip: string;
+  /** The version of the documents that later changes to them are told against. */
+  since: string;
+  /** Something was built since the agreement. */
+  built: boolean;
   stage: Stage;
 }
 
 /** Everything Cupola knows about an epic, read fresh from git and the host. */
 export async function factsOf(ctx: Ctx, epic: EpicRef): Promise<Facts> {
   await fetch(ctx.root);
-  const branch = branchOf(epic);
-  const at = await tip(ctx.root, branch);
+  const main = await tip(ctx.root, branchOf(epic));
+  // Nothing is on the epic's branch before the agreement, so having the documents is being agreed.
+  const agreed = main !== undefined && (await exists(ctx.root, `${main}:${epicFile(epic)}`));
+  const branch = agreed ? branchOf(epic) : prototypeOf(epic);
+  const at = agreed ? main : await tip(ctx.root, branch);
   if (!at) throw new Error(`${branch} がありません`);
-  const sealed = await exists(ctx.root, `${at}:${epicFile(epic)}`);
+  const since = await documentsCameAt(ctx.root, epic, at);
   const head = await workAt(ctx.root, epic, at);
   const baseTip = await tip(ctx.root, ctx.base);
-  const merged =
-    sealed &&
-    ((baseTip !== undefined && (await isAncestor(ctx.root, head, baseTip))) ||
-      (await ctx.host.merged(epic)));
-  const reviews: Review[] = sealed ? await readReviews(ctx.root, epic, at) : [];
-  const facts = { sealed, merged, head, reviews };
-  return { ...facts, epic, branch, tip: at, stage: stageOf(facts) };
+  const facts = {
+    sealed: since !== undefined,
+    merged:
+      agreed &&
+      ((baseTip !== undefined && (await isAncestor(ctx.root, head, baseTip))) ||
+        (await ctx.host.merged(branch))),
+    agreed,
+    head,
+    reviews: await readReviews(ctx.root, epic, at),
+  };
+  return {
+    ...facts,
+    epic,
+    branch,
+    tip: at,
+    since: since ?? at,
+    built: agreed && head !== since,
+    stage: stageOf(facts),
+  };
+}
+
+/** The commit that brought the epic's documents to a branch: its seal, or on epic/ the agreement. */
+async function documentsCameAt(
+  root: string,
+  epic: EpicRef,
+  at: string,
+): Promise<string | undefined> {
+  const log = await git(root, ["log", "--diff-filter=A", "--format=%H", at, "--", epicFile(epic)]);
+  return log.split("\n").at(-1) || undefined;
+}
+
+/**
+ * Keeps the epic's branch, empty until the agreement, at the base its prototype is made on: the
+ * prototype's pull request then shows its own changes alone, and the documents land on that base.
+ * Returns where it stands, or undefined when something was written on it.
+ */
+export async function followBase(ctx: Ctx, f: Facts): Promise<string | undefined> {
+  const branch = branchOf(f.epic);
+  const at = await tip(ctx.root, branch);
+  const baseTip = await tip(ctx.root, ctx.base);
+  const took = baseTip && (await mergeBase(ctx.root, f.tip, baseTip));
+  if (!at || !took || !(await isAncestor(ctx.root, at, took))) return undefined;
+  if (at !== took && !(await moveBranch(ctx.root, branch, at, took)))
+    throw new Error(`${branch} が動いたので、もう一度やり直してください`);
+  return took;
 }
 
 /**
@@ -124,7 +183,7 @@ export async function syncedFacts(ctx: Ctx, epic: EpicRef): Promise<Facts> {
   const f = await factsOf(ctx, epic);
   if (!f.sealed || f.stage === "merged") return f;
   const known = new Set(f.reviews.map((r) => r.ref).filter((x) => x !== undefined));
-  const fresh = (await ctx.host.incoming(epic)).filter((r) => r.ref && !known.has(r.ref));
+  const fresh = (await ctx.host.incoming(f.branch)).filter((r) => r.ref && !known.has(r.ref));
   if (fresh.length === 0) return f;
   const anchored = await Promise.all(
     fresh.map(async (r) =>
@@ -133,7 +192,7 @@ export async function syncedFacts(ctx: Ctx, epic: EpicRef): Promise<Facts> {
         : r,
     ),
   );
-  await recordReviews(ctx.root, epic, anchored);
+  await recordReviews(ctx.root, epic, f.branch, anchored);
   return factsOf(ctx, epic);
 }
 
@@ -149,15 +208,49 @@ export async function scenariosAt(ctx: Ctx, f: Facts): Promise<Scenario[]> {
 
 export const briefAt = (ctx: Ctx, f: Facts) => readAt(ctx, f.tip, briefFile(f.epic));
 
-/** The epic's worktree, if it has one. */
-export async function foundWorktree(ctx: Ctx, epic: EpicRef): Promise<string | undefined> {
-  return (await worktrees(ctx.root)).find((w) => w.branch === branchOf(epic))?.path;
+/** Behaviors as they are written at a commit. */
+export async function behaviorsAt(ctx: Ctx, at: string): Promise<Behavior[]> {
+  const list = await git(ctx.root, ["ls-tree", "-r", "-z", "--name-only", at, "--", BEHAVIORS]);
+  const out: Behavior[] = [];
+  for (const path of list.split("\0")) {
+    const id = behaviorIdOf(path);
+    if (id) out.push(parseBehavior(id, (await readAt(ctx, at, path)) ?? ""));
+  }
+  return out;
 }
 
-/** The epic's worktree, made when it has none; worktrees stay out of git's sight. */
-export async function worktreeOf(ctx: Ctx, epic: EpicRef): Promise<string> {
-  const branch = branchOf(epic);
-  const found = await foundWorktree(ctx, epic);
+/**
+ * What changed in the behaviors since the epic was sealed (a prototype) or agreed on (what is
+ * built), leaving out what only came in with the base.
+ */
+export async function documentChanges(ctx: Ctx, f: Facts): Promise<Change[]> {
+  const after = await behaviorsAt(ctx, f.tip);
+  const changes = changesOf(await behaviorsAt(ctx, f.since), after);
+  const baseTip = await tip(ctx.root, ctx.base);
+  if (changes.length === 0 || !baseTip) return changes;
+  const took = await mergeBase(ctx.root, f.tip, baseTip);
+  if (!took || (await isAncestor(ctx.root, took, f.since))) return changes;
+  const differs = new Set(changesOf(await behaviorsAt(ctx, took), after).map((c) => c.id));
+  return changes.filter((c) => differs.has(c.id));
+}
+
+/** Changes to the documents the brief gives no reason for: people are not handed these. */
+export function unexplained(f: Facts, brief: string, changes: Change[]): Change[] {
+  const said = f.agreed ? briefSection(brief, AFTER_AGREEMENT) : brief;
+  return changes.filter((c) => !said.includes(c.id));
+}
+
+/** The worktree of a branch, if it has one. */
+export async function foundWorktree(ctx: Ctx, branch: string): Promise<string | undefined> {
+  return (await worktrees(ctx.root)).find((w) => w.branch === branch)?.path;
+}
+
+/** The worktree the epic's work is in now. */
+export const workplaceOf = (ctx: Ctx, f: Facts) => worktreeOf(ctx, f.epic, f.branch);
+
+/** The worktree of one of the epic's branches, made when it has none; git does not see them. */
+export async function worktreeOf(ctx: Ctx, epic: EpicRef, branch: string): Promise<string> {
+  const found = await foundWorktree(ctx, branch);
   if (found) return found;
   const common = await git(ctx.root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   const exclude = join(common, "info", "exclude");
@@ -166,7 +259,8 @@ export async function worktreeOf(ctx: Ctx, epic: EpicRef): Promise<string> {
   if (!current.split("\n").includes(line)) {
     await appendFile(exclude, `${current === "" || current.endsWith("\n") ? "" : "\n"}${line}\n`);
   }
-  const path = join(ctx.root, WORKTREES, epic.id);
+  const name = branch === prototypeOf(epic) ? `${epic.id}-prototype` : epic.id;
+  const path = join(ctx.root, WORKTREES, name);
   const local = await run("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], {
     cwd: ctx.root,
   });
@@ -195,14 +289,24 @@ export async function configAt(ctx: Ctx, checkout: string): Promise<Config> {
 export async function show(ctx: Ctx, f: Facts, waiting: "review" | "merge" | undefined) {
   const epicMd = (await readAt(ctx, f.tip, epicFile(f.epic))) ?? "";
   const said = /^> (.+)$/m.exec(epicMd)?.[1] ?? "";
+  const isPrototype = f.branch === prototypeOf(f.epic);
+  if (isPrototype) await followBase(ctx, f);
+  const changes = waiting === undefined ? [] : await documentChanges(ctx, f);
+  const list =
+    changes.length === 0
+      ? ""
+      : `\n\n## ${changesTitle(f)}\n\n${changes.map((c) => `- ${c.text}（${c.id}）`).join("\n")}`;
   return ctx.host.show({
-    epic: f.epic,
     branch: f.branch,
-    base: ctx.base,
-    title: `${f.epic.id}: ${said.length > 60 ? `${said.slice(0, 59)}…` : said}`,
-    brief: await briefAt(ctx, f),
+    // A prototype is shown against the epic's branch, so it can never land in the base by mistake.
+    base: isPrototype ? branchOf(f.epic) : ctx.base,
+    title: `${isPrototype ? "プロトタイプ " : ""}${f.epic.id}: ${said.length > 60 ? `${said.slice(0, 59)}…` : said}`,
+    brief: `${(await briefAt(ctx, f)) ?? ""}${list}`,
     status: statusText(f.stage, waiting, f.epic.id),
     ready: waiting === "merge",
     merged: f.stage === "merged",
   });
 }
+
+export const changesTitle = (f: Facts) =>
+  f.agreed ? "合意のあとに変わった文書" : "封じてから変わった文書";

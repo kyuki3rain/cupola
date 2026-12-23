@@ -7,7 +7,6 @@ import {
   QUEUE,
   renderCase,
 } from "../core/case.ts";
-import { branchOf } from "../core/epic.ts";
 import { run } from "../exec.ts";
 import { commitOnto, fetch, mergeCommit, moveBranch, tip, userName } from "../git.ts";
 import type { Host } from "./host.ts";
@@ -37,15 +36,16 @@ export function localHost(root: string, base: string): Host {
     },
     incoming: async () => [],
     show: async () => undefined,
+    retire: async () => {},
     merged: async () => false,
-    async merge(epic, at, baseName) {
+    async merge(branch, at, baseName) {
       await fetch(root);
       const from = await tip(root, baseName);
       if (!from) throw new Error(`ベースブランチ ${baseName} がありません`);
-      const commit = await mergeCommit(root, from, at, `Merge ${branchOf(epic)}`);
+      const commit = await mergeCommit(root, from, at, `Merge ${branch}`);
       if (!commit) {
         throw new Error(
-          `${branchOf(epic)} は ${baseName} とぶつかります。先にエピックのブランチへ ${baseName} を取り込んでください`,
+          `${branch} は ${baseName} とぶつかります。先にエピックのブランチへ ${baseName} を取り込んでください`,
         );
       }
       if (!(await moveBranch(root, baseName, from, commit))) {

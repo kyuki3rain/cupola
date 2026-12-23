@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { limitOf, parseConfig } from "../src/config.ts";
-import { behaviorIdOf, parseBehavior } from "../src/core/behavior.ts";
+import { behaviorIdOf, changesOf, parseBehavior } from "../src/core/behavior.ts";
 import { enqueue, nextNumber, parseCase, renderCase, titleOf } from "../src/core/case.ts";
-import { epicOf, missingBriefHeadings, renderEpic, reservations } from "../src/core/epic.ts";
+import { briefSection, epicOf, missingBriefHeadings, renderEpic } from "../src/core/epic.ts";
 import { closingOf, type Review, roundOf, stageOf } from "../src/core/review.ts";
 import { parseScenarios } from "../src/core/scenario.ts";
 
@@ -60,17 +60,8 @@ test("behavior paths name an entrance and a behavior", () => {
   assert.equal(behaviorIdOf(".cupola/epics/1-x/epic.md"), undefined);
 });
 
-test("an epic reserves the entrances its diff touches", () => {
-  assert.deepEqual(
-    reservations([
-      ".cupola/behaviors/patch-todo/a.yaml",
-      ".cupola/behaviors/patch-todo/b.yaml",
-      ".cupola/behaviors/get-todos/list.yaml",
-      "server.js",
-    ]),
-    ["get-todos", "patch-todo"],
-  );
-  const md = renderEpic(epicOf(1, "complete-todo"), "一行目\n\n三行目", ["patch-todo"]);
+test("an epic quotes its case word for word", () => {
+  const md = renderEpic(epicOf(1, "complete-todo"), "一行目\n\n三行目");
   assert.match(md, /> 一行目\n>\n> 三行目/);
   assert.throws(() => epicOf(1, "Complete Todo"), /短い名前/);
 });
@@ -100,17 +91,52 @@ test("the brief has its three headings", () => {
 });
 
 test("an epic's stage follows from its facts", () => {
-  const base = { sealed: true, merged: false, head: "h1", reviews: [] as Review[] };
+  const base = { sealed: true, merged: false, agreed: false, head: "h1", reviews: [] as Review[] };
   assert.equal(stageOf({ ...base, sealed: false }), "creating");
   assert.equal(stageOf(base), "prototype");
   const asked = [review("comment", "1"), review("request-changes", "2")];
   assert.equal(stageOf({ ...base, reviews: asked }), "fixing");
   assert.equal(stageOf({ ...base, head: "h2", reviews: asked }), "prototype");
+  const approved = [...asked, review("approve", "3", "h2")];
+  assert.equal(stageOf({ ...base, head: "h2", reviews: approved }), "approved");
   assert.equal(
-    stageOf({ ...base, head: "h3", reviews: [...asked, review("approve", "3", "h2")] }),
-    "refactor",
+    stageOf({ ...base, head: "h3", reviews: approved }),
+    "prototype",
+    "an approve is of the commit it saw, not of what came after",
   );
+  const agreed = { ...base, agreed: true, reviews: approved };
+  assert.equal(stageOf({ ...agreed, head: "e1" }), "building");
+  const back = [...approved, review("request-changes", "4", "e1")];
+  assert.equal(stageOf({ ...agreed, head: "e1", reviews: back }), "reworking");
+  assert.equal(stageOf({ ...agreed, head: "e2", reviews: back }), "building");
   assert.equal(stageOf({ ...base, merged: true }), "merged");
+});
+
+test("changes to the documents are worked out from the documents", () => {
+  const b = (id: string, result: string, output = "x") => ({
+    id,
+    label: id,
+    condition: "押したとき",
+    result,
+    examples: [{ name: "牛乳", before: [], input: {}, output }],
+  });
+  const was = [b("a/gone", "消える"), b("a/kept", "同じ"), b("a/said", "消える", "y")];
+  const now = [b("a/kept", "同じ"), b("a/new", "出る"), b("a/said", "残る", "z")];
+  assert.deepEqual(changesOf(was, was), []);
+  assert.deepEqual(
+    changesOf(was, now).map((c) => c.text),
+    [
+      "削除 a/gone: 押したとき → 消える",
+      "追加 a/new: 押したとき → 出る",
+      "変更 a/said: 結果「消える」→「残る」、例（牛乳 を変更）",
+    ],
+  );
+});
+
+test("a section of the brief ends at the next heading", () => {
+  const brief = "## AI が決めた所\n\na/b\n\n## 合意のあとに直した所\n\nc/d\n\n## ほか\n\ne/f\n";
+  assert.equal(briefSection(brief, "合意のあとに直した所").trim(), "c/d");
+  assert.equal(briefSection(brief, "無い"), "");
 });
 
 test("a round is the comments since the last closing review", () => {
@@ -137,7 +163,10 @@ test("the configuration sets the base branch apart from git's", () => {
   const timed = parseConfig("driver: http\nstart: x\ntimeout: 90s\ntimeouts:\n  test: 30m\n");
   assert.equal(limitOf(timed, "test"), 30 * 60_000);
   assert.equal(limitOf(timed, "wait"), 90_000);
-  assert.equal(limitOf(parseConfig("driver: http\nstart: x\n"), "try"), 10 * 60_000);
+  assert.equal(limitOf(timed, "try"), undefined, "a prototype stays up unless try has a limit");
+  const short = parseConfig("driver: http\nstart: x\ntimeouts:\n  try: 1h\n");
+  assert.equal(limitOf(short, "try"), 60 * 60_000);
+  assert.equal(limitOf(short, "test"), 10 * 60_000);
   assert.throws(() => parseConfig("driver: http\nstart: x\ntimeouts:\n  deploy: 1m\n"), /deploy/);
   assert.throws(() => parseConfig("driver: http\nstart: x\ntimeout: soon\n"), /timeout/);
   assert.throws(() => parseConfig("driver: grpc\nstart: x\n"), /driver/);

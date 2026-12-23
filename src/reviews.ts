@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { branchOf, type EpicRef, reviewsDir } from "./core/epic.ts";
+import { type EpicRef, reviewsDir } from "./core/epic.ts";
 import { parseReview, type Review, renderReview } from "./core/review.ts";
 import { run } from "./exec.ts";
 import { commitOnto, git } from "./git.ts";
@@ -21,11 +21,16 @@ export async function readReviews(root: string, epic: EpicRef, at: string): Prom
 const fileOf = (r: Review) =>
   `${r.at.replace(/[:.]/g, "-")}-${r.ref ? r.ref.replace(/[^a-z0-9-]/gi, "") : randomBytes(3).toString("hex")}.yaml`;
 
-/** Records reviews on the epic's branch, leaving out any taken in already. */
-export async function recordReviews(root: string, epic: EpicRef, reviews: Review[]) {
+/** Records reviews on the branch they are about, leaving out any taken in already. */
+export async function recordReviews(
+  root: string,
+  epic: EpicRef,
+  branch: string,
+  reviews: Review[],
+) {
   if (reviews.length === 0) return;
   const kinds = [...new Set(reviews.map((r) => r.kind))].join(", ");
-  await commitOnto(root, branchOf(epic), `cupola: review ${kinds}`, async (_read, list) => {
+  await commitOnto(root, branch, `cupola: review ${kinds}`, async (_read, list) => {
     const have = new Set(await list(reviewsDir(epic)));
     return reviews
       .map((r) => ({ path: `${reviewsDir(epic)}/${fileOf(r)}`, content: renderReview(r) }))

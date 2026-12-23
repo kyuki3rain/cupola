@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { parseEpicId, scenariosFile } from "../core/epic.ts";
+import { epicOfBranch, scenariosFile } from "../core/epic.ts";
 import { parseScenarios } from "../core/scenario.ts";
-import { type Ctx, configAt, resolveEpic, worktreeOf } from "../epics.ts";
+import { type Ctx, configAt, factsOf, resolveEpic, workplaceOf } from "../epics.ts";
 import { currentBranch } from "../git.ts";
 import {
   describeResult,
@@ -20,8 +20,7 @@ import {
  */
 export async function testCheckout(ctx: Ctx, checkout: string): Promise<Result> {
   const config = await configAt(ctx, checkout);
-  const branch = await currentBranch(checkout);
-  const epic = branch?.startsWith("epic/") ? parseEpicId(branch.slice(5)) : undefined;
+  const epic = epicOfBranch(await currentBranch(checkout));
   const scenarios = epic
     ? parseScenarios(await readFile(join(checkout, scenariosFile(epic)), "utf8").catch(() => ""))
     : [];
@@ -36,7 +35,9 @@ export async function testCheckout(ctx: Ctx, checkout: string): Promise<Result> 
 
 export async function testCommand(ctx: Ctx, epicArg: string | undefined): Promise<number> {
   const checkout =
-    epicArg === undefined ? ctx.here : await worktreeOf(ctx, await resolveEpic(ctx, epicArg));
+    epicArg === undefined
+      ? ctx.here
+      : await workplaceOf(ctx, await factsOf(ctx, await resolveEpic(ctx, epicArg)));
   const result = await testCheckout(ctx, checkout);
   console.log(describeResult(result));
   return green(result) ? 0 : 1;

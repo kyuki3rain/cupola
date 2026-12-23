@@ -1,23 +1,51 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { briefFile } from "../core/epic.ts";
-import { type Ctx, configAt, factsOf, resolveEpic, scenariosAt, worktreeOf } from "../epics.ts";
+import { describeDuration } from "../config.ts";
+import { briefFile, scenariosFile } from "../core/epic.ts";
+import { parseScenarios } from "../core/scenario.ts";
+import {
+  type Ctx,
+  changesTitle,
+  configAt,
+  documentChanges,
+  factsOf,
+  resolveEpic,
+  workplaceOf,
+} from "../epics.ts";
+import { currentBranch } from "../git.ts";
 import { startServer } from "../runner/process.ts";
 
-/** Stands the epic's prototype up from its own worktree, for a person to touch. */
-export async function tryCommand(ctx: Ctx, epicArg: string | undefined, port: number | undefined) {
+/**
+ * Stands the epic up for a person to touch: the checkout the command is run in, or with an epic
+ * named, wherever its work is now. The approved prototype stays in its own worktree to compare with.
+ */
+export async function tryCommand(
+  ctx: Ctx,
+  epicArg: string | undefined,
+  port: number | undefined,
+  limitMs: number | undefined,
+): Promise<number> {
   const epic = await resolveEpic(ctx, epicArg);
   const f = await factsOf(ctx, epic);
-  const wt = await worktreeOf(ctx, epic);
+  const wt = epicArg === undefined ? ctx.here : await workplaceOf(ctx, f);
+  const current = (await currentBranch(wt)) === f.branch;
   const config = await configAt(ctx, wt);
-  const scenarios = await scenariosAt(ctx, f);
+  const scenarios = parseScenarios(
+    await readFile(join(wt, scenariosFile(epic)), "utf8").catch(() => ""),
+  );
+  const changes = current ? await documentChanges(ctx, f) : [];
   const lines = [
     `エピック ${epic.id}（ワークツリー: ${wt}）`,
     `ブリーフ: ${wt}/${briefFile(epic)}`,
     "シナリオ:",
     ...scenarios.map((s) => `  ${s.number}. ${s.name}`),
-    `指摘は cupola review ${epic.id} --comment "…" [--scenario N]、閉じるのは --approve か --request-changes`,
+    ...(changes.length === 0
+      ? []
+      : [`${changesTitle(f)}:`, ...changes.map((c) => `  ${c.text}（${c.id}）`)]),
+    current
+      ? `指摘は cupola review ${epic.id} --comment "…" [--scenario N]、閉じるのは --approve か --request-changes`
+      : "合意したときのプロトタイプです（見比べる用。レビューは終わっています）",
   ];
   if (config.driver === "stdio") {
     // A home of its own, as each example gets, so touching it never reaches real data.
@@ -31,11 +59,19 @@ export async function tryCommand(ctx: Ctx, epicArg: string | undefined, port: nu
     ...(port === undefined ? {} : { port }),
     timeoutMs: 60000,
   });
-  console.log([...lines, "", `${server.url} で動いています（Ctrl-C で止まります）`].join("\n"));
-  await new Promise<void>((resolve) => {
-    process.once("SIGINT", resolve);
-    process.once("SIGTERM", resolve);
+  const until = limitMs === undefined ? "" : `。${describeDuration(limitMs)} で自分で止まります`;
+  console.log(
+    [...lines, "", `${server.url} で動いています（Ctrl-C で止まります${until}）`].join("\n"),
+  );
+  const asked = new Promise<true>((resolve) => {
+    process.once("SIGINT", () => resolve(true));
+    process.once("SIGTERM", () => resolve(true));
   });
-  await server.stop();
-  return 0;
+  if (await Promise.race([asked, server.ended.then(() => false)])) {
+    await server.stop();
+    console.log("止めました");
+    return 0;
+  }
+  console.error("cupola: 立てたものが自分で終わりました。もう一度 cupola try で立ててください");
+  return 1;
 }

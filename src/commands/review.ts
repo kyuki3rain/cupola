@@ -12,8 +12,8 @@ export interface ReviewArgs {
 }
 
 /**
- * Records a review word for word on the epic's branch: a comment, or the approve / request
- * changes that closes the review of the epic's current commit. The same in either mode; nothing
+ * Records a review word for word on the branch the epic's work is on: a comment, or the approve /
+ * request changes that closes the review of its current commit. The same in either mode; nothing
  * is written on the pull request.
  */
 export async function reviewCommand(ctx: Ctx, a: ReviewArgs): Promise<void> {
@@ -32,7 +32,7 @@ export async function reviewCommand(ctx: Ctx, a: ReviewArgs): Promise<void> {
   ) {
     throw new Error(`シナリオ ${a.scenario} はありません`);
   }
-  await recordReviews(ctx.root, f.epic, [
+  await recordReviews(ctx.root, f.epic, f.branch, [
     {
       kind,
       text: a.comment ?? "",

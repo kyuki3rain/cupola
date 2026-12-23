@@ -31,10 +31,17 @@ async function find(page: Page, text: string, kinds: string[]): Promise<Locator>
           : kind === "text"
             ? page.getByText(text, { exact: true })
             : page.getByRole(kind as Role, { name: text, exact: true });
+    // The same words may also be in something closed, such as a dialog: what people see comes first.
+    const seen = loc.filter({ visible: true });
+    if ((await seen.count()) > 0) return seen.first();
     if ((await loc.count()) > 0) return loc.first();
   }
   throw new Error(`画面に「${text}」が見つかりません`);
 }
+
+/** The first place the words can be seen; hidden ones, such as in a closed dialog, do not count. */
+const visible = (page: Page, text: unknown) =>
+  page.getByText(String(text), { exact: true }).filter({ visible: true }).first();
 
 async function act(page: Page, action: Record<string, unknown>): Promise<void> {
   const [verb, arg] = Object.entries(action)[0] ?? [];
@@ -82,17 +89,15 @@ export function webDriver(command: string, cwd: string): Driver {
             return `output に知らない項目 ${unknown.join(", ")}（see / not_see）`;
           const out: string[] = [];
           for (const t of (want.see ?? []) as string[]) {
-            const loc = page.getByText(String(t), { exact: true }).first();
             try {
-              await loc.waitFor({ state: "visible", timeout: 3000 });
+              await visible(page, t).waitFor({ state: "visible", timeout: 3000 });
             } catch {
               out.push(`見えるはずの「${t}」が見えません`);
             }
           }
           for (const t of (want.not_see ?? []) as string[]) {
-            const loc = page.getByText(String(t), { exact: true });
             try {
-              await loc.first().waitFor({ state: "hidden", timeout: 3000 });
+              await visible(page, t).waitFor({ state: "hidden", timeout: 3000 });
             } catch {
               out.push(`見えないはずの「${t}」が見えています`);
             }

@@ -8,21 +8,21 @@ import { reviewCommand } from "./commands/review.ts";
 import { testCommand } from "./commands/test.ts";
 import { tryCommand } from "./commands/try.ts";
 import { waitCommand } from "./commands/wait.ts";
-import { COMMANDS, type Command, limitOf } from "./config.ts";
+import { COMMANDS, type Command, describeDuration, limitOf } from "./config.ts";
 import { context } from "./epics.ts";
 import { stopAll } from "./exec.ts";
 
 const USAGE = `cupola <command>
 
   case "<言葉>"                      ケースを置く（言葉は書き換えない。省くと標準入力から）
-  epic <ケース番号> <短い名前>          エピックのブランチとワークツリーを作る
-  epic                               （ワークツリーで）振る舞いの差分をエピックにし、下書き PR を開く
+  epic <ケース番号> <短い名前>          エピックのブランチとプロトタイプのワークツリーを作る
+  epic                               （ワークツリーで）振る舞いの差分をエピックにする
   test [エピック]                      振る舞いとシナリオを流す（red / green）
-  try [エピック] [--port N]            プロトタイプを手元で立てる
+  try [エピック] [--port N]            手元で立てて触る（止めるまで動く）
   review [エピック] -c "…" [--scenario N]   レビューコメントを積む
   review [エピック] -a | -r [-c "…"]        approve / request changes でレビューを閉じる
   wait [エピック]                      レビューかマージを待つ（時間切れは終了コード 2）
-  merge [エピック]                     approve 済みのエピックをベースブランチにマージする`;
+  merge [エピック]                     本実装の済んだエピックをベースブランチにマージする`;
 
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
@@ -54,7 +54,7 @@ async function main(argv: string[]): Promise<number> {
   const ctx = await context(process.cwd());
   const limit = limitOf(ctx.config, command as Command);
   // wait keeps its own time and says when it is up; every other command is stopped here.
-  if (command !== "wait") stopAfter(limit, command === "try");
+  if (command !== "wait" && limit !== undefined) stopAfter(limit, command === "try");
   switch (command) {
     case "case": {
       const text = positionals.length > 0 ? positionals.join(" ") : readFileSync(0, "utf8");
@@ -66,7 +66,7 @@ async function main(argv: string[]): Promise<number> {
     case "test":
       return testCommand(ctx, positionals[0]);
     case "try":
-      return tryCommand(ctx, positionals[0], num(values.port, "--port"));
+      return tryCommand(ctx, positionals[0], num(values.port, "--port"), limit);
     case "review":
       await reviewCommand(ctx, {
         epic: positionals[0],
@@ -77,7 +77,7 @@ async function main(argv: string[]): Promise<number> {
       });
       return 0;
     case "wait":
-      return waitCommand(ctx, positionals[0], limit);
+      return waitCommand(ctx, positionals[0], limit ?? ctx.config.timeout);
     case "merge":
       await mergeCommand(ctx, positionals[0]);
       return 0;
@@ -99,13 +99,6 @@ function stopAfter(ms: number, expected: boolean): void {
   }, ms);
   timer.unref();
 }
-
-const describeDuration = (ms: number) =>
-  ms % 3_600_000 === 0
-    ? `${ms / 3_600_000}h`
-    : ms % 60_000 === 0
-      ? `${ms / 60_000}m`
-      : `${ms / 1000}s`;
 
 main(process.argv.slice(2)).then(
   (code) => {

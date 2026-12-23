@@ -8,6 +8,7 @@ import type { Review } from "../src/core/review.ts";
 import { workAt } from "../src/epics.ts";
 import { run } from "../src/exec.ts";
 import { githubHost } from "../src/hosts/github.ts";
+import type { Host } from "../src/hosts/host.ts";
 import { readReviews, recordReviews } from "../src/reviews.ts";
 
 /** A stand-in for gh that answers from a table and writes down every call. */
@@ -49,7 +50,6 @@ test("a merged pull request's status comment says it was merged", async () => {
   try {
     const host = await githubHost(repo);
     await host.show({
-      epic: epicOf(1, "x"),
       branch: "epic/1-x",
       base: "main",
       title: "t",
@@ -110,7 +110,7 @@ test("reviews given on the pull request come in with their ids, empty shells lef
   const path = process.env.PATH;
   process.env.PATH = `${gh.dir}:${path}`;
   try {
-    const got = await (await githubHost(repo)).incoming(epicOf(1, "x"));
+    const got = await (await githubHost(repo)).incoming("epic/1-x");
     assert.deepEqual(
       got.map((r) => [r.kind, r.text, r.ref, r.via]),
       [
@@ -140,8 +140,8 @@ test("a review taken in twice is recorded once", async () => {
     via: "github",
     ref: "review-1",
   };
-  await recordReviews(repo, epicOf(1, "x"), [review]);
-  await recordReviews(repo, epicOf(1, "x"), [review]);
+  await recordReviews(repo, epicOf(1, "x"), "epic/1-x", [review]);
+  await recordReviews(repo, epicOf(1, "x"), "epic/1-x", [review]);
   const at = (await g("rev-parse", "HEAD")).stdout.trim();
   const read = await readReviews(repo, epicOf(1, "x"), at);
   assert.equal(read.length, 1);
@@ -153,4 +153,64 @@ test("a review taken in twice is recorded once", async () => {
   await g("commit", "-q", "--allow-empty", "-m", "refactor: 直す所なし");
   const empty = (await g("rev-parse", "HEAD")).stdout.trim();
   assert.equal(await workAt(repo, epicOf(1, "x"), empty), empty);
+});
+
+/** Runs `act` against a pull request list for epic/1-x and returns the calls it made. */
+async function callsWith(pulls: unknown[], act: (h: Host) => Promise<unknown>) {
+  const repo = await mkdtemp(join(tmpdir(), "cupola-repo-"));
+  await run("git", ["init", "-q", repo]);
+  await run("git", ["remote", "add", "origin", "https://github.com/o/r.git"], { cwd: repo });
+  const gh = await fakeGh({
+    [`GET repos/o/r/pulls?state=all&head=${encodeURIComponent("o:epic/1-x")}`]: pulls,
+    "POST repos/o/r/pulls": { number: 8, html_url: "new", body: "", state: "open", draft: true },
+    "GET repos/o/r/issues/8/comments": [],
+    "GET repos/o/r/issues/5/comments": [],
+  });
+  const path = process.env.PATH;
+  process.env.PATH = `${gh.dir}:${path}`;
+  try {
+    const result = await act(await githubHost(repo));
+    const calls = (await readFile(gh.log, "utf8"))
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { args: string[]; input: string });
+    return { result, calls };
+  } finally {
+    process.env.PATH = path;
+  }
+}
+const pull = (state: "open" | "closed", merged_at: string | null = null) => ({
+  number: 5,
+  html_url: "old",
+  body: "b",
+  state,
+  draft: true,
+  merged_at,
+});
+
+test("a pull request closed without merging is not picked up again", async () => {
+  const { result } = await callsWith([pull("closed")], (h) =>
+    h.show({
+      branch: "epic/1-x",
+      base: "main",
+      title: "t",
+      brief: "b",
+      status: "s",
+      ready: false,
+      merged: false,
+    }),
+  );
+  assert.equal(result, "new");
+  assert.equal((await callsWith([pull("closed")], (h) => h.merged("epic/1-x"))).result, false);
+  assert.equal((await callsWith([pull("closed", "t")], (h) => h.merged("epic/1-x"))).result, true);
+});
+
+test("a retired window says why and is closed, once", async () => {
+  const { calls } = await callsWith([pull("open")], (h) => h.retire("epic/1-x", "**本実装中**"));
+  const said = calls.find((c) => c.args[3] === "repos/o/r/issues/5/comments" && c.input !== "");
+  assert.match(said?.input ?? "", /本実装中/);
+  const closing = calls.find((c) => c.args[2] === "PATCH" && c.args[3] === "repos/o/r/pulls/5");
+  assert.deepEqual(JSON.parse(closing?.input ?? "{}"), { state: "closed" });
+  const again = await callsWith([pull("closed")], (h) => h.retire("epic/1-x", "s"));
+  assert.ok(again.calls.every((c) => c.args[2] === "GET"));
 });
