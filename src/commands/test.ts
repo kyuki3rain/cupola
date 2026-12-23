@@ -30,7 +30,11 @@ export async function testCheckout(ctx: Ctx, checkout: string): Promise<Result> 
   // A rough prototype only has to carry the use cases; the rest of the product is not its concern.
   if (epic && branch === prototypeOf(epic)) return runAll(driver, [], scenarios, behaviors);
   const result = await runAll(driver, behaviors, scenarios);
-  if (config.test) result.product = await runProductTests(config.test, checkout);
+  if (config.test) {
+    // It may take minutes, or hang: whoever waits can tell which part is running.
+    console.error(`製品のテストを流しています: ${config.test}`);
+    result.product = await runProductTests(config.test, checkout);
+  }
   return result;
 }
 

@@ -9,7 +9,7 @@ import {
   syncedFacts,
   workplaceOf,
 } from "../epics.ts";
-import { fetch, git, isClean } from "../git.ts";
+import { dropWorktree, fetch, isClean } from "../git.ts";
 import { dropPrototype } from "../prototype.ts";
 import { mustBeReady } from "../ready.ts";
 
@@ -40,7 +40,7 @@ export async function mergeCommand(ctx: Ctx, epicArg: string | undefined): Promi
   f = await factsOf(ctx, epic);
   if (!f.merged) throw new Error(`${epic.id} をマージしたはずが、${ctx.base} に入っていません`);
   await show(ctx, f);
-  if (await isClean(wt)) await git(ctx.root, ["worktree", "remove", wt]);
+  if (await isClean(wt)) await dropWorktree(ctx.root, wt);
   await dropPrototype(ctx, f);
   await fetch(ctx.root);
   console.log(`${epic.id} を ${ctx.base} にマージしました`);

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { chmod, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -203,6 +204,22 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     await git(epic, "commit", "-q", "--allow-empty", "-m", "halfway");
     await reviewCommand(ctx, args);
     assert.deepEqual(held, ["epic/1-no-name"]);
+  });
+
+  test("a merge is not a failure for a worktree that cannot be tidied away", async () => {
+    const { repo, epic, prototype } = await built();
+    ok(await approve(repo));
+    await write(join(repo, ".git/info/exclude"), "/.cupola/worktrees/\nstuck/\n");
+    await write(join(epic, "stuck/file"), "x");
+    await chmod(join(epic, "stuck"), 0o555);
+    try {
+      const r = await cupola(repo, "merge", "1");
+      ok(r);
+      assert.match(r.stdout, /消しきれませんでした[\s\S]*マージしました/);
+      assert.ok(!existsSync(prototype));
+    } finally {
+      await chmod(join(epic, "stuck"), 0o755);
+    }
   });
 
   test("the pull request says it can be merged only while it can", async () => {

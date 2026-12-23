@@ -50,6 +50,10 @@ export async function waitCommand(ctx: Ctx, epicArg: string | undefined, limitMs
       const url = await show(ctx, f);
       shown = standing(f);
       console.log(`${waitedFor(f)}を待っています${url ? `: ${url}` : ""}`);
+      if (f.state.stage !== "behavior" && f.state.finish !== f.head)
+        console.log(
+          `触る: cupola try ${epic.id}\nこれでよければ: cupola review ${epic.id} -a ${f.head.slice(0, 7)}`,
+        );
       continue;
     }
     if (Date.now() > until) return later();

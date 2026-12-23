@@ -292,6 +292,20 @@ export async function mergeBase(cwd: string, a: string, b: string): Promise<stri
   return r.code === 0 ? r.stdout.trim() : undefined;
 }
 
+/**
+ * Removes a clean worktree. Something still running there, such as a server, may be writing files
+ * git ignores: what cannot be removed is told, and stops nothing.
+ */
+export async function dropWorktree(cwd: string, path: string): Promise<void> {
+  if ((await run("git", ["worktree", "remove", path], { cwd })).code === 0) return;
+  try {
+    await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    console.log(`${path} を消しきれませんでした（要らなければ消してください）`);
+  }
+  await run("git", ["worktree", "prune"], { cwd });
+}
+
 /** Deletes a branch here and at origin, if both are still where they were seen. */
 export async function dropBranch(cwd: string, branch: string): Promise<void> {
   const remote = await sha(cwd, `refs/remotes/origin/${branch}`);

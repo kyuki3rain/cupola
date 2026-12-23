@@ -1,6 +1,6 @@
 import { prototypeOf } from "./core/epic.ts";
 import { type Ctx, type Facts, foundWorktree, workAt } from "./epics.ts";
-import { dropBranch, git, isClean, tip } from "./git.ts";
+import { dropBranch, dropWorktree, isClean, tip } from "./git.ts";
 
 /**
  * Throws the prototype away once its epic is merged. Anything on it beyond what was agreed on, or
@@ -16,6 +16,6 @@ export async function dropPrototype(ctx: Ctx, f: Facts): Promise<void> {
     console.log(`${branch} は残しました（要らなければ消してください）`);
     return;
   }
-  if (wt) await git(ctx.root, ["worktree", "remove", wt]);
+  if (wt) await dropWorktree(ctx.root, wt);
   await dropBranch(ctx.root, branch);
 }
