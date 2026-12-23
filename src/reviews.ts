@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { type EpicRef, reviewsDir } from "./core/epic.ts";
 import { parseReview, type Review, renderReview } from "./core/review.ts";
 import { run } from "./exec.ts";
@@ -18,8 +17,7 @@ export async function readReviews(root: string, epic: EpicRef, at: string): Prom
   );
 }
 
-const fileOf = (r: Review) =>
-  `${r.at.replace(/[:.]/g, "-")}-${r.ref ? r.ref.replace(/[^a-z0-9-]/gi, "") : randomBytes(3).toString("hex")}.yaml`;
+const fileOf = (r: Review) => `${r.at.replace(/[:.]/g, "-")}-${r.ref}.yaml`;
 
 /** Records reviews on the branch they are about, leaving out any taken in already. */
 export async function recordReviews(

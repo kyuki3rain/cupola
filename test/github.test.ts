@@ -165,6 +165,8 @@ async function callsWith(pulls: unknown[], act: (h: Host) => Promise<unknown>) {
     "POST repos/o/r/pulls": { number: 8, html_url: "new", body: "", state: "open", draft: true },
     "GET repos/o/r/issues/8/comments": [],
     "GET repos/o/r/issues/5/comments": [],
+    "GET repos/o/r/pulls/5/reviews": [],
+    "GET repos/o/r/pulls/5/comments": [],
   });
   const path = process.env.PATH;
   process.env.PATH = `${gh.dir}:${path}`;
@@ -213,4 +215,20 @@ test("a retired window says why and is closed, once", async () => {
   assert.deepEqual(JSON.parse(closing?.input ?? "{}"), { state: "closed" });
   const again = await callsWith([pull("closed")], (h) => h.retire("epic/1-x", "s"));
   assert.ok(again.calls.every((c) => c.args[2] === "GET"));
+});
+
+test("a window ready to merge goes back to draft, and one that is not stays as it is", async () => {
+  const ready = { ...pull("open"), draft: false };
+  const { calls } = await callsWith([ready], (h) => h.hold("epic/1-x"));
+  assert.ok(calls.some((c) => c.args.join(" ") === "pr ready 5 --undo --repo o/r"));
+  const draft = await callsWith([pull("open")], (h) => h.hold("epic/1-x"));
+  assert.ok(draft.calls.every((c) => c.args[0] === "api"));
+});
+
+test("reviews on a closed window come in only when asked for", async () => {
+  const reviews = (h: Host) => h.incoming("epic/1-x", { closed: true });
+  const { calls } = await callsWith([pull("closed")], reviews);
+  assert.ok(calls.some((c) => c.args[3]?.startsWith("repos/o/r/pulls/5/reviews")));
+  const without = await callsWith([pull("closed")], (h) => h.incoming("epic/1-x"));
+  assert.equal(without.calls.length, 1);
 });

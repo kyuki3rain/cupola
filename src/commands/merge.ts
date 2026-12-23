@@ -1,8 +1,7 @@
 import { dropPrototype } from "../agreement.ts";
 import { type Ctx, factsOf, resolveEpic, show, syncedFacts, workplaceOf } from "../epics.ts";
 import { fetch, git, isClean } from "../git.ts";
-import { describeResult, green } from "../runner/run.ts";
-import { testCheckout } from "./test.ts";
+import { mustBeReady } from "../ready.ts";
 
 /**
  * Merges an epic built from its agreed documents into the base on a person's go-ahead: the time to merge is
@@ -18,11 +17,7 @@ export async function mergeCommand(ctx: Ctx, epicArg: string | undefined): Promi
   if (f.stage === "reworking")
     throw new Error(`${epic.id} は request changes を受けて直している途中です`);
   const wt = await workplaceOf(ctx, f);
-  const result = await testCheckout(ctx, wt);
-  if (!green(result)) {
-    console.log(describeResult(result));
-    throw new Error("テストが red なのでマージしません");
-  }
+  await mustBeReady(ctx, f);
   await show(ctx, f, "merge");
   await ctx.host.merge(f.branch, f.tip, ctx.base);
   f = await factsOf(ctx, epic);

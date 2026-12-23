@@ -79,3 +79,16 @@ export async function commit(cwd: string, message: string) {
   await git(cwd, "add", "-A");
   await git(cwd, "commit", "-qm", message);
 }
+
+/** A sealed epic whose green prototype was approved. */
+export async function approved(before?: (p: Awaited<ReturnType<typeof sealed>>) => Promise<void>) {
+  const p = await sealed();
+  await write(join(p.prototype, "hello.js"), greet("名無し"));
+  await write(join(p.prototype, BRIEF), brief());
+  await commit(p.prototype, "prototype");
+  await before?.(p);
+  assert.equal((await cupola(p.repo, "review", "1", "-a")).code, 0);
+  const r = await cupola(p.prototype, "wait");
+  assert.equal(r.code, 0, r.stderr);
+  return p;
+}

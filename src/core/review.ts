@@ -14,7 +14,7 @@ export interface Review {
   /** The way it came in: the CLI, or the pull request's own review. */
   via: "cli" | "github";
   /** Its id where it came from, so that it is taken in once. */
-  ref?: string;
+  ref: string;
 }
 
 export const closes = (r: Review) => r.kind !== "comment";

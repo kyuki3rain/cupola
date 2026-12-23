@@ -36,6 +36,7 @@ export function localHost(root: string, base: string): Host {
     },
     incoming: async () => [],
     show: async () => undefined,
+    hold: async () => {},
     retire: async () => {},
     merged: async () => false,
     async merge(branch, at, baseName) {

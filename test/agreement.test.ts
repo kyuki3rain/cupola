@@ -3,24 +3,22 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { BRIEF, brief, commit, cupola, git, greet, ok, sealed, write } from "./support.ts";
+import {
+  approved,
+  BRIEF,
+  brief,
+  commit,
+  cupola,
+  git,
+  greet,
+  ok,
+  sealed,
+  write,
+} from "./support.ts";
 
 const OTHER = ".cupola/behaviors/hello/other.yaml";
 const other =
   "label: 二つ目は見ない\ncondition: 名前を二つ渡したとき\nresult: 一つ目だけ出す\nexamples:\n  - name: 二つ\n    input: { args: [a, b] }\n    output: { stdout: hello a }\n";
-
-/** A sealed epic whose green prototype was approved. */
-async function approved(before?: (p: Awaited<ReturnType<typeof sealed>>) => Promise<void>) {
-  const p = await sealed();
-  await write(join(p.prototype, "hello.js"), greet("名無し"));
-  await write(join(p.prototype, BRIEF), brief());
-  await commit(p.prototype, "prototype");
-  await before?.(p);
-  assert.equal((await cupola(p.repo, "review", "1", "-a")).code, 0);
-  const r = await cupola(p.prototype, "wait");
-  assert.equal(r.code, 0, r.stderr);
-  return p;
-}
 
 describe("the agreement", { concurrency: 3 }, () => {
   test("a prototype that took the base in brings that base to the epic with its documents", async () => {
@@ -102,6 +100,7 @@ describe("the agreement", { concurrency: 3 }, () => {
   test("try shows the work, what changed in it, and tells the approved prototype apart", async () => {
     const { repo, epic, prototype } = await approved(async ({ repo, prototype }) => {
       await write(join(prototype, OTHER), other);
+      await write(join(prototype, BRIEF), brief("- 二つ目は見ない。（hello/other）"));
       await commit(prototype, "more");
       const shown = await cupola(repo, "try", "1");
       assert.match(

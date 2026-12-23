@@ -22,10 +22,12 @@ export interface EpicView {
 export interface Host {
   addCase(text: string): Promise<number>;
   readCase(n: number): Promise<string>;
-  /** Reviews given on the host itself (the pull request), to be taken into the record. */
-  incoming(branch: string): Promise<Review[]>;
+  /** Reviews given on the host itself (the pull request), even once it is `closed` if asked. */
+  incoming(branch: string, also?: { closed: boolean }): Promise<Review[]>;
   /** Makes the epic's window show the view; returns its address, if it has one. */
   show(view: EpicView): Promise<string | undefined>;
+  /** Takes back that a branch is ready to merge, until it is shown so again. */
+  hold(branch: string): Promise<void>;
   /** Closes a branch's window, saying why, once nothing more is asked of people there. */
   retire(branch: string, status: string): Promise<void>;
   /** Whether the host says the branch was merged (git is asked separately). */

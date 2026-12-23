@@ -1,7 +1,7 @@
+import { randomBytes } from "node:crypto";
 import type { ReviewKind } from "../core/review.ts";
-import { type Ctx, resolveEpic, scenariosAt, syncedFacts } from "../epics.ts";
+import { type Ctx, record, resolveEpic, scenariosAt, syncedFacts } from "../epics.ts";
 import { userName } from "../git.ts";
-import { recordReviews } from "../reviews.ts";
 
 export interface ReviewArgs {
   epic: string | undefined;
@@ -32,7 +32,7 @@ export async function reviewCommand(ctx: Ctx, a: ReviewArgs): Promise<void> {
   ) {
     throw new Error(`シナリオ ${a.scenario} はありません`);
   }
-  await recordReviews(ctx.root, f.epic, f.branch, [
+  await record(ctx, f, [
     {
       kind,
       text: a.comment ?? "",
@@ -41,6 +41,7 @@ export async function reviewCommand(ctx: Ctx, a: ReviewArgs): Promise<void> {
       by: await userName(ctx.root),
       at: new Date().toISOString(),
       via: "cli",
+      ref: `cli-${randomBytes(4).toString("hex")}`,
     },
   ]);
   const said = {

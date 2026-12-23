@@ -14,6 +14,7 @@ const review = (kind: Review["kind"], at: string, commit = "h1", text = ""): Rev
   by: "ころ",
   at,
   via: "cli",
+  ref: `cli-${at}`,
 });
 
 test("a case keeps the words exactly", () => {

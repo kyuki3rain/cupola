@@ -23,7 +23,7 @@ import {
   scenariosFile,
   WORKTREES,
 } from "./core/epic.ts";
-import { type EpicFacts, type Stage, stageOf } from "./core/review.ts";
+import { type EpicFacts, type Review, type Stage, stageOf } from "./core/review.ts";
 import { parseScenarios, type Scenario } from "./core/scenario.ts";
 import { statusText } from "./core/status.ts";
 import { run } from "./exec.ts";
@@ -37,6 +37,7 @@ import {
   mergeBase,
   moveBranch,
   rootOf,
+  sha,
   tip,
   worktrees,
 } from "./git.ts";
@@ -178,12 +179,24 @@ export async function workAt(root: string, epic: EpicRef, rev: string): Promise<
   return rev;
 }
 
+/**
+ * Records reviews on the branch the work is on. That pushes the commits under them too, so work
+ * no wait has found ready yet must not be open to merge.
+ */
+export async function record(ctx: Ctx, f: Facts, reviews: Review[]): Promise<void> {
+  if (f.agreed && f.tip !== (await sha(ctx.root, `refs/remotes/origin/${f.branch}`)))
+    await ctx.host.hold(f.branch);
+  await recordReviews(ctx.root, f.epic, f.branch, reviews);
+}
+
 /** Takes in reviews given on the host, then reads the epic: what wait, review and merge go by. */
 export async function syncedFacts(ctx: Ctx, epic: EpicRef): Promise<Facts> {
   const f = await factsOf(ctx, epic);
   if (!f.sealed || f.stage === "merged") return f;
-  const known = new Set(f.reviews.map((r) => r.ref).filter((x) => x !== undefined));
-  const fresh = (await ctx.host.incoming(f.branch)).filter((r) => r.ref && !known.has(r.ref));
+  const given = await ctx.host.incoming(f.branch);
+  if (f.agreed) given.push(...(await lateOnPrototype(ctx, epic)));
+  const known = new Set(f.reviews.map((r) => r.ref));
+  const fresh = given.filter((r) => !known.has(r.ref));
   if (fresh.length === 0) return f;
   const anchored = await Promise.all(
     fresh.map(async (r) =>
@@ -192,8 +205,22 @@ export async function syncedFacts(ctx: Ctx, epic: EpicRef): Promise<Facts> {
         : r,
     ),
   );
-  await recordReviews(ctx.root, epic, f.branch, anchored);
+  await record(ctx, f, anchored);
   return factsOf(ctx, epic);
+}
+
+/**
+ * What is on the prototype now that its documents were carried: a review given or being written
+ * just then landed there, and is still a person's word on the epic.
+ */
+async function lateOnPrototype(ctx: Ctx, epic: EpicRef): Promise<Review[]> {
+  const branch = prototypeOf(epic);
+  const at = await tip(ctx.root, branch);
+  if (!at) return [];
+  return [
+    ...(await readReviews(ctx.root, epic, at)),
+    ...(await ctx.host.incoming(branch, { closed: true })),
+  ];
 }
 
 /** A file of the epic as it stands on its branch. */

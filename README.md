@@ -172,7 +172,10 @@ npm install
 npm test          # node --test（Node 22.18 以上）
 npm run typecheck
 npm run lint
+npm run model     # 流れのモデル（spec/flow.qnt）を Quint でランダムに試す
 ```
+
+`spec/flow.qnt` は、一つのエピックが封じてからマージされるまでの流れのモデルです。人・AI・PR の操作をいろいろな順番で起こし、「合意するのは確かめた版だけ」「マージするのは green で、文書の変更に理由がある版だけ」「レビューは消えない」が破れる手順を探します。流れを変えるときはモデルも直し、見つかった手順は `test/promises.test.ts` に本物のコマンドのテストとして足します。
 
 ## License
 

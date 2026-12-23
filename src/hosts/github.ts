@@ -117,11 +117,12 @@ export async function githubHost(root: string): Promise<Host> {
   const repo = `repos/${slug}`;
   const owner = slug.split("/")[0];
 
-  const pullOf = async (branch: string): Promise<Pull | undefined> => {
+  const pullOf = async (branch: string, closed = false): Promise<Pull | undefined> => {
     const head = encodeURIComponent(`${owner}:${branch}`);
     const pulls = await api<Pull[]>(root, "GET", `${repo}/pulls?state=all&head=${head}`);
     // One closed without merging was given up: the branch made again gets a new one.
-    return pulls.find((p) => p.state === "open") ?? pulls.find((p) => p.merged_at);
+    const live = pulls.find((p) => p.state === "open") ?? pulls.find((p) => p.merged_at);
+    return live ?? (closed ? pulls[0] : undefined);
   };
   const mustPull = async (branch: string) => {
     const pr = await pullOf(branch);
@@ -158,8 +159,8 @@ export async function githubHost(root: string): Promise<Host> {
       if (issue.pull_request) throw new Error(`#${n} は Issue ではなく PR です`);
       return String(issue.body ?? "").trim() || String(issue.title);
     },
-    async incoming(branch) {
-      const pr = await pullOf(branch);
+    async incoming(branch, also) {
+      const pr = await pullOf(branch, also?.closed);
       if (!pr) return [];
       const reviews = (await all<ReviewJson>(root, `${repo}/pulls/${pr.number}/reviews`))
         .map(readReview)
@@ -210,6 +211,15 @@ export async function githubHost(root: string): Promise<Host> {
           throw new Error(`PR #${pr.number} を下書きから外せませんでした: ${r.stderr.trim()}`);
       }
       return pr.html_url;
+    },
+    async hold(branch) {
+      const pr = await pullOf(branch);
+      if (pr?.state !== "open" || pr.draft) return;
+      const args = ["pr", "ready", String(pr.number), "--undo", "--repo", slug];
+      const r = await run("gh", args, { cwd: root });
+      // Draft pull requests are not offered on every plan.
+      if (r.code !== 0 && !/draft/i.test(r.stderr))
+        throw new Error(`PR #${pr.number} を下書きに戻せませんでした: ${r.stderr.trim()}`);
     },
     async retire(branch, status) {
       const pr = await pullOf(branch);
