@@ -82,8 +82,6 @@ export async function sortCommand(
   const text = mustSay(what, usage);
   const f = await syncedFacts(ctx, await resolveEpic(ctx, epicArg));
   const stage = to as "none" | Stage;
-  if (stage !== "none" && STAGES.indexOf(stage) > STAGES.indexOf(f.state.stage))
-    throw new Error(`いまは ${f.state.stage} の段です。先の段（${stage}）へは振り分けられません`);
   const after = await perform(ctx, f, { kind: "sort", to: stage, text, count });
   console.log(await describeNow(ctx, after));
 }

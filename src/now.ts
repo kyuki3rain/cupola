@@ -1,5 +1,5 @@
 import { branchOf, prototypeOf } from "./core/epic.ts";
-import { describeQuestion, describeWords, openQuestions } from "./core/flow.ts";
+import { describeQuestion, describeWords, openQuestions, toDoAt } from "./core/flow.ts";
 import { type Ctx, type Facts, foundWorktree, workplaceOf } from "./epics.ts";
 
 const NAMES = { "use-case": "ユースケース", behavior: "ふるまい", finish: "仕上がり" };
@@ -26,6 +26,8 @@ export async function describeNow(ctx: Ctx, f: Facts): Promise<string> {
     );
   if (openQuestions(state).length > 0)
     lines.push("", "答えを待っている問い:", ...openQuestions(state).map(describeQuestion));
+  const todo = toDoAt(state.stage, f.events);
+  if (todo.length > 0) lines.push("", "この段で応えること:", ...todo.map((t) => `- ${t}`));
   if (state.unsorted.length > 0)
     lines.push("", `人の言葉（${state.unsorted.length} 件）:`, describeWords(state.unsorted));
   return [...lines, "", `次: ${await nextOf(ctx, f)}`].join("\n");

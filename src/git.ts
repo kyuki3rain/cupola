@@ -105,8 +105,9 @@ export async function currentBranch(cwd: string): Promise<string | undefined> {
 }
 
 export async function userName(cwd: string): Promise<string> {
-  const r = await run("git", ["config", "user.name"], { cwd });
-  return r.stdout.trim() || "unknown";
+  // What git would sign a commit with, also where no name is configured.
+  const r = await run("git", ["var", "GIT_AUTHOR_IDENT"], { cwd });
+  return /^(.+?) </.exec(r.stdout)?.[1] ?? "unknown";
 }
 
 interface Worktree {

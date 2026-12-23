@@ -4,7 +4,7 @@ import { limitOf, parseConfig } from "../src/config.ts";
 import { behaviorIdOf, parseBehavior } from "../src/core/behavior.ts";
 import { enqueue, nextNumber, parseCase, renderCase, titleOf } from "../src/core/case.ts";
 import { epicOf, hasDecided, renderEpic } from "../src/core/epic.ts";
-import { type Act, type Event, refusal, stateOf } from "../src/core/flow.ts";
+import { type Act, type Event, refusal, stateOf, toDoAt } from "../src/core/flow.ts";
 import { parseScenarios } from "../src/core/scenario.ts";
 
 test("a case keeps the words exactly", () => {
@@ -138,4 +138,15 @@ test("words that came after the ones that were read are still to be sorted", () 
     left.map((w) => w.text),
     ["b"],
   );
+});
+
+test("what is put off to a later stage is told when that stage comes", () => {
+  const later = { kind: "sort", to: "finish", text: "色を濃く", count: 1 } as const;
+  const word = { kind: "comment", text: "色が薄い" } as const;
+  const put = log(...AGREED, word, later);
+  assert.equal(stateOf(put).stage, "behavior", "the stage does not move for it");
+  const settled = log(...put, settle(false));
+  assert.deepEqual(toDoAt("finish", settled), ["色を濃く"]);
+  assert.deepEqual(toDoAt("behavior", settled), []);
+  assert.deepEqual(toDoAt("finish", log(...settled, { kind: "offer", version: "v3" })), []);
 });

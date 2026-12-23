@@ -34,7 +34,10 @@ test("one epic through the three agreements to the base branch, in local mode", 
   ok(await cupola(repo, "review", "1", "-r", "-c", "もっと丁寧に", "--scenario", "1"));
   const back = await cupola(prototype, "wait");
   assert.equal(back.code, 0);
-  assert.match(back.stdout, /人の言葉（1 件）[\s\S]*シナリオ 1 の[\s\S]*もっと丁寧に[\s\S]*-n 1/);
+  assert.match(
+    back.stdout,
+    /人の言葉（1 件）[\s\S]*シナリオ 1: 直してほしい[\s\S]*もっと丁寧に[\s\S]*-n 1/,
+  );
   ok(await cupola(prototype, "sort", "use-case", "-n", "1", "-c", "お客さまと呼ぶ"));
   await write(join(prototype, "hello.js"), greet("お客さま"));
   await write(join(prototype, BEHAVIOR), noName("お客さま"));
@@ -53,7 +56,7 @@ test("one epic through the three agreements to the base branch, in local mode", 
   assert.match((await cupola(epic, "settle")).stderr, /答えを待っている問い/);
   assert.match((await offered(epic)).stdout, /問いの答え（1）を待っています/);
   ok(await cupola(repo, "answer", "1", "a でいい", "-e", "1"));
-  assert.match((await cupola(epic, "wait")).stdout, /問い 1 への答え[\s\S]*a でいい/);
+  assert.match((await cupola(epic, "wait")).stdout, /問い 1: 答え[\s\S]*a でいい/);
   ok(await cupola(epic, "sort", "behavior", "-n", "1", "-c", "空白だけも名無しにする"));
   await rules(epic, "promise a\n");
   await write(join(epic, "broken"), "");

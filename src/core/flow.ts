@@ -241,6 +241,20 @@ export function apply(before: State, e: Event): State {
   }
 }
 
+/** What was put off to a stage, or sent back to it, and is still to be done there. */
+export function toDoAt(stage: Stage, events: Event[]): string[] {
+  let state = START;
+  let todo: string[] = [];
+  for (const e of inOrder(events)) {
+    if (e.kind === "sort" && e.to === stage) todo.push(e.text);
+    // A stage has done its part once it has a new version out, or the behavior is fixed.
+    const out = e.kind === "settle" ? "behavior" : e.kind === "offer" ? state.stage : undefined;
+    if (out === stage) todo = [];
+    state = apply(state, e);
+  }
+  return todo;
+}
+
 /** Events in the order they were recorded. */
 export const inOrder = (events: Event[]) =>
   [...events].sort((a, b) => a.at.localeCompare(b.at) || a.ref.localeCompare(b.ref));
@@ -258,18 +272,18 @@ export function parseEvent(source: string): Event {
 export function describeWords(said: (Said & Recorded)[]): string {
   const what = {
     comment: "コメント",
-    "request-changes": "request changes",
-    approve: "approve に添えて",
+    "request-changes": "直してほしい",
+    approve: "合意に添えて",
     answer: "答え",
   };
   return said
     .map((r) => {
       const where =
         r.kind === "answer"
-          ? `問い ${r.question} への`
+          ? `問い ${r.question}: `
           : r.scenario === undefined
             ? ""
-            : `シナリオ ${r.scenario} の`;
+            : `シナリオ ${r.scenario}: `;
       const text = r.text.trim() === "" ? "（言葉なし）" : r.text.trim().replace(/\n/g, "\n  ");
       return `- [${where}${what[r.kind]}, ${r.by}] ${text}`;
     })
