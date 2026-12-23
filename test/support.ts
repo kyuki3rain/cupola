@@ -13,6 +13,12 @@ export const git = async (cwd: string, ...args: string[]) => {
   assert.equal(r.code, 0, r.stderr);
   return r.stdout.trim();
 };
+/** Approves the prototype as it is, by the version `cupola try` tells. */
+export async function approve(repo: string) {
+  const version = / -a ([0-9a-f]{7})$/m.exec((await cupola(repo, "try", "1")).stdout)?.[1];
+  assert.ok(version, "try tells the version");
+  return cupola(repo, "review", "1", "-a", version);
+}
 /** The command succeeded; what it said is shown when it did not. */
 export const ok = (r: { code: number; stderr: string }) => assert.equal(r.code, 0, r.stderr);
 export const write = async (path: string, text: string) => {
@@ -87,7 +93,7 @@ export async function approved(before?: (p: Awaited<ReturnType<typeof sealed>>) 
   await write(join(p.prototype, BRIEF), brief());
   await commit(p.prototype, "prototype");
   await before?.(p);
-  assert.equal((await cupola(p.repo, "review", "1", "-a")).code, 0);
+  ok(await approve(p.repo));
   const r = await cupola(p.prototype, "wait");
   assert.equal(r.code, 0, r.stderr);
   return p;

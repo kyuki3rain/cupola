@@ -39,7 +39,8 @@ Cupola は、**文書を中心にした開発手法**と、**プロトタイプ�
 | `cupola test [エピック]` | 振る舞いの examples・エピックのシナリオ・製品自身のテスト（設定の `test`）を流し、red / green を出す |
 | `cupola try [エピック] [--port N]` | 手元で立てて触る。エピックを指すと今の作業中のもの、省くと今いるワークツリーのもの。止めるまで動く |
 | `cupola review [エピック] -c "…" [--scenario N]` | レビューコメントを積む |
-| `cupola review [エピック] -a` / `-r` | approve / request changes でレビューを閉じる（`-c` で言葉を添えられる） |
+| `cupola review [エピック] -a <版>` | 触った版を approve する。版は `cupola try` が出す。そのあとに新しいコミットが積まれていたら通らない |
+| `cupola review [エピック] -r` | request changes でレビューを閉じる（`-a` にも `-r` にも `-c` で言葉を添えられる） |
 | `cupola wait [エピック]` | 今の作りに閉じたレビューがあれば、そのラウンドをすぐ出す（approve なら、先に合意した文書を `epic/` に移す）。無ければ、例が全部通ることと、変えた文書の理由がブリーフにあることを確かめ、プロトタイプならレビューが閉じるまで、本実装ならマージまで待つ。時間の制限（`timeouts.wait`）が来たら終了コード 2 |
 | `cupola merge [エピック]` | 本実装が済んで green のエピックをベースブランチにマージする。マージの時機は人が決める |
 
@@ -163,7 +164,7 @@ examples:
 
 ## GitHub モード
 
-`gh`（`gh auth login` 済み）を使います。ケースは Issue です。PR は二つで、プロトタイプの PR は `epic/` に向けた下書き（マージせず、approve で閉じる）、本実装の PR はベースブランチに向けて、マージの合図を待つときに開きます。PR はブリーフを本文に映す窓で、状態コメントを一つだけ置き、段が変わったときだけ書き換えます。PR に付いた人のレビュー（コメント・approve・request changes、行へのコメント）は `cupola wait`・`cupola review`・`cupola merge` が見つけ次第 `reviews/` に取り込みます。`cupola review` は `reviews/` に書くだけで PR には書きません。自分の PR には GitHub が approve / request changes をさせないので、一人のときにレビューを閉じるのは `cupola review -a` / `-r` です。
+`gh`（`gh auth login` 済み）を使います。ケースは Issue です。PR は二つで、プロトタイプの PR は `epic/` に向けた下書き（マージせず、approve で閉じる）、本実装の PR はベースブランチに向けて、マージの合図を待つときに開きます。PR はブリーフを本文に映す窓で、状態コメントを一つだけ置き、段が変わったときだけ書き換えます。PR に付いた人のレビュー（コメント・approve・request changes、行へのコメント）は `cupola wait`・`cupola review`・`cupola merge` が見つけ次第 `reviews/` に取り込みます。`cupola review` は `reviews/` に書くだけで PR には書きません。自分の PR には GitHub が approve / request changes をさせないので、一人のときにレビューを閉じるのは `cupola review -a <版>` / `-r` です。
 
 ## 開発
 
@@ -175,7 +176,7 @@ npm run lint
 npm run model     # 流れのモデル（spec/flow.qnt）を Quint でランダムに試す
 ```
 
-`spec/flow.qnt` は、一つのエピックが封じてからマージされるまでの流れのモデルです。人・AI・PR の操作をいろいろな順番で起こし、「合意するのは確かめた版だけ」「マージするのは green で、文書の変更に理由がある版だけ」「レビューは消えない」が破れる手順を探します。流れを変えるときはモデルも直し、見つかった手順は `test/promises.test.ts` に本物のコマンドのテストとして足します。
+`spec/flow.qnt` は、一つのエピックが封じてからマージされるまでの流れのモデルです。人・AI・PR の操作をいろいろな順番で起こし、「合意するのは確かめた版だけ」「合意するのは人が触った版だけ」「マージするのは green で、文書の変更に理由がある版だけ」「レビューは消えない」が破れる手順を探します。流れを変えるときはモデルも直し、見つかった手順は `test/promises.test.ts` に本物のコマンドのテストとして足します。
 
 ## License
 

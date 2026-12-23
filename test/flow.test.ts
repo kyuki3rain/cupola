@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  approve,
   BEHAVIOR,
   BRIEF,
   brief,
@@ -52,7 +53,7 @@ test("one epic from a case to the base branch, in local mode", async () => {
   await commit(prototype, "brief");
   const waiting = cupola(prototype, "wait");
   ok(await cupola(repo, "review", "1", "-c", "いいね", "--scenario", "1"));
-  ok(await cupola(repo, "review", "1", "-a"));
+  ok(await approve(repo));
   const answered = await waiting;
   assert.equal(answered.code, 0, answered.stderr);
   assert.match(answered.stdout, /approve[\s\S]*\[シナリオ 1\] いいね[\s\S]*本実装です/);

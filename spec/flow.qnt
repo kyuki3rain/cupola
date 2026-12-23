@@ -152,9 +152,9 @@ module flow {
 
   // ---- people ----
 
-  // cupola try <epic>: the worktree as it is now.
+  // cupola try <epic>: the worktree as it is now. It tells a version only when that is committed.
   action personTouches = all {
-    seen' = top.id,
+    seen' = if (if (agreed) epicTree.dirty else protoTree.dirty) seen else top.id,
     said' = said,
     merged' = merged, keepWork, keepLogs, keepOrigin, keepWindows, keepAgreement, keepRuns,
   }
@@ -167,6 +167,7 @@ module flow {
       review.at == RIdle,
       merged == NONE,
       seen >= 0,
+      kind == Approve implies seen == top.id, // -a <version>
       said.size() < REVIEWS,
       said' = said.union(Set(r)),
       seen' = seen,
@@ -343,8 +344,7 @@ module flow {
 
   // People agree only on a prototype that was green and whose changes were explained.
   val agreedOnReady = agreed implies (agreement.green and agreement.explained)
-  // What was agreed on is what the person had touched. Not kept today: cupola review speaks of the
-  // newest commit, which may have come after cupola try.
+  // What was agreed on is what the person had touched.
   val agreedOnSeen = agreed implies approval.saw == agreement.id
   // What is merged passed its tests and accounts for its documents.
   val mergedGreen = merged != NONE implies merged.green

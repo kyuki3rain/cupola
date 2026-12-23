@@ -11,9 +11,10 @@ import {
   documentChanges,
   factsOf,
   resolveEpic,
+  workAt,
   workplaceOf,
 } from "../epics.ts";
-import { currentBranch } from "../git.ts";
+import { currentBranch, git, isClean } from "../git.ts";
 import { startServer } from "../runner/process.ts";
 
 /**
@@ -35,6 +36,16 @@ export async function tryCommand(
     await readFile(join(wt, scenariosFile(epic)), "utf8").catch(() => ""),
   );
   const changes = current ? await documentChanges(ctx, f) : [];
+  const version =
+    current && (await isClean(wt))
+      ? (await workAt(ctx.root, epic, await git(wt, ["rev-parse", "HEAD"]))).slice(0, 7)
+      : undefined;
+  const answers = [
+    `指摘は cupola review ${epic.id} -c "…" [--scenario N]、直してほしいときは -r で閉じます`,
+    version
+      ? `これでよければ cupola review ${epic.id} -a ${version}`
+      : "未コミットの変更があるので、まだ approve できる版ではありません",
+  ];
   const lines = [
     `エピック ${epic.id}（ワークツリー: ${wt}）`,
     `ブリーフ: ${wt}/${briefFile(epic)}`,
@@ -43,9 +54,9 @@ export async function tryCommand(
     ...(changes.length === 0
       ? []
       : [`${changesTitle(f)}:`, ...changes.map((c) => `  ${c.text}（${c.id}）`)]),
-    current
-      ? `指摘は cupola review ${epic.id} --comment "…" [--scenario N]、閉じるのは --approve か --request-changes`
-      : "合意したときのプロトタイプです（見比べる用。レビューは終わっています）",
+    ...(current
+      ? answers
+      : ["合意したときのプロトタイプです（見比べる用。レビューは終わっています）"]),
   ];
   if (config.driver === "stdio") {
     // A home of its own, as each example gets, so touching it never reaches real data.

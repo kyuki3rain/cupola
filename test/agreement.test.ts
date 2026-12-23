@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
+  approve,
   approved,
   BRIEF,
   brief,
@@ -65,11 +66,11 @@ describe("the agreement", { concurrency: 3 }, () => {
     await write(join(prototype, "hello.js"), greet("名無し"));
     await write(join(prototype, BRIEF), brief());
     await commit(prototype, "prototype");
-    ok(await cupola(repo, "review", "1", "-a"));
+    ok(await approve(repo));
     await git(prototype, "commit", "-q", "--allow-empty", "-m", "one more");
     const waiting = cupola(prototype, "wait");
     assert.match((await cupola(repo, "merge", "1")).stderr, /まだ文書に合意していません/);
-    ok(await cupola(repo, "review", "1", "-a"));
+    ok(await approve(repo));
     assert.match((await waiting).stdout, /本実装です/);
 
     await write(join(prototype, "notes.txt"), "mine\n");
@@ -91,7 +92,7 @@ describe("the agreement", { concurrency: 3 }, () => {
     await commit(prototype, "prototype");
     await git(repo, "worktree", "add", "-q", epic, "epic/1-no-name");
     await git(epic, "commit", "-q", "--allow-empty", "-m", "aside");
-    ok(await cupola(repo, "review", "1", "-a"));
+    ok(await approve(repo));
     const r = await cupola(prototype, "wait");
     assert.equal(r.code, 1);
     assert.match(r.stderr, /合意の前の epic\/1-no-name/);

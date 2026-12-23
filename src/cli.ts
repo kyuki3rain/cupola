@@ -20,19 +20,23 @@ const USAGE = `cupola <command>
   test [エピック]                      振る舞いとシナリオを流す（red / green）
   try [エピック] [--port N]            手元で立てて触る（止めるまで動く）
   review [エピック] -c "…" [--scenario N]   レビューコメントを積む
-  review [エピック] -a | -r [-c "…"]        approve / request changes でレビューを閉じる
+  review [エピック] -a <版> [-c "…"]       触った版（cupola try が出す）を approve する
+  review [エピック] -r [-c "…"]            request changes でレビューを閉じる
   wait [エピック]                      レビューかマージを待つ（時間切れは終了コード 2）
   merge [エピック]                     本実装の済んだエピックをベースブランチにマージする`;
 
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
+  const a = rest.findIndex((x) => x === "-a" || x === "--approve");
+  if (command === "review" && a >= 0 && (rest[a + 1] ?? "-").startsWith("-"))
+    throw new Error("approve には触った版が要ります（cupola try が出す -a <版>）");
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
     options: {
       comment: { type: "string", short: "c" },
       scenario: { type: "string" },
-      approve: { type: "boolean", short: "a" },
+      approve: { type: "string", short: "a" },
       "request-changes": { type: "boolean", short: "r" },
       port: { type: "string" },
       help: { type: "boolean", short: "h" },
@@ -72,7 +76,7 @@ async function main(argv: string[]): Promise<number> {
         epic: positionals[0],
         comment: values.comment,
         scenario: num(values.scenario, "--scenario"),
-        approve: values.approve ?? false,
+        approve: values.approve,
         requestChanges: values["request-changes"] ?? false,
       });
       return 0;

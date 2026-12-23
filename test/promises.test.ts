@@ -4,6 +4,7 @@ import { describe, test } from "node:test";
 import { reviewCommand } from "../src/commands/review.ts";
 import { context } from "../src/epics.ts";
 import {
+  approve,
   approved,
   BEHAVIOR,
   BRIEF,
@@ -22,7 +23,7 @@ import {
 describe("the promises of the flow", { concurrency: 3 }, () => {
   test("an approve of a red prototype, or of an unexplained change, is no agreement", async () => {
     const { repo, prototype } = await sealed();
-    ok(await cupola(repo, "review", "1", "-a"));
+    ok(await approve(repo));
     const red = await cupola(prototype, "wait");
     assert.equal(red.code, 1, red.stdout);
     assert.match(red.stderr, /通らない例/);
@@ -31,10 +32,27 @@ describe("the promises of the flow", { concurrency: 3 }, () => {
     await write(join(prototype, BEHAVIOR), noName("お客さま"));
     await write(join(prototype, BRIEF), brief());
     await commit(prototype, "changed in silence");
-    ok(await cupola(repo, "review", "1", "-a"));
+    ok(await approve(repo));
     const silent = await cupola(prototype, "wait");
     assert.equal(silent.code, 1, silent.stdout);
     assert.match(silent.stderr, /hello\/no-name/);
+  });
+
+  test("only the version that was touched can be approved, and only while it is the newest", async () => {
+    const { repo, prototype } = await sealed();
+    const touched = (await git(prototype, "rev-parse", "HEAD")).slice(0, 7);
+    assert.match((await cupola(repo, "review", "1", "-a")).stderr, /触った版が要ります/);
+    assert.match((await cupola(repo, "review", "1", "-a", "-c", "いいね")).stderr, /触った版/);
+    await write(join(prototype, "hello.js"), greet("名無し"));
+    const dirty = (await cupola(repo, "try", "1")).stdout;
+    assert.match(dirty, /まだ approve できる版ではありません/);
+    assert.doesNotMatch(dirty, / -a /);
+    await commit(prototype, "after the touch");
+    const stale = await cupola(repo, "review", "1", "-a", touched);
+    assert.equal(stale.code, 1);
+    assert.match(stale.stderr, /今の版ではありません/);
+    ok(await cupola(repo, "review", "1", "-c", "色"));
+    ok(await approve(repo));
   });
 
   test("what is merged is what was tested, with its documents accounted for", async () => {
@@ -81,7 +99,7 @@ describe("the promises of the flow", { concurrency: 3 }, () => {
       epic: "1",
       comment: "色",
       scenario: undefined,
-      approve: false,
+      approve: undefined,
       requestChanges: false,
     };
     await reviewCommand(ctx, args);
