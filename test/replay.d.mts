@@ -5,8 +5,8 @@ export interface Trace {
 }
 export function value(v: unknown): unknown;
 export function traces(dir: string): Trace[];
-// biome-ignore lint/suspicious/noExplicitAny: the arguments are the product's own
-export function play(
+/** `A`: the arguments of the operations, by the names the model gives them. */
+export function play<A>(
   trace: Trace,
-  operations: Record<string, (args: any) => unknown>,
+  operations: Record<string, (args: A) => unknown>,
 ): Promise<void>;

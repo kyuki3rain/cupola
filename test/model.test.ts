@@ -5,6 +5,18 @@ import { fileURLToPath } from "node:url";
 import { type Act, apply, mergeRefusal, openQuestions, refusal, START } from "../src/core/flow.ts";
 import { play, traces } from "./replay.mjs";
 
+/** What the models pick, by the names their operations give it. */
+interface Picks {
+  ready: boolean;
+  needsFix: boolean;
+  named: "Newest" | "Older";
+  words: boolean;
+  q: string;
+  yes: boolean;
+  goal: "UseCase" | "Behavior" | "Finish";
+  weakens: boolean;
+}
+
 const suite = (name: string) =>
   traces(fileURLToPath(new URL(`../.quintael/testcases/${name}`, import.meta.url)));
 
@@ -68,7 +80,7 @@ for (const trace of suite("review"))
       e.record(a);
       return "Ok";
     };
-    await play(trace, {
+    await play<Picks>(trace, {
       init: () => {
         e = epic();
         toFinish(e);
@@ -181,7 +193,7 @@ for (const trace of suite("stages"))
     const wrong = () => "WrongStage";
     const nothing = () => "NothingAsked";
     const SORT = { UseCase: "use-case", Behavior: "behavior", Finish: "finish" } as const;
-    await play(trace, {
+    await play<Picks>(trace, {
       init: () => {
         e = epic();
         merged = false;
@@ -201,10 +213,7 @@ for (const trace of suite("stages"))
       decide: ({ yes }) =>
         does({ kind: "answer", question: loosening, text: "", agree: yes }, nothing),
       sort: ({ goal, needsFix }) =>
-        does(
-          { kind: "sort", to: needsFix ? SORT[goal as keyof typeof SORT] : "none", text: "" },
-          nothing,
-        ),
+        does({ kind: "sort", to: needsFix ? SORT[goal] : "none", text: "" }, nothing),
       ask: ({ q }) => {
         if (merged || e.state.stage === "use-case") return seen({ result: "WrongStage" });
         if (questionState(q) !== "Unasked") return seen({ result: "NothingAsked" });
