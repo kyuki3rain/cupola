@@ -3,167 +3,174 @@
     "requirement.answer_overturns_use_case": {
       "verifier_files": {
         ".quintael/models/stages.qnt": {
-          "content_hash": "a159cdfa9be7fa506ae5d6310d83ab62af9519d251b1656190daaa726475c78e"
+          "content_hash": "b285d4f4d13dd4fe99121237ff7d4b72b37d76ab36b7412fbeea27b66772ee9d"
         }
       }
     },
     "requirement.approve_names_version": {
       "verifier_files": {
         ".quintael/models/review.qnt": {
-          "content_hash": "91fd1fa02ab1955fce5b63a04542a44201a3b32b32992df14fddf778f5360929"
+          "content_hash": "e7f22f126955fb1cdc3336060f599c1f36948782633e72a076604f3f3e4b153c"
         }
       }
     },
     "requirement.change_an_answer": {
       "verifier_files": {
         ".quintael/models/stages.qnt": {
-          "content_hash": "a159cdfa9be7fa506ae5d6310d83ab62af9519d251b1656190daaa726475c78e"
+          "content_hash": "b285d4f4d13dd4fe99121237ff7d4b72b37d76ab36b7412fbeea27b66772ee9d"
         }
       }
     },
     "requirement.fix_behavior": {
       "verifier_files": {
         ".quintael/models/stages.qnt": {
-          "content_hash": "a159cdfa9be7fa506ae5d6310d83ab62af9519d251b1656190daaa726475c78e"
+          "content_hash": "b285d4f4d13dd4fe99121237ff7d4b72b37d76ab36b7412fbeea27b66772ee9d"
         }
       }
     },
     "requirement.go_back": {
       "verifier_files": {
         ".quintael/models/stages.qnt": {
-          "content_hash": "a159cdfa9be7fa506ae5d6310d83ab62af9519d251b1656190daaa726475c78e"
+          "content_hash": "b285d4f4d13dd4fe99121237ff7d4b72b37d76ab36b7412fbeea27b66772ee9d"
         }
       }
     },
     "requirement.hole_found_late": {
       "verifier_files": {
         ".quintael/models/stages.qnt": {
-          "content_hash": "a159cdfa9be7fa506ae5d6310d83ab62af9519d251b1656190daaa726475c78e"
+          "content_hash": "b285d4f4d13dd4fe99121237ff7d4b72b37d76ab36b7412fbeea27b66772ee9d"
         }
       }
     },
     "requirement.keep_words": {
       "verifier_files": {
         ".quintael/models/review.qnt": {
-          "content_hash": "91fd1fa02ab1955fce5b63a04542a44201a3b32b32992df14fddf778f5360929"
+          "content_hash": "e7f22f126955fb1cdc3336060f599c1f36948782633e72a076604f3f3e4b153c"
         }
       }
     },
     "requirement.loosen_with_consent": {
       "verifier_files": {
         ".quintael/models/stages.qnt": {
-          "content_hash": "a159cdfa9be7fa506ae5d6310d83ab62af9519d251b1656190daaa726475c78e"
+          "content_hash": "b285d4f4d13dd4fe99121237ff7d4b72b37d76ab36b7412fbeea27b66772ee9d"
         }
       }
     },
     "requirement.merge_agreed_version": {
       "verifier_files": {
         ".quintael/models/review.qnt": {
-          "content_hash": "91fd1fa02ab1955fce5b63a04542a44201a3b32b32992df14fddf778f5360929"
+          "content_hash": "e7f22f126955fb1cdc3336060f599c1f36948782633e72a076604f3f3e4b153c"
         }
       }
     },
     "requirement.show_only_ready": {
       "verifier_files": {
         ".ael/review.k": {
-          "content_hash": "7d50af98d0d1ecc7b6c82af28cd3542cf6b14f9309115391ec47964f9fa1ae3d"
+          "content_hash": "7a19268e7fb2901779df8732fe3066c5bfb9df98d503f6fd9ffa71658d070beb"
         },
         ".quintael/models/review.qnt": {
-          "content_hash": "91fd1fa02ab1955fce5b63a04542a44201a3b32b32992df14fddf778f5360929"
+          "content_hash": "e7f22f126955fb1cdc3336060f599c1f36948782633e72a076604f3f3e4b153c"
         }
       }
     },
     "requirement.take_back": {
       "verifier_files": {
         ".quintael/models/review.qnt": {
-          "content_hash": "91fd1fa02ab1955fce5b63a04542a44201a3b32b32992df14fddf778f5360929"
+          "content_hash": "e7f22f126955fb1cdc3336060f599c1f36948782633e72a076604f3f3e4b153c"
         }
       }
     },
     "requirement.three_agreements": {
       "verifier_files": {
         ".ael/stages.k": {
-          "content_hash": "8c89b5e9bba3277479e6df5dbe84a220b1385728c75168139fab99ec7eb8f02f"
+          "content_hash": "3dda829bbaf55d40cb676e8fe1e1ef53db7842a9a5408df0011e8148e71ccc0d"
         },
         ".quintael/models/stages.qnt": {
-          "content_hash": "a159cdfa9be7fa506ae5d6310d83ab62af9519d251b1656190daaa726475c78e"
+          "content_hash": "b285d4f4d13dd4fe99121237ff7d4b72b37d76ab36b7412fbeea27b66772ee9d"
+        }
+      }
+    },
+    "requirement.tighten_silently": {
+      "verifier_files": {
+        ".quintael/models/stages.qnt": {
+          "content_hash": "b285d4f4d13dd4fe99121237ff7d4b72b37d76ab36b7412fbeea27b66772ee9d"
         }
       }
     },
     "invariant.agreed_on_named": {
       "verifier_files": {
         ".quintael/models/review.qnt": {
-          "content_hash": "91fd1fa02ab1955fce5b63a04542a44201a3b32b32992df14fddf778f5360929"
+          "content_hash": "e7f22f126955fb1cdc3336060f599c1f36948782633e72a076604f3f3e4b153c"
         }
       }
     },
     "invariant.agreed_on_shown": {
       "verifier_files": {
         ".quintael/models/review.qnt": {
-          "content_hash": "91fd1fa02ab1955fce5b63a04542a44201a3b32b32992df14fddf778f5360929"
+          "content_hash": "e7f22f126955fb1cdc3336060f599c1f36948782633e72a076604f3f3e4b153c"
         }
       }
     },
     "invariant.agreements_in_order": {
       "verifier_files": {
         ".quintael/models/stages.qnt": {
-          "content_hash": "a159cdfa9be7fa506ae5d6310d83ab62af9519d251b1656190daaa726475c78e"
+          "content_hash": "b285d4f4d13dd4fe99121237ff7d4b72b37d76ab36b7412fbeea27b66772ee9d"
         }
       }
     },
     "invariant.consent_falls": {
       "verifier_files": {
         ".quintael/models/stages.qnt": {
-          "content_hash": "a159cdfa9be7fa506ae5d6310d83ab62af9519d251b1656190daaa726475c78e"
+          "content_hash": "b285d4f4d13dd4fe99121237ff7d4b72b37d76ab36b7412fbeea27b66772ee9d"
         }
       }
     },
     "invariant.fixed_with_nothing_open": {
       "verifier_files": {
         ".quintael/models/stages.qnt": {
-          "content_hash": "a159cdfa9be7fa506ae5d6310d83ab62af9519d251b1656190daaa726475c78e"
+          "content_hash": "b285d4f4d13dd4fe99121237ff7d4b72b37d76ab36b7412fbeea27b66772ee9d"
         }
       }
     },
     "invariant.later_agreements_fall": {
       "verifier_files": {
         ".quintael/models/stages.qnt": {
-          "content_hash": "a159cdfa9be7fa506ae5d6310d83ab62af9519d251b1656190daaa726475c78e"
+          "content_hash": "b285d4f4d13dd4fe99121237ff7d4b72b37d76ab36b7412fbeea27b66772ee9d"
         }
       }
     },
     "invariant.loosened_with_consent": {
       "verifier_files": {
         ".quintael/models/stages.qnt": {
-          "content_hash": "a159cdfa9be7fa506ae5d6310d83ab62af9519d251b1656190daaa726475c78e"
+          "content_hash": "b285d4f4d13dd4fe99121237ff7d4b72b37d76ab36b7412fbeea27b66772ee9d"
         }
       }
     },
     "invariant.merged_as_agreed": {
       "verifier_files": {
         ".quintael/models/review.qnt": {
-          "content_hash": "91fd1fa02ab1955fce5b63a04542a44201a3b32b32992df14fddf778f5360929"
+          "content_hash": "e7f22f126955fb1cdc3336060f599c1f36948782633e72a076604f3f3e4b153c"
         }
       }
     },
     "invariant.merged_on_newest_base": {
       "verifier_files": {
         ".quintael/models/review.qnt": {
-          "content_hash": "91fd1fa02ab1955fce5b63a04542a44201a3b32b32992df14fddf778f5360929"
+          "content_hash": "e7f22f126955fb1cdc3336060f599c1f36948782633e72a076604f3f3e4b153c"
         }
       }
     },
     "invariant.words_not_lost": {
       "verifier_files": {
         ".quintael/models/review.qnt": {
-          "content_hash": "91fd1fa02ab1955fce5b63a04542a44201a3b32b32992df14fddf778f5360929"
+          "content_hash": "e7f22f126955fb1cdc3336060f599c1f36948782633e72a076604f3f3e4b153c"
         }
       }
     },
     "invariant.words_read_first": {
       "verifier_files": {
         ".quintael/models/stages.qnt": {
-          "content_hash": "a159cdfa9be7fa506ae5d6310d83ab62af9519d251b1656190daaa726475c78e"
+          "content_hash": "b285d4f4d13dd4fe99121237ff7d4b72b37d76ab36b7412fbeea27b66772ee9d"
         }
       }
     }

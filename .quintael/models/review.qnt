@@ -60,7 +60,7 @@ module review {
       version' = version, shown' = if (needsFix) -1 else shown,
       agreement' = if (needsFix) NONE else agreement, unsorted' = false, keepRest, says(Sort, Ok),
     }
-  // 前の段に戻り、またこの段に来た。前に出した版も合意も、もう使えない
+  // 前の段に戻り、またこの段に来た（stages で段が戻ったとき）。前に出した版も合意も、もう使えない
   action reopen =
     if (done) nothing(Reopen, Done)
     else all {

@@ -12,6 +12,7 @@ ael.Component("flow") {
         ref.requirement("change_an_answer")
         ref.requirement("go_back")
         ref.requirement("loosen_with_consent")
+        ref.requirement("tighten_silently")
         ref.requirement("hole_found_late")
         ref.requirement("show_only_ready")
         ref.requirement("approve_names_version")

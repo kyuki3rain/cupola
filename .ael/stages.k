@@ -16,6 +16,7 @@ ael.Requirement("fix_behavior") {
 ael.Requirement("answer_overturns_use_case") {
     title = "答えがユースケースを変えるとき"
     statement = "人の答えが合意済みのユースケースと食い違うなら、ユースケースの合意まで戻る。"
+    description = "答えも人の言葉として振り分け、食い違うかどうかは AI がそこで決める。"
 }
 ael.Requirement("change_an_answer") {
     title = "答えを変える"
@@ -25,12 +26,17 @@ ael.Requirement("change_an_answer") {
 ael.Requirement("go_back") {
     title = "前の合意まで戻る"
     statement = "差し戻されたとき、前の合意のテストを変えずに直せるなら同じ段で直し、変えないと直せないならその合意まで戻る。"
-    description = "戻ると、戻り先から後の合意は無効になり、取り直す。前に人が答えた問いは、答えたまま残り、聞き直さない。ユースケースまで戻ったときは、約束を緩めてよいという前の返事も無効になる。差し戻した時点で、仕上がりの合意は消える。"
+    description = "戻ると、戻り先から後の合意は無効になり、取り直す。前に人が答えた問いは、答えたまま残り、聞き直さない。差し戻した時点で、仕上がりの合意は消える。直す所の無い言葉なら、合意は残る。"
 }
 ael.Requirement("loosen_with_consent") {
     title = "約束を緩めるときは人に聞く"
     statement = "固定した約束を緩めるときは、理由を添えて人に見せ、認められてから固定し直す。"
-    description = "断られたら、元の約束のまま固定し直す。人の答えや差し戻しの言葉から緩むときも、何が緩むかを見せて確かめる。一度の返事で緩められるのは、次の固定の一回だけ。緩めない変更は人に見せないが、固定し直しは要る。"
+    description = "前のエピックで固定した約束も同じ。断られたら、元の約束のまま固定し直す。人の答えや差し戻しの言葉から緩むときも、何が緩むかを見せて確かめる。緩めてよいという返事は、見せたものを次に固定する一回だけに効き、問いの答えが変わるか、ふるまいより前から直すことになったら無効になる。要らなくなった案は取り下げる。"
+}
+ael.Requirement("tighten_silently") {
+    title = "約束を緩めない変更"
+    statement = "約束を緩めない変更は人に見せないが、ふるまいの段に戻って固定し直す。"
+    description = "足りないテストを足すとき、約束を厳しくするとき、言い回しを直すときなど。"
 }
 ael.Requirement("hole_found_late") {
     title = "あとから見つかった穴"
@@ -109,6 +115,7 @@ impl.Bind(ref.requirement("go_back")) {
         impl.file(".quintael/models/stages.qnt", "backToBehavior")
         impl.file(".quintael/models/stages.qnt", "backToUseCase")
         impl.file(".quintael/models/stages.qnt", "agreementTakenBack")
+        impl.file(".quintael/models/stages.qnt", "nothingToFix")
     ]
 }
 impl.Bind(ref.requirement("loosen_with_consent")) {
@@ -117,6 +124,12 @@ impl.Bind(ref.requirement("loosen_with_consent")) {
         impl.file(".quintael/models/stages.qnt", "looseningRefused")
         impl.file(".quintael/models/stages.qnt", "loosened")
         impl.file(".quintael/models/stages.qnt", "loosenedSilently")
+        impl.file(".quintael/models/stages.qnt", "looseningDropped")
+    ]
+}
+impl.Bind(ref.requirement("tighten_silently")) {
+    verified_by = [
+        impl.file(".quintael/models/stages.qnt", "reopened")
     ]
 }
 impl.Bind(ref.requirement("hole_found_late")) {

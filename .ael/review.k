@@ -16,7 +16,7 @@ ael.Requirement("approve_names_version") {
 ael.Requirement("take_back") {
     title = "差し戻す"
     statement = "人は、合意したあとでも、マージされるまでは差し戻せる。"
-    description = "差し戻すと、その段の合意は消え、もう一度出すまで合意できない。前の段に戻ってまた来たときも同じ。"
+    description = "差し戻すと、その段の合意は消え、もう一度出すまで合意できない。前の段に戻ってまた来たときも同じで、前に出した版や合意は使えない。ユースケースに合意して次の段へ進んだあとは、差し戻しも言葉として扱い、ユースケースの合意が消えるのは、そこまで戻ると振り分けたとき。"
 }
 ael.Requirement("keep_words") {
     title = "人の言葉を残す"

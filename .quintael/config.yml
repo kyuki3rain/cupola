@@ -1,9 +1,9 @@
 # Quintael の設定。max-steps、max-samples、seed、n-traces は quint run の同じ名前のオプション
 models: .quintael/models    # Quint のモデル（名前.qnt）
 testcases: .quintael/testcases  # generate が作るテスト群
-max-steps: 20              # 一つの手順の長さ
-max-samples: 20000         # 試す手順の数
+max-steps: 40              # 一つの手順の長さ
+max-samples: 40000         # 試す手順の数
 seed: 1                    # 手順を探す乱数の種。random にすると毎回変わる
-n-traces: 1000             # generate が試しに作る手順の数（モデルごと）
-keep: 30                   # その中から、テスト群に残す数
-# test: npm test           # check の最後に流すコマンド
+n-traces: 5000             # generate が試しに作る手順の数（モデルごと）
+keep: 100                   # その中から、テスト群に残す数
+test: node --test test/model.test.ts   # check の最後に流すコマンド
