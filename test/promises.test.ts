@@ -3,7 +3,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { reviewCommand } from "../src/commands/review.ts";
-import { context } from "../src/epics.ts";
+import { context, resolveEpic, syncedFacts } from "../src/epics.ts";
+import type { Heard } from "../src/hosts/host.ts";
 import {
   agreed,
   approve,
@@ -119,6 +120,39 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
       "origin/epic/1-no-name:.cupola/epics/1-no-name/log",
     );
     assert.ok(log.split("\n").length >= 10, "the whole record is with the work");
+  });
+
+  test("a review on the pull request counts like one given here, once", async () => {
+    const { repo, prototype } = await sealed();
+    await write(join(prototype, "hello.js"), greet("名無し"));
+    await write(join(prototype, BRIEF), brief());
+    await commit(prototype, "prototype");
+    const early = await git(prototype, "rev-parse", "HEAD~1");
+    await offered(prototype);
+    // On GitHub a review names the branch's newest commit, which may be one of the record.
+    const newest = await git(repo, "rev-parse", "origin/prototype/1-no-name");
+    const ctx = await context(repo);
+    const heard: Heard[] = [];
+    ctx.host.incoming = async (branch) => (branch.startsWith("prototype/") ? heard : []);
+    const review = (version: string, text: string, ref: string) =>
+      heard.push({
+        said: { kind: "approve", version, text },
+        by: "koro",
+        at: "2020-01-01T00:00:00Z",
+        ref,
+      });
+    const epic = await resolveEpic(ctx, "1");
+    review(early, "色だけ", "review-1");
+    const refused = await syncedFacts(ctx, epic);
+    assert.equal(refused.state.stage, "use-case");
+    assert.deepEqual(
+      refused.state.unsorted.map((w) => w.text),
+      ["色だけ"],
+    );
+    review(newest, "", "review-2");
+    const agreed = await syncedFacts(ctx, epic);
+    assert.equal(agreed.state.stage, "behavior");
+    assert.equal((await syncedFacts(ctx, epic)).events.length, agreed.events.length);
   });
 
   test("words that reach the prototype after the agreement are not lost", async () => {
