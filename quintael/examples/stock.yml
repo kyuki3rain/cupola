@@ -1,0 +1,7 @@
+operations:
+  order: { u: USERS }
+  pay: { u: USERS }
+  cancel: { u: USERS }
+  wait: {}
+observe: [last.result, free]
+reaches: [soldOut, tooLate]
