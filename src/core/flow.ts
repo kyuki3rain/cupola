@@ -10,6 +10,9 @@ import { parse, stringify } from "yaml";
 export const STAGES = ["use-case", "behavior", "finish"] as const;
 export type Stage = (typeof STAGES)[number];
 
+/** The branch the work is on: the prototype's in the use-case stage, the epic's from then on. */
+export type Place = "prototype" | "epic";
+
 interface Recorded {
   by: string;
   at: string;
@@ -27,14 +30,15 @@ export type Said =
 /** What the AI records of what it did. */
 export type Done =
   | { kind: "offer"; version: string }
-  | { kind: "sort"; to: "none" | Stage; text: string }
+  /** What was done about the first `count` of the words not sorted yet: those the AI has read. */
+  | { kind: "sort"; to: "none" | Stage; text: string; count: number }
   | { kind: "ask"; question: number; text: string; options?: string[]; loosens?: boolean }
   | { kind: "withdraw"; question: number; text: string }
   | { kind: "reopen"; text: string }
   /** The behavior is fixed as it is at `version`; `pins` is what was pinned then. */
   | { kind: "settle"; version: string; pins: string; loosens: boolean }
-  /** The documents agreed on at `version` are on the epic's branch. */
-  | { kind: "carried"; version: string };
+  /** The documents were taken to the other branch, where the work goes on. */
+  | { kind: "carried"; to: Place };
 export type Act = Said | Done;
 export type Event = Act & Recorded;
 
@@ -57,7 +61,7 @@ export interface State {
   settled: { version: string; pins: string } | undefined;
   /** The version people were given to touch in this stage. */
   offered: string | undefined;
-  carried: string | undefined;
+  place: Place;
   questions: Question[];
   /** A person said yes to the loosening shown to them; good for the next settling alone. */
   mayLoosen: boolean;
@@ -71,7 +75,7 @@ export const START: State = {
   finish: undefined,
   settled: undefined,
   offered: undefined,
-  carried: undefined,
+  place: "prototype",
   questions: [],
   mayLoosen: false,
   unsorted: [],
@@ -102,7 +106,10 @@ export function refusal(s: State, a: Act, head: string): string | undefined {
       if (s.stage === "behavior") return "ふるまいの段では、版を出しません";
       return s.unsorted.length > 0 ? UNSORTED : undefined;
     case "sort":
-      return s.unsorted.length === 0 ? "振り分ける言葉がありません" : undefined;
+      if (s.unsorted.length === 0) return "振り分ける言葉がありません";
+      return a.count === s.unsorted.length
+        ? undefined
+        : `人の言葉は今 ${s.unsorted.length} 件です。全部読んでから、その数で振り分けてください`;
     case "ask":
       if (s.stage === "use-case")
         return "ユースケースの段です。問いは控えておき、合意のあとに出してください";
@@ -194,7 +201,7 @@ export function apply(before: State, e: Event): State {
     case "offer":
       return { ...s, offered: e.version };
     case "sort": {
-      const sorted = { ...s, unsorted: [] };
+      const sorted = { ...s, unsorted: s.unsorted.slice(e.count) };
       if (e.to === "none") return sorted;
       const back = backTo(sorted, e.to);
       // What needs a new version needs a new agreement to it.
@@ -228,7 +235,7 @@ export function apply(before: State, e: Event): State {
         mayLoosen: false,
       };
     case "carried":
-      return { ...s, carried: e.version };
+      return { ...s, place: e.to };
     default:
       return s;
   }

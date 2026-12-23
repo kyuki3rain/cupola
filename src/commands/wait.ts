@@ -1,100 +1,84 @@
-import { agree, dropPrototype } from "../agreement.ts";
-import { branchOf, prototypeOf } from "../core/epic.ts";
-import { closingOf, describeRound, roundOf } from "../core/review.ts";
-import { statusText } from "../core/status.ts";
+import { openQuestions } from "../core/flow.ts";
 import {
   type Ctx,
   type Facts,
-  foundWorktree,
+  factsOf,
+  perform,
   resolveEpic,
   show,
   syncedFacts,
   workplaceOf,
-  worktreeOf,
 } from "../epics.ts";
 import { publish } from "../git.ts";
+import { describeNow } from "../now.ts";
+import { dropPrototype } from "../prototype.ts";
 import { mustBeReady } from "../ready.ts";
 
 export const WAITING = 2;
 
 /**
- * Hands the epic to people and waits for their answer. A request for changes on the work as it
- * stands is printed at once, for the AI to act on. Otherwise the work must be ready, each time it
- * is new: an approve then takes the documents to the epic's branch, a prototype waits for its
- * review to be closed, what was built from the documents waits to be merged. Exits WAITING when
- * the time is up, so the caller can simply wait again.
+ * Hands the epic to people and waits for them. What the AI has to act on is printed at once: words
+ * to sort, or behavior to settle. Otherwise the newest version is made sure of, offered, and waited
+ * on. Exits WAITING when the time is up, so the caller can simply wait again.
  */
 export async function waitCommand(ctx: Ctx, epicArg: string | undefined, limitMs: number) {
   const epic = await resolveEpic(ctx, epicArg);
   let f = await syncedFacts(ctx, epic);
-  if (f.stage === "creating")
-    throw new Error(`${epic.id} はまだエピックではありません（cupola epic）`);
-  if (f.stage === "merged") return merged(ctx, f, "マージされています");
+  if (!f.sealed) throw new Error(`${epic.id} はまだエピックではありません（cupola epic）`);
+  if (f.merged) return merged(ctx, f, "マージされています");
 
   const until = Date.now() + limitMs;
   const interval = ctx.config.mode === "github" ? 20000 : 2000;
-  let ready: string | undefined;
+  let shown: string | undefined;
   for (;;) {
-    if (f.stage === "merged") return merged(ctx, f, "マージされました");
-    const told = await tell(ctx, f);
-    if (told) return done(told);
-    const fresh = ready !== f.head;
-    if (fresh) {
-      await mustBeReady(ctx, f);
-      // Only now, so that a pull request people may merge never shows what is not ready.
-      await publish(await workplaceOf(ctx, f));
-      ready = f.head;
+    if (f.merged) return merged(ctx, f, "マージされました");
+    if (isForAI(f)) {
+      await show(ctx, f);
+      return done(await describeNow(ctx, f));
     }
-    if (f.stage === "approved") {
-      f = await agree(ctx, f);
+    if (shown !== standing(f)) {
+      if (f.state.stage !== "behavior" && f.state.offered !== f.head) {
+        const version = f.head;
+        await mustBeReady(ctx, f);
+        await publish(await workplaceOf(ctx, f));
+        f = await syncedFacts(ctx, epic);
+        // Something was said, or the work moved, while the version was being made sure of.
+        if (f.merged || isForAI(f) || f.head !== version) continue;
+        f = await perform(ctx, f, { kind: "offer", version });
+      }
+      const url = await show(ctx, f);
+      shown = standing(f);
+      console.log(`${waitedFor(f)}を待っています${url ? `: ${url}` : ""}`);
       continue;
     }
-    if (fresh) {
-      const url = await show(ctx, f, f.agreed ? "merge" : "review");
-      const what = f.agreed ? "マージの合図" : "レビュー";
-      console.log(`${what}を待っています${url ? `: ${url}` : ""}`);
-    }
     if (Date.now() > until) return later();
-    await sleep(interval);
+    await sleep(Math.min(interval, Math.max(0, until - Date.now()) + 1));
     f = await syncedFacts(ctx, epic);
   }
 }
 
-/** What the AI has to act on before anything is asked of people, if there is something. */
-async function tell(ctx: Ctx, f: Facts): Promise<string | undefined> {
-  if (f.agreed && !f.built) {
-    // Here rather than with the agreement itself, so that a wait cut short in between is made good.
-    await ctx.host.retire(prototypeOf(f.epic), statusText(f.stage, undefined, f.epic.id));
-    // Told again until something is built, so that whoever picks the epic up knows where to start.
-    const { reviews } = await syncedFacts(ctx, f.epic);
-    const approve = reviews.filter((r) => r.kind === "approve").at(-1);
-    const late = approve ? reviews.filter((r) => r.at > approve.at) : [];
-    const [epic, prototype] = [
-      await worktreeOf(ctx, f.epic, branchOf(f.epic)),
-      await foundWorktree(ctx, prototypeOf(f.epic)),
-    ];
-    return [
-      approve ? describeRound(roundOf(reviews, approve)) : "",
-      ...(late.length === 0
-        ? []
-        : ["", "approve のあとに届いたもの:", ...late.map((r) => `- ${r.kind}: ${r.text}`)]),
-      "",
-      `合意した文書を ${f.branch} に移しました。ここからは本実装です。`,
-      `本実装のワークツリー: ${epic}`,
-      ...(prototype ? [`見本のプロトタイプ: ${prototype}`] : []),
-      "作ってコミットしたら、本実装のワークツリーでもう一度 cupola wait します",
-    ].join("\n");
-  }
-  const closing = closingOf(f.reviews, f.head);
-  if (closing?.kind !== "request-changes") return undefined;
-  return `${describeRound(roundOf(f.reviews, closing))}\n\n直しをコミットしてから、もう一度 cupola wait で${f.agreed ? "マージの合図を待ちます" : "レビューに出します"}`;
+/** Nothing is asked of people now: the AI has words to sort or behavior to settle. */
+const isForAI = ({ state }: Facts) =>
+  state.unsorted.length > 0 || (state.stage === "behavior" && openQuestions(state).length === 0);
+
+/** What people are being asked, so that it is shown again when it changes. */
+const standing = (f: Facts) =>
+  [f.state.stage, f.head, f.state.offered, f.state.finish, openQuestions(f.state).length].join();
+
+function waitedFor({ state, head }: Facts): string {
+  if (state.stage === "behavior")
+    return `問いの答え（${openQuestions(state)
+      .map((q) => q.number)
+      .join(", ")}）`;
+  if (state.stage === "use-case") return "ユースケースの合意";
+  return state.finish === head ? "マージの合図" : "仕上がりの合意";
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** The epic is in the base: its window says so, then the wait is over. */
 const merged = async (ctx: Ctx, f: Facts, text: string) => {
-  await show(ctx, f, undefined);
-  await dropPrototype(ctx, f);
+  await show(ctx, f);
+  await dropPrototype(ctx, await factsOf(ctx, f.epic));
   return done(text);
 };
 const done = (text: string) => {

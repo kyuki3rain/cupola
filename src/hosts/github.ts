@@ -1,8 +1,7 @@
 import { titleOf } from "../core/case.ts";
-import type { Review, ReviewKind } from "../core/review.ts";
 import { run } from "../exec.ts";
 import { git } from "../git.ts";
-import type { Host } from "./host.ts";
+import type { Heard, Host } from "./host.ts";
 
 const MARK = (key: string) => `<!-- cupola:${key} -->`;
 
@@ -34,7 +33,6 @@ interface CommentJson {
   body: string;
   path?: string;
   line?: number | null;
-  commit_id?: string;
   created_at: string;
   user: { login: string } | null;
 }
@@ -87,27 +85,16 @@ async function all<T>(cwd: string, path: string): Promise<T[]> {
   }
 }
 
-const KINDS: Record<string, ReviewKind> = {
-  APPROVED: "approve",
-  CHANGES_REQUESTED: "request-changes",
-  COMMENTED: "comment",
-};
-
-/** A review given on the pull request, as a review in the record. */
-function readReview(r: ReviewJson): Review | undefined {
-  const kind = KINDS[r.state];
-  if (!kind) return undefined;
+/** A review given on the pull request, as what the person said. */
+function readReview(r: ReviewJson): Heard | undefined {
   const text = String(r.body ?? "").trim();
-  if (kind === "comment" && text === "") return undefined; // the shell of inline comments
-  return {
-    kind,
-    text,
-    commit: r.commit_id,
-    by: r.user?.login ?? "unknown",
-    at: r.submitted_at,
-    via: "github",
-    ref: `review-${r.id}`,
-  };
+  const from = { by: r.user?.login ?? "unknown", at: r.submitted_at, ref: `review-${r.id}` };
+  if (r.state === "APPROVED")
+    return { said: { kind: "approve", text, version: r.commit_id }, ...from };
+  if (r.state === "CHANGES_REQUESTED") return { said: { kind: "request-changes", text }, ...from };
+  // The shell of inline comments says nothing itself.
+  if (r.state === "COMMENTED" && text !== "") return { said: { kind: "comment", text }, ...from };
+  return undefined;
 }
 
 /** GitHub mode: cases are Issues; reviews given on the pull request are taken in. */
@@ -164,15 +151,15 @@ export async function githubHost(root: string): Promise<Host> {
       if (!pr) return [];
       const reviews = (await all<ReviewJson>(root, `${repo}/pulls/${pr.number}/reviews`))
         .map(readReview)
-        .filter((r): r is Review => r !== undefined);
+        .filter((r): r is Heard => r !== undefined);
       const inline = (await all<CommentJson>(root, `${repo}/pulls/${pr.number}/comments`)).map(
-        (c): Review => ({
-          kind: "comment",
-          text: `${c.path}${c.line ? `:${c.line}` : ""}: ${String(c.body).trim()}`,
-          commit: c.commit_id ?? "",
+        (c): Heard => ({
+          said: {
+            kind: "comment",
+            text: `${c.path}${c.line ? `:${c.line}` : ""}: ${String(c.body).trim()}`,
+          },
           by: c.user?.login ?? "unknown",
           at: c.created_at,
-          via: "github",
           ref: `comment-${c.id}`,
         }),
       );

@@ -1,4 +1,13 @@
-import type { Review } from "../core/review.ts";
+import type { Said } from "../core/flow.ts";
+
+/** Something a person said on the host itself. */
+export interface Heard {
+  said: Said;
+  by: string;
+  at: string;
+  /** Its id there, so that it is taken in once. */
+  ref: string;
+}
 
 /** What an epic shows where people look: the pull request on GitHub, nothing locally. */
 export interface EpicView {
@@ -8,7 +17,7 @@ export interface EpicView {
   brief: string | undefined;
   /** One short paragraph on where it stands and what anyone may do now. */
   status: string;
-  /** Out of draft: built, green and waiting for the go-ahead to merge. */
+  /** Out of draft: its finish is agreed on, and it waits for the go-ahead to merge. */
   ready: boolean;
   /** Already in the base: only the status is brought up to date. */
   merged: boolean;
@@ -16,14 +25,14 @@ export interface EpicView {
 
 /**
  * Where people's words come in: cases and the queue live there; reviews are only taken in from
- * it, since the record of reviews is on the epic's branch. The core never knows which one it talks
+ * it, since the record is on the epic's branch. The core never knows which one it talks
  * to. What the AI writes always lives on the epic's branch, whatever the mode.
  */
 export interface Host {
   addCase(text: string): Promise<number>;
   readCase(n: number): Promise<string>;
   /** Reviews given on the host itself (the pull request), even once it is `closed` if asked. */
-  incoming(branch: string, also?: { closed: boolean }): Promise<Review[]>;
+  incoming(branch: string, also?: { closed: boolean }): Promise<Heard[]>;
   /** Makes the epic's window show the view; returns its address, if it has one. */
   show(view: EpicView): Promise<string | undefined>;
   /** Takes back that a branch is ready to merge, until it is shown so again. */

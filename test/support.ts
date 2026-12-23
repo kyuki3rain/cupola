@@ -13,11 +13,11 @@ export const git = async (cwd: string, ...args: string[]) => {
   assert.equal(r.code, 0, r.stderr);
   return r.stdout.trim();
 };
-/** Approves the prototype as it is, by the version `cupola try` tells. */
-export async function approve(repo: string) {
+/** Agrees to the version on offer, as `cupola try` tells it. */
+export async function approve(repo: string, ...more: string[]) {
   const version = / -a ([0-9a-f]{7})$/m.exec((await cupola(repo, "try", "1")).stdout)?.[1];
   assert.ok(version, "try tells the version");
-  return cupola(repo, "review", "1", "-a", version);
+  return cupola(repo, "review", "1", "-a", version, ...more);
 }
 /** The command succeeded; what it said is shown when it did not. */
 export const ok = (r: { code: number; stderr: string }) => assert.equal(r.code, 0, r.stderr);
@@ -36,7 +36,7 @@ export async function project(): Promise<string> {
   await write(join(repo, "hello.js"), 'console.log("hello " + (process.argv[2] ?? "world"));\n');
   await write(
     join(repo, ".cupola/config.yaml"),
-    "driver: stdio\nstart: node hello.js\ntimeouts:\n  wait: 30s\n",
+    "driver: stdio\nstart: node hello.js\ncheck: test ! -e broken\ntimeouts:\n  wait: 1s\n",
   );
   await write(
     join(repo, ".cupola/behaviors/hello/name.yaml"),
@@ -51,10 +51,7 @@ export async function project(): Promise<string> {
   return repo;
 }
 
-export const brief = (decided = "なし", triage = "なし", after?: string) =>
-  `## AI が決めた所\n\n${decided}\n\n## シナリオで通らない振る舞い\n\nなし\n\n## レビューコメントの振り分け\n\n${triage}\n${
-    after === undefined ? "" : `\n## 合意のあとに直した所\n\n${after}\n`
-  }`;
+export const brief = (decided = "なし") => `# ブリーフ\n\n## AI が決めた所\n\n${decided}\n`;
 
 export const greet = (word: string) => `console.log("hello " + (process.argv[2] ?? "${word}"));\n`;
 
@@ -62,6 +59,8 @@ export const noName = (word: string) =>
   `label: 名無しに挨拶する\ncondition: 名前が無いとき\nresult: hello ${word} と出す\nexamples:\n  - name: 空\n    input: { args: [] }\n    output: { stdout: hello ${word} }\n`;
 
 export const BEHAVIOR = ".cupola/behaviors/hello/no-name.yaml";
+export const RULES = ".ael/hello.k";
+export const PINS = ".ael/ael.pins";
 export const BRIEF = ".cupola/epics/1-no-name/brief.md";
 
 /** A project whose case 1 is sealed as an epic: where its two worktrees are. */
@@ -86,15 +85,40 @@ export async function commit(cwd: string, message: string) {
   await git(cwd, "commit", "-qm", message);
 }
 
-/** A sealed epic whose green prototype was approved. */
-export async function approved(before?: (p: Awaited<ReturnType<typeof sealed>>) => Promise<void>) {
+/** Waits until people are asked, and leaves the epic so: the time given is up at once. */
+export async function offered(checkout: string) {
+  const r = await cupola(checkout, "wait");
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  return r;
+}
+
+/** An epic whose use cases were agreed on: its work is on the epic's branch, at the behavior. */
+export async function agreed() {
   const p = await sealed();
   await write(join(p.prototype, "hello.js"), greet("名無し"));
   await write(join(p.prototype, BRIEF), brief());
   await commit(p.prototype, "prototype");
-  await before?.(p);
+  await offered(p.prototype);
   ok(await approve(p.repo));
   const r = await cupola(p.prototype, "wait");
   assert.equal(r.code, 0, r.stderr);
+  return p;
+}
+
+/** Writes the behavior down as Quintael would leave it: a requirement and its pin. */
+export async function rules(epic: string, text: string) {
+  await write(join(epic, RULES), text);
+  await write(join(epic, PINS), `pins of ${text}`);
+  await commit(epic, "behavior");
+}
+
+/** An epic built from its settled behavior, on offer to be touched. */
+export async function built() {
+  const p = await agreed();
+  await rules(p.epic, "promise a\n");
+  ok(await cupola(p.epic, "settle"));
+  await write(join(p.epic, "hello.js"), greet("名無し"));
+  await commit(p.epic, "implement");
+  await offered(p.epic);
   return p;
 }

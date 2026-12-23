@@ -18,9 +18,9 @@ import { loadBehaviors } from "../runner/run.ts";
 
 /**
  * `cupola epic <case> <name>` makes the epic's two branches, whose push decides which session gets
- * it, and the prototype's worktree. `cupola epic` in that worktree then seals the epic: the behavior
- * diff, epic.md and scenarios.md in its first commit. The epic's own branch stays empty until the
- * documents are agreed on.
+ * it, and the prototype's worktree. `cupola epic` in that worktree then seals the epic:
+ * epic.md, scenarios.md and the examples its steps are made of in its first commit. The epic's own
+ * branch stays empty until the use cases are agreed on.
  */
 export async function epicCommand(ctx: Ctx, args: string[]): Promise<number> {
   if (args.length === 0) return seal(ctx);
@@ -39,9 +39,9 @@ export async function epicCommand(ctx: Ctx, args: string[]): Promise<number> {
   const path = await worktreeOf(ctx, epic, prototypeOf(epic));
   console.log(
     [
-      `${prototypeOf(epic)} を作りました（合意した文書の行き先は ${branchOf(epic)}）`,
+      `${prototypeOf(epic)} を作りました（ユースケースに合意したあとは ${branchOf(epic)}）`,
       `ワークツリー: ${path}`,
-      `そこで振る舞いの差分（${BEHAVIORS}/<入口>/<名前>.yaml）・${scenariosFile(epic)}・${briefFile(epic)} を書き、`,
+      `そこで ${scenariosFile(epic)}・その手順の例（${BEHAVIORS}/<入口>/<名前>.yaml）・${briefFile(epic)} を書き、`,
       "そのワークツリーで cupola epic を打つとエピックになります。",
     ].join("\n"),
   );
@@ -56,9 +56,6 @@ async function seal(ctx: Ctx): Promise<number> {
   if ((await currentBranch(ctx.here)) !== facts.branch)
     throw new Error(`${facts.branch} のワークツリーで打ってください`);
   const wt = ctx.here;
-  await git(wt, ["add", "--all", "--", BEHAVIORS]);
-  if ((await git(wt, ["diff", "--cached", "--name-only", "--", BEHAVIORS])) === "")
-    throw new Error("振る舞いの差分がありません。エピックは振る舞いの差分から始まります");
   const behaviors = await loadBehaviors(wt);
   const source = await readFile(join(wt, scenariosFile(epic)), "utf8").catch(() => "");
   const scenarios = parseScenarios(source);
@@ -91,7 +88,7 @@ async function seal(ctx: Ctx): Promise<number> {
     [
       `エピック ${epic.id} を作りました`,
       "このワークツリーで、続けてプロトタイプを作ります。",
-      "文書への意見は、プロトタイプをレビューに出すまでは、このセッションで伝えてください。",
+      "プロトタイプを出すまでの意見は、このセッションで伝えてください。",
     ].join("\n"),
   );
   return 0;

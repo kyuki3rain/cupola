@@ -3,23 +3,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describeDuration } from "../config.ts";
 import { briefFile, scenariosFile } from "../core/epic.ts";
+import { describeQuestion, openQuestions } from "../core/flow.ts";
 import { parseScenarios } from "../core/scenario.ts";
-import {
-  type Ctx,
-  changesTitle,
-  configAt,
-  documentChanges,
-  factsOf,
-  resolveEpic,
-  workAt,
-  workplaceOf,
-} from "../epics.ts";
+import { handledSince } from "../core/status.ts";
+import { type Ctx, configAt, factsOf, resolveEpic, workAt, workplaceOf } from "../epics.ts";
 import { currentBranch, git, isClean } from "../git.ts";
 import { startServer } from "../runner/process.ts";
 
 /**
  * Stands the epic up for a person to touch: the checkout the command is run in, or with an epic
- * named, wherever its work is now. The approved prototype stays in its own worktree to compare with.
+ * named, wherever its work is now. The prototype stays in its own worktree to compare with.
  */
 export async function tryCommand(
   ctx: Ctx,
@@ -35,28 +28,31 @@ export async function tryCommand(
   const scenarios = parseScenarios(
     await readFile(join(wt, scenariosFile(epic)), "utf8").catch(() => ""),
   );
-  const changes = current ? await documentChanges(ctx, f) : [];
   const version =
     current && (await isClean(wt))
-      ? (await workAt(ctx.root, epic, await git(wt, ["rev-parse", "HEAD"]))).slice(0, 7)
+      ? await workAt(ctx.root, epic, await git(wt, ["rev-parse", "HEAD"]))
       : undefined;
+  const { state } = f;
+  const handled = handledSince(f.events);
+  const open = openQuestions(state);
   const answers = [
-    `指摘は cupola review ${epic.id} -c "…" [--scenario N]、直してほしいときは -r で閉じます`,
-    version
-      ? `これでよければ cupola review ${epic.id} -a ${version}`
-      : "未コミットの変更があるので、まだ approve できる版ではありません",
+    `伝えたいことは cupola review ${epic.id} -c "…" [--scenario N]、直してほしいときは -r を付けます`,
+    version === undefined
+      ? "未コミットの変更があるので、まだ合意できる版ではありません"
+      : state.offered === version
+        ? `これでよければ cupola review ${epic.id} -a ${version.slice(0, 7)}`
+        : "まだ作っている途中で、合意を求める版ではありません",
   ];
   const lines = [
     `エピック ${epic.id}（ワークツリー: ${wt}）`,
     `ブリーフ: ${wt}/${briefFile(epic)}`,
     "シナリオ:",
     ...scenarios.map((s) => `  ${s.number}. ${s.name}`),
-    ...(changes.length === 0
+    ...(open.length === 0 ? [] : ["答えてほしい問い:", ...open.map(describeQuestion)]),
+    ...(handled.length === 0
       ? []
-      : [`${changesTitle(f)}:`, ...changes.map((c) => `  ${c.text}（${c.id}）`)]),
-    ...(current
-      ? answers
-      : ["合意したときのプロトタイプです（見比べる用。レビューは終わっています）"]),
+      : ["前の版への言葉をどうしたか:", ...handled.map((t) => `  - ${t}`)]),
+    ...(current ? answers : ["いまの作業の場所ではありません（見比べる用）"]),
   ];
   if (config.driver === "stdio") {
     // A home of its own, as each example gets, so touching it never reaches real data.

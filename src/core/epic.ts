@@ -22,9 +22,9 @@ export function parseEpicId(id: string): EpicRef | undefined {
   return m?.[1] ? { id, case: Number(m[1]) } : undefined;
 }
 
-/** Empty until the agreement; then the agreed documents and the implementation. It is merged. */
+/** Empty until the use cases are agreed on; then the behavior and the implementation. It is merged. */
 export const branchOf = (e: EpicRef) => `epic/${e.id}`;
-/** Where the epic is written and reviewed by touching it; thrown away, never merged. */
+/** Where the use cases are agreed on by touching a rough prototype; thrown away, never merged. */
 export const prototypeOf = (e: EpicRef) => `prototype/${e.id}`;
 /** The epic either of its two branches belongs to. */
 export const epicOfBranch = (branch: string | undefined): EpicRef | undefined =>
@@ -33,7 +33,8 @@ export const folderOf = (e: EpicRef) => `${EPICS}/${e.id}`;
 export const epicFile = (e: EpicRef) => `${folderOf(e)}/epic.md`;
 export const briefFile = (e: EpicRef) => `${folderOf(e)}/brief.md`;
 export const scenariosFile = (e: EpicRef) => `${folderOf(e)}/scenarios.md`;
-export const reviewsDir = (e: EpicRef) => `${folderOf(e)}/reviews`;
+/** The record of what people said and what was done about it, one file an event. */
+export const logDir = (e: EpicRef) => `${folderOf(e)}/log`;
 
 /** epic.md: the case it came from, word for word. */
 export function renderEpic(e: EpicRef, caseText: string): string {
@@ -50,26 +51,6 @@ export function renderEpic(e: EpicRef, caseText: string): string {
   ].join("\n\n");
 }
 
-export const BRIEF_HEADINGS = [
-  "AI が決めた所",
-  "シナリオで通らない振る舞い",
-  "レビューコメントの振り分け",
-];
-
-/** Where the brief says why documents were changed after they were agreed on. */
-export const AFTER_AGREEMENT = "合意のあとに直した所";
-
-/** What the brief says under one heading. */
-export function briefSection(brief: string, heading: string): string {
-  const lines = brief.split("\n");
-  const start = lines.findIndex((l) => l.trim() === `## ${heading}`);
-  if (start < 0) return "";
-  const rest = lines.slice(start + 1);
-  const end = rest.findIndex((l) => /^##?\s/.test(l));
-  return (end < 0 ? rest : rest.slice(0, end)).join("\n");
-}
-
-/** The headings brief.md lacks; the AI writes the brief, Cupola only checks its shape. */
-export function missingBriefHeadings(brief: string): string[] {
-  return BRIEF_HEADINGS.filter((h) => !new RegExp(`^##\\s+${h}\\s*$`, "m").test(brief));
-}
+/** The one heading brief.md must have; the AI writes the brief, Cupola only checks its shape. */
+export const DECIDED = "AI が決めた所";
+export const hasDecided = (brief: string) => new RegExp(`^##\\s+${DECIDED}\\s*$`, "m").test(brief);

@@ -13,75 +13,70 @@ import {
   git,
   greet,
   noName,
+  offered,
   ok,
+  rules,
   sealed,
   write,
 } from "./support.ts";
 
-test("one epic from a case to the base branch, in local mode", async () => {
+test("one epic through the three agreements to the base branch, in local mode", async () => {
   const { repo, epic, prototype } = await sealed();
   assert.equal((await cupola(repo, "epic", "1", "no-name")).code, 3, "the case is taken");
-  assert.equal(await git(prototype, "branch", "--show-current"), "prototype/1-no-name");
-  assert.equal((await cupola(prototype, "test")).code, 1, "red before the prototype");
   const red = await cupola(prototype, "wait");
-  assert.equal(red.code, 1, "a red prototype is not handed to people");
-  assert.match(red.stderr, /通らない例/);
+  assert.equal(red.code, 1, "a prototype that does not carry its use cases is not handed over");
 
+  // 1. The use cases, on a rough prototype.
   await write(join(prototype, "hello.js"), greet("名無し"));
   await write(join(prototype, BRIEF), brief());
   await commit(prototype, "prototype");
-  assert.equal((await cupola(repo, "merge", "1")).code, 1, "a prototype is never merged");
-
-  // A request for changes comes back to the waiting AI, and is read again by whoever picks it up.
-  const first = cupola(prototype, "wait");
-  ok(await cupola(repo, "review", "1", "-c", "もっと丁寧に", "--scenario", "1"));
-  ok(await cupola(repo, "review", "1", "-r"));
-  assert.match((await first).stdout, /request changes[\s\S]*\[シナリオ 1\] もっと丁寧に/);
-  assert.match((await cupola(prototype, "wait")).stdout, /もっと丁寧に[\s\S]*直しをコミットして/);
-
-  // The documents follow the person's words, and the brief has to say why.
+  assert.match((await offered(prototype)).stdout, /ユースケースの合意を待っています/);
+  ok(await cupola(repo, "review", "1", "-r", "-c", "もっと丁寧に", "--scenario", "1"));
+  const back = await cupola(prototype, "wait");
+  assert.equal(back.code, 0);
+  assert.match(back.stdout, /人の言葉（1 件）[\s\S]*シナリオ 1 の[\s\S]*もっと丁寧に[\s\S]*-n 1/);
+  ok(await cupola(prototype, "sort", "use-case", "-n", "1", "-c", "お客さまと呼ぶ"));
   await write(join(prototype, "hello.js"), greet("お客さま"));
   await write(join(prototype, BEHAVIOR), noName("お客さま"));
   await commit(prototype, "fix");
-  const silent = await cupola(prototype, "wait");
-  assert.equal(silent.code, 1);
-  assert.match(silent.stderr, /理由[\s\S]*hello\/no-name: 変更[\s\S]*名無し[\s\S]*お客さま/);
-  await write(
-    join(prototype, BRIEF),
-    brief("なし", "- 「もっと丁寧に」: 文書の直し。（hello/no-name）"),
-  );
-  await commit(prototype, "brief");
-  const waiting = cupola(prototype, "wait");
-  ok(await cupola(repo, "review", "1", "-c", "いいね", "--scenario", "1"));
+  await offered(prototype);
+  assert.match((await cupola(repo, "try", "1")).stdout, /どうしたか:\n {2}- お客さまと呼ぶ/);
   ok(await approve(repo));
-  const answered = await waiting;
-  assert.equal(answered.code, 0, answered.stderr);
-  assert.match(answered.stdout, /approve[\s\S]*\[シナリオ 1\] いいね[\s\S]*本実装です/);
-  assert.doesNotMatch(answered.stdout, /もっと丁寧に/);
 
-  // Only the documents went over: the implementation starts from red.
+  // 2. The behavior, on the epic's branch, where only the documents went.
+  const now = await cupola(prototype, "wait");
+  assert.match(now.stdout, /ふるまいの段[\s\S]*cupola settle/);
   assert.match(await readFile(join(epic, BEHAVIOR), "utf8"), /お客さま/);
   assert.match(await readFile(join(epic, "hello.js"), "utf8"), /world/);
-  assert.equal((await cupola(epic, "test")).code, 1);
-  assert.equal((await cupola(prototype, "test")).code, 0, "the prototype stays to compare with");
-  assert.match((await cupola(epic, "wait")).stdout, /いいね[\s\S]*本実装です/, "told again");
-  assert.match((await cupola(repo, "merge", "1")).stderr, /本実装がありません/);
+  const asked = await cupola(epic, "ask", "名前が空白だけなら？", "--option", "名無しと同じ");
+  assert.match(asked.stdout, /cupola answer 1 "<答え>" -e 1-no-name/);
+  assert.match((await cupola(epic, "settle")).stderr, /答えを待っている問い/);
+  assert.match((await offered(epic)).stdout, /問いの答え（1）を待っています/);
+  ok(await cupola(repo, "answer", "1", "a でいい", "-e", "1"));
+  assert.match((await cupola(epic, "wait")).stdout, /問い 1 への答え[\s\S]*a でいい/);
+  ok(await cupola(epic, "sort", "behavior", "-n", "1", "-c", "空白だけも名無しにする"));
+  await rules(epic, "promise a\n");
+  await write(join(epic, "broken"), "");
+  await commit(epic, "does not hold together");
+  assert.match((await cupola(epic, "settle")).stderr, /確かめ/);
+  await git(epic, "rm", "-q", "broken");
+  await commit(epic, "holds together");
+  ok(await cupola(epic, "settle"));
 
+  // 3. The finish, made anew from the tests.
+  assert.equal((await cupola(epic, "wait")).code, 1, "red until it is built");
   await write(join(epic, "hello.js"), greet("お客さま"));
   await commit(epic, "implement");
-  const toMerge = cupola(epic, "wait");
-  assert.equal((await cupola(repo, "merge", "1")).code, 0);
-  const mergedWait = await toMerge;
-  assert.equal(mergedWait.code, 0, mergedWait.stderr);
-  assert.match(mergedWait.stdout, /マージされ/);
+  assert.match((await offered(epic)).stdout, /仕上がりの合意を待っています/);
+  assert.match((await cupola(repo, "merge", "1")).stderr, /まだ合意していません/);
+  ok(await approve(repo));
+  assert.match((await offered(epic)).stdout, /マージの合図を待っています/);
+  ok(await cupola(repo, "merge", "1"));
 
-  // After the merge, waiting again says so and makes no worktree; the prototype is gone.
   const after = await cupola(repo, "wait", "1");
   assert.equal(after.code, 0, after.stderr);
   assert.match(after.stdout, /マージされています/);
   assert.ok(!existsSync(epic) && !existsSync(prototype));
-  assert.doesNotMatch(await git(repo, "branch", "-a"), /prototype/);
   assert.doesNotMatch(await git(repo, "ls-remote", "origin"), /prototype/);
-  assert.match(await git(repo, "log", "-1", "--format=%s", "origin/main"), /Merge epic\/1-no-name/);
   assert.doesNotMatch(await git(repo, "log", "--format=%s", "origin/main"), /^prototype$/m);
 });

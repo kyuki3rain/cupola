@@ -64,11 +64,15 @@ export async function runProductTests(command: string, cwd: string): Promise<Pro
 
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** Runs each behavior's examples, each on a fresh component, then each scenario on one component. */
+/**
+ * Runs each behavior's examples, each on a fresh component, then each scenario on one component,
+ * its steps taken from `steps`.
+ */
 export async function runAll(
   driver: Driver,
   behaviors: Behavior[],
   scenarios: Scenario[],
+  steps: Behavior[] = behaviors,
 ): Promise<Result> {
   const result: Result = { behaviors: [], scenarios: [] };
   try {
@@ -93,7 +97,7 @@ export async function runAll(
       }
       result.behaviors.push({ id: b.id, label: b.label, failures });
     }
-    const byId = new Map(behaviors.map((b) => [b.id, b]));
+    const byId = new Map(steps.map((b) => [b.id, b]));
     for (const s of scenarios) {
       result.scenarios.push({
         number: s.number,
@@ -145,12 +149,13 @@ export function describeResult(r: Result): string {
     lines.push(`${r.product.passed ? "green" : "red  "} 製品のテスト（${r.product.command}）`);
     if (!r.product.passed) lines.push(indent(lastLines(r.product.output, 40), 10));
   }
-  if (lines.length === 0) lines.push("振る舞いがまだありません");
+  if (lines.length === 0) lines.push("流すものがまだありません");
   return lines.join("\n");
 }
 
 /** The end of a long output, where test runners put what failed. */
-const lastLines = (text: string, n: number) => text.trimEnd().split("\n").slice(-n).join("\n");
+export const lastLines = (text: string, n: number) =>
+  text.trimEnd().split("\n").slice(-n).join("\n");
 
 const indent = (text: string, n: number) =>
   text

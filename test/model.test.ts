@@ -105,7 +105,14 @@ for (const trace of suite("review"))
         }),
       sort: ({ needsFix }) =>
         unlessDone(() =>
-          e.act({ kind: "sort", to: needsFix ? "finish" : "none", text: "" }) ? "Ok" : "Quiet",
+          e.act({
+            kind: "sort",
+            to: needsFix ? "finish" : "none",
+            text: "",
+            count: e.state.unsorted.length,
+          })
+            ? "Ok"
+            : "Quiet",
         ),
       reopen: () =>
         unlessDone(() => {
@@ -213,7 +220,15 @@ for (const trace of suite("stages"))
       decide: ({ yes }) =>
         does({ kind: "answer", question: loosening, text: "", agree: yes }, nothing),
       sort: ({ goal, needsFix }) =>
-        does({ kind: "sort", to: needsFix ? SORT[goal] : "none", text: "" }, nothing),
+        does(
+          {
+            kind: "sort",
+            to: needsFix ? SORT[goal] : "none",
+            text: "",
+            count: e.state.unsorted.length,
+          },
+          nothing,
+        ),
       ask: ({ q }) => {
         if (merged || e.state.stage === "use-case") return seen({ result: "WrongStage" });
         if (questionState(q) !== "Unasked") return seen({ result: "NothingAsked" });

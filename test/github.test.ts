@@ -4,12 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { epicOf } from "../src/core/epic.ts";
-import type { Review } from "../src/core/review.ts";
+import type { Event } from "../src/core/flow.ts";
 import { workAt } from "../src/epics.ts";
 import { run } from "../src/exec.ts";
 import { githubHost } from "../src/hosts/github.ts";
 import type { Host } from "../src/hosts/host.ts";
-import { readReviews, recordReviews } from "../src/reviews.ts";
+import { readLog, writeLog } from "../src/log.ts";
 
 /** A stand-in for gh that answers from a table and writes down every call. */
 async function fakeGh(answers: Record<string, unknown>): Promise<{ dir: string; log: string }> {
@@ -112,11 +112,11 @@ test("reviews given on the pull request come in with their ids, empty shells lef
   try {
     const got = await (await githubHost(repo)).incoming("epic/1-x");
     assert.deepEqual(
-      got.map((r) => [r.kind, r.text, r.ref, r.via]),
+      got.map((h) => [h.said.kind, h.said.text, h.ref]),
       [
-        ["comment", "ボタンが小さい", "review-1", "github"],
-        ["request-changes", "直して", "review-3", "github"],
-        ["comment", "a.js:3: ここ", "comment-7", "github"],
+        ["comment", "ボタンが小さい", "review-1"],
+        ["request-changes", "直して", "review-3"],
+        ["comment", "a.js:3: ここ", "comment-7"],
       ],
     );
   } finally {
@@ -131,19 +131,17 @@ test("a review taken in twice is recorded once", async () => {
   await g("config", "user.name", "t");
   await g("config", "user.email", "t@example.invalid");
   await g("commit", "-q", "--allow-empty", "-m", "start");
-  const review: Review = {
+  const said: Event = {
     kind: "comment",
     text: "ボタンが小さい",
-    commit: "h1",
     by: "koro",
     at: "2026-12-20T01:00:00Z",
-    via: "github",
     ref: "review-1",
   };
-  await recordReviews(repo, epicOf(1, "x"), "epic/1-x", [review]);
-  await recordReviews(repo, epicOf(1, "x"), "epic/1-x", [review]);
+  await writeLog(repo, epicOf(1, "x"), "epic/1-x", [said]);
+  await writeLog(repo, epicOf(1, "x"), "epic/1-x", [{ ...said, at: "2026-12-20T02:00:00Z" }]);
   const at = (await g("rev-parse", "HEAD")).stdout.trim();
-  const read = await readReviews(repo, epicOf(1, "x"), at);
+  const read = await readLog(repo, epicOf(1, "x"), at);
   assert.equal(read.length, 1);
   assert.equal(read[0]?.ref, "review-1");
 

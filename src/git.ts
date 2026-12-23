@@ -46,6 +46,20 @@ export async function fetch(cwd: string): Promise<void> {
   }
 }
 
+/**
+ * Brings into a clean checkout what was written on its branch at origin while it was being worked
+ * on, such as a person's words. Fetch first.
+ */
+export async function catchUp(cwd: string): Promise<void> {
+  const remote = `refs/remotes/origin/${await currentBranch(cwd)}`;
+  const there = (await hasOrigin(cwd)) ? await sha(cwd, remote) : undefined;
+  if (!there || (await isAncestor(cwd, there, "HEAD")) || !(await isClean(cwd))) return;
+  const r = await run("git", ["merge", "--quiet", "--no-edit", there], { cwd });
+  if (r.code === 0) return;
+  await run("git", ["merge", "--abort"], { cwd });
+  throw new Error(`${cwd} に origin の変更を取り込めません。手で取り込んでください`);
+}
+
 /** Pushes a checkout's branch. Origin having gone past it already, with a review on top, is fine. */
 export async function publish(cwd: string): Promise<void> {
   if (!(await hasOrigin(cwd))) return;
@@ -197,23 +211,8 @@ export async function commitOnto(
 }
 
 /** Builds a commit of `parent` plus the given files, through a scratch index. */
-async function commitFiles(cwd: string, parent: string, files: FileChange[], message: string) {
-  const dir = await mkdtemp(join(tmpdir(), "cupola-index-"));
-  try {
-    const env = { GIT_INDEX_FILE: join(dir, "index") };
-    const g = (args: string[], input?: string) =>
-      must("git", args, input === undefined ? { cwd, env } : { cwd, env, input });
-    await g(["read-tree", parent]);
-    for (const f of files) {
-      const blob = await g(["hash-object", "-w", "--stdin"], f.content);
-      await g(["update-index", "--add", "--cacheinfo", `100644,${blob},${f.path}`]);
-    }
-    const tree = await g(["write-tree"]);
-    return await g(["commit-tree", tree, "-p", parent, "-F", "-"], message);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}
+const commitFiles = (cwd: string, parent: string, files: FileChange[], message: string) =>
+  carryPaths(cwd, parent, parent, [], message, files);
 
 /**
  * Creates branches at `start`, all or none, only if none of them exists anywhere yet. Of two
@@ -245,7 +244,7 @@ export async function claimBranches(cwd: string, branches: string[], start: stri
 
 /**
  * A commit on `onto` whose files under `paths` are exactly those of `from`, everything else as it
- * was: how documents go from one branch to another without the code beside them.
+ * was, then `files` on top: how documents go from one branch to another without the code beside them.
  */
 export async function carryPaths(
   cwd: string,
@@ -253,6 +252,7 @@ export async function carryPaths(
   from: string,
   paths: string[],
   message: string,
+  files: FileChange[] = [],
 ): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "cupola-index-"));
   try {
@@ -265,6 +265,10 @@ export async function carryPaths(
       if (old !== "") await g(["update-index", "--force-remove", "-z", "--stdin"], old);
       const there = await run("git", ["cat-file", "-e", `${from}:${path}`], { cwd });
       if (there.code === 0) await g(["read-tree", `--prefix=${path}/`, `${from}:${path}`]);
+    }
+    for (const f of files) {
+      const blob = await g(["hash-object", "-w", "--stdin"], f.content);
+      await g(["update-index", "--add", "--cacheinfo", `100644,${blob},${f.path}`]);
     }
     return await g(["commit-tree", await g(["write-tree"]), "-p", onto, "-F", "-"], message);
   } finally {

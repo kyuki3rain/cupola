@@ -13,6 +13,7 @@
   },
   "files": [
     "dist",
+    "skills",
     "templates"
   ],
   "engines": {
@@ -24,8 +25,7 @@
     "test": "node --test \"test/**/*.test.ts\"",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "prepare": "npm run build",
-    "model": "quint run spec/flow.qnt --max-steps 22 --max-samples 50000 --invariants agreedOnReady agreedOnSeen noReviewLost && quint run spec/flow.qnt --init initAgreed --max-steps 20 --max-samples 100000 --invariants mergedGreen mergedExplained noReviewLost"
+    "prepare": "npm run build"
   },
   "dependencies": {
     "yaml": "^2.9.1"
@@ -35,7 +35,6 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.8",
-    "@informalsystems/quint": "0.35.0",
     "@types/node": "^24.19.2",
     "quintael": "github:kyuki3rain/quintael",
     "typescript": "^7.1.2"

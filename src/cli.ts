@@ -5,6 +5,15 @@ import { caseCommand } from "./commands/case.ts";
 import { epicCommand } from "./commands/epic.ts";
 import { mergeCommand } from "./commands/merge.ts";
 import { reviewCommand } from "./commands/review.ts";
+import {
+  answerCommand,
+  askCommand,
+  reopenCommand,
+  settleCommand,
+  sortCommand,
+  statusCommand,
+  withdrawCommand,
+} from "./commands/steps.ts";
 import { testCommand } from "./commands/test.ts";
 import { tryCommand } from "./commands/try.ts";
 import { waitCommand } from "./commands/wait.ts";
@@ -14,16 +23,26 @@ import { stopAll } from "./exec.ts";
 
 const USAGE = `cupola <command>
 
-  case "<言葉>"                      ケースを置く（言葉は書き換えない。省くと標準入力から）
-  epic <ケース番号> <短い名前>          エピックのブランチとプロトタイプのワークツリーを作る
-  epic                               （ワークツリーで）振る舞いの差分をエピックにする
-  test [エピック]                      振る舞いとシナリオを流す（red / green）
-  try [エピック] [--port N]            手元で立てて触る（止めるまで動く）
-  review [エピック] -c "…" [--scenario N]   レビューコメントを積む
-  review [エピック] -a <版> [-c "…"]       触った版（cupola try が出す）を approve する
-  review [エピック] -r [-c "…"]            request changes でレビューを閉じる
-  wait [エピック]                      レビューかマージを待つ（時間切れは終了コード 2）
-  merge [エピック]                     本実装の済んだエピックをベースブランチにマージする`;
+人が使うもの
+  case "<言葉>"                        ケースを置く（言葉は書き換えない。省くと標準入力から）
+  try [エピック] [--port N]              手元で立てて触る（止めるまで動く）
+  review [エピック] -c "…" [--scenario N]  気づいたことを伝える
+  review [エピック] -r [-c "…"]           直してほしいと伝える
+  review [エピック] -a <版> [-c "…"]      触った版（cupola try が出す）に合意する
+  answer <番号> "<答え>" [-e エピック]     問いに答える（約束を緩めてよいかの問いは --yes か --no）
+  merge [エピック]                       仕上がりに合意したエピックをベースブランチにマージする
+  status [エピック]                      今どこで、次は何かを見る
+
+AI が使うもの（エピックのワークツリーで）
+  epic <ケース番号> <短い名前>            エピックのブランチとプロトタイプのワークツリーを作る
+  epic                                 そこに書いたシナリオをエピックにする
+  test [エピック]                        シナリオと製品のテストを流す（red / green）
+  wait [エピック]                        版を出し、人を待つ（時間切れは終了コード 2）
+  sort <none|use-case|behavior|finish> -n <件数> -c "…"   人の言葉を振り分ける
+  ask "<問い>" [--option "…"]… [--loosens]   ふるまいの段で人に聞く
+  withdraw <番号> -c "<理由>"             要らなくなった問いを取り下げる
+  settle [--keeps | --loosens]          ふるまいを固定し、本実装へ進む
+  reopen -c "<理由>"                     固定したふるまいを直しに戻る`;
 
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
@@ -39,6 +58,13 @@ async function main(argv: string[]): Promise<number> {
       approve: { type: "string", short: "a" },
       "request-changes": { type: "boolean", short: "r" },
       port: { type: "string" },
+      epic: { type: "string", short: "e" },
+      number: { type: "string", short: "n" },
+      option: { type: "string", multiple: true },
+      yes: { type: "boolean" },
+      no: { type: "boolean" },
+      loosens: { type: "boolean" },
+      keeps: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -79,6 +105,43 @@ async function main(argv: string[]): Promise<number> {
         approve: values.approve,
         requestChanges: values["request-changes"] ?? false,
       });
+      return 0;
+    case "status":
+      await statusCommand(ctx, positionals[0] ?? values.epic);
+      return 0;
+    case "answer":
+      if (values.yes && values.no) throw new Error("--yes と --no はどちらか一つです");
+      await answerCommand(
+        ctx,
+        values.epic,
+        num(positionals[0], "問いの番号"),
+        positionals.slice(1).join(" "),
+        values.yes ? true : values.no ? false : undefined,
+      );
+      return 0;
+    case "ask":
+      await askCommand(
+        ctx,
+        values.epic,
+        positionals.join(" "),
+        values.option ?? [],
+        values.loosens ?? false,
+      );
+      return 0;
+    case "withdraw":
+      await withdrawCommand(ctx, values.epic, num(positionals[0], "問いの番号"), values.comment);
+      return 0;
+    case "sort":
+      await sortCommand(ctx, values.epic, positionals[0], num(values.number, "-n"), values.comment);
+      return 0;
+    case "settle":
+      await settleCommand(ctx, positionals[0] ?? values.epic, {
+        loosens: values.loosens ?? false,
+        keeps: values.keeps ?? false,
+      });
+      return 0;
+    case "reopen":
+      await reopenCommand(ctx, positionals[0] ?? values.epic, values.comment);
       return 0;
     case "wait":
       return waitCommand(ctx, positionals[0], limit ?? ctx.config.timeout);

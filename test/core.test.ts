@@ -1,21 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { limitOf, parseConfig } from "../src/config.ts";
-import { behaviorIdOf, changesOf, parseBehavior } from "../src/core/behavior.ts";
+import { behaviorIdOf, parseBehavior } from "../src/core/behavior.ts";
 import { enqueue, nextNumber, parseCase, renderCase, titleOf } from "../src/core/case.ts";
-import { briefSection, epicOf, missingBriefHeadings, renderEpic } from "../src/core/epic.ts";
-import { closingOf, type Review, roundOf, stageOf } from "../src/core/review.ts";
+import { epicOf, hasDecided, renderEpic } from "../src/core/epic.ts";
+import { type Act, type Event, refusal, stateOf } from "../src/core/flow.ts";
 import { parseScenarios } from "../src/core/scenario.ts";
-
-const review = (kind: Review["kind"], at: string, commit = "h1", text = ""): Review => ({
-  kind,
-  text,
-  commit,
-  by: "ころ",
-  at,
-  via: "cli",
-  ref: `cli-${at}`,
-});
 
 test("a case keeps the words exactly", () => {
   const text = "完了にしたい。\n\n  インデントもそのまま";
@@ -85,77 +75,6 @@ test("scenarios are numbered lines with indented steps", () => {
   assert.throws(() => parseScenarios("1. a\n1. b\n"), /二つ/);
 });
 
-test("the brief has its three headings", () => {
-  assert.deepEqual(missingBriefHeadings("## AI が決めた所\n## シナリオで通らない振る舞い\n"), [
-    "レビューコメントの振り分け",
-  ]);
-});
-
-test("an epic's stage follows from its facts", () => {
-  const base = { sealed: true, merged: false, agreed: false, head: "h1", reviews: [] as Review[] };
-  assert.equal(stageOf({ ...base, sealed: false }), "creating");
-  assert.equal(stageOf(base), "prototype");
-  const asked = [review("comment", "1"), review("request-changes", "2")];
-  assert.equal(stageOf({ ...base, reviews: asked }), "fixing");
-  assert.equal(stageOf({ ...base, head: "h2", reviews: asked }), "prototype");
-  const approved = [...asked, review("approve", "3", "h2")];
-  assert.equal(stageOf({ ...base, head: "h2", reviews: approved }), "approved");
-  assert.equal(
-    stageOf({ ...base, head: "h3", reviews: approved }),
-    "prototype",
-    "an approve is of the commit it saw, not of what came after",
-  );
-  const agreed = { ...base, agreed: true, reviews: approved };
-  assert.equal(stageOf({ ...agreed, head: "e1" }), "building");
-  const back = [...approved, review("request-changes", "4", "e1")];
-  assert.equal(stageOf({ ...agreed, head: "e1", reviews: back }), "reworking");
-  assert.equal(stageOf({ ...agreed, head: "e2", reviews: back }), "building");
-  assert.equal(stageOf({ ...base, merged: true }), "merged");
-});
-
-test("changes to the documents are worked out from the documents", () => {
-  const b = (id: string, result: string, output = "x") => ({
-    id,
-    label: id,
-    condition: "押したとき",
-    result,
-    examples: [{ name: "牛乳", before: [], input: {}, output }],
-  });
-  const was = [b("a/gone", "消える"), b("a/kept", "同じ"), b("a/said", "消える", "y")];
-  const now = [b("a/kept", "同じ"), b("a/new", "出る"), b("a/said", "残る", "z")];
-  assert.deepEqual(changesOf(was, was), []);
-  assert.deepEqual(
-    changesOf(was, now).map((c) => c.text),
-    [
-      "削除 a/gone: 押したとき → 消える",
-      "追加 a/new: 押したとき → 出る",
-      "変更 a/said: 結果「消える」→「残る」、例（牛乳 を変更）",
-    ],
-  );
-});
-
-test("a section of the brief ends at the next heading", () => {
-  const brief = "## AI が決めた所\n\na/b\n\n## 合意のあとに直した所\n\nc/d\n\n## ほか\n\ne/f\n";
-  assert.equal(briefSection(brief, "合意のあとに直した所").trim(), "c/d");
-  assert.equal(briefSection(brief, "無い"), "");
-});
-
-test("a round is the comments since the last closing review", () => {
-  const rs = [
-    review("comment", "1", "h1", "a"),
-    review("request-changes", "2", "h1"),
-    review("comment", "3", "h2", "b"),
-    review("approve", "4", "h2"),
-  ];
-  const closing = closingOf(rs, "h2");
-  assert.equal(closing?.kind, "approve");
-  assert.deepEqual(
-    roundOf(rs, closing as Review).map((r) => r.text),
-    ["b", ""],
-  );
-  assert.equal(closingOf(rs, "h3"), undefined);
-});
-
 test("the configuration sets the base branch apart from git's", () => {
   const c = parseConfig("mode: github\nbase: develop\ndriver: http\nstart: node server.js\n");
   assert.equal(c.base, "develop");
@@ -178,4 +97,45 @@ test("a case's Issue title is its first line of content", () => {
   assert.equal(titleOf("## 何をしたいか\n\n期限切れを目立たせたい\n"), "期限切れを目立たせたい");
   assert.equal(titleOf("## 元の一言\n\n> 一言だけ"), "一言だけ");
   assert.equal(titleOf("そのままの一言"), "そのままの一言");
+});
+
+test("the brief says what the AI decided", () => {
+  assert.ok(hasDecided("# ブリーフ\n\n## AI が決めた所\n\nなし\n"));
+  assert.ok(!hasDecided("## AI が決めた所と理由\n"));
+});
+
+const log = (...acts: Act[]): Event[] =>
+  acts.map((a, i) => ({ ...a, by: "x", at: `2026-01-01T00:00:${10 + i}Z`, ref: `r${i}` }));
+const AGREED: Act[] = [
+  { kind: "offer", version: "v1" },
+  { kind: "approve", version: "v1", text: "" },
+];
+const settle = (loosens: boolean) =>
+  ({ kind: "settle", version: "v2", pins: "p", loosens }) as const;
+const loosen = { kind: "ask", question: 1, text: "a を緩める", loosens: true } as const;
+
+// The model has this too, but the test cases made from it seldom get here.
+test("a promise is loosened only on a person's yes, and that yes is good once", () => {
+  assert.match(refusal(stateOf(log(...AGREED)), settle(true), "v2") ?? "", /人の了解/);
+  const no = log(...AGREED, loosen, { kind: "answer", question: 1, text: "", agree: false });
+  assert.match(refusal(stateOf(no), settle(true), "v2") ?? "", /人の了解/);
+  const yes = log(...AGREED, loosen, { kind: "answer", question: 1, text: "", agree: true });
+  assert.equal(refusal(stateOf(yes), settle(true), "v2"), undefined);
+  const again = log(...yes, settle(true), { kind: "reopen", text: "" });
+  assert.match(refusal(stateOf(again), settle(true), "v3") ?? "", /人の了解/);
+});
+
+test("words that came after the ones that were read are still to be sorted", () => {
+  const said = [
+    { kind: "comment", text: "a" },
+    { kind: "comment", text: "b" },
+  ] as const;
+  const one = { kind: "sort", to: "none", text: "読んだ", count: 1 } as const;
+  assert.match(refusal(stateOf(log(...said)), one, "v1") ?? "", /今 2 件/);
+  // Written at the same time as the second word: the first alone is done with.
+  const left = stateOf(log(...said, one)).unsorted;
+  assert.deepEqual(
+    left.map((w) => w.text),
+    ["b"],
+  );
 });
