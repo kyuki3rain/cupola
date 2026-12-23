@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { caseCommand } from "./commands/case.ts";
 import { epicCommand } from "./commands/epic.ts";
+import { initCommand } from "./commands/init.ts";
 import { mergeCommand } from "./commands/merge.ts";
 import { reviewCommand } from "./commands/review.ts";
 import {
@@ -22,6 +23,8 @@ import { context } from "./epics.ts";
 import { stopAll } from "./exec.ts";
 
 const USAGE = `cupola <command>
+
+  init [--renew-skills]                設定のひな形とスキルを置く
 
 人が使うもの
   case "<言葉>"                        ケースを置く（言葉は書き換えない。省くと標準入力から）
@@ -65,6 +68,7 @@ async function main(argv: string[]): Promise<number> {
       no: { type: "boolean" },
       loosens: { type: "boolean" },
       keeps: { type: "boolean" },
+      "renew-skills": { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -77,6 +81,10 @@ async function main(argv: string[]): Promise<number> {
     if (!/^\d+$/.test(v)) throw new Error(`${name} は数です: ${v}`);
     return Number(v);
   };
+  if (command === "init") {
+    await initCommand(process.cwd(), values["renew-skills"] ?? false);
+    return 0;
+  }
   if (!(COMMANDS as readonly string[]).includes(command)) {
     console.error(`知らないコマンド: ${command}\n\n${USAGE}`);
     return 1;

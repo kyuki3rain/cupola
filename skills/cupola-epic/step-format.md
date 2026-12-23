@@ -1,13 +1,25 @@
-# 振る舞いのファイルの形
+# シナリオの手順の形
 
 `.cupola/behaviors/<入口>/<名前>.yaml`。項目は `label`・`condition`・`result`・`examples` だけ。
+
+```yaml
+label: タスクを完了にする
+condition: ある番号のタスクに done を送ったとき
+result: そのタスクの done を送った値にして返す
+examples:
+  - name: 牛乳を完了にする
+    before:
+      - { method: POST, path: /todos, body: { title: 牛乳 } }
+    input: { method: PATCH, path: /todos/1, body: { done: true } }
+    output: { status: 200, body: { id: 1, title: 牛乳, done: true } }
+```
 
 - `label`: 人が読む短い名前
 - `condition`: 条件を言葉で
 - `result`: 結果を言葉で
-- `examples`: 一つ以上。それぞれ `name`（その振る舞いの中で一意にする。シナリオは `<入口>/<振る舞い>: <name>` で指す）・`before`（任意、先に与える入力の列）・`input`・`output`
+- `examples`: 一つ以上。それぞれ `name`（そのファイルの中で一意にする。シナリオは `<入口>/<名前>: <name>` で指す）・`before`（任意、先に与える入力の列）・`input`・`output`
 
-例はそれぞれ新しく立てたコンポーネントで流れる。output は書いた項目だけ比べる。
+シナリオでは、手順の `input` を順に送り、`output` を確かめる（`before` は流れない）。仕上がりの段では、例を一つずつ、新しく立てた製品でも流す（こちらは `before` から）。output は書いた項目だけ比べる。
 
 ## http（API）
 
