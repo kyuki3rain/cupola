@@ -64,6 +64,23 @@ ael.Decision("finish_and_merge_apart") {
     rejected_alternatives = { merge_on_approve = "合意した瞬間に、リリースの都合と関係なく入ってしまう。" }
 }
 
+ael.Decision("cases_do_not_age_the_base") {
+    title = "ケースが増えただけなら、土台は古くならない"
+    statement = "ベースブランチに新しく入ったものがケースと着手順だけなら、最新を取り込んでいるとみなす。"
+    rationale = "製品は変わっていないのに、ケースを置くたびに触り直しと合意の取り直しになる。"
+    motivated_by = [ref.requirement("merge_agreed_version")]
+    governs = [ref.component("flow")]
+    rejected_alternatives = { any_commit = "ローカルモードではケースもベースブランチに入るので、置くだけで全部のエピックの合意が消える。" }
+}
+ael.Decision("sort_what_was_read") {
+    title = "読んだ件数で振り分ける"
+    statement = "AI は読んだ言葉の件数を言って振り分け、件数が今と違えば断られる。"
+    rationale = "読んでいる間に届いた言葉を、読まずに片づけてしまわないため。"
+    motivated_by = [ref.requirement("keep_words")]
+    governs = [ref.component("flow")]
+    rejected_alternatives = { sort_all = "振り分けると、まだ読んでいない言葉まで済んだことになる。" }
+}
+
 impl.Bind(ref.requirement("show_only_ready")) {
     verified_by = [
         impl.file(".quintael/models/review.qnt", "notReadyToShow")
