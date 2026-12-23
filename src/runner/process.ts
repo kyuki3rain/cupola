@@ -96,7 +96,7 @@ export async function startServer(
   }
   return {
     port,
-    url: `http://${host === "::1" ? "[::1]" : host}:${port}`,
+    url: `http://${host === "::1" ? "localhost" : host}:${port}`,
     stop,
     ended,
     output: () => log,
