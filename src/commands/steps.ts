@@ -1,6 +1,15 @@
+import { epicOfBranch, parseEpicId } from "../core/epic.ts";
 import { refusal, STAGES, type Stage } from "../core/flow.ts";
-import { type Ctx, isBehind, perform, resolveEpic, syncedFacts, workplaceOf } from "../epics.ts";
-import { publish } from "../git.ts";
+import {
+  type Ctx,
+  factsOf,
+  isBehind,
+  perform,
+  resolveEpic,
+  syncedFacts,
+  workplaceOf,
+} from "../epics.ts";
+import { currentBranch, fetch, git, publish } from "../git.ts";
 import { describeNow } from "../now.ts";
 import { AEL, checkedOut, mustHold, pinsAt, rewritten } from "../ready.ts";
 
@@ -130,6 +139,7 @@ export async function settleCommand(
 }
 
 export async function statusCommand(ctx: Ctx, epicArg: string | undefined): Promise<void> {
+  if (epicArg === undefined && !epicOfBranch(await currentBranch(ctx.here))) return overview(ctx);
   const f = await syncedFacts(ctx, await resolveEpic(ctx, epicArg));
   console.log(await describeNow(ctx, f));
   if (f.sealed && !f.merged) {
@@ -137,4 +147,22 @@ export async function statusCommand(ctx: Ctx, epicArg: string | undefined): Prom
       console.log(`${ctx.base} が先に進んでいます。取り込みが要ります`);
     console.log(`ワークツリー: ${await workplaceOf(ctx, f)}`);
   }
+}
+
+/** Every epic not merged yet, for whoever is in none of them. */
+async function overview(ctx: Ctx): Promise<void> {
+  await fetch(ctx.root);
+  const refs = ["refs/heads/epic/", "refs/remotes/origin/epic/"];
+  const names = await git(ctx.root, ["for-each-ref", "--format=%(refname:lstrip=-1)", ...refs]);
+  const said: string[] = [];
+  for (const name of [...new Set(names.split("\n"))].sort()) {
+    const epic = parseEpicId(name);
+    const f = epic && (await factsOf(ctx, epic).catch(() => undefined));
+    if (f && !f.merged) said.push(await describeNow(ctx, f));
+  }
+  console.log(
+    said.length > 0
+      ? said.join("\n\n")
+      : "進んでいるエピックはありません。次のケースから始めます（cupola-epic）",
+  );
 }

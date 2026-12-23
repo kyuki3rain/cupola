@@ -14,9 +14,9 @@ export function freePort(): Promise<number> {
   });
 }
 
-const accepts = (port: number) =>
+const accepts = (port: number, host: string) =>
   new Promise<boolean>((resolve) => {
-    const c = connect(port, "127.0.0.1");
+    const c = connect(port, host);
     c.once("connect", () => {
       c.destroy();
       resolve(true);
@@ -81,13 +81,24 @@ export async function startServer(
     clearTimeout(timer);
   };
   const deadline = Date.now() + (opts.timeoutMs ?? 20000);
-  while (!(await accepts(port))) {
+  // Many development servers listen on "localhost", which may be the IPv6 address alone.
+  let host = "127.0.0.1";
+  while (!(await accepts(port, host))) {
+    host = host === "::1" ? "127.0.0.1" : "::1";
     if (exited) throw new Error(`「${command}」が立ち上がる前に終わりました\n${log.trim()}`);
     if (Date.now() > deadline) {
       await stop();
-      throw new Error(`「${command}」がポート ${port} で待ち受けませんでした\n${log.trim()}`);
+      throw new Error(
+        `「${command}」が PORT（${port}）で待ち受けませんでした。start がこのポートを使うか確かめてください\n${log.trim()}`,
+      );
     }
     await new Promise((r) => setTimeout(r, 100));
   }
-  return { port, url: `http://127.0.0.1:${port}`, stop, ended, output: () => log };
+  return {
+    port,
+    url: `http://${host === "::1" ? "[::1]" : host}:${port}`,
+    stop,
+    ended,
+    output: () => log,
+  };
 }

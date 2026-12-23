@@ -44,4 +44,4 @@ HOME は例ごとに空のディレクトリ。ファイルに残る状態は `b
 | input | `goto`（省くと最初は `/`）・`do`（操作の列） |
 | output | `see`（見える文字の列）・`not_see`（見えない文字の列） |
 
-操作: `click: 足す`（ボタン・リンク・文字）、`fill: [欄の名前, 値]`（ラベルか placeholder）、`check: ラベル`、`uncheck: ラベル`、`press: Enter`。文字は完全一致で探す。
+操作: `click: 足す`（ボタン・リンク・文字。同じ名前が並ぶなら `click: [パネル, 8]` で見えているものの 8 番目。押せるようになるまで待つ）、`fill: [欄の名前, 値]`（ラベルか placeholder）、`check: ラベル`、`uncheck: ラベル`、`press: Enter`（`Shift+Tab` のような組も使える）。文字は完全一致で探す。

@@ -12,6 +12,7 @@ import {
   BRIEF,
   brief,
   built,
+  CONFIG,
   commit,
   cupola,
   git,
@@ -106,11 +107,13 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     ok(sorted);
     assert.match(sorted.stdout, /ユースケースの段[\s\S]*prototype/);
     assert.match(await readFile(join(prototype, BRIEF), "utf8"), /名無しにした/);
+    await write(join(prototype, ".cupola/config.yaml"), `${CONFIG}try: node hello.js\n`);
     await write(join(prototype, "why.txt"), "again\n");
     await commit(prototype, "again");
     await offered(prototype);
     ok(await approve(repo));
     assert.match((await cupola(epic, "status")).stdout, /ふるまいの段/);
+    assert.match(await readFile(join(epic, ".cupola/config.yaml"), "utf8"), /^try:/m);
     assert.match(await readFile(join(epic, "hello.js"), "utf8"), /名無し/);
     assert.match(await readFile(join(epic, BEHAVIOR), "utf8"), /名無し/);
     const log = await git(

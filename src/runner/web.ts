@@ -21,7 +21,8 @@ async function launch(): Promise<Browser> {
 
 type Role = Parameters<Page["getByRole"]>[0];
 
-async function find(page: Page, text: string, kinds: string[]): Promise<Locator> {
+/** `nth` tells apart things of the same name that can be seen, counted from 1 in page order. */
+async function find(page: Page, text: string, kinds: string[], nth = 1): Promise<Locator> {
   for (const kind of kinds) {
     const loc =
       kind === "label"
@@ -33,10 +34,10 @@ async function find(page: Page, text: string, kinds: string[]): Promise<Locator>
             : page.getByRole(kind as Role, { name: text, exact: true });
     // The same words may also be in something closed, such as a dialog: what people see comes first.
     const seen = loc.filter({ visible: true });
-    if ((await seen.count()) > 0) return seen.first();
-    if ((await loc.count()) > 0) return loc.first();
+    if ((await seen.count()) >= nth) return seen.nth(nth - 1);
+    if ((await loc.count()) >= nth) return loc.nth(nth - 1);
   }
-  throw new Error(`画面に「${text}」が見つかりません`);
+  throw new Error(`画面に「${text}」が${nth > 1 ? ` ${nth} 個` : ""}見つかりません`);
 }
 
 /** The first place the words can be seen; hidden ones, such as in a closed dialog, do not count. */
@@ -45,7 +46,12 @@ const visible = (page: Page, text: unknown) =>
 
 async function act(page: Page, action: Record<string, unknown>): Promise<void> {
   const [verb, arg] = Object.entries(action)[0] ?? [];
-  if (verb === "click") return (await find(page, String(arg), ["button", "link", "text"])).click();
+  if (verb === "click") {
+    const [name, nth] = Array.isArray(arg) ? arg : [arg];
+    if (nth !== undefined && !(Number.isInteger(nth) && nth > 0))
+      throw new Error("click: [名前, 何番目] の何番目は、1 からの数です");
+    return (await find(page, String(name), ["button", "link", "text"], nth)).click();
+  }
   if (verb === "check") return (await find(page, String(arg), ["checkbox", "label"])).check();
   if (verb === "uncheck") return (await find(page, String(arg), ["checkbox", "label"])).uncheck();
   if (verb === "fill") {

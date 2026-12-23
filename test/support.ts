@@ -26,6 +26,9 @@ export const write = async (path: string, text: string) => {
   await writeFile(path, text);
 };
 
+export const CONFIG =
+  "driver: stdio\nstart: node hello.js\ncheck: test ! -e broken\ntimeouts:\n  wait: 1s\n";
+
 /** A small command-line component with one behavior, pushed to a bare origin. */
 export async function project(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "cupola-flow-"));
@@ -34,10 +37,7 @@ export async function project(): Promise<string> {
   await git(repo, "config", "user.name", "tester");
   await git(repo, "config", "user.email", "t@example.invalid");
   await write(join(repo, "hello.js"), 'console.log("hello " + (process.argv[2] ?? "world"));\n');
-  await write(
-    join(repo, ".cupola/config.yaml"),
-    "driver: stdio\nstart: node hello.js\ncheck: test ! -e broken\ntimeouts:\n  wait: 1s\n",
-  );
+  await write(join(repo, ".cupola/config.yaml"), CONFIG);
   await write(
     join(repo, ".cupola/behaviors/hello/name.yaml"),
     "label: 名前に挨拶する\ncondition: 名前を渡したとき\nresult: hello と名前を出す\nexamples:\n  - name: ころ\n    input: { args: [ころ] }\n    output: { stdout: hello ころ }\n",

@@ -8,6 +8,7 @@ import {
   BEHAVIOR,
   BRIEF,
   brief,
+  CONFIG,
   commit,
   cupola,
   git,
@@ -74,7 +75,15 @@ test("one epic through the three agreements to the base branch, in local mode", 
   assert.match((await cupola(repo, "merge", "1")).stderr, /まだ合意していません/);
   ok(await approve(repo));
   assert.match((await offered(epic)).stdout, /マージの合図を待っています/);
+  assert.match((await cupola(repo, "status")).stdout, /仕上がりの段[\s\S]*cupola merge 1-no-name/);
+  // The merge removes the very worktree a wait is running in.
+  await write(join(repo, ".cupola/config.yaml"), CONFIG.replace("1s", "60s"));
+  const waiting = cupola(epic, "wait");
   ok(await cupola(repo, "merge", "1"));
+  const told = await waiting;
+  assert.equal(told.code, 0, told.stderr);
+  assert.match(told.stdout, /マージされ/);
+  assert.match((await cupola(repo, "status")).stdout, /進んでいるエピックはありません/);
 
   const after = await cupola(repo, "wait", "1");
   assert.equal(after.code, 0, after.stderr);

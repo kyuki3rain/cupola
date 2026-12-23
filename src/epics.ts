@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { baseOf, type Config, loadConfig } from "./config.ts";
+import { baseOf, CONFIG, type Config, loadConfig } from "./config.ts";
 import { BEHAVIORS } from "./core/behavior.ts";
 import { CASES, QUEUE } from "./core/case.ts";
 import {
@@ -196,12 +197,20 @@ export async function perform(ctx: Ctx, f: Facts, act: Act): Promise<Facts> {
   return syncedFacts(ctx, f.epic);
 }
 
-/** Takes in what was said on the host, and takes the documents where the work goes on. */
-export async function syncedFacts(ctx: Ctx, epic: EpicRef): Promise<Facts> {
-  if (epicOfBranch(await currentBranch(ctx.here))?.id === epic.id) {
+/** The checkout the command runs in may be gone: a merge removes it while a wait there goes on. */
+async function catchUpHere(ctx: Ctx, epic: EpicRef): Promise<void> {
+  try {
+    if (epicOfBranch(await currentBranch(ctx.here))?.id !== epic.id) return;
     await fetch(ctx.here);
     await catchUp(ctx.here);
+  } catch (e) {
+    if (existsSync(ctx.here)) throw e;
   }
+}
+
+/** Takes in what was said on the host, and takes the documents where the work goes on. */
+export async function syncedFacts(ctx: Ctx, epic: EpicRef): Promise<Facts> {
+  await catchUpHere(ctx, epic);
   let f = await factsOf(ctx, epic);
   if (!f.sealed || f.merged) return f;
   const heard = [
@@ -249,13 +258,16 @@ async function carry(ctx: Ctx, f: Facts, to: Place): Promise<void> {
     );
   const from = (to === "epic" ? f.state.useCase : undefined) ?? f.tip;
   const carried = eventOf(f.events, { kind: "carried", to }, await userName(ctx.root));
+  // How the product is started and tested was found out where the work was.
+  const content = await readAt(ctx, from, CONFIG);
+  const config = content === undefined ? undefined : { content };
   const commit = await carryPaths(
     ctx.root,
     onto,
     from,
     [BEHAVIORS, folderOf(f.epic)],
     to === "epic" ? "cupola: 合意したユースケース" : "cupola: ユースケースに戻る",
-    logFiles(f.epic, [...f.events, carried]),
+    [...logFiles(f.epic, [...f.events, carried]), ...(config ? [{ path: CONFIG, ...config }] : [])],
   );
   if (!(await moveBranch(ctx.root, branch, onto, commit)))
     throw new Error(`${branch} が動いたので、もう一度やり直してください`);

@@ -52,7 +52,7 @@ npx quintael init     # AEL と、Quintael のスキルを置く
 | `cupola review [エピック] -r [-c "…"]` | 直してほしいと伝える |
 | `cupola review [エピック] -a <版> [-c "…"]` | 触った版に合意する。版は `cupola try` が出す。もっと新しい版があれば通らない（添えた言葉は残る） |
 | `cupola answer <番号> "<答え>" [-e エピック]` | 問いに答える。約束を緩めてよいかの問いは `--yes` か `--no` |
-| `cupola status [エピック]` | 今どこで、次は何か |
+| `cupola status [エピック]` | 今どこで、次は何か。エピックの外で省くと、進んでいるもの全部 |
 | `cupola merge [エピック]` | 合意した仕上がりをベースブランチに入れる |
 
 AI が使うもの（エピックのワークツリーで打つ）:
@@ -107,6 +107,8 @@ timeout: 10m         # try のほかのコマンドはこの時間で止まる�
 timeouts:            # コマンドごとに変えたいときだけ書く。try はここに書いたときだけ時間で止まる
   test: 30m
 ```
+
+`start` は、前面で動き続け、環境変数 `PORT` で待ち受けるものにします。Astro なら `npm run dev -- --port $PORT --ignore-lock`、Vite なら `npm run dev -- --port $PORT --strictPort` です。
 
 ## ケース
 
