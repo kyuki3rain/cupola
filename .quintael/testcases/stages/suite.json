@@ -1,0 +1,41 @@
+{
+  "model": "91f881ad4f69c4bf",
+  "seed": 1,
+  "settings": {
+    "max-steps": 20,
+    "n-traces": 1000,
+    "keep": 30
+  },
+  "tests": {
+    "agreeFinish-merge-decide-withdraw-merge-04c0bf22.itf.json": "04c0bf22af5ed2443f3d772d936b1dfa8ee5d0e52773ce7ac6b81edf8e945553",
+    "agreeUseCase-decide-agreeUseCase-withdraw-fix-cd2dd546.itf.json": "cd2dd546751ec6cf2ea96d6fbf38565e4ffa2c64e219171b9442c3e803762b80",
+    "agreeUseCase-fix-say-sort-withdraw-78d42100.itf.json": "78d42100a2127097b62ad08803630ed3efed3c959ac051b8d9170ea995e59a3e",
+    "agreeUseCase-loosen-agreeUseCase-fix-agreeFinish-4ac66b92.itf.json": "4ac66b921177f6189c3c3b992187e04270a29f5b32549c59766cb35972b91972",
+    "agreeUseCase-sendBack-answer-agreeUseCase-ask-70744df5.itf.json": "70744df5f452024ce7b327f61febfc38842777e72cf119578bfe833552857c96",
+    "answer-agreeFinish-agreeUseCase-withdraw-agreeUseCase-1d621174.itf.json": "1d6211749ee9a69a3458407cada1dd78d24ee02f2ed4b03ae426cbebebe0dbbe",
+    "answer-agreeUseCase-loosen-agreeFinish-answer-caa81d51.itf.json": "caa81d51139fc705bf9b49c0862b8cafa020566cda93bd7dba7146893c9eb793",
+    "answer-agreeUseCase-sendBack-withdraw-ask-7c08d181.itf.json": "7c08d1819d334dc88367ba045f74ab2a5edda41591be63454b76033166e87fce",
+    "answer-answer-agreeUseCase-merge-ask-8acdd4d4.itf.json": "8acdd4d44b380c95306ee366e43d8abdd20d1676014fb50baf07f383480f64af",
+    "answer-say-merge-agreeUseCase-fix-9fcd8a11.itf.json": "9fcd8a11f5a61d54568171bb4b942b8bd6b1921e2145f70a5f1bbc1f99e33401",
+    "ask-merge-answer-agreeUseCase-merge-88d9e4ba.itf.json": "88d9e4babac6779b77ce779b647c765557f71189ec11b3d3cfdd1d1eb77cde1d",
+    "decide-agreeUseCase-ask-ask-withdraw-4dfee505.itf.json": "4dfee5057ae7b00ccab1f158219e3d98f871de02b394cecfe1493334ebc4a5af",
+    "decide-say-loosen-agreeUseCase-loosen-03d54e9b.itf.json": "03d54e9bdc1a3027f4e44485fa75cf18216b62113577a38b35fd5bdeff17cfe8",
+    "decide-sendBack-agreeFinish-withdraw-withdraw-b89a93aa.itf.json": "b89a93aaa20a9714dcf05f3f590c9d9ec80bfb96bfe656e95d93ee5efec34726",
+    "fix-agreeUseCase-ask-say-agreeFinish-9b06b2f4.itf.json": "9b06b2f4033abec568c0ef1d8e91c9bbe0f43769ba1bc4d110edd5abe279540f",
+    "fix-ask-answer-decide-answer-50222be9.itf.json": "50222be9c03b803554b6c103b4ce1cf368d1bbca0cd6093bce0cb01e08276ca3",
+    "loosen-answer-sort-sort-agreeUseCase-f4ed9906.itf.json": "f4ed990663cae665011559e29846dfd54d4323203b1e2264b6ecf17d1cfb5c19",
+    "loosen-merge-loosen-loosen-agreeFinish-bb67ad49.itf.json": "bb67ad497bddbcdd60aa536305212998a81a0bdda3476efb648a5718810e16b2",
+    "loosen-withdraw-ask-loosen-say-26c85057.itf.json": "26c850577c0b3f785fe5634430fcac27333d908f4e0f0c711be7e4d45e57767e",
+    "merge-agreeFinish-withdraw-sendBack-agreeUseCase-5a80b6c0.itf.json": "5a80b6c062f9c81f1d9b6c409bbf66b7f7bc563f135b761125b36827f3dd0f93",
+    "merge-agreeUseCase-sort-withdraw-loosen-ec65c713.itf.json": "ec65c7133c99a787c08df713f253675b7d0c49c8b36576f5a2c6302562db3c64",
+    "merge-ask-agreeUseCase-agreeFinish-fix-a9b2f623.itf.json": "a9b2f623677699ba7358cf43b2bd8ff2d2750a1cf5408ae3ecc19d1815aa5e31",
+    "say-ask-decide-agreeFinish-agreeUseCase-0c86abee.itf.json": "0c86abeef43efd0b94a422d3e836815e270e764b33ab105b4b07f5433a1af246",
+    "say-fix-ask-loosen-agreeUseCase-b02ab84c.itf.json": "b02ab84cc63d29baad387c5677ec209caa48df9c5c74c1f142974674806b6247",
+    "sendBack-decide-loosen-agreeUseCase-ask-4e8f7724.itf.json": "4e8f7724a152eab9bf5eb85e0b001441c13736bed56b3702886c1ea19a45af28",
+    "sort-loosen-fix-answer-sendBack-4ae4f7fd.itf.json": "4ae4f7fd5710c44408dcb330590a38788bbc7b492072b769f48f8f9bae99bbc2",
+    "sort-say-sort-agreeUseCase-sendBack-d68126b1.itf.json": "d68126b1125d70d38aa7bcfaa0d756d0c0b599beb8d107ef0377ce6e158f0f8e",
+    "sort-withdraw-decide-loosen-agreeUseCase-8ab660b0.itf.json": "8ab660b077d23ef6a37fdb154edf59ff63a95b5ed88497adb8b4e40058230fc8",
+    "withdraw-agreeUseCase-merge-fix-ask-e889a679.itf.json": "e889a679d7fcee1c459c2ad27f7e20dda9726aee9bbe69f681a9399e60e51d28",
+    "withdraw-answer-withdraw-agreeUseCase-answer-9ee6c332.itf.json": "9ee6c332ec78bdb5486cbfcd4c464e09beaeb18beb9a7c45d11019dfe9023714"
+  }
+}

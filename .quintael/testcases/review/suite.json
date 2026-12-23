@@ -1,0 +1,41 @@
+{
+  "model": "1df3f30f7dadd4f6",
+  "seed": 1,
+  "settings": {
+    "max-steps": 20,
+    "n-traces": 1000,
+    "keep": 30
+  },
+  "tests": {
+    "approve-baseMoves-commit-sendBack-say-2b13868f.itf.json": "2b13868f3dc751d7083be321c3b80330de7e799447c54ef39e274ec4dd11ba25",
+    "approve-offer-baseMoves-commit-approve-4bd34a25.itf.json": "4bd34a25486b5d2026d8f0cf3345c776699b48eb1d4fa744404b0aefb657d775",
+    "approve-offer-sendBack-sendBack-sendBack-328202cc.itf.json": "328202cc6f7ca93a2c07789faef8365b803532dd14b6ec736fc9fa2f70edd959",
+    "approve-say-sort-reopen-approve-b15a0dd5.itf.json": "b15a0dd55c03a8767df710f3ba3d8a644efe471041b6289dc68010be5c28bbff",
+    "approve-sendBack-approve-merge-takeInBase-dc8d3e9f.itf.json": "dc8d3e9f2b145f5f44bc3049e0a343c39be6c8f80e463b4c77347412d8e598b2",
+    "baseMoves-commit-approve-baseMoves-reopen-484f3367.itf.json": "484f336729b15dd31042a0144437fda6a7072f7e76fe618d2ddef23dcced22be",
+    "baseMoves-commit-offer-baseMoves-reopen-f49a41e9.itf.json": "f49a41e9adbf8fe2b21b47a99cb047b51a5bdac36a3523bb1f62777103cfca81",
+    "baseMoves-offer-offer-sort-takeInBase-20213667.itf.json": "20213667d62f9b9b6a9ea4e397096a95301d8fdf29b130875a211cb123be2796",
+    "baseMoves-say-offer-say-baseMoves-ac76f1c0.itf.json": "ac76f1c0e200c554ebe48615213f7f9ea10c1e3116e16a3cca31eba74309497f",
+    "baseMoves-say-sort-reopen-approve-0d06d24d.itf.json": "0d06d24da938114e70bf47b89c1d01aa1fd71e3680e5ca1905d9e26a803a8c1a",
+    "commit-baseMoves-sendBack-takeInBase-takeInBase-e9935ef1.itf.json": "e9935ef1cf42b89cee99591d3678e10e23f7df6ea5b344348b483107fd0bc274",
+    "commit-merge-offer-approve-merge-119adf0b.itf.json": "119adf0bc5f4146787531dcdf85e212857ebc6f3ef62d2b0bcf03d639a457aae",
+    "commit-offer-merge-merge-reopen-a805c6d2.itf.json": "a805c6d297f3fde69951cd46572632ee07ab09e91ac20cc929e04a2eb0053af1",
+    "commit-sort-commit-approve-baseMoves-1435fca7.itf.json": "1435fca7f7f4052f68fa18bab0e6012cf3f0c6bdf11459ec3b7d2f0bb4337d00",
+    "merge-commit-offer-merge-approve-1f44dcc3.itf.json": "1f44dcc33a80d2704000291568280f1cd3ffc242f79adb2beb787eade5f4b2c4",
+    "offer-reopen-takeInBase-commit-reopen-4fc7df5f.itf.json": "4fc7df5f1691cdadeaa98c31c82d767a4e33c8c9da97aeeacc9047cde253e7e5",
+    "offer-say-merge-approve-approve-5bf913df.itf.json": "5bf913dff059b9769985b853d90c10c27474883264548f86feaeecebdd0e3905",
+    "offer-takeInBase-approve-say-merge-7affd6a2.itf.json": "7affd6a2337cd0f375ed6676064913cf79ea6755e672851b0f17f934609fac19",
+    "reopen-reopen-commit-offer-offer-7f06b489.itf.json": "7f06b489e066ba0b58adf38e6bcb3a7c0a1439681eeffa3ab1ea2a33cc6a77d4",
+    "reopen-say-sort-offer-sort-847e7f4e.itf.json": "847e7f4efa85236709dc8463ecc4dad32ce2f64627cb905be637fb120c936815",
+    "reopen-sendBack-baseMoves-say-baseMoves-6b0caad7.itf.json": "6b0caad7fcd65babde53a9b0b86be491ebb6821a855e2c1115a23bb630fd827c",
+    "say-say-sendBack-takeInBase-sort-964e2725.itf.json": "964e2725c6ee58d3ba1ebb1a4bebad760fae0923143d37025a18a9e1292e61e6",
+    "sendBack-baseMoves-sendBack-reopen-approve-e08d3ca9.itf.json": "e08d3ca9fbc0ef99016c377ceafdf9e090d7408771cbaa59215e4fed57f15729",
+    "sendBack-say-commit-offer-approve-8c4a3421.itf.json": "8c4a3421e5fda1c7d35fd573d96129af24024a6334d25775a1ec6bee85a9d4fa",
+    "sort-approve-offer-offer-takeInBase-9ac736e4.itf.json": "9ac736e4adee582c7b02a55f7dc8a792a77a82a1e394996151174e2dabc2f005",
+    "sort-commit-say-sort-sendBack-c57ba1b5.itf.json": "c57ba1b5f0da7c318b154dca0a9374cd1af995ce11c3fbd8ff42effc5c4fb5c8",
+    "sort-sendBack-merge-baseMoves-approve-18c0564a.itf.json": "18c0564abe95541cf86836b9be2380d1ed21c43bb3d24ce9e8972b95b12cb56b",
+    "takeInBase-approve-reopen-baseMoves-baseMoves-ec1b82a4.itf.json": "ec1b82a419de22b2f62823ac59ba6877775c93d9f79fb16affa2672636b07d02",
+    "takeInBase-baseMoves-baseMoves-reopen-sort-b6efb0b0.itf.json": "b6efb0b0fdccd6ea4f3ccdde352b18e1b557e1b7aebc531450b1b2e57d3c77b0",
+    "takeInBase-takeInBase-takeInBase-sort-baseMoves-dc381dfa.itf.json": "dc381dfadf4f21ce3ad8f784e729089ba6ee9c8047c410c04f6a974e84ec7627"
+  }
+}
