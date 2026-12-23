@@ -277,6 +277,15 @@ describe("quintael", { concurrency: 3 }, () => {
     assert.match((await cli("check")).out, /✓ モデル seat（変わっていない/);
     assert.match((await cli("check", "--all")).out, /✓ モデル seat\n/);
     assert.match((await cli("check", "seat")).out, /✓ モデル seat\n/);
+    // Another way to search is for that once: too short a way never gets there, and the tests stay.
+    const short = await cli("check", "--steps", "1");
+    assert.match(short.out, /✗ モデル seat\n\s+someoneWaits が一度も[\s\S]*✓ テスト群 seat/);
+    assert.match(
+      (await cli("check", "--seed", "random")).out,
+      /^seed: \d+\n[\s\S]*✓ モデル seat\n/,
+    );
+    assert.match((await cli("check", "--samples", "0")).out, /--samples は 1 以上/);
+    assert.equal((await cli("check")).code, 0);
     await writeFile(join(root, ".ael/seat.k"), "a person");
     const changed = await cli("check");
     assert.equal(changed.code, 1);

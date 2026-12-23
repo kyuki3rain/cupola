@@ -22,7 +22,10 @@ const USAGE = `quintael <command>
   --renew-skills     手で直したスキルも、新しいもので上書きする
   --all              変わっていないモデルも、もう一度調べる（CI や、.yml を変えたとき）
   --fresh            今のテストを気にせず、一から選び直す
-  --seed <数>        設定の seed の代わりに使う`;
+  --steps <数>       check で、一つの手順の長さをモデルの設定の代わりに使う
+  --samples <数>     check で、試す手順の数をモデルの設定の代わりに使う
+  --seed <数>        設定の seed の代わりに使う。random なら毎回変え、使った種を出す
+                     （check にこの三つのどれかを付けると、変わっていないモデルも調べる）`;
 
 /** The nearest directory above that Quintael is set up in. */
 function rootOf(from: string): string {
@@ -34,7 +37,7 @@ function rootOf(from: string): string {
 
 const KNOWS: Record<string, string[]> = {
   init: ["skills", "renew-skills"],
-  check: ["all", "seed"],
+  check: ["all", "steps", "samples", "seed"],
   pin: ["seed"],
   generate: ["fresh", "seed"],
 };
@@ -49,6 +52,8 @@ async function main(argv: string[]): Promise<number> {
       "renew-skills": { type: "boolean" },
       all: { type: "boolean" },
       fresh: { type: "boolean" },
+      steps: { type: "string" },
+      samples: { type: "string" },
       seed: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
@@ -75,9 +80,26 @@ async function main(argv: string[]): Promise<number> {
   }
 
   const config = await loadConfig(rootOf(process.cwd()));
-  if (values.seed !== undefined && !/^\d{1,15}$/.test(values.seed))
-    throw new Error(`--seed は数です: ${values.seed}`);
-  const told = values.seed === undefined ? config.seed : Number(values.seed);
+  if (values.seed !== undefined && !/^(\d{1,15}|random)$/.test(values.seed))
+    throw new Error(`--seed は数か random です: ${values.seed}`);
+  const told =
+    values.seed === undefined
+      ? config.seed
+      : values.seed === "random"
+        ? "random"
+        : Number(values.seed);
+  const effort: { steps?: number; samples?: number } = {};
+  for (const key of ["steps", "samples"] as const) {
+    const v = values[key];
+    if (v === undefined) continue;
+    if (!/^[1-9]\d{0,8}$/.test(v)) throw new Error(`--${key} は 1 以上の整数です: ${v}`);
+    effort[key] = Number(v);
+  }
+  // What was asked to be searched in another way is searched, changed or not.
+  const again =
+    values.all ||
+    positionals.length > 0 ||
+    (command === "check" && [values.steps, values.samples, values.seed].some((v) => v));
   const seed = told === "random" ? randomInt(2 ** 31) : told;
   if (told === "random") console.log(`seed: ${seed}`);
   const models = await loadModels(config);
@@ -145,7 +167,8 @@ async function main(argv: string[]): Promise<number> {
       model,
       promises?.get(model.name) ?? [],
       seed,
-      !values.all && positionals.length === 0 && settled.has(model.name),
+      !again && settled.has(model.name),
+      effort,
     ))
       add(o);
   if (command === "pin") {

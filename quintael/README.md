@@ -40,6 +40,13 @@
 
 `.quintael/bin/` はコミットしません。CI でも `quintael init` を先に流します。
 
+探し方は、`check` のフラグで一回だけ変えられます。モデルの設定もテスト群も変わりません。付けると、変わっていないモデルも調べます。
+
+```sh
+quintael check stock --steps 20 --samples 200000   # 長い手順を、たくさん
+quintael check --seed random                       # 毎回違う手順を。使った種を出すので、--seed <数> で再現できる
+```
+
 ## 設定
 
 ```yaml

@@ -20,6 +20,8 @@ export async function checkModel(
   promises: Promised[],
   seed: number,
   settled: boolean,
+  /** For this search only: the model, and so its tests, stay what they are. */
+  effort: Partial<Pick<Model, "steps" | "samples">> = {},
 ): Promise<Outcome[]> {
   const what = `モデル ${model.name}`;
   try {
@@ -35,7 +37,7 @@ export async function checkModel(
     }
     const defs = [...new Set(promises.map((p) => p.def))];
     await vet(model, defs);
-    const { holes, never } = await findHoles(model, defs, seed);
+    const { holes, never } = await findHoles({ ...model, ...effort }, defs, seed);
     const detail = [
       ...holes.flatMap((h) => [
         `${promises
