@@ -3,6 +3,7 @@ import {
   type Ctx,
   type Facts,
   factsOf,
+  isBehind,
   perform,
   resolveEpic,
   show,
@@ -32,7 +33,7 @@ export async function waitCommand(ctx: Ctx, epicArg: string | undefined, limitMs
   let shown: string | undefined;
   for (;;) {
     if (f.merged) return merged(ctx, f, "マージされました");
-    if (isForAI(f)) {
+    if (isForAI(f) || (await mustTakeIn(ctx, f))) {
       await show(ctx, f);
       return done(await describeNow(ctx, f));
     }
@@ -60,6 +61,10 @@ export async function waitCommand(ctx: Ctx, epicArg: string | undefined, limitMs
 /** Nothing is asked of people now: the AI has words to sort or behavior to settle. */
 const isForAI = ({ state }: Facts) =>
   state.unsorted.length > 0 || (state.stage === "behavior" && openQuestions(state).length === 0);
+
+/** Agreed on, but the base has gone on: nobody can merge it until that is taken in. */
+const mustTakeIn = async (ctx: Ctx, f: Facts) =>
+  f.state.finish === f.head && (await isBehind(ctx, f));
 
 /** What people are being asked, so that it is shown again when it changes. */
 const standing = (f: Facts) =>

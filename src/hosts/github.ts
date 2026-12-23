@@ -26,7 +26,7 @@ interface ReviewJson {
   body: string | null;
   commit_id: string;
   submitted_at: string;
-  user: { login: string } | null;
+  user: { login: string; type?: string } | null;
 }
 interface CommentJson {
   id: number;
@@ -89,6 +89,9 @@ async function all<T>(cwd: string, path: string): Promise<T[]> {
 function readReview(r: ReviewJson): Heard | undefined {
   const text = String(r.body ?? "").trim();
   const from = { by: r.user?.login ?? "unknown", at: r.submitted_at, ref: `review-${r.id}` };
+  // Only a person agrees or sends back; what a bot has to say is words like any other.
+  if (r.user?.type === "Bot")
+    return text === "" ? undefined : { said: { kind: "comment", text }, ...from };
   if (r.state === "APPROVED")
     return { said: { kind: "approve", text, version: r.commit_id }, ...from };
   if (r.state === "CHANGES_REQUESTED") return { said: { kind: "request-changes", text }, ...from };

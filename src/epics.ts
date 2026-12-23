@@ -23,6 +23,7 @@ import {
   apply,
   type Event,
   inOrder,
+  mergeRefusal,
   type Place,
   refusal,
   type State,
@@ -44,6 +45,7 @@ import {
   moveBranch,
   rootOf,
   sha,
+  sharedTip,
   tip,
   userName,
   worktrees,
@@ -101,6 +103,9 @@ export async function resolveEpic(ctx: Ctx, arg: string | undefined): Promise<Ep
 const exists = async (cwd: string, spec: string) =>
   (await run("git", ["cat-file", "-e", spec], { cwd })).code === 0;
 
+/** The base everyone builds on. Commits of this checkout alone are not part of it. */
+export const baseTipOf = (ctx: Ctx) => sharedTip(ctx.root, ctx.base);
+
 export interface Facts {
   epic: EpicRef;
   /** The epic's documents are written: `cupola epic` was given in its worktree. */
@@ -133,7 +138,7 @@ export async function factsOf(ctx: Ctx, epic: EpicRef): Promise<Facts> {
   const at = tips[state.place];
   if (!at) throw new Error(`${branch} がありません`);
   const head = await workAt(ctx.root, epic, at);
-  const baseTip = await tip(ctx.root, ctx.base);
+  const baseTip = await baseTipOf(ctx);
   return {
     epic,
     sealed: await exists(ctx.root, `${at}:${epicFile(epic)}`),
@@ -172,14 +177,13 @@ function eventOf(events: Event[], act: Act, by: string, ref?: string): Event {
 
 /**
  * Records events where the work is. That pushes the commits under them too, so work that has not
- * been offered yet must not be open to merge.
+ * been offered yet must not be open to merge; nor must work whose agreement they take back.
  */
 async function record(ctx: Ctx, f: Facts, events: Event[]): Promise<void> {
-  if (
-    f.state.place === "epic" &&
-    f.tip !== (await sha(ctx.root, `refs/remotes/origin/${f.branch}`))
-  )
-    await ctx.host.hold(f.branch);
+  const unseen = f.tip !== (await sha(ctx.root, `refs/remotes/origin/${f.branch}`));
+  const after = events.reduce(apply, f.state);
+  const takenBack = f.state.finish === f.head && mergeRefusal(after, f.head, false) !== undefined;
+  if (f.state.place === "epic" && (unseen || takenBack)) await ctx.host.hold(f.branch);
   await writeLog(ctx.root, f.epic, f.branch, events);
 }
 
@@ -187,11 +191,20 @@ async function record(ctx: Ctx, f: Facts, events: Event[]): Promise<void> {
 export async function perform(ctx: Ctx, f: Facts, act: Act): Promise<Facts> {
   if (f.merged) throw new Error(`${f.epic.id} はもうマージされています`);
   const why = refusal(f.state, act, f.head);
-  // The words of an approve that is not taken are still a person's word on the epic.
-  const kept = act.kind === "approve" && act.text.trim() !== "";
+  // The words of an approve that is not taken, or of an answer to a question no longer asked, are
+  // still a person's word on the epic.
+  const gone =
+    act.kind === "answer" &&
+    f.state.questions.some((q) => q.number === act.question && q.state !== "open");
+  const kept = (act.kind === "approve" || gone) && act.text.trim() !== "";
   if (why === undefined || kept) {
-    const event = why === undefined ? act : { ...act, refused: why };
-    await record(ctx, f, [eventOf(f.events, event as Act, await userName(ctx.root))]);
+    const event: Act =
+      why === undefined
+        ? act
+        : act.kind === "answer"
+          ? { kind: "comment", text: `問い ${act.question} に: ${act.text}` }
+          : ({ ...act, refused: why } as Act);
+    await record(ctx, f, [eventOf(f.events, event, await userName(ctx.root))]);
   }
   if (why !== undefined) throw new Error(kept ? `${why}（添えられた言葉は記録しました）` : why);
   return syncedFacts(ctx, f.epic);
@@ -236,10 +249,24 @@ export async function syncedFacts(ctx: Ctx, epic: EpicRef): Promise<Facts> {
     await record(ctx, f, fresh);
     f = await factsOf(ctx, epic);
   }
-  const to: Place = f.state.stage === "use-case" ? "prototype" : "epic";
-  if (f.state.place === to) return f;
-  await carry(ctx, f, to);
-  return factsOf(ctx, epic);
+  // Another command here may be taking the documents over too: whoever comes second looks again.
+  for (let attempt = 1; ; attempt++) {
+    const to: Place = f.state.stage === "use-case" ? "prototype" : "epic";
+    if (f.state.place === to) return f;
+    try {
+      await carry(ctx, f, to);
+    } catch (e) {
+      if (!(e instanceof Moved) || attempt === 5) throw e;
+    }
+    f = await factsOf(ctx, epic);
+  }
+}
+
+/** A branch was moved by someone else between reading and writing it. */
+class Moved extends Error {
+  constructor(branch: string) {
+    super(`${branch} が動いたので、もう一度やり直してください`);
+  }
 }
 
 /**
@@ -258,8 +285,8 @@ async function carry(ctx: Ctx, f: Facts, to: Place): Promise<void> {
     );
   const from = (to === "epic" ? f.state.useCase : undefined) ?? f.tip;
   const carried = eventOf(f.events, { kind: "carried", to }, await userName(ctx.root));
-  // How the product is started and tested was found out where the work was.
-  const content = await readAt(ctx, from, CONFIG);
+  // How the product is started was found out in the prototype; later each keeps its own.
+  const content = first ? await readAt(ctx, from, CONFIG) : undefined;
   const config = content === undefined ? undefined : { content };
   const commit = await carryPaths(
     ctx.root,
@@ -269,8 +296,7 @@ async function carry(ctx: Ctx, f: Facts, to: Place): Promise<void> {
     to === "epic" ? "cupola: 合意したユースケース" : "cupola: ユースケースに戻る",
     [...logFiles(f.epic, [...f.events, carried]), ...(config ? [{ path: CONFIG, ...config }] : [])],
   );
-  if (!(await moveBranch(ctx.root, branch, onto, commit)))
-    throw new Error(`${branch} が動いたので、もう一度やり直してください`);
+  if (!(await moveBranch(ctx.root, branch, onto, commit))) throw new Moved(branch);
   if (to === "epic") await ctx.host.retire(prototypeOf(f.epic), closedText(f.epic.id));
   else await ctx.host.hold(branchOf(f.epic));
 }
@@ -283,17 +309,16 @@ async function carry(ctx: Ctx, f: Facts, to: Place): Promise<void> {
 async function followBase(ctx: Ctx, f: Facts): Promise<string | undefined> {
   const branch = branchOf(f.epic);
   const at = await tip(ctx.root, branch);
-  const baseTip = await tip(ctx.root, ctx.base);
+  const baseTip = await baseTipOf(ctx);
   const took = baseTip && (await mergeBase(ctx.root, f.tip, baseTip));
   if (!at || !took || !(await isAncestor(ctx.root, at, took))) return undefined;
-  if (at !== took && !(await moveBranch(ctx.root, branch, at, took)))
-    throw new Error(`${branch} が動いたので、もう一度やり直してください`);
+  if (at !== took && !(await moveBranch(ctx.root, branch, at, took))) throw new Moved(branch);
   return took;
 }
 
 /** Whether the base has gone on without the epic. New cases and their queue change no product. */
 export async function isBehind(ctx: Ctx, f: Facts): Promise<boolean> {
-  const baseTip = await tip(ctx.root, ctx.base);
+  const baseTip = await baseTipOf(ctx);
   const took = baseTip && (await mergeBase(ctx.root, f.tip, baseTip));
   if (!baseTip || !took || took === baseTip) return false;
   const files = await git(ctx.root, ["diff", "--name-only", "-z", took, baseTip]);
@@ -364,7 +389,13 @@ export async function show(ctx: Ctx, f: Facts): Promise<string | undefined> {
   const epicMd = (await readAt(ctx, f.tip, epicFile(f.epic))) ?? "";
   const said = /^> (.+)$/m.exec(epicMd)?.[1] ?? "";
   const isPrototype = f.state.place === "prototype";
-  if (isPrototype) await followBase(ctx, f);
+  if (isPrototype)
+    await followBase(ctx, f).catch((e: unknown) => {
+      if (!(e instanceof Moved)) throw e;
+    });
+  const behind = !isPrototype && !f.merged && (await isBehind(ctx, f));
+  const ready = !isPrototype && mergeRefusal(f.state, f.head, behind) === undefined;
+  if (!isPrototype && !ready && !f.merged) await ctx.host.hold(f.branch);
   const extra = extraOf(f.events, f.state);
   return ctx.host.show({
     branch: f.branch,
@@ -372,8 +403,8 @@ export async function show(ctx: Ctx, f: Facts): Promise<string | undefined> {
     base: isPrototype ? branchOf(f.epic) : ctx.base,
     title: `${isPrototype ? "プロトタイプ " : ""}${f.epic.id}: ${said.length > 60 ? `${said.slice(0, 59)}…` : said}`,
     brief: [(await briefAt(ctx, f)) ?? "", extra].filter((x) => x !== "").join("\n\n"),
-    status: statusText(f, f.epic.id),
-    ready: !isPrototype && f.state.finish === f.head,
+    status: statusText({ ...f, behind }, f.epic.id),
+    ready,
     merged: f.merged,
   });
 }

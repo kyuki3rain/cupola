@@ -102,6 +102,14 @@ test("reviews given on the pull request come in with their ids, empty shells lef
         submitted_at: "t3",
         user,
       },
+      {
+        id: 4,
+        state: "APPROVED",
+        body: "looks good",
+        commit_id: "h1",
+        submitted_at: "t4",
+        user: { login: "helper[bot]", type: "Bot" },
+      },
     ],
     "GET repos/o/r/pulls/5/comments": [
       { id: 7, body: "ここ", path: "a.js", line: 3, commit_id: "h1", created_at: "t2", user },
@@ -116,6 +124,7 @@ test("reviews given on the pull request come in with their ids, empty shells lef
       [
         ["comment", "ボタンが小さい", "review-1"],
         ["request-changes", "直して", "review-3"],
+        ["comment", "looks good", "review-4"],
         ["comment", "a.js:3: ここ", "comment-7"],
       ],
     );

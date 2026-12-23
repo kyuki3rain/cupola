@@ -2,9 +2,18 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { testCheckout } from "./commands/test.ts";
 import { DECIDED, hasDecided } from "./core/epic.ts";
-import { briefAt, type Ctx, configAt, type Facts, isBehind, workAt, workplaceOf } from "./epics.ts";
+import {
+  baseTipOf,
+  briefAt,
+  type Ctx,
+  configAt,
+  type Facts,
+  isBehind,
+  workAt,
+  workplaceOf,
+} from "./epics.ts";
 import { run } from "./exec.ts";
-import { git, isClean, mergeBase, tip } from "./git.ts";
+import { git, isClean, mergeBase } from "./git.ts";
 import { describeResult, green, lastLines } from "./runner/run.ts";
 
 export const AEL = ".ael";
@@ -40,20 +49,43 @@ export async function pinsAt(ctx: Ctx, version: string): Promise<string> {
   return r.code === 0 ? r.stdout.trim() : "";
 }
 
+/** How many lines of each requirement file at `from` are no longer there at `to`. */
+async function goneFrom(ctx: Ctx, from: string, to: string): Promise<Map<string, number>> {
+  // -z: without it a name that is not ASCII comes quoted.
+  const range = ["diff", "--numstat", "-z", "--no-renames", from, to, "--", AEL];
+  const gone = new Map<string, number>();
+  for (const line of (await git(ctx.root, range)).split("\0")) {
+    const [, count, file] = line.split("\t");
+    if (file?.endsWith(".k") && count !== "0") gone.set(file, Number(count));
+  }
+  return gone;
+}
+
+const settledAt = (f: Facts) => {
+  const e = f.events.findLast((x) => x.kind === "settle");
+  return e?.kind === "settle" ? e.version : undefined;
+};
+
+/**
+ * The requirement files in which something the base has is missing, beyond what was already
+ * missing when the behavior was last fixed: such as another epic's, dropped while taking it in.
+ */
+async function lostFromBase(ctx: Ctx, f: Facts): Promise<string[]> {
+  const baseTip = await baseTipOf(ctx);
+  const base = baseTip && (await mergeBase(ctx.root, f.head, baseTip));
+  if (!base) return [];
+  const settled = settledAt(f);
+  const then = settled && (await mergeBase(ctx.root, settled, baseTip));
+  const known = settled && then ? await goneFrom(ctx, then, settled) : new Map<string, number>();
+  const now = await goneFrom(ctx, base, f.head);
+  return [...now].flatMap(([file, n]) => (n > (known.get(file) ?? 0) ? [file] : []));
+}
+
 /** The requirement files in which something fixed before was rewritten or taken away. */
 export async function rewritten(ctx: Ctx, f: Facts): Promise<string[]> {
-  const settled = f.events.findLast((e) => e.kind === "settle");
-  const baseTip = await tip(ctx.root, ctx.base);
-  const before =
-    settled?.kind === "settle"
-      ? settled.version
-      : baseTip && (await mergeBase(ctx.root, f.head, baseTip));
-  if (!before) return [];
-  const range = ["diff", "--numstat", "--no-renames", before, f.head, "--", AEL];
-  return (await git(ctx.root, range)).split("\n").flatMap((line) => {
-    const [, gone, file] = line.split("\t");
-    return file?.endsWith(".k") && gone !== "0" ? [file] : [];
-  });
+  const settled = settledAt(f);
+  const own = settled ? [...(await goneFrom(ctx, settled, f.head)).keys()] : [];
+  return [...new Set([...own, ...(await lostFromBase(ctx, f))])].sort();
 }
 
 /**
@@ -70,6 +102,11 @@ export async function mustBeReady(ctx: Ctx, f: Facts): Promise<void> {
     if ((await pinsAt(ctx, f.head)) !== f.state.settled?.pins)
       throw new Error(
         "固定したふるまいが変わっています。cupola reopen でふるまいの段に戻り、固定し直してください",
+      );
+    const lost = await lostFromBase(ctx, f);
+    if (lost.length > 0)
+      throw new Error(
+        `${ctx.base} にある約束が消えています: ${lost.join(", ")}\n取り込みで落としたなら戻し、cupola reopen で固定し直してください`,
       );
     await mustHold(ctx, wt);
   }

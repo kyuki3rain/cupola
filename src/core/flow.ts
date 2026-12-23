@@ -206,7 +206,7 @@ export function apply(before: State, e: Event): State {
       const back = backTo(sorted, e.to);
       // What needs a new version needs a new agreement to it.
       const redo = { ...back, finish: undefined, offered: undefined };
-      return e.to === "finish" ? redo : forgetLoosening(redo);
+      return e.to === "use-case" ? forgetLoosening(redo) : redo;
     }
     case "ask": {
       const back = backTo(s, "behavior");

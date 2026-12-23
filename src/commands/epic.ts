@@ -12,8 +12,8 @@ import {
   scenariosFile,
 } from "../core/epic.ts";
 import { parseScenarios } from "../core/scenario.ts";
-import { type Ctx, factsOf, resolveEpic, worktreeOf } from "../epics.ts";
-import { claimBranches, currentBranch, fetch, git, hasOrigin, tip } from "../git.ts";
+import { baseTipOf, type Ctx, factsOf, resolveEpic, worktreeOf } from "../epics.ts";
+import { claimBranches, currentBranch, fetch, git, isAncestor, publish, sha } from "../git.ts";
 import { loadBehaviors } from "../runner/run.ts";
 
 /**
@@ -30,8 +30,13 @@ export async function epicCommand(ctx: Ctx, args: string[]): Promise<number> {
   const epic = epicOf(Number(caseArg), short);
   await ctx.host.readCase(epic.case); // the case must exist
   await fetch(ctx.root);
-  const start = await tip(ctx.root, ctx.base);
+  const start = await baseTipOf(ctx);
   if (!start) throw new Error(`ベースブランチ ${ctx.base} がありません`);
+  const local = await sha(ctx.root, `refs/heads/${ctx.base}`);
+  if (local && !(await isAncestor(ctx.root, local, start)))
+    throw new Error(
+      `${ctx.base} に、まだ push していないコミットがあります。push してから始めてください`,
+    );
   if (!(await claimBranches(ctx.root, [branchOf(epic), prototypeOf(epic)], start))) {
     console.log(`${epic.id} のブランチはもうあります（ほかのセッションが先に作りました）`);
     return 3;
@@ -75,15 +80,7 @@ async function seal(ctx: Ctx): Promise<number> {
   await writeFile(join(wt, epicFile(epic)), renderEpic(epic, text));
   await git(wt, ["add", "--all", "--", BEHAVIORS, folderOf(epic)]);
   await git(wt, ["commit", "--quiet", "-m", `epic: ${epic.id}`, "--", BEHAVIORS, folderOf(epic)]);
-  if (await hasOrigin(wt)) {
-    await git(wt, [
-      "push",
-      "--quiet",
-      `--force-with-lease=refs/heads/${facts.branch}:${facts.tip}`,
-      "origin",
-      `HEAD:refs/heads/${facts.branch}`,
-    ]);
-  }
+  await publish(wt);
   console.log(
     [
       `エピック ${epic.id} を作りました`,

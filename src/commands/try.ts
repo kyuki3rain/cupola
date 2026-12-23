@@ -7,7 +7,7 @@ import { describeQuestion, openQuestions } from "../core/flow.ts";
 import { parseScenarios } from "../core/scenario.ts";
 import { handledSince } from "../core/status.ts";
 import { type Ctx, configAt, factsOf, resolveEpic, workAt, workplaceOf } from "../epics.ts";
-import { currentBranch, git, isClean } from "../git.ts";
+import { catchUp, currentBranch, git, isClean } from "../git.ts";
 import { startServer } from "../runner/process.ts";
 
 /**
@@ -23,6 +23,7 @@ export async function tryCommand(
   const epic = await resolveEpic(ctx, epicArg);
   const f = await factsOf(ctx, epic);
   const wt = epicArg === undefined ? ctx.here : await workplaceOf(ctx, f);
+  if (epicArg !== undefined) await catchUp(wt);
   const current = (await currentBranch(wt)) === f.branch;
   const config = await configAt(ctx, wt);
   const scenarios = parseScenarios(

@@ -1,15 +1,15 @@
 import { branchOf, prototypeOf } from "./core/epic.ts";
 import { describeQuestion, describeWords, openQuestions, toDoAt } from "./core/flow.ts";
-import { type Ctx, type Facts, foundWorktree, workplaceOf } from "./epics.ts";
+import { type Ctx, type Facts, foundWorktree, isBehind, workplaceOf } from "./epics.ts";
 
 const NAMES = { "use-case": "ユースケース", behavior: "ふるまい", finish: "仕上がり" };
 const DECIDED = { true: "はい", false: "いいえ" };
 
 /**
  * Where an epic stands and what the AI does next, from the record alone: whoever picks it up, in
- * whatever session, reads the same.
+ * whatever session, reads the same. The worktree to go on in is made, unless this is only a look.
  */
-export async function describeNow(ctx: Ctx, f: Facts): Promise<string> {
+export async function describeNow(ctx: Ctx, f: Facts, look = false): Promise<string> {
   const { state, epic } = f;
   if (f.merged) return `${epic.id} はマージされています`;
   if (!f.sealed) return `${epic.id} はまだエピックではありません（cupola epic で封じます）`;
@@ -30,12 +30,14 @@ export async function describeNow(ctx: Ctx, f: Facts): Promise<string> {
   if (todo.length > 0) lines.push("", "この段で応えること:", ...todo.map((t) => `- ${t}`));
   if (state.unsorted.length > 0)
     lines.push("", `人の言葉（${state.unsorted.length} 件）:`, describeWords(state.unsorted));
-  return [...lines, "", `次: ${await nextOf(ctx, f)}`].join("\n");
+  return [...lines, "", `次: ${await nextOf(ctx, f, look)}`].join("\n");
 }
 
-async function nextOf(ctx: Ctx, f: Facts): Promise<string> {
+async function nextOf(ctx: Ctx, f: Facts, look: boolean): Promise<string> {
   const { state, epic } = f;
-  const wt = await workplaceOf(ctx, f);
+  const wt = look
+    ? ((await foundWorktree(ctx, f.branch)) ?? `cupola status ${epic.id} が作るワークツリー`)
+    : await workplaceOf(ctx, f);
   if (state.unsorted.length > 0)
     return `言葉を全部読み、cupola sort <none | use-case | behavior | finish> -n ${state.unsorted.length} -c "どうするか" で振り分けます（cupola-sort）`;
   if (state.stage === "behavior") {
@@ -46,9 +48,13 @@ async function nextOf(ctx: Ctx, f: Facts): Promise<string> {
       ...(prototype ? [`触って合意したプロトタイプ: ${prototype}`] : []),
     ].join("\n");
   }
+  const behind = state.stage === "finish" && (await isBehind(ctx, f));
+  if (behind && (state.finish === f.head || state.offered !== f.head))
+    return `${ctx.base} が先に進んでいます。${wt} に取り込み、cupola wait で出します（cupola-build）`;
   if (state.stage === "finish" && state.finish === f.head)
     return `人が cupola merge ${epic.id} するのを、cupola wait で待ちます`;
-  if (state.offered === f.head) return "cupola wait で合意を待ちます";
+  if (state.offered === f.head)
+    return `cupola wait で合意を待ちます${behind ? `（${ctx.base} が先に進んだので、マージの前に取り込みが要ります）` : ""}`;
   return state.stage === "use-case"
     ? `${wt} でプロトタイプを作り、cupola wait で出します（cupola-prototype）`
     : `${wt} でテストから本実装を作り、cupola wait で出します（cupola-build）`;

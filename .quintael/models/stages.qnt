@@ -119,7 +119,7 @@ module stages {
         finishAgreed' = and { finishAgreed, not(needsFix) }, keepFixes,
       },
       questions' = questions,
-      loosening' = if (needsFix and goal != Finish) NoLoosening else loosening,
+      loosening' = if (needsFix and goal == UseCase) NoLoosening else loosening,
       unsorted' = false, says(Sort, Ok),
     }
   // 要件が決まっていない所を見つけた

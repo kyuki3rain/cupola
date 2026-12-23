@@ -30,7 +30,7 @@ export const CONFIG =
   "driver: stdio\nstart: node hello.js\ncheck: test ! -e broken\ntimeouts:\n  wait: 1s\n";
 
 /** A small command-line component with one behavior, pushed to a bare origin. */
-export async function project(): Promise<string> {
+export async function project(origin = true): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "cupola-flow-"));
   const repo = join(dir, "repo");
   await git(dir, "init", "-q", "-b", "main", "repo");
@@ -44,6 +44,7 @@ export async function project(): Promise<string> {
   );
   await git(repo, "add", "-A");
   await git(repo, "commit", "-qm", "start");
+  if (!origin) return repo;
   await git(dir, "clone", "-q", "--bare", "repo", "origin.git");
   await git(repo, "remote", "add", "origin", join(dir, "origin.git"));
   await git(repo, "fetch", "-q", "origin");
@@ -64,8 +65,8 @@ export const PINS = ".ael/ael.pins";
 export const BRIEF = ".cupola/epics/1-no-name/brief.md";
 
 /** A project whose case 1 is sealed as an epic: where its two worktrees are. */
-export async function sealed() {
-  const repo = await project();
+export async function sealed({ origin = true } = {}) {
+  const repo = await project(origin);
   assert.equal((await cupola(repo, "case", "名前が無いときは名無しに挨拶して")).code, 0);
   assert.equal((await cupola(repo, "epic", "1", "no-name")).code, 0);
   const epic = join(repo, ".cupola/worktrees/1-no-name");

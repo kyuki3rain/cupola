@@ -4,10 +4,12 @@ interface Standing {
   state: State;
   merged: boolean;
   head: string;
+  /** The base has gone on without it. */
+  behind: boolean;
 }
 
 /** What the epic's window says about where it stands, for anyone who only looks there. */
-export function statusText({ state, merged, head }: Standing, id: string): string {
+export function statusText({ state, merged, head, behind }: Standing, id: string): string {
   if (merged) return "**マージ済み**";
   const offered = state.offered === head;
   if (state.stage === "use-case") {
@@ -24,6 +26,10 @@ export function statusText({ state, merged, head }: Standing, id: string): strin
       return "**ふるまいを決めています（2/3）**\n\nいまは何もしなくて大丈夫です。";
     return `**答え待ち（2/3 ふるまい）**\n\n下の問いに、\`cupola answer <番号> "…" -e ${id}\` で答えてください。`;
   }
+  if (state.finish === head && state.unsorted.length > 0)
+    return "**届いた言葉を読んでいます**\n\nまだマージしないでください。";
+  if (state.finish === head && behind)
+    return "**ベースブランチの変更を取り込んでいます**\n\nまだマージしないでください。取り込んだ版を、もう一度触ってもらいます。";
   if (state.finish === head)
     return `**マージの合図待ち**\n\n仕上がりに合意しました。入れてよいときに \`cupola merge ${id}\` か、この PR のマージで入ります。`;
   if (!offered) return "**本実装を作っています**\n\nいまは何もしなくて大丈夫です。";

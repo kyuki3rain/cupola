@@ -30,6 +30,8 @@ test("one epic through the three agreements to the base branch, in local mode", 
   // 1. The use cases, on a rough prototype.
   await write(join(prototype, "hello.js"), greet("名無し"));
   await write(join(prototype, BRIEF), brief());
+  const found = `${CONFIG}try: node hello.js\n`;
+  await write(join(prototype, ".cupola/config.yaml"), found);
   await commit(prototype, "prototype");
   assert.match((await offered(prototype)).stdout, /ユースケースの合意を待っています/);
   ok(await cupola(repo, "review", "1", "-r", "-c", "もっと丁寧に", "--scenario", "1"));
@@ -52,6 +54,7 @@ test("one epic through the three agreements to the base branch, in local mode", 
   assert.match(now.stdout, /ふるまいの段[\s\S]*cupola settle/);
   assert.match(await readFile(join(epic, BEHAVIOR), "utf8"), /お客さま/);
   assert.match(await readFile(join(epic, "hello.js"), "utf8"), /world/);
+  assert.equal(await readFile(join(epic, ".cupola/config.yaml"), "utf8"), found);
   const asked = await cupola(epic, "ask", "名前が空白だけなら？", "--option", "名無しと同じ");
   assert.match(asked.stdout, /cupola answer 1 "<答え>" -e 1-no-name/);
   assert.match((await cupola(epic, "settle")).stderr, /答えを待っている問い/);

@@ -90,6 +90,17 @@ export async function tip(cwd: string, branch: string): Promise<string | undefin
   return sha(cwd, `refs/heads/${branch}`);
 }
 
+/** Where a branch everyone shares stands: origin's copy alone, since commits not pushed are nobody else's yet. */
+export async function sharedTip(cwd: string, branch: string): Promise<string | undefined> {
+  const remote = await sha(cwd, `refs/remotes/origin/${branch}`);
+  return remote ?? sha(cwd, `refs/heads/${branch}`);
+}
+
+/** Whether a push failed only because someone moved the ref first; origin may also just say no. */
+const movedFirst = (said: string) =>
+  /stale info|rejected|fetch first|non-fast-forward|already exists/i.test(said) &&
+  !/hook declined|protected branch|GH0\d\d|not allowed|denied|checked out/i.test(said);
+
 /** origin's default branch, when it can be told. */
 export async function originDefault(cwd: string): Promise<string | undefined> {
   if (!(await hasOrigin(cwd))) return undefined;
@@ -134,7 +145,8 @@ export async function isClean(cwd: string): Promise<boolean> {
 /**
  * Moves a branch to `commit`, a descendant of `from` (where the writer saw it). With an origin the
  * push decides, and fails when someone moved the branch first; without one, the local ref does.
- * A checkout that has the branch is fast-forwarded when it is clean. False: it moved under us.
+ * A checkout that has the branch goes along, unless what is being changed there is in the way.
+ * False: it moved under us.
  */
 async function advance(cwd: string, branch: string, from: string | undefined, commit: string) {
   const origin = await hasOrigin(cwd);
@@ -146,7 +158,7 @@ async function advance(cwd: string, branch: string, from: string | undefined, co
       { cwd },
     );
     if (pushed.code !== 0) {
-      if (/stale info|rejected|fetch first|non-fast-forward/i.test(pushed.stderr)) return false;
+      if (movedFirst(pushed.stderr)) return false;
       throw new Error(`git push: ${pushed.stderr.trim()}`);
     }
     await run("git", ["fetch", "--quiet", "origin", branch], { cwd });
@@ -155,16 +167,13 @@ async function advance(cwd: string, branch: string, from: string | undefined, co
   if (local === commit) return true;
   const ff = !local || (await isAncestor(cwd, local, commit));
   const holder = (await worktrees(cwd)).find((w) => w.branch === branch);
-  if (!ff || (holder && !(await isClean(holder.path)))) {
-    // Origin has it; this checkout catches up when it is clean again.
-    if (origin) return true;
-    if (!ff) return false;
-    throw new Error(`${holder?.path} に未コミットの変更があるため ${branch} を進められません`);
-  }
+  // When origin has it, this checkout can catch up later.
+  if (!ff) return origin;
   if (holder) {
-    return (
-      (await run("git", ["merge", "--quiet", "--ff-only", commit], { cwd: holder.path })).code === 0
-    );
+    const r = await run("git", ["merge", "--quiet", "--ff-only", commit], { cwd: holder.path });
+    if (r.code === 0 || origin) return true;
+    if ((await sha(cwd, `refs/heads/${branch}`)) !== local) return false;
+    throw new Error(`${holder.path} の未コミットの変更とぶつかるため ${branch} を進められません`);
   }
   const moved = await run("git", ["update-ref", `refs/heads/${branch}`, commit, local ?? ZERO], {
     cwd,
@@ -190,10 +199,11 @@ export async function commitOnto(
     read: (path: string) => Promise<string | undefined>,
     list: (dir: string) => Promise<string[]>,
   ) => Promise<FileChange[]>,
+  tipOf = tip,
 ): Promise<{ commit: string; files: FileChange[] }> {
   for (let attempt = 0; attempt < 5; attempt++) {
     await fetch(cwd);
-    const parent = await tip(cwd, branch);
+    const parent = await tipOf(cwd, branch);
     if (!parent) throw new Error(`ブランチ ${branch} がありません`);
     const read = async (path: string) => {
       const r = await run("git", ["show", `${parent}:${path}`], { cwd });
@@ -233,8 +243,7 @@ export async function claimBranches(cwd: string, branches: string[], start: stri
     // reports it up to date ("=") without asking the lease.
     const made = r.stdout.split("\n").filter((l) => l.startsWith("*\t")).length;
     if (r.code !== 0 || made !== branches.length) {
-      if (r.code === 0 || /stale info|rejected|already exists/i.test(r.stdout + r.stderr))
-        return false;
+      if (r.code === 0 || movedFirst(r.stdout + r.stderr)) return false;
       throw new Error(`git push: ${r.stderr.trim()}`);
     }
     await fetch(cwd);

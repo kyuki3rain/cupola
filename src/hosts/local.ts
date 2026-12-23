@@ -8,7 +8,7 @@ import {
   renderCase,
 } from "../core/case.ts";
 import { run } from "../exec.ts";
-import { commitOnto, fetch, mergeCommit, moveBranch, tip, userName } from "../git.ts";
+import { commitOnto, fetch, mergeCommit, moveBranch, sharedTip, tip, userName } from "../git.ts";
 import type { Host } from "./host.ts";
 
 /** Local mode: cases, the queue and reviews are files in git under .cupola/. */
@@ -18,18 +18,24 @@ export function localHost(root: string, base: string): Host {
       const by = await userName(root);
       const at = new Date().toISOString();
       let number = 0;
-      await commitOnto(root, base, "cupola: case", async (read, list) => {
-        number = nextNumber(await list(CASES));
-        return [
-          { path: casePath(number), content: renderCase(number, text, by, at) },
-          { path: QUEUE, content: enqueue(await read(QUEUE), number) },
-        ];
-      });
+      await commitOnto(
+        root,
+        base,
+        "cupola: case",
+        async (read, list) => {
+          number = nextNumber(await list(CASES));
+          return [
+            { path: casePath(number), content: renderCase(number, text, by, at) },
+            { path: QUEUE, content: enqueue(await read(QUEUE), number) },
+          ];
+        },
+        sharedTip,
+      );
       return number;
     },
     async readCase(n) {
       await fetch(root);
-      const at = await tip(root, base);
+      const at = await sharedTip(root, base);
       const r = await run("git", ["show", `${at}:${casePath(n)}`], { cwd: root });
       if (r.code !== 0) throw new Error(`ケース ${n} がありません`);
       return parseCase(r.stdout).text;
@@ -39,10 +45,14 @@ export function localHost(root: string, base: string): Host {
     hold: async () => {},
     retire: async () => {},
     merged: async () => false,
-    async merge(branch, at, baseName) {
+    async merge(branch, at, baseName, from) {
       await fetch(root);
-      const from = await tip(root, baseName);
-      if (!from) throw new Error(`ベースブランチ ${baseName} がありません`);
+      for (const [name, seen, now] of [
+        [branch, at, await tip(root, branch)],
+        [baseName, from, await sharedTip(root, baseName)],
+      ])
+        if (seen !== now)
+          throw new Error(`${name} が動いたので、もう一度 cupola merge してください`);
       const commit = await mergeCommit(root, from, at, `Merge ${branch}`);
       if (!commit) {
         throw new Error(

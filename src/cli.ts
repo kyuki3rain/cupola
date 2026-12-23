@@ -53,7 +53,7 @@ async function main(argv: string[]): Promise<number> {
   if (command === "review" && a >= 0 && (rest[a + 1] ?? "-").startsWith("-"))
     throw new Error("approve には触った版が要ります（cupola try が出す -a <版>）");
   const { values, positionals } = parseArgs({
-    args: rest,
+    args: plain(rest),
     allowPositionals: true,
     options: {
       comment: { type: "string", short: "c" },
@@ -89,6 +89,8 @@ async function main(argv: string[]): Promise<number> {
     console.error(`知らないコマンド: ${command}\n\n${USAGE}`);
     return 1;
   }
+  mustUse(command as Command, values, positionals.length);
+  const epicArg = values.epic ?? (NAMED.has(command) ? positionals[0] : undefined);
   const ctx = await context(process.cwd());
   const limit = limitOf(ctx.config, command as Command);
   // wait keeps its own time and says when it is up; every other command is stopped here.
@@ -102,12 +104,12 @@ async function main(argv: string[]): Promise<number> {
     case "epic":
       return epicCommand(ctx, positionals);
     case "test":
-      return testCommand(ctx, positionals[0]);
+      return testCommand(ctx, epicArg);
     case "try":
-      return tryCommand(ctx, positionals[0], num(values.port, "--port"), limit);
+      return tryCommand(ctx, epicArg, num(values.port, "--port"), limit);
     case "review":
       await reviewCommand(ctx, {
-        epic: positionals[0],
+        epic: epicArg,
         comment: values.comment,
         scenario: num(values.scenario, "--scenario"),
         approve: values.approve,
@@ -115,7 +117,7 @@ async function main(argv: string[]): Promise<number> {
       });
       return 0;
     case "status":
-      await statusCommand(ctx, positionals[0] ?? values.epic);
+      await statusCommand(ctx, epicArg);
       return 0;
     case "answer":
       if (values.yes && values.no) throw new Error("--yes と --no はどちらか一つです");
@@ -123,7 +125,7 @@ async function main(argv: string[]): Promise<number> {
         ctx,
         values.epic,
         num(positionals[0], "問いの番号"),
-        positionals.slice(1).join(" "),
+        [...positionals.slice(1), values.comment ?? ""].filter((x) => x !== "").join("\n"),
         values.yes ? true : values.no ? false : undefined,
       );
       return 0;
@@ -143,23 +145,70 @@ async function main(argv: string[]): Promise<number> {
       await sortCommand(ctx, values.epic, positionals[0], num(values.number, "-n"), values.comment);
       return 0;
     case "settle":
-      await settleCommand(ctx, positionals[0] ?? values.epic, {
+      await settleCommand(ctx, epicArg, {
         loosens: values.loosens ?? false,
         keeps: values.keeps ?? false,
       });
       return 0;
     case "reopen":
-      await reopenCommand(ctx, positionals[0] ?? values.epic, values.comment);
+      await reopenCommand(ctx, epicArg, values.comment);
       return 0;
     case "wait":
-      return waitCommand(ctx, positionals[0], limit ?? ctx.config.timeout);
+      return waitCommand(ctx, epicArg, limit ?? ctx.config.timeout);
     case "merge":
-      await mergeCommand(ctx, positionals[0]);
+      await mergeCommand(ctx, epicArg);
       return 0;
     default:
       console.error(`知らないコマンド: ${command}\n\n${USAGE}`);
       return 1;
   }
+}
+
+/** The options each command uses, and how many plain arguments: anything else would be lost unseen. */
+const USES: Record<Command, [options: string[], args: number]> = {
+  case: [[], Number.POSITIVE_INFINITY],
+  epic: [[], 2],
+  test: [["epic"], 1],
+  try: [["epic", "port"], 1],
+  review: [["epic", "comment", "scenario", "approve", "request-changes"], 1],
+  status: [["epic"], 1],
+  answer: [["epic", "comment", "yes", "no"], 2],
+  ask: [["epic", "option", "loosens"], 1],
+  withdraw: [["epic", "comment"], 1],
+  sort: [["epic", "number", "comment"], 1],
+  settle: [["epic", "loosens", "keeps"], 1],
+  reopen: [["epic", "comment"], 1],
+  wait: [["epic"], 1],
+  merge: [["epic"], 1],
+};
+/** Commands whose plain argument is the epic. */
+const NAMED = new Set(["test", "try", "review", "status", "settle", "reopen", "wait", "merge"]);
+
+function mustUse(command: Command, values: Record<string, unknown>, args: number): void {
+  const [options, most] = USES[command];
+  const unused = Object.keys(values).filter((k) => !options.includes(k));
+  if (unused.length > 0)
+    throw new Error(`cupola ${command} に --${unused.join(", --")} はありません`);
+  if (args > most) throw new Error('余分な引数があります。空白を含む言葉は "…" で囲んでください');
+  if (args > 0 && values.epic !== undefined && NAMED.has(command))
+    throw new Error("エピックの指定が二つあります");
+}
+
+/** What a person says may begin with "-", as a list does; an option never has a space in it. */
+function plain(args: string[]): string[] {
+  const out: string[] = [];
+  const said: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    const next = args[i + 1];
+    const name = { "-c": "--comment", "--comment": "--comment", "--option": "--option" }[arg];
+    if (name && next !== undefined && /^-.*\s/s.test(next)) {
+      out.push(`${name}=${next}`);
+      i++;
+    } else if (/^-+\s/.test(arg)) said.push(arg);
+    else out.push(arg);
+  }
+  return said.length > 0 ? [...out, "--", ...said] : out;
 }
 
 /** Stops the command and everything it started once its time limit has passed. */

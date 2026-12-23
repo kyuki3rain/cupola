@@ -1,5 +1,6 @@
 import { mergeRefusal } from "../core/flow.ts";
 import {
+  baseTipOf,
   type Ctx,
   factsOf,
   isBehind,
@@ -25,7 +26,17 @@ export async function mergeCommand(ctx: Ctx, epicArg: string | undefined): Promi
   const wt = await workplaceOf(ctx, f);
   await mustBeReady(ctx, f);
   await show(ctx, f);
-  await ctx.host.merge(f.branch, f.tip, ctx.base);
+  // That took a while: what was said, and where the base went, in the meantime counts too.
+  const checked = f.head;
+  f = await syncedFacts(ctx, epic);
+  const onto = await baseTipOf(ctx);
+  const now = f.head === checked ? undefined : "確かめている間に版が変わりました";
+  const since = now ?? mergeRefusal(f.state, f.head, await isBehind(ctx, f));
+  if (since || !onto) {
+    await show(ctx, f);
+    throw new Error(`${epic.id}: ${since ?? `ベースブランチ ${ctx.base} がありません`}`);
+  }
+  await ctx.host.merge(f.branch, f.tip, ctx.base, onto);
   f = await factsOf(ctx, epic);
   if (!f.merged) throw new Error(`${epic.id} をマージしたはずが、${ctx.base} に入っていません`);
   await show(ctx, f);

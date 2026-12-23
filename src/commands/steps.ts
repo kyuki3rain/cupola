@@ -1,14 +1,6 @@
 import { epicOfBranch, parseEpicId } from "../core/epic.ts";
 import { refusal, STAGES, type Stage } from "../core/flow.ts";
-import {
-  type Ctx,
-  factsOf,
-  isBehind,
-  perform,
-  resolveEpic,
-  syncedFacts,
-  workplaceOf,
-} from "../epics.ts";
+import { type Ctx, factsOf, perform, resolveEpic, syncedFacts, workplaceOf } from "../epics.ts";
 import { currentBranch, fetch, git, publish } from "../git.ts";
 import { describeNow } from "../now.ts";
 import { AEL, checkedOut, mustHold, pinsAt, rewritten } from "../ready.ts";
@@ -112,7 +104,7 @@ export async function settleCommand(
   said: { loosens: boolean; keeps: boolean },
 ): Promise<void> {
   if (said.loosens && said.keeps) throw new Error("--loosens と --keeps はどちらか一つです");
-  const f = await syncedFacts(ctx, await resolveEpic(ctx, epicArg));
+  let f = await syncedFacts(ctx, await resolveEpic(ctx, epicArg));
   if (f.merged) throw new Error(`${f.epic.id} はもうマージされています`);
   if (f.state.stage === "behavior" && !said.loosens && !said.keeps) {
     const files = await rewritten(ctx, f);
@@ -133,6 +125,9 @@ export async function settleCommand(
   const wt = await checkedOut(ctx, f);
   await mustHold(ctx, wt);
   await publish(wt);
+  // What was said while it was being checked is read first.
+  f = await syncedFacts(ctx, f.epic);
+  if (f.head !== act.version) throw new Error("確かめている間に版が変わりました");
   const after = await perform(ctx, f, act);
   if (act.pins === "") console.log(`${AEL} が無いので、書いてあるふるまいは無いものとして進みます`);
   console.log(await describeNow(ctx, after));
@@ -142,11 +137,7 @@ export async function statusCommand(ctx: Ctx, epicArg: string | undefined): Prom
   if (epicArg === undefined && !epicOfBranch(await currentBranch(ctx.here))) return overview(ctx);
   const f = await syncedFacts(ctx, await resolveEpic(ctx, epicArg));
   console.log(await describeNow(ctx, f));
-  if (f.sealed && !f.merged) {
-    if (f.state.stage === "finish" && (await isBehind(ctx, f)))
-      console.log(`${ctx.base} が先に進んでいます。取り込みが要ります`);
-    console.log(`ワークツリー: ${await workplaceOf(ctx, f)}`);
-  }
+  if (f.sealed && !f.merged) console.log(`ワークツリー: ${await workplaceOf(ctx, f)}`);
 }
 
 /** Every epic not merged yet, for whoever is in none of them. */
@@ -158,7 +149,7 @@ async function overview(ctx: Ctx): Promise<void> {
   for (const name of [...new Set(names.split("\n"))].sort()) {
     const epic = parseEpicId(name);
     const f = epic && (await factsOf(ctx, epic).catch(() => undefined));
-    if (f && !f.merged) said.push(await describeNow(ctx, f));
+    if (f && !f.merged) said.push(await describeNow(ctx, f, true));
   }
   console.log(
     said.length > 0
