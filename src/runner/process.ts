@@ -1,14 +1,15 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { connect, createServer } from "node:net";
 import { track } from "../exec.ts";
 import { t } from "../say.ts";
 
-/** A free TCP port on this machine. */
-export function freePort(): Promise<number> {
+/** A free TCP port on this machine; the one asked for, or an error when it is taken. */
+export function freePort(wanted = 0): Promise<number> {
   return new Promise((resolve, reject) => {
     const s = createServer();
     s.once("error", reject);
-    s.listen(0, "127.0.0.1", () => {
+    s.listen(wanted, "127.0.0.1", () => {
       const address = s.address();
       s.close(() => (typeof address === "object" && address ? resolve(address.port) : reject()));
     });
@@ -24,6 +25,16 @@ const accepts = (port: number, host: string) =>
     });
     c.once("error", () => resolve(false));
   });
+
+/**
+ * The same port for a checkout every time, while nothing else is on it: a browser keeps what a page
+ * stores by address, so a new one would look as if the product had forgotten.
+ */
+export async function usualPort(checkout: string): Promise<number> {
+  const port = 14000 + (createHash("sha256").update(checkout).digest().readUInt32BE(0) % 16000);
+  if ((await accepts(port, "127.0.0.1")) || (await accepts(port, "::1"))) return freePort();
+  return freePort(port).catch(() => freePort());
+}
 
 export interface Started {
   port: number;

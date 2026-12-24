@@ -8,7 +8,7 @@ import { parseScenarios } from "../core/scenario.ts";
 import { handledSince } from "../core/status.ts";
 import { type Ctx, configAt, factsOf, resolveEpic, workAt, workplaceOf } from "../epics.ts";
 import { catchUp, currentBranch, git, isClean } from "../git.ts";
-import { startServer } from "../runner/process.ts";
+import { startServer, usualPort } from "../runner/process.ts";
 import { t } from "../say.ts";
 
 /**
@@ -92,7 +92,7 @@ export async function tryCommand(
   }
   const server = await startServer(config.try ?? config.start, wt, {
     inherit: true,
-    ...(port === undefined ? {} : { port }),
+    port: port ?? (await usualPort(wt)),
     timeoutMs: 60000,
   });
   const until =

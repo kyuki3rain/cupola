@@ -49,7 +49,7 @@ For people:
 | Command | What it does |
 |---|---|
 | `cupola case "<words>"` | Puts a case down. It is not rewritten afterwards (from standard input when left out) |
-| `cupola try [epic] [--port N]` | Stands it up here to touch. Runs until stopped |
+| `cupola try [epic] [--port N]` | Stands it up here to touch, at the same port each time while that is free. Runs until stopped |
 | `cupola review [epic] -c "…" [--scenario N]` | Says what you noticed |
 | `cupola review [epic] -r [-c "…"]` | Asks for changes |
 | `cupola review [epic] -a <version> [-c "…"]` | Agrees to the version you touched, which `cupola try` tells. Refused if there is a newer one (words with it are kept) |

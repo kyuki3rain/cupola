@@ -49,7 +49,7 @@ npx quintael init --language ja   # AEL と、Quintael のスキルを置く
 | コマンド | すること |
 |---|---|
 | `cupola case "<言葉>"` | ケースを置く。置いたら書き換えない（省くと標準入力から） |
-| `cupola try [エピック] [--port N]` | 手元で立てて触る。止めるまで動く |
+| `cupola try [エピック] [--port N]` | 手元で立てて触る。ポートは、空いていれば毎回同じ。止めるまで動く |
 | `cupola review [エピック] -c "…" [--scenario N]` | 気づいたことを伝える |
 | `cupola review [エピック] -r [-c "…"]` | 直してほしいと伝える |
 | `cupola review [エピック] -a <バージョン> [-c "…"]` | 触ったバージョンに合意する。バージョンは `cupola try` が出す。もっと新しいバージョンがあれば通らない（添えた言葉は残る） |

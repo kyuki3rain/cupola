@@ -45,3 +45,5 @@ HOME is an empty directory for each example. Make state that stays in files with
 | output | `see` (a list of texts that can be seen), `not_see` (a list of texts that cannot) |
 
 Actions: `click: Add` (a button, link or text; where the same name appears more than once, `click: [Panel, 8]` is the 8th that can be seen; it waits until it can be pressed), `fill: [name of the field, value]` (its label or placeholder), `check: label`, `uncheck: label`, `press: Enter` (combinations such as `Shift+Tab` too). Texts are matched whole.
+
+What the page stores in the browser stays between the steps of one scenario, and starts empty in the next. What cannot be seen as text (a color, a position) cannot be written in `output`: show it by a later step whose text depends on it, or leave it to the product's own tests.
