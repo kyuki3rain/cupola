@@ -1,3 +1,4 @@
+import { t } from "../say.ts";
 /** A flow through behaviors: each step is one example, run in order on one running component. */
 export interface Scenario {
   number: number;
@@ -24,6 +25,12 @@ export function parseScenarios(source: string): Scenario[] {
   }
   const numbers = out.map((s) => s.number);
   const twice = numbers.find((n, i) => numbers.indexOf(n) !== i);
-  if (twice !== undefined) throw new Error(`scenarios.md: シナリオ ${twice} が二つあります`);
+  if (twice !== undefined)
+    throw new Error(
+      t(
+        `scenarios.md: there are two scenarios ${twice}`,
+        `scenarios.md: シナリオ ${twice} が二つあります`,
+      ),
+    );
   return out;
 }

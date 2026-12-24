@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { connect, createServer } from "node:net";
 import { track } from "../exec.ts";
+import { t } from "../say.ts";
 
 /** A free TCP port on this machine. */
 export function freePort(): Promise<number> {
@@ -85,11 +86,20 @@ export async function startServer(
   let host = "127.0.0.1";
   while (!(await accepts(port, host))) {
     host = host === "::1" ? "127.0.0.1" : "::1";
-    if (exited) throw new Error(`「${command}」が立ち上がる前に終わりました\n${log.trim()}`);
+    if (exited)
+      throw new Error(
+        t(
+          `"${command}" ended before it was up\n${log.trim()}`,
+          `「${command}」が立ち上がる前に終わりました\n${log.trim()}`,
+        ),
+      );
     if (Date.now() > deadline) {
       await stop();
       throw new Error(
-        `「${command}」が PORT（${port}）で待ち受けませんでした。start がこのポートを使うか確かめてください\n${log.trim()}`,
+        t(
+          `"${command}" did not listen on PORT (${port}). See whether start uses that port\n${log.trim()}`,
+          `「${command}」が PORT（${port}）で待ち受けませんでした。start がこのポートを使うか確かめてください\n${log.trim()}`,
+        ),
       );
     }
     await new Promise((r) => setTimeout(r, 100));

@@ -1,80 +1,81 @@
 ---
 name: cupola-epic
-description: Cupola のケース（人が欲しいことを書いたもの）から、使う場面をシナリオに書いてエピックを始める。「ケース N のエピックを作って」と言われたとき、または着手順の先頭のケースに取りかかるときに使う。
-argument-hint: "[ケース番号]"
+description: Starts an epic from a Cupola case (what a person wants, written down) by writing how it is used as scenarios. Use when told to make the epic of case N, or when taking up the first case in the queue.
+argument-hint: "[case number]"
 ---
 
-# エピックを始める
+# Start an epic
 
-`cupola` が見つからなければ、どのコマンドも `npx cupola` で打つ。
+If `cupola` is not found, run every command as `npx cupola`. Write what people read, the scenarios, examples and brief included, in the `language` of `.cupola/config.yaml` (English when it is not set).
 
-エピックは三つの合意で進む。**ユースケース**（これが欲しいものか）→ **ふるまい**（どんなときも破らない約束は何か）→ **仕上がり**（本物を触ってよいか）。ここは一つ目の入口で、ケースの言葉を、触って確かめられる少しのシナリオにする。
+An epic goes through three agreements: **the use cases** (is this what is wanted?) → **the behavior** (what must hold at all times?) → **the finish** (is the real thing right?). This is the way into the first: it turns the words of the case into a few scenarios that can be touched and checked.
 
-細かい決まりや端の場合は、まだ決めない。欲しいものが違っていたら全部むだになるので、二つ目の合意で決める。気づいたものはブリーフに控えておく。
+Do not settle fine rules or edge cases yet. If the wrong thing is being made, all of that is wasted, so the second agreement settles them. Note the ones you see in the brief.
 
-## 引数
+## Argument
 
-ケースの番号（任意。GitHub モードでは Issue 番号）。無ければ着手順を上から見て、まだエピックの無い最初のケースを取る（ローカルモードは `.cupola/queue.md`、GitHub モードはボード。有無は `git branch -a --list "*epic/<番号>-*"`）。それでも決まらないときだけ聞く。
+The number of the case (optional; in GitHub mode, of the Issue). Without it, go down the queue and take the first case that has no epic yet (local mode: `.cupola/queue.md`; GitHub mode: the board; whether it has one: `git branch -a --list "*epic/<number>-*"`). Ask only when that does not settle it.
 
-## 手順
+## Steps
 
-### 1. ケースを読む
+### 1. Read the case
 
-ケースの言葉だけが基準。なぜそれが欲しいかを一文で言えるまで読む。言葉に無いものを足したくなったら、それはこのケースの外。大きすぎるなら、ケースの言葉が満たせる一番小さな形に絞る。
+Only the words of the case count. Read until you can say in one sentence why it is wanted. If you feel like adding something the words do not have, that is outside this case. If it is too large, narrow it to the smallest form that satisfies the words.
 
-使い心地が大きく分かれ、作って見せるより聞くほうが早いことだけ、先に人に聞く（多くても 2 つ、選べる答えとお勧めを付けて）。
+Ask the person beforehand only where the experience would differ widely and asking is quicker than building and showing (2 questions at most, with choices and the one you recommend).
 
-### 2. ブランチを取る
-
-```sh
-cupola epic <ケース番号> <短い名前>     # 例: cupola epic 3 todo-filter
-```
-
-終了コード 3 なら、ほかのセッションが先に取っている。止めて報告する。成功したら、出力のワークツリー（ブランチ `prototype/<エピック>`）で作業する。
-
-### 3. シナリオを書く
-
-`.cupola/epics/<エピック>/scenarios.md` に、人が使う流れを 1〜4 個書く。ケースの言葉の一つ一つが、どれかで確かめられるようにする。外から決まっている要件（法律、相手のシステムの形など）があれば、その下に文で添える。
-
-```markdown
-1. 足したタスクを完了にする
-   - post-todos/add: 牛乳を足す
-   - patch-todo/complete: 牛乳を完了にする
-```
-
-手順の一行は `<入口>/<名前>: <例の名前>` で、`.cupola/behaviors/<入口>/<名前>.yaml` の例を指す。書き方は [step-format.md](step-format.md)。
-
-- 一つのシナリオの手順は、一つの動いている製品の上で順に流れる。二件目を足せば番号が 2 になる、のような状態は前の手順で作る。
-- 値は現実的に（「牛乳」「2026-12-19」）。時刻や乱数が結果に出るなら、外から渡せる形にして例に書く。
-- 今ある例で足りるなら足さない。
-
-### 4. 封じる
-
-`.cupola/epics/<エピック>/brief.md` を書く:
-
-```markdown
-# ブリーフ
-
-触るとき: 足したあと、左の丸を押す。
-
-## AI が決めた所
-
-- 完了したものは一覧に残し、線を引く。
-
-## あとで決めること
-
-- 同じ名前を二回足したとき。
-```
-
-「触るとき」は、知らないと触れないこと（答え、試し用の値など）があるときだけ書く。「AI が決めた所」は、ケースに無いのに触れば分かること。人に見えない選択は書かない。「あとで決めること」は、気づいたがまだ聞かないこと。次の段で使う。
+### 2. Take the branch
 
 ```sh
-cupola test     # まだ作っていないので落ちる。落ちた理由が「まだ無いから」だけかを見る
+cupola epic <case number> <short name>     # such as: cupola epic 3 todo-filter
+```
+
+Exit code 3 means another session has it already: stop and report. Otherwise work in the worktree it prints (branch `prototype/<epic>`).
+
+### 3. Write the scenarios
+
+In `.cupola/epics/<epic>/scenarios.md`, write 1 to 4 flows of a person using it. Every part of what the case says is checked by one of them. Requirements that are fixed from outside (law, the shape of another system) go below them as sentences.
+
+```markdown
+1. Complete a task that was added
+   - post-todos/add: add milk
+   - patch-todo/complete: complete milk
+```
+
+A step is `<entrance>/<name>: <example name>` and points at an example in `.cupola/behaviors/<entrance>/<name>.yaml`. How to write one is in [step-format.md](step-format.md).
+
+- The steps of a scenario run in order on one running product. State such as "the second one gets number 2" is made by the steps before.
+- Use realistic values ("milk", "2026-12-19"). If the time or something random shows in the result, make it something that can be passed in, and write it in the example.
+- Do not add examples where the existing ones will do.
+
+### 4. Seal it
+
+Write `.cupola/epics/<epic>/brief.md`:
+
+```markdown
+# Brief
+
+To touch it: after adding one, press the circle on its left.
+
+<!-- cupola:decided -->
+## What the AI decided
+
+- Completed ones stay in the list, struck through.
+
+## To settle later
+
+- Adding the same name twice.
+```
+
+Keep the line `<!-- cupola:decided -->` as it is, whatever language the headings are in: Cupola looks for it. Write "To touch it" only when there is something one has to know (an answer, a value to try). "What the AI decided" is what the case does not say and touching shows; leave out choices nobody can see. "To settle later" is what you noticed but do not ask yet; the next stage uses it.
+
+```sh
+cupola test     # nothing is built yet, so it fails: see that "not there yet" is the only reason
 cupola epic
 ```
 
-続きは **cupola-prototype**。
+Go on with **cupola-prototype**.
 
-## 報告
+## Report
 
-エピックの名前、シナリオ、先に人に聞いたことを短く。
+Briefly: the epic's name, the scenarios, and what you asked beforehand.

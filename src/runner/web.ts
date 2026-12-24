@@ -1,4 +1,5 @@
 import type { Browser, Locator, Page } from "playwright";
+import { t } from "../say.ts";
 import { asRecord } from "./compare.ts";
 import { type Driver, type Session, SetupError } from "./driver.ts";
 import { startServer } from "./process.ts";
@@ -9,13 +10,23 @@ async function launch(): Promise<Browser> {
   try {
     pw = await import("playwright");
   } catch {
-    throw new SetupError("web の振る舞いを流すには playwright が要ります（npm i -D playwright）");
+    throw new SetupError(
+      t(
+        "Running web behaviors needs playwright (npm i -D playwright)",
+        "web のふるまいを流すには playwright が要ります（npm i -D playwright）",
+      ),
+    );
   }
   try {
     return await pw.chromium.launch();
   } catch (e) {
     const first = (e instanceof Error ? e.message : String(e)).split("\n")[0];
-    throw new SetupError(`ブラウザを起動できません（npx playwright install chromium）: ${first}`);
+    throw new SetupError(
+      t(
+        `The browser does not start (npx playwright install chromium): ${first}`,
+        `ブラウザを起動できません（npx playwright install chromium）: ${first}`,
+      ),
+    );
   }
 }
 
@@ -37,7 +48,12 @@ async function find(page: Page, text: string, kinds: string[], nth = 1): Promise
     if ((await seen.count()) >= nth) return seen.nth(nth - 1);
     if ((await loc.count()) >= nth) return loc.nth(nth - 1);
   }
-  throw new Error(`画面に「${text}」が${nth > 1 ? ` ${nth} 個` : ""}見つかりません`);
+  throw new Error(
+    t(
+      `"${text}" is not on the screen${nth > 1 ? ` ${nth} times` : ""}`,
+      `画面に「${text}」が${nth > 1 ? ` ${nth} 個` : ""}見つかりません`,
+    ),
+  );
 }
 
 /** The first place the words can be seen; hidden ones, such as in a closed dialog, do not count. */
@@ -49,7 +65,12 @@ async function act(page: Page, action: Record<string, unknown>): Promise<void> {
   if (verb === "click") {
     const [name, nth] = Array.isArray(arg) ? arg : [arg];
     if (nth !== undefined && !(Number.isInteger(nth) && nth > 0))
-      throw new Error("click: [名前, 何番目] の何番目は、1 からの数です");
+      throw new Error(
+        t(
+          "In click: [name, which], which is a number from 1",
+          "click: [名前, 何番目] の何番目は、1 からの数です",
+        ),
+      );
     return (await find(page, String(name), ["button", "link", "text"], nth)).click();
   }
   if (verb === "check") return (await find(page, String(arg), ["checkbox", "label"])).check();
@@ -61,7 +82,12 @@ async function act(page: Page, action: Record<string, unknown>): Promise<void> {
     );
   }
   if (verb === "press") return page.keyboard.press(String(arg));
-  throw new Error(`知らない操作 ${verb}（click / fill / check / uncheck / press）`);
+  throw new Error(
+    t(
+      `Unknown action ${verb} (click / fill / check / uncheck / press)`,
+      `知らない操作 ${verb}（click / fill / check / uncheck / press）`,
+    ),
+  );
 }
 
 /**
@@ -85,27 +111,34 @@ export function webDriver(command: string, cwd: string): Driver {
             opened = true;
           }
           for (const a of (x.do ?? []) as unknown[])
-            await act(page, asRecord(a, "input.do の操作"));
+            await act(page, asRecord(a, t("an action of input.do", "input.do の操作")));
           return page;
         },
         async check(expected) {
           const want = asRecord(expected, "output");
           const unknown = Object.keys(want).filter((k) => !["see", "not_see"].includes(k));
           if (unknown.length > 0)
-            return `output に知らない項目 ${unknown.join(", ")}（see / not_see）`;
+            return t(
+              `unknown keys in output: ${unknown.join(", ")} (see / not_see)`,
+              `output に知らない項目 ${unknown.join(", ")}（see / not_see）`,
+            );
           const out: string[] = [];
-          for (const t of (want.see ?? []) as string[]) {
+          for (const word of (want.see ?? []) as string[]) {
             try {
-              await visible(page, t).waitFor({ state: "visible", timeout: 3000 });
+              await visible(page, word).waitFor({ state: "visible", timeout: 3000 });
             } catch {
-              out.push(`見えるはずの「${t}」が見えません`);
+              out.push(
+                t(`"${word}" should be seen and is not`, `見えるはずの「${word}」が見えません`),
+              );
             }
           }
-          for (const t of (want.not_see ?? []) as string[]) {
+          for (const word of (want.not_see ?? []) as string[]) {
             try {
-              await visible(page, t).waitFor({ state: "hidden", timeout: 3000 });
+              await visible(page, word).waitFor({ state: "hidden", timeout: 3000 });
             } catch {
-              out.push(`見えないはずの「${t}」が見えています`);
+              out.push(
+                t(`"${word}" should not be seen and is`, `見えないはずの「${word}」が見えています`),
+              );
             }
           }
           return out.length > 0 ? out.join("\n") : undefined;

@@ -1,3 +1,4 @@
+import { t } from "../say.ts";
 import { asRecord, differences } from "./compare.ts";
 import type { Driver, Session } from "./driver.ts";
 import { startServer } from "./process.ts";
@@ -17,7 +18,8 @@ export function httpDriver(command: string, cwd: string): Driver {
       return {
         async send(input) {
           const req = asRecord(input, "input") as unknown as Request;
-          if (typeof req.path !== "string") throw new Error("input.path がありません");
+          if (typeof req.path !== "string")
+            throw new Error(t("input.path is missing", "input.path がありません"));
           const headers: Record<string, string> = { ...req.headers };
           let body: string | undefined;
           if (req.body !== undefined) {

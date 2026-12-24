@@ -9,6 +9,7 @@ import {
 } from "../core/case.ts";
 import { run } from "../exec.ts";
 import { commitOnto, fetch, mergeCommit, moveBranch, sharedTip, tip, userName } from "../git.ts";
+import { t } from "../say.ts";
 import type { Host } from "./host.ts";
 
 /** Local mode: cases, the queue and reviews are files in git under .cupola/. */
@@ -37,7 +38,7 @@ export function localHost(root: string, base: string): Host {
       await fetch(root);
       const at = await sharedTip(root, base);
       const r = await run("git", ["show", `${at}:${casePath(n)}`], { cwd: root });
-      if (r.code !== 0) throw new Error(`ケース ${n} がありません`);
+      if (r.code !== 0) throw new Error(t(`There is no case ${n}`, `ケース ${n} がありません`));
       return parseCase(r.stdout).text;
     },
     incoming: async () => [],
@@ -52,15 +53,28 @@ export function localHost(root: string, base: string): Host {
         [baseName, from, await sharedTip(root, baseName)],
       ])
         if (seen !== now)
-          throw new Error(`${name} が動いたので、もう一度 cupola merge してください`);
+          throw new Error(
+            t(
+              `${name} has moved. Run cupola merge again`,
+              `${name} が動いたので、もう一度 cupola merge してください`,
+            ),
+          );
       const commit = await mergeCommit(root, from, at, `Merge ${branch}`);
       if (!commit) {
         throw new Error(
-          `${branch} は ${baseName} とぶつかります。先にエピックのブランチへ ${baseName} を取り込んでください`,
+          t(
+            `${branch} conflicts with ${baseName}. Merge ${baseName} into the epic's branch first`,
+            `${branch} は ${baseName} とぶつかります。先に ${baseName} をエピックのブランチへマージしてください`,
+          ),
         );
       }
       if (!(await moveBranch(root, baseName, from, commit))) {
-        throw new Error(`${baseName} が動いたので、もう一度 cupola merge してください`);
+        throw new Error(
+          t(
+            `${baseName} has moved. Run cupola merge again`,
+            `${baseName} が動いたので、もう一度 cupola merge してください`,
+          ),
+        );
       }
     },
   };

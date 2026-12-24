@@ -42,7 +42,7 @@ test("a merged pull request's status comment says it was merged", async () => {
       { number: 5, html_url: "u", body: "b", state: "closed", draft: false, merged_at: "t" },
     ],
     "GET repos/o/r/issues/5/comments": [
-      { id: 9, body: "**マージの合図待ち**\n\n<!-- cupola:status -->" },
+      { id: 9, body: "**Waiting for the word to merge**\n\n<!-- cupola:status -->" },
     ],
   });
   const path = process.env.PATH;
@@ -55,7 +55,7 @@ test("a merged pull request's status comment says it was merged", async () => {
       title: "t",
       brief: "b",
       meets: undefined,
-      status: "**マージ済み**",
+      status: "**Merged**",
       ready: false,
       merged: true,
     });
@@ -70,7 +70,7 @@ test("a merged pull request's status comment says it was merged", async () => {
     (c) => c.args[2] === "PATCH" && c.args[3] === "repos/o/r/issues/comments/9",
   );
   assert.ok(edit, "the status comment is edited");
-  assert.match(JSON.parse(edit.input).body, /マージ済み/);
+  assert.match(JSON.parse(edit.input).body, /Merged/);
   assert.ok(!calls.some((c) => c.args[0] === "pr"), "a merged pull request is not made ready");
   assert.ok(!calls.some((c) => c.args[2] === "POST"), "nothing new is opened");
 });
@@ -89,7 +89,7 @@ test("reviews given on the pull request come in with their ids, empty shells lef
       {
         id: 1,
         state: "COMMENTED",
-        body: "ボタンが小さい",
+        body: "the button is small",
         commit_id: "h1",
         submitted_at: "t1",
         user,
@@ -98,7 +98,7 @@ test("reviews given on the pull request come in with their ids, empty shells lef
       {
         id: 3,
         state: "CHANGES_REQUESTED",
-        body: "直して",
+        body: "fix it",
         commit_id: "h1",
         submitted_at: "t3",
         user,
@@ -113,7 +113,7 @@ test("reviews given on the pull request come in with their ids, empty shells lef
       },
     ],
     "GET repos/o/r/pulls/5/comments": [
-      { id: 7, body: "ここ", path: "a.js", line: 3, commit_id: "h1", created_at: "t2", user },
+      { id: 7, body: "here", path: "a.js", line: 3, commit_id: "h1", created_at: "t2", user },
     ],
   });
   const path = process.env.PATH;
@@ -123,10 +123,10 @@ test("reviews given on the pull request come in with their ids, empty shells lef
     assert.deepEqual(
       got.map((h) => [h.said.kind, h.said.text, h.ref]),
       [
-        ["comment", "ボタンが小さい", "review-1"],
-        ["request-changes", "直して", "review-3"],
+        ["comment", "the button is small", "review-1"],
+        ["request-changes", "fix it", "review-3"],
         ["comment", "looks good", "review-4"],
-        ["comment", "a.js:3: ここ", "comment-7"],
+        ["comment", "a.js:3: here", "comment-7"],
       ],
     );
   } finally {
@@ -143,7 +143,7 @@ test("a review taken in twice is recorded once", async () => {
   await g("commit", "-q", "--allow-empty", "-m", "start");
   const said: Event = {
     kind: "comment",
-    text: "ボタンが小さい",
+    text: "the button is small",
     by: "koro",
     at: "2026-12-20T01:00:00Z",
     ref: "review-1",
@@ -158,7 +158,7 @@ test("a review taken in twice is recorded once", async () => {
   // A review given on the pull request after reviews were taken in is about the work before them.
   const work = (await g("rev-parse", "HEAD~1")).stdout.trim();
   assert.equal(await workAt(repo, epicOf(1, "x"), at), work);
-  await g("commit", "-q", "--allow-empty", "-m", "refactor: 直す所なし");
+  await g("commit", "-q", "--allow-empty", "-m", "refactor: nothing to fix");
   const empty = (await g("rev-parse", "HEAD")).stdout.trim();
   assert.equal(await workAt(repo, epicOf(1, "x"), empty), empty);
 });
@@ -222,9 +222,9 @@ test("a pull request closed without merging is not picked up again", async () =>
 });
 
 test("a retired window says why and is closed, once", async () => {
-  const { calls } = await callsWith([pull("open")], (h) => h.retire("epic/1-x", "**本実装中**"));
+  const { calls } = await callsWith([pull("open")], (h) => h.retire("epic/1-x", "**Being built**"));
   const said = calls.find((c) => c.args[3] === "repos/o/r/issues/5/comments" && c.input !== "");
-  assert.match(said?.input ?? "", /本実装中/);
+  assert.match(said?.input ?? "", /Being built/);
   const closing = calls.find((c) => c.args[2] === "PATCH" && c.args[3] === "repos/o/r/pulls/5");
   assert.deepEqual(JSON.parse(closing?.input ?? "{}"), { state: "closed" });
   const again = await callsWith([pull("closed")], (h) => h.retire("epic/1-x", "s"));
@@ -254,11 +254,14 @@ test("a case is read with the title a person gave it, and with its own title onc
     });
     return result;
   };
-  assert.equal(await read("何回も戻したい", "今は一回だけ"), "何回も戻したい\n\n今は一回だけ");
-  assert.equal(await read("何回も戻したい", null), "何回も戻したい");
   assert.equal(
-    await read("戻したい", "## 何をしたいか\n\n戻したい"),
-    "## 何をしたいか\n\n戻したい",
+    await read("Undo many times", "Only once today"),
+    "Undo many times\n\nOnly once today",
+  );
+  assert.equal(await read("Undo many times", null), "Undo many times");
+  assert.equal(
+    await read("Undo it", "## What I want to do\n\nUndo it"),
+    "## What I want to do\n\nUndo it",
   );
 });
 

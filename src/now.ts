@@ -1,5 +1,5 @@
 import { branchOf, captureOf, prototypeOf } from "./core/epic.ts";
-import { describeQuestion, describeWords, openQuestions, toDoAt } from "./core/flow.ts";
+import { describeQuestion, describeWords, openQuestions, type Stage, toDoAt } from "./core/flow.ts";
 import {
   awaitsCapture,
   type Ctx,
@@ -8,9 +8,14 @@ import {
   isBehind,
   workplaceOf,
 } from "./epics.ts";
+import { t } from "./say.ts";
 
-const NAMES = { "use-case": "ユースケース", behavior: "ふるまい", finish: "仕上がり" };
-const DECIDED = { true: "はい", false: "いいえ" };
+const stageName = (stage: Stage) =>
+  ({
+    "use-case": t("the use case stage", "ユースケースのステージ"),
+    behavior: t("the behavior stage", "ふるまいのステージ"),
+    finish: t("the finish stage", "仕上がりのステージ"),
+  })[stage];
 
 /**
  * Where an epic stands and what the AI does next, from the record alone: whoever picks it up, in
@@ -18,56 +23,118 @@ const DECIDED = { true: "はい", false: "いいえ" };
  */
 export async function describeNow(ctx: Ctx, f: Facts, look = false): Promise<string> {
   const { state, epic } = f;
-  if (f.merged) return `${epic.id} はマージされています`;
-  if (!f.sealed) return `${epic.id} はまだエピックではありません（cupola epic で封じます）`;
-  const lines = [`${epic.id}: ${NAMES[state.stage]}の段（版 ${f.head.slice(0, 7)}）`];
+  if (f.merged) return t(`${epic.id} is merged`, `${epic.id} はマージされています`);
+  if (!f.sealed)
+    return t(
+      `${epic.id} is not an epic yet (cupola epic makes it one)`,
+      `${epic.id} はまだエピックではありません（cupola epic でエピックになります）`,
+    );
+  const lines = [
+    t(
+      `${epic.id}: ${stageName(state.stage)} (version ${f.head.slice(0, 7)})`,
+      `${epic.id}: ${stageName(state.stage)}（バージョン ${f.head.slice(0, 7)}）`,
+    ),
+  ];
   const answered = state.questions.filter((q) => q.state === "answered");
   if (state.stage === "behavior" && answered.length > 0)
     lines.push(
       "",
-      "答えのある問い:",
+      t("Questions with an answer:", "答えのある問い:"),
       ...answered.map((q) => {
-        const said = q.agree === undefined ? "" : DECIDED[`${q.agree}`];
-        return `${describeQuestion(q)}\n   → ${[said, q.answer].filter((x) => x).join("。")}`;
+        const said = q.agree === undefined ? "" : q.agree ? t("Yes", "はい") : t("No", "いいえ");
+        return `${describeQuestion(q)}\n   → ${[said, q.answer].filter((x) => x).join(t(". ", "。"))}`;
       }),
     );
   if (openQuestions(state).length > 0)
-    lines.push("", "答えを待っている問い:", ...openQuestions(state).map(describeQuestion));
+    lines.push(
+      "",
+      t("Questions waiting for an answer:", "答えを待っている問い:"),
+      ...openQuestions(state).map(describeQuestion),
+    );
   const todo = toDoAt(state.stage, f.events);
-  if (todo.length > 0) lines.push("", "この段で応えること:", ...todo.map((t) => `- ${t}`));
+  if (todo.length > 0)
+    lines.push(
+      "",
+      t("To be done at this stage:", "このステージで応えること:"),
+      ...todo.map((t) => `- ${t}`),
+    );
   if (state.unsorted.length > 0)
-    lines.push("", `人の言葉（${state.unsorted.length} 件）:`, describeWords(state.unsorted));
-  return [...lines, "", `次: ${await nextOf(ctx, f, look)}`].join("\n");
+    lines.push(
+      "",
+      t(`What people said (${state.unsorted.length}):`, `人の言葉（${state.unsorted.length} 件）:`),
+      describeWords(state.unsorted),
+    );
+  return [...lines, "", `${t("Next", "次")}: ${await nextOf(ctx, f, look)}`].join("\n");
 }
 
 async function nextOf(ctx: Ctx, f: Facts, look: boolean): Promise<string> {
   const { state, epic } = f;
   const wt = look
-    ? ((await foundWorktree(ctx, f.branch)) ?? `cupola status ${epic.id} が作るワークツリー`)
+    ? ((await foundWorktree(ctx, f.branch)) ??
+      t(
+        `the worktree cupola status ${epic.id} makes`,
+        `cupola status ${epic.id} が作るワークツリー`,
+      ))
     : await workplaceOf(ctx, f);
   if (state.unsorted.length > 0)
-    return `言葉を全部読み、cupola sort <none | use-case | behavior | finish> -n ${state.unsorted.length} -c "どうするか" で振り分けます（cupola-sort）`;
+    return t(
+      `read every word, then sort them with cupola sort <none | use-case | behavior | finish> -n ${state.unsorted.length} -c "what you will do" (cupola-sort)`,
+      `言葉を全部読み、cupola sort <none | use-case | behavior | finish> -n ${state.unsorted.length} -c "どうするか" で振り分けます（cupola-sort）`,
+    );
   if (state.stage === "behavior") {
-    if (openQuestions(state).length > 0) return "cupola wait で答えを待ちます";
+    if (openQuestions(state).length > 0)
+      return t("wait for the answers with cupola wait", "cupola wait で答えを待ちます");
     if (await awaitsCapture(ctx, epic))
-      return `今の動きの書き起こし（${captureOf(epic)}）を人が認め、${ctx.base} に入るのを待ちます。入ったら ${wt} に ${ctx.base} を取り込みます（cupola-behavior）`;
+      return t(
+        `wait for a person to accept what was written down of today's behavior (${captureOf(epic)}) and for it to be merged into ${ctx.base}. Then merge ${ctx.base} into ${wt} (cupola-behavior)`,
+        `今の動きの書き起こし（${captureOf(epic)}）を人が認め、${ctx.base} にマージされるのを待ちます。マージされたら、${ctx.base} を ${wt} にマージします（cupola-behavior）`,
+      );
     const prototype = await foundWorktree(ctx, prototypeOf(epic));
     // Such as what was just written down of the product as it is: the behavior starts from there.
     const behind = await isBehind(ctx, f);
     return [
-      ...(behind ? [`${ctx.base} が先に進んでいます。先に ${wt} に取り込みます`] : []),
-      `${wt}（${branchOf(epic)}）でふるまいを詰め、cupola settle で固定します（cupola-behavior）`,
-      ...(prototype ? [`触って合意したプロトタイプ: ${prototype}`] : []),
+      ...(behind
+        ? [
+            t(
+              `${ctx.base} has gone on. First merge it into ${wt}`,
+              `${ctx.base} が先に進んでいます。先に ${wt} へマージします`,
+            ),
+          ]
+        : []),
+      t(
+        `work out the behavior in ${wt} (${branchOf(epic)}) and settle it with cupola settle (cupola-behavior)`,
+        `${wt}（${branchOf(epic)}）でふるまいを詰め、cupola settle で固定します（cupola-behavior）`,
+      ),
+      ...(prototype
+        ? [
+            t(
+              `The prototype that was touched and agreed on: ${prototype}`,
+              `触って合意したプロトタイプ: ${prototype}`,
+            ),
+          ]
+        : []),
     ].join("\n");
   }
   const behind = state.stage === "finish" && (await isBehind(ctx, f));
   if (behind && (state.finish === f.head || state.offered !== f.head))
-    return `${ctx.base} が先に進んでいます。${wt} に取り込み、cupola wait で出します（cupola-build）`;
+    return t(
+      `${ctx.base} has gone on. Merge it into ${wt} and offer that with cupola wait (cupola-build)`,
+      `${ctx.base} が先に進んでいます。${wt} へマージし、cupola wait で出します（cupola-build）`,
+    );
   if (state.stage === "finish" && state.finish === f.head)
-    return `人が cupola merge ${epic.id} するのを、cupola wait で待ちます`;
+    return t(
+      `wait with cupola wait until a person runs cupola merge ${epic.id}`,
+      `人が cupola merge ${epic.id} するのを、cupola wait で待ちます`,
+    );
   if (state.offered === f.head)
-    return `cupola wait で合意を待ちます${behind ? `（${ctx.base} が先に進んだので、マージの前に取り込みが要ります）` : ""}`;
+    return `${t("wait for the agreement with cupola wait", "cupola wait で合意を待ちます")}${behind ? t(` (${ctx.base} has gone on and has to be merged in before the epic can be merged)`, `（${ctx.base} が先に進んだので、エピックをマージする前に、それをマージする必要があります）`) : ""}`;
   return state.stage === "use-case"
-    ? `${wt} でプロトタイプを作り、cupola wait で出します（cupola-prototype）`
-    : `${wt} でテストから本実装を作り、cupola wait で出します（cupola-build）`;
+    ? t(
+        `build the prototype in ${wt} and offer it with cupola wait (cupola-prototype)`,
+        `${wt} でプロトタイプを作り、cupola wait で出します（cupola-prototype）`,
+      )
+    : t(
+        `build the real thing from the tests in ${wt} and offer it with cupola wait (cupola-build)`,
+        `${wt} でテストから本実装を作り、cupola wait で出します（cupola-build）`,
+      );
 }

@@ -1,37 +1,37 @@
 ---
 name: quintael-quint
-description: AEL の要件のうち状態や順番が絡むものを Quint のモデルに書く（あれば直す）。別の AI に AEL と照合させ、合うまで直す。quintael-ael の次に使う。
+description: Model in Quint the AEL requirements that depend on state or order, or change the model there is. Have another agent compare it with AEL, and fix it until they agree. Use after quintael-ael.
 ---
 
-# Quint に書く
+# Writing in Quint
 
-モデルは**要件**を動く形にしたもの。実装の写しではない。実装のコードは読まない（もう動いている製品を書き起こすときだけは別で、スキル quintael-capture に従う）。
+A model is the **requirements** in a form that runs. It is not a copy of the implementation, so do not read that code. (The one exception is writing down a product that already runs: follow the skill quintael-capture there.) Names and comments in a model are always in English, whatever the languages in the settings.
 
-## 書く範囲
+## What to model
 
-書くのは、前に何が起きたかで結果が変わる要件。変わらないように見えても、まず状態と操作で表せないかを考える。文言や一回の計算のように、状態にしても調べることが増えないものは書かない。モデルにしない性質（`Invariant`）には、理由を AEL に書く。書かないと `check` がエラーにする。
+Model the requirements whose outcome depends on what happened before. If one does not seem to, first consider whether it can be put as state and operations. Leave out what gives nothing more to look into as state, such as wording or a single calculation. For an invariant (`Invariant`) you leave out, write the reason in AEL; without one, `check` reports an error.
 
 ```python
 impl.Bind(ref.invariant("price_with_tax")) {
-    unverified = [impl.Gap { reason = "一回の計算で決まり、状態が絡まない" }]
+    unverified = [impl.Gap { reason = "Settled by one calculation; no state is involved" }]
 }
 ```
 
-要件（`Requirement`）のうちモデルにしなかったものは、理由と一緒に控えて報告する。
+Note the requirements (`Requirement`) you did not model, with the reason, and report them.
 
-モデルは小さく分ける。分け方は、約束がどこまでまたがるかで決める。
+Keep models small. How far an invariant reaches decides where to split them.
 
-| 関係 | 書き方 |
+| How they relate | How to write them |
 |---|---|
-| 絡まない | 別々のモデル |
-| 相手の結果だけが要る | 別々のまま、「支払いが成功した」「失敗した」を操作にする |
-| 約束が両方にまたがる | 二つを import する小さなモデルを足し、またがる約束だけを書く（テストケースは作られない） |
+| Not at all | Separate models |
+| One needs only the outcome of the other | Separate models, with "payment succeeded" and "payment failed" as operations |
+| An invariant spans both | Add a small model that imports the two, with only what spans them (it gets no test cases) |
 
-変数の名前は、モデルをまたいで重ねない。import したときにぶつかる。引数に使う集合は、import したものも自分の名前で定義し直す（`pure val WHO = NAMES`）。
+Use each variable name in one model only: they clash when imported. For the sets that arguments are picked from, give even imported ones a name of their own (`pure val WHO = NAMES`).
 
-## 書く形
+## The form
 
-`.quintael/models/<名前>.qnt`（モジュール名も同じ。一つのファイルに一つ。隣のファイルは `import seat as S from "./seat"` で読める）:
+`.quintael/models/<name>.qnt`, with one module of the same name. A file beside it can be read with `import seat as S from "./seat"`.
 
 ```quint
 module seat {
@@ -48,21 +48,21 @@ module seat {
     if (holder == who) all { holder' = "", result' = Ok }
     else all { holder' = holder, result' = NotYours }
 
-  // 守る約束（AEL の invariant.taken_by_someone）
+  // Always holds (invariant.taken_by_someone in AEL)
   invariant takenBySomeone = result == Taken implies holder != ""
-  // 一度は起きるはずの場面（AEL の requirement.take_a_seat）
+  // A scene that must come about at least once (requirement.take_a_seat in AEL)
   observation someoneWaits = result == Taken
 
-  // 外からできること
+  // What can be done from outside
   action step = { nondet who = PEOPLE.oneOf() any { take(who), leave(who) } }
 }
 ```
 
-- `step` には、名前を付けた集合から値を選ぶこと（`nondet`）と、操作を並べることだけを書く。条件や代入は操作の中に書く。
+- `step` only picks values from sets that have a name (`nondet`) and lists operations. Conditions and assignments go inside the operations.
 
-## AEL に対応を書く
+## Linking it in AEL
 
-対応の正本は AEL。モデルで確かめる要件と性質の全部に、`verified_by` を書く。
+The links live in AEL. Write a `verified_by` for every requirement and invariant that the model checks.
 
 ```python
 # .ael/seat.k
@@ -74,31 +74,31 @@ impl.Bind(ref.invariant("taken_by_someone")) {
 }
 ```
 
-- 二つ目の引数には、モデルでの名前だけを書く。性質にはいつも成り立つ約束（`invariant`）、要件には一度は起きるはずの場面（`observation`）。場面が二つ以上なら `impl.file` を並べる。
-- **要件のファイル自身を、その中の最初の一つに挙げる**（上の `impl.file(".ael/seat.k")`）。ファイルごとに一回でよい。どの要件の文が変わっても気づくため。
-- import される共通のファイルも、どれかの `verified_by` に挙げる。
+- The second argument is just the name in the model: for an `Invariant`, an `invariant`; for a `Requirement`, an `observation`, a scene that must come about at least once. For several scenes, list several `impl.file`.
+- **Name the file of requirements itself in the first of its entries** (`impl.file(".ael/seat.k")` above). Once per file is enough. That way a change to the text of any requirement in it is noticed.
+- Name shared files that are imported in some `verified_by`, too.
 
-## 書き方の決まり
+## Rules
 
-- **操作はいつでもできるようにする。** 「ボタンが出ていないから押せない」と仮定しない。画面を開いたまま状況が変わることもある。できないときは、断る結果を返す。
-- **操作や `init` の中で値を選ばない**（`nondet`、`oneOf`）。引数にして、`step` で選ぶ。
-- **変数や引数に、Quint の組み込みの名前を使わない**（`head`、`tail`、`to`、`next`、`item`、`size`、`length`、`keys`、`get`、`set`、`put`、`map`、`filter`、`select`、`contains`、`exists`、`range`、`indices`、`field`、`fields`、`with`、`in`、`fail`、`run`、`type` など）。`QNT101` で読めなくなる。今の版は `version`、行き先は `goal` のように言い換える。
-- 時間は「期限が過ぎる」のような操作にする。長さそのものはモデルに入らないので、控えに書く。長さの大小で結果が変わるなら（2 秒と 3 秒のどちらが先か、など）、1、2、3 のような小さい目盛りで数え、時間がたつことを操作にする。
-- 値の範囲は、ぶつかり合いが起きる最小にする。在庫が 1 個だと「2 個目が漏れる」穴は見えない。人は、取り合いに負ける人が出る数にする。
-- 要件の場面には、断られる所や端の所を選ぶ。**人に聞いて決めた所も場面にする。**場面にしたものは、`generate` が作った手順に出てくれば、どれも一本はテストケースに入る。
-- 「消し忘れると困る」のように、今の変数だけでは言えない場面は、そのための変数を足してよい。製品とは比べない。
-- めったに起きない場面は、選ぶ値の集合を小さくする、続けて起きるだけの操作を一つにまとめる、で起きやすくする。`step` に同じ操作を二度並べても変わらない。一度も起きないなら、穴が無いことも信用できない。
+- **Every operation can happen at any time.** Do not assume "the button is not shown, so it cannot be pressed": things can change while a page is open. When it cannot be done, return a result that says it was refused.
+- **Do not pick values inside operations or `init`** (`nondet`, `oneOf`). Make them arguments, and pick them in `step`.
+- **Do not call a variable or an argument by a name that Quint has built in** (`head`, `tail`, `to`, `next`, `item`, `size`, `length`, `keys`, `get`, `set`, `put`, `map`, `filter`, `select`, `contains`, `exists`, `range`, `indices`, `field`, `fields`, `with`, `in`, `fail`, `run`, `type` and others). The model then cannot be read, often with `QNT101`. Use another word, such as `version` for the current one, or `goal` for where something goes.
+- Make time an operation, such as "the deadline passes". Its length does not go into the model, so note it. If which of two lengths is longer changes the outcome (2 seconds or 3, say), count in small ticks such as 1, 2, 3, and make the passing of time an operation.
+- Keep sets of values as small as they can be while things still collide. With 1 item in stock, a second one lost cannot be seen. Have enough people that someone loses out.
+- As scenes, choose where something is refused, and the edges. **Make a scene of whatever a person decided when you asked, too.** Each scene is in at least one test case, provided it comes about in the runs `generate` makes.
+- If the variables there are cannot tell a scene ("this was not cleaned up"), you may add one for it. It is not compared with the product.
+- To make a rare scene more likely, pick from smaller sets, or make one operation of those that only ever follow each other. Listing an operation twice in `step` changes nothing. While a scene never comes about, finding nothing broken means little.
 
-## 照合
+## Comparing it with AEL
 
-1. モデルを書いた文脈を持たない**別のエージェント**に、AEL の要件とモデルだけを渡し、次を挙げさせる。
-   - モデルに無い要件
-   - 要件に無いのにモデルが決めている振る舞い
-   - 意味がずれている所（「以内」と「未満」、「誰でも」と「本人だけ」など）。それぞれ、食い違う具体的な手順を付ける
-2. モデルの間違いなら直して、1 に戻る。
-3. 要件が黙っている所をモデルが決めていたら、消さずに スキル quintael の「穴が出たら」で扱う。
-4. 3 回直しても合わないなら、要件があいまいな合図。食い違う手順を見せて人に聞く。
+1. Give **another agent**, one that has not seen how the model was written, only the requirements in AEL and the model. Tell it that a file of requirements names itself in `verified_by` on purpose, so that changes to it are noticed. Have it list:
+   - requirements that are not in the model
+   - behavior that the model decides and the requirements do not mention
+   - differences in meaning ("within" and "before", "anyone" and "only the owner"), each with concrete steps where the two part
+2. If the model is wrong, fix it and go back to 1.
+3. If the model decides something the requirements leave open, do not remove it: follow "When something breaks" in the skill quintael.
+4. If they still do not agree after three rounds, the requirements are probably ambiguous. Show a person the steps where they part, and ask.
 
-## 次
+## Next
 
-**`quintael check` を流し、最後に出る「次」に従う。**直した要件とモデルは、pin するまでエラーに出る。直していないものが混じっていたら、うっかり変えているので戻す。
+**Run `quintael check`, and do what "Next" at the end says.** Requirements and models you changed are listed as errors until they are pinned. If one you did not mean to change is among them, you changed it by accident: put it back.

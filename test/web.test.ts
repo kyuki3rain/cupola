@@ -6,9 +6,9 @@ import { test } from "node:test";
 import { SetupError } from "../src/runner/driver.ts";
 import { webDriver } from "../src/runner/web.ts";
 
-const PAGE = `<dialog><a href="#menu">ホーム</a><p>下書き</p></dialog>
-<nav><a href="#top" onclick="document.title = 'clicked'">ホーム</a></nav><p>一覧</p>
-<button onclick="this.after('一つ目')">パネル</button><button onclick="document.getElementById('said').textContent = '二つ目'">パネル</button><p id="said">まだ</p>`;
+const PAGE = `<dialog><a href="#menu">Home</a><p>Draft</p></dialog>
+<nav><a href="#top" onclick="document.title = 'clicked'">Home</a></nav><p>List</p>
+<button onclick="this.after('first')">Panel</button><button onclick="document.getElementById('said').textContent = 'second'">Panel</button><p id="said">not yet</p>`;
 
 test("words count as seen when any of them can be seen", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "cupola-web-"));
@@ -27,13 +27,22 @@ test("words count as seen when any of them can be seen", async (t) => {
     });
     if (!session) return t.skip("no browser here");
     try {
-      const out = await session.send({ do: [{ click: "ホーム" }] });
-      assert.equal(await session.check({ see: ["ホーム"], not_see: ["下書き"] }, out), undefined);
-      assert.match((await session.check({ see: ["下書き"] }, out)) ?? "", /見えません/);
-      assert.match((await session.check({ not_see: ["ホーム"] }, out)) ?? "", /見えています/);
-      const second = await session.send({ do: [{ click: ["パネル", 2] }] });
-      assert.equal(await session.check({ see: ["二つ目"] }, second), undefined);
-      await assert.rejects(session.send({ do: [{ click: ["パネル", 3] }] }), /3 個見つかりません/);
+      const out = await session.send({ do: [{ click: "Home" }] });
+      assert.equal(await session.check({ see: ["Home"], not_see: ["Draft"] }, out), undefined);
+      assert.match(
+        (await session.check({ see: ["Draft"] }, out)) ?? "",
+        /should be seen and is not/,
+      );
+      assert.match(
+        (await session.check({ not_see: ["Home"] }, out)) ?? "",
+        /should not be seen and is/,
+      );
+      const second = await session.send({ do: [{ click: ["Panel", 2] }] });
+      assert.equal(await session.check({ see: ["second"] }, second), undefined);
+      await assert.rejects(
+        session.send({ do: [{ click: ["Panel", 3] }] }),
+        /not on the screen 3 times/,
+      );
     } finally {
       await session.close();
     }

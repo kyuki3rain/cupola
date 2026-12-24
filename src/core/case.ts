@@ -1,4 +1,5 @@
 import { parseDocument, stringify } from "yaml";
+import { t } from "../say.ts";
 
 export const CASES = ".cupola/cases";
 export const QUEUE = ".cupola/queue.md";
@@ -23,9 +24,11 @@ export function renderCase(number: number, text: string, by: string, at: string)
 
 export function parseCase(source: string): Case {
   const m = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(source);
-  if (!m?.[1]) throw new Error("ケースのファイルの形が違います");
+  if (!m?.[1])
+    throw new Error(t("This is not the shape of a case file", "ケースのファイルの形が違います"));
   const head = parseDocument(m[1]).toJS() as { case?: unknown };
-  if (typeof head.case !== "number") throw new Error("ケースの番号がありません");
+  if (typeof head.case !== "number")
+    throw new Error(t("The case has no number", "ケースの番号がありません"));
   return { number: head.case, text: (m[2] ?? "").trimEnd() };
 }
 
@@ -41,6 +44,6 @@ export function titleOf(text: string): string {
 
 /** Adds a case to the end of the queue; the AI reorders it, people only cut in. */
 export function enqueue(queue: string | undefined, n: number): string {
-  const base = queue ?? "# 着手順\n\n上から着手する。\n\n";
+  const base = queue ?? t("# Queue\n\nTaken from the top.\n\n", "# 着手順\n\n上から着手する。\n\n");
   return `${base}${base.endsWith("\n") ? "" : "\n"}- ${n}\n`;
 }

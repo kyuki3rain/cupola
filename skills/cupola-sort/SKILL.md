@@ -1,41 +1,41 @@
 ---
 name: cupola-sort
-description: Cupola のエピックに届いた人の言葉（指摘・問いへの答え・合意に添えた一言）を読み、どの段から直すかを振り分ける。cupola wait や cupola status が「人の言葉」を出したときに使う。
-argument-hint: "[エピック]"
+description: Reads what people said on a Cupola epic (remarks, answers to questions, words with an agreement) and sorts it by the stage to redo from. Use when cupola wait or cupola status shows what people said.
+argument-hint: "[epic]"
 ---
 
-# 人の言葉を振り分ける
+# Sort what people said
 
-`cupola` が見つからなければ、どのコマンドも `npx cupola` で打つ。
+If `cupola` is not found, run every command as `npx cupola`. Write what people read, `-c` included, in the `language` of `.cupola/config.yaml` (English when it is not set).
 
-言葉は記録されていて、書き換えない。振り分けるまで先へは進めない。`cupola status` でいつでも読める。
+Words are recorded and never rewritten. Nothing goes on until they are sorted. `cupola status` shows them at any time.
 
-## 1. 読む
+## 1. Read
 
-一つずつ、何を伝えたいのかを一文で言い直す。一つに二つの話があれば分ける。直してほしいのか、尋ねているのか、感想かを見分ける。尋ねているなら、動かして確かめてから答える。問いの裏に「こうなると思っていた」があれば、食い違いを疑う。取り違えると体験が変わるときだけ、人に聞く。
+Say again in one sentence what each of them means. Where one holds two matters, take them apart. Tell apart a request for a change, a question and an impression. For a question, run the product and see before answering. If behind the question there is "I thought it would do this", suspect a mismatch. Ask the person only when getting it wrong would change the experience.
 
-## 2. 行き先を決める
+## 2. Decide where it goes
 
-言葉の強さではなく、**何を変えれば応えられるか**で決める。
+Go not by how strong the words are but by **what has to change to answer them**.
 
-| 行き先 | どういうとき |
+| Goes to | When |
 |---|---|
-| `use-case` | 欲しいもの自体が違う。シナリオを変える、足す |
-| `behavior` | 欲しいものは合っていて、どうふるまうかの約束や決まりが変わる。問いへの答えもふつうここ |
-| `finish` | 約束は合っていて、作りや見た目が悪い |
-| `none` | 直すものが無い。尋ねただけ、感想だけ |
+| `use-case` | The thing wanted is different. A scenario changes or is added, or the result of one of its steps does |
+| `behavior` | It is the thing wanted, but a promise or rule about how it behaves changes. Answers to questions usually go here too |
+| `finish` | The promises are right; how it is built or looks is not |
+| `none` | Nothing to change. Only a question, only an impression, or an answer that takes what you proposed as it is |
 
-- 二つ以上あって行き先が違うなら、一番手前の段にする。前の段から順にやり直せば、残りも片づく。
-- 約束を緩めてよいかの問いへの「はい」は、添えられた言葉をよく読む。ほかに直すものが無ければ `none`。「ただし…」と条件が付いていたら `behavior` にし、その条件で案を直して、もう一度 `cupola ask --loosens` で見せる。
-- ケースの言葉に含まれない望みは、このエピックでは直さない。人に確かめてから、その言葉のまま `cupola case` で新しいケースにし、`none` にする。
-- 先の段で応えるものは、先の段へ振り分けてよい（ふるまいの段で「色が薄い」と言われたら `finish`）。いまの段は動かず、その段に来たときに `cupola status` が「この段で応えること」として出す。手前と先が混ざっているなら、手前の段にして `-c` に両方書く。
+- If there are several and they go to different places, take the earliest stage. Redoing from there takes care of the rest.
+- Read closely the words that come with a "yes" to loosening a promise. If they change nothing else, `none`. If a condition comes with them ("but only …"), `behavior`: change the proposal to that condition and show it again with `cupola ask --loosens`.
+- A wish the case does not contain is not dealt with in this epic. After checking with the person, make it a new case in their exact words with `cupola case`, and sort it as `none`.
+- What a later stage will answer may be sorted to that stage (at the behavior stage, "the color is too faint" is `finish`). The stage does not move now; `cupola status` shows it under "To be done at this stage" when that stage comes. If earlier and later are mixed, take the earlier stage and write both in `-c`.
 
 ```sh
-cupola sort behavior -n 2 -c "「15 分は短い」: 30 分にする。「色が薄い」: 本実装で濃くする"
+cupola sort behavior -n 2 -c "\"15 minutes is short\": make it 30. \"The color is faint\": darker in the implementation"
 ```
 
-`-n` は読んだ件数。読んでいる間に増えていたら止まるので、読み直す。`-c` は人が次に触るときに見える。**言葉を一つずつ引き、どうするかを書く**。
+`-n` is how many you read. If more came in while you were reading, it stops: read again. People see `-c` when they next touch it. **Quote the words one by one and write what you will do about each.** For an answer, say which question it was to.
 
-## 3. 続ける
+## 3. Go on
 
-`cupola sort` が出す「次」に従う。`use-case` は直して cupola-prototype の手順 3 から、`behavior` は cupola-behavior、`finish` は cupola-build の手順 3 から。
+Follow the "Next" that `cupola sort` prints. `use-case`: change it, then cupola-prototype from step 3. `behavior`: cupola-behavior. `finish`: cupola-build from step 3.

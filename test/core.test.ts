@@ -7,10 +7,11 @@ import { caseIn, epicOf, hasDecided, renderEpic } from "../src/core/epic.ts";
 import { type Act, type Event, refusal, stateOf, toDoAt } from "../src/core/flow.ts";
 import { parseScenarios } from "../src/core/scenario.ts";
 import { extraOf, statusText } from "../src/core/status.ts";
+import { speak } from "../src/say.ts";
 
 test("a case keeps the words exactly", () => {
-  const text = "完了にしたい。\n\n  インデントもそのまま";
-  const c = parseCase(renderCase(3, text, "ころ", "2026-12-19T00:00:00Z"));
+  const text = "I want it done.\n\n  完了: indented";
+  const c = parseCase(renderCase(3, text, "koro", "2026-12-19T00:00:00Z"));
   assert.deepEqual(c, { number: 3, text });
   assert.equal(nextNumber(["1.md", "2.md", "10.md"]), 11);
   assert.equal(nextNumber([]), 1);
@@ -53,27 +54,27 @@ test("behavior paths name an entrance and a behavior", () => {
 });
 
 test("an epic quotes its case word for word", () => {
-  const md = renderEpic(epicOf(1, "complete-todo"), "一行目\n\n三行目");
-  assert.match(md, /> 一行目\n>\n> 三行目/);
-  assert.throws(() => epicOf(1, "Complete Todo"), /短い名前/);
+  const md = renderEpic(epicOf(1, "complete-todo"), "line one\n\nline three");
+  assert.match(md, /> line one\n>\n> line three/);
+  assert.throws(() => epicOf(1, "Complete Todo"), /short name/);
 });
 
 test("scenarios are numbered lines with indented steps", () => {
   const s = parseScenarios(
-    "# シナリオ\n\n1. 足して消す\n   - add/title: 牛乳\n   - remove/number: 一件目\n説明の行\n2. 空\n",
+    "# Scenarios\n\n1. Add and remove\n   - add/title: milk\n   - remove/number: the first\na line of prose\n2. Empty\n",
   );
   assert.deepEqual(s, [
     {
       number: 1,
-      name: "足して消す",
+      name: "Add and remove",
       steps: [
-        { behavior: "add/title", example: "牛乳" },
-        { behavior: "remove/number", example: "一件目" },
+        { behavior: "add/title", example: "milk" },
+        { behavior: "remove/number", example: "the first" },
       ],
     },
-    { number: 2, name: "空", steps: [] },
+    { number: 2, name: "Empty", steps: [] },
   ]);
-  assert.throws(() => parseScenarios("1. a\n1. b\n"), /二つ/);
+  assert.throws(() => parseScenarios("1. a\n1. b\n"), /two scenarios/);
 });
 
 test("the configuration sets the base branch apart from git's", () => {
@@ -95,14 +96,14 @@ test("the configuration sets the base branch apart from git's", () => {
 });
 
 test("a case's Issue title is its first line of content", () => {
-  assert.equal(titleOf("## 何をしたいか\n\n期限切れを目立たせたい\n"), "期限切れを目立たせたい");
-  assert.equal(titleOf("## 元の一言\n\n> 一言だけ"), "一言だけ");
-  assert.equal(titleOf("そのままの一言"), "そのままの一言");
+  assert.equal(titleOf("## What I want to do\n\nSee what is overdue\n"), "See what is overdue");
+  assert.equal(titleOf("## What was first said\n\n> Just this"), "Just this");
+  assert.equal(titleOf("As it is"), "As it is");
 });
 
-test("the brief says what the AI decided", () => {
-  assert.ok(hasDecided("# ブリーフ\n\n## AI が決めた所\n\nなし\n"));
-  assert.ok(!hasDecided("## AI が決めた所と理由\n"));
+test("the brief says what the AI decided, under a heading in any language", () => {
+  assert.ok(hasDecided("# ブリーフ\n\n<!-- cupola:decided -->\n## AI が決めた所\n\nなし\n"));
+  assert.ok(!hasDecided("## What the AI decided\n"));
 });
 
 const log = (...acts: Act[]): Event[] =>
@@ -113,17 +114,17 @@ const AGREED: Act[] = [
 ];
 const settle = (loosens: boolean) =>
   ({ kind: "settle", version: "v2", pins: "p", loosens }) as const;
-const loosen = { kind: "ask", question: 1, text: "a を緩める", loosens: true } as const;
+const loosen = { kind: "ask", question: 1, text: "loosen a", loosens: true } as const;
 
 // The model has this too, but the test cases made from it seldom get here.
 test("a promise is loosened only on a person's yes, and that yes is good once", () => {
-  assert.match(refusal(stateOf(log(...AGREED)), settle(true), "v2") ?? "", /人の了解/);
+  assert.match(refusal(stateOf(log(...AGREED)), settle(true), "v2") ?? "", /a person's consent/);
   const no = log(...AGREED, loosen, { kind: "answer", question: 1, text: "", agree: false });
-  assert.match(refusal(stateOf(no), settle(true), "v2") ?? "", /人の了解/);
+  assert.match(refusal(stateOf(no), settle(true), "v2") ?? "", /a person's consent/);
   const yes = log(...AGREED, loosen, { kind: "answer", question: 1, text: "", agree: true });
   assert.equal(refusal(stateOf(yes), settle(true), "v2"), undefined);
   const again = log(...yes, settle(true), { kind: "reopen", text: "" });
-  assert.match(refusal(stateOf(again), settle(true), "v3") ?? "", /人の了解/);
+  assert.match(refusal(stateOf(again), settle(true), "v3") ?? "", /a person's consent/);
 });
 
 test("words that came after the ones that were read are still to be sorted", () => {
@@ -131,8 +132,8 @@ test("words that came after the ones that were read are still to be sorted", () 
     { kind: "comment", text: "a" },
     { kind: "comment", text: "b" },
   ] as const;
-  const one = { kind: "sort", to: "none", text: "読んだ", count: 1 } as const;
-  assert.match(refusal(stateOf(log(...said)), one, "v1") ?? "", /今 2 件/);
+  const one = { kind: "sort", to: "none", text: "read", count: 1 } as const;
+  assert.match(refusal(stateOf(log(...said)), one, "v1") ?? "", /said 2 things/);
   // Written at the same time as the second word: the first alone is done with.
   const left = stateOf(log(...said, one)).unsorted;
   assert.deepEqual(
@@ -142,12 +143,12 @@ test("words that came after the ones that were read are still to be sorted", () 
 });
 
 test("what is put off to a later stage is told when that stage comes", () => {
-  const later = { kind: "sort", to: "finish", text: "色を濃く", count: 1 } as const;
-  const word = { kind: "comment", text: "色が薄い" } as const;
+  const later = { kind: "sort", to: "finish", text: "darker", count: 1 } as const;
+  const word = { kind: "comment", text: "too faint" } as const;
   const put = log(...AGREED, word, later);
   assert.equal(stateOf(put).stage, "behavior", "the stage does not move for it");
   const settled = log(...put, settle(false));
-  assert.deepEqual(toDoAt("finish", settled), ["色を濃く"]);
+  assert.deepEqual(toDoAt("finish", settled), ["darker"]);
   assert.deepEqual(toDoAt("behavior", settled), []);
   assert.deepEqual(toDoAt("finish", log(...settled, { kind: "offer", version: "v3" })), []);
 });
@@ -156,12 +157,27 @@ test("a question of yes or no says so, and how to answer it", () => {
   const asked = stateOf(log(...AGREED, loosen));
   const at = { state: asked, merged: false, head: "v1", behind: false };
   assert.match(statusText(at, "1-x"), /--yes/);
-  assert.match(extraOf([], asked), /a を緩める（はい \/ いいえ）/);
-  const plain = stateOf(log(...AGREED, { kind: "ask", question: 1, text: "色は？" }));
+  assert.match(extraOf([], asked), /loosen a \(yes \/ no\)/);
+  const plain = stateOf(log(...AGREED, { kind: "ask", question: 1, text: "Which color?" }));
   assert.doesNotMatch(statusText({ ...at, state: plain }, "1-x"), /--yes/);
 });
 
 test("an epic is called by what the person wants, past the headings of the case", () => {
-  const md = renderEpic(epicOf(3, "x"), "## 何をしたいか\n\n戻したい");
-  assert.equal(titleOf(caseIn(md)), "戻したい");
+  const md = renderEpic(epicOf(3, "x"), "## What I want to do\n\nUndo it");
+  assert.equal(titleOf(caseIn(md)), "Undo it");
+});
+
+test("Cupola speaks Japanese where that is set, and English everywhere else", () => {
+  const said = (language: string) => {
+    speak(parseConfig(`language: ${language}\ndriver: http\nstart: x\n`).language);
+    try {
+      return statusText({ state: stateOf([]), merged: true, head: "v1", behind: false }, "1-x");
+    } finally {
+      speak("en");
+    }
+  };
+  assert.equal(said("ja"), "**マージ済み**");
+  assert.equal(said("en"), "**Merged**");
+  assert.equal(said("fr"), "**Merged**");
+  assert.equal(parseConfig("driver: http\nstart: x\n").language, "en");
 });

@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../exec.ts";
+import { t } from "../say.ts";
 import { asRecord, differences } from "./compare.ts";
 import type { Driver, Session } from "./driver.ts";
 
@@ -21,7 +22,8 @@ export function stdioDriver(command: string, cwd: string): Driver {
         async send(input) {
           const x = asRecord(input, "input");
           const args = (x.args ?? []) as unknown[];
-          if (!Array.isArray(args)) throw new Error("input.args は列です");
+          if (!Array.isArray(args))
+            throw new Error(t("input.args is a list", "input.args は列です"));
           const line = [command, ...args.map((a) => quote(String(a)))].join(" ");
           const r = await run("sh", ["-c", line], {
             cwd,

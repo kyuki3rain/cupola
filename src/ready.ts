@@ -15,6 +15,7 @@ import {
 import { run } from "./exec.ts";
 import { git, isClean, mergeBase } from "./git.ts";
 import { describeResult, green, lastLines } from "./runner/run.ts";
+import { t } from "./say.ts";
 
 export const AEL = ".ael";
 const PINS = `${AEL}/ael.pins`;
@@ -23,9 +24,19 @@ const PINS = `${AEL}/ael.pins`;
 export async function checkedOut(ctx: Ctx, f: Facts): Promise<string> {
   const wt = await workplaceOf(ctx, f);
   if (!(await isClean(wt)))
-    throw new Error(`${wt} に未コミットの変更があります。コミットしてからやり直してください`);
+    throw new Error(
+      t(
+        `${wt} has uncommitted changes. Commit them, then try again`,
+        `${wt} に未コミットの変更があります。コミットしてからやり直してください`,
+      ),
+    );
   if ((await workAt(ctx.root, f.epic, await git(wt, ["rev-parse", "HEAD"]))) !== f.head)
-    throw new Error(`${wt} が ${f.branch} の先頭と違います。取り込んでからやり直してください`);
+    throw new Error(
+      t(
+        `${wt} is not at the tip of ${f.branch}. Merge that in, then try again`,
+        `${wt} が ${f.branch} の先頭と違います。それをマージしてからやり直してください`,
+      ),
+    );
   return wt;
 }
 
@@ -38,7 +49,12 @@ export async function mustHold(ctx: Ctx, wt: string): Promise<void> {
   const r = await run("sh", ["-c", command], { cwd: wt, group: true });
   if (r.code === 0) return;
   console.log(lastLines(`${r.stdout}${r.stderr}`, 40));
-  throw new Error(`ふるまいの確かめ（${command}）が通りません`);
+  throw new Error(
+    t(
+      `The check of the behavior (${command}) does not pass`,
+      `ふるまいの確かめ（${command}）が通りません`,
+    ),
+  );
 }
 
 /**
@@ -53,11 +69,16 @@ export async function mustBeFresh(ctx: Ctx, wt: string): Promise<void> {
   const r = await run("sh", ["-c", command], { cwd: wt, group: true });
   if (r.code !== 0) {
     console.log(lastLines(`${r.stdout}${r.stderr}`, 40));
-    throw new Error(`テストケース作り（${command}）が通りません`);
+    throw new Error(
+      t(`Making the test cases (${command}) fails`, `テストケース作り（${command}）が通りません`),
+    );
   }
   if (!(await isClean(wt)))
     throw new Error(
-      "テストケースが古いままでした。作り直したので、git diff で見てコミットし、もう一度 cupola settle を打ってください",
+      t(
+        "The test cases were out of date and have been made anew. Look at them with git diff, commit, and run cupola settle again",
+        "テストケースが古いままでした。作り直したので、git diff で見てコミットし、もう一度 cupola settle を打ってください",
+      ),
     );
 }
 
@@ -115,24 +136,45 @@ export async function rewritten(ctx: Ctx, f: Facts): Promise<string[]> {
 export async function mustBeReady(ctx: Ctx, f: Facts): Promise<void> {
   const wt = await checkedOut(ctx, f);
   if (!hasDecided((await briefAt(ctx, f)) ?? ""))
-    throw new Error(`ブリーフに「${DECIDED}」の見出しがありません`);
+    throw new Error(
+      t(
+        `The brief does not have ${DECIDED} above what the AI decided`,
+        `ブリーフの、AI が決めた所の見出しの上に ${DECIDED} がありません`,
+      ),
+    );
   if (f.state.stage === "finish") {
     if (await isBehind(ctx, f))
-      throw new Error(`${ctx.base} が先に進んでいます。${wt} に取り込んでからやり直してください`);
+      throw new Error(
+        t(
+          `${ctx.base} has gone on. Merge it into ${wt}, then try again`,
+          `${ctx.base} が先に進んでいます。${wt} へマージしてからやり直してください`,
+        ),
+      );
     if ((await pinsAt(ctx, f.head)) !== f.state.settled?.pins)
       throw new Error(
-        "固定したふるまいが変わっています。cupola reopen でふるまいの段に戻り、固定し直してください",
+        t(
+          "The settled behavior has changed. Go back to the behavior stage with cupola reopen and settle it again",
+          "固定したふるまいが変わっています。cupola reopen でふるまいのステージに戻り、固定し直してください",
+        ),
       );
     const lost = await lostFromBase(ctx, f);
     if (lost.length > 0)
       throw new Error(
-        `${ctx.base} にある約束が消えています: ${lost.join(", ")}\n取り込みで落としたなら戻し、cupola reopen で固定し直してください`,
+        t(
+          `Promises that are in ${ctx.base} are gone: ${lost.join(", ")}\nIf a merge dropped them, put them back; then settle again after cupola reopen`,
+          `${ctx.base} にある約束が消えています: ${lost.join(", ")}\nマージで落としたなら戻し、cupola reopen で固定し直してください`,
+        ),
       );
     await mustHold(ctx, wt);
   }
   const result = await testCheckout(ctx, wt);
   if (!green(result)) {
     console.log(describeResult(result));
-    throw new Error("通らないものがあるので、まだ先へ進めません");
+    throw new Error(
+      t(
+        "Something does not pass, so this cannot go on yet",
+        "通らないものがあるので、まだ先へ進めません",
+      ),
+    );
   }
 }

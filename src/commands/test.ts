@@ -13,6 +13,7 @@ import {
   runAll,
   runProductTests,
 } from "../runner/run.ts";
+import { t } from "../say.ts";
 
 /**
  * Runs the behaviors, the epic's scenarios and the product's own tests of a checkout; of a
@@ -32,7 +33,9 @@ export async function testCheckout(ctx: Ctx, checkout: string): Promise<Result> 
   const result = await runAll(driver, behaviors, scenarios);
   if (config.test) {
     // It may take minutes, or hang: whoever waits can tell which part is running.
-    console.error(`製品のテストを流しています: ${config.test}`);
+    console.error(
+      `${t("Running the product's tests", "製品のテストを流しています")}: ${config.test}`,
+    );
     result.product = await runProductTests(config.test, checkout);
   }
   return result;

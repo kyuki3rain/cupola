@@ -1,77 +1,77 @@
 ---
 name: cupola-behavior
-description: Cupola のふるまいの段。合意したユースケースから、どんなときも破らない約束を Quintael で詰め、使い心地が変わる所だけ人に聞き、固定する。cupola が「ふるまいの段」と言ったときに使う。
-argument-hint: "[エピック]"
+description: The behavior stage of Cupola - from the agreed use cases, works out with Quintael the promises that hold at all times, asks people only where the experience would change, and settles them. Use when cupola says the epic is at the behavior stage.
+argument-hint: "[epic]"
 ---
 
-# ふるまいを決めて固定する
+# Work out the behavior and settle it
 
-`cupola` が見つからなければ、どのコマンドも `npx cupola` で打つ。
+If `cupola` is not found, run every command as `npx cupola`. Write what people read, the questions included, in the `language` of `.cupola/config.yaml` (English when it is not set). For `.ael/` and models, go by the skill **quintael**.
 
-人はシナリオの流れにだけ合意した。ここでは、触るだけでは気づけない所（順番の入れ替わり、同時、時間切れ、やり直し、端の値）を詰める。**人に聞くのは、答えで使い心地が変わる所だけ。** 一つも無ければ、人を呼ばずに固定してよい。
+People agreed only to the flow of the scenarios. Here you work out what touching does not show: things happening in another order or at once, timeouts, retries, values at the edges. **Ask people only where the answer changes the experience.** If there is nothing like that, settle it without calling anyone.
 
-作業は `.cupola/worktrees/<名前>/`（ブランチ `epic/<名前>`）でする。ここには文書だけがあり、プロトタイプのコードは無い。**プロトタイプのコードは読まない**（動かして確かめるのはよい）。製品のコードもまだ書かない。
+Work in `.cupola/worktrees/<name>/` (branch `epic/<name>`). It holds only the documents, not the prototype's code. **Do not read the prototype's code** (running it to see is fine). Do not write product code yet either.
 
-## 1. Quintael で書くかを決める
+## 1. Decide whether to write it in Quintael
 
-ケースが、前に何が起きたかで結果が変わること、守る約束、権限、計算の決まりのどれかに触れるなら書く。文章や見た目だけの変更なら書かず、手順 4 へ。迷ったら書く。
+Write it if the case touches any of these: results that depend on what happened before, promises to keep, permissions, rules of calculation. If it only changes wording or looks, do not, and go to step 4. When in doubt, write it.
 
-書くなら、ワークツリーで `npx quintael init` を打つ（二度目でも安全。道具はワークツリーごとに要る）。
+If you do, run `npx quintael init` in the worktree (safe to repeat; each worktree needs its tools). If there is no `.quintael/config.yml` yet, add `--language <language>` with the one of `.cupola/config.yaml`. `npx` works inside worktrees.
 
-### 今ある機能を変えるとき
+### When changing something that exists
 
-- **変える所にモデルがまだ無ければ、先に今の動きを書き起こす。** エピックとは別に、ベースブランチから `capture/<エピックの名前>`（例: `capture/3-todo-filter`）のブランチを、`.cupola/worktrees/<エピックの名前>-capture` に切り、そこでスキル **quintael-capture** の手順どおりに進める（この時だけは製品のコードを読む）。範囲は、このケースで変わる結果だけ。まったく新しい機能なら要らない。
-- 書き起こしは、変更より先にベースブランチへ入れる。GitHub モードなら PR、ローカルモードなら会話で見せ、**入れるのは人が認めてから**。人が見つけたバグは直さず、このケースと関係なければ **cupola-case** で控える。
-- 待つ間は `cupola status` がそう言う。入ったら、このワークツリーを消し、エピックのブランチにベースブランチを取り込み、ここへ戻る。ローカルモードでは `git merge --no-ff` で入れる（スカッシュすると、入ったことが分からない）。
-- **モデルがあれば、`impl.Gap` を先に読む**（`quintael check` が理由を出す）。「今は破れている」約束に、この変更が頼るか、破れをひどくするなら、先に直すかを `cupola ask` で聞く。
+- **If what you change has no model yet, first write down what it does today.** Apart from the epic, make a branch `capture/<epic name>` (such as `capture/3-todo-filter`) from the base branch, at `.cupola/worktrees/<epic name>-capture`, and follow the skill **quintael-capture** there (only for this do you read the product's code). Cover only the results this case changes. A wholly new feature does not need it.
+- What was written down goes into the base branch before the change. Show it as a pull request in GitHub mode, in the conversation in local mode, and **merge it only once a person accepts it**. Do not fix bugs a person finds in it; if they have nothing to do with this case, note them with **cupola-case**.
+- `cupola status` says so while you wait. Once it is in, remove that worktree, merge the base branch into the epic's branch, and come back here. In local mode merge it with `git merge --no-ff` (a squash hides that it went in).
+- **If there is a model, read `impl.Gap` first** (`quintael check` prints the reasons). If this change relies on a promise that is broken today, or makes the break worse, ask with `cupola ask` whether to fix it first.
 
-## 2. 詰める
+## 2. Work it out
 
-スキル **quintael** の手順どおりに進める。渡すものは、ケース、シナリオ、ブリーフの「あとで決めること」、`cupola status` に出るもの（この段で応えること、問いと答え）、今ある `.ael/`。
+Follow the skill **quintael**. Give it the case, the scenarios, "To settle later" from the brief, what `cupola status` prints (what is to be done at this stage, questions and answers) and the `.ael/` there is.
 
-**詰める前に、今の製品のテストも読む。** `.ael/` に無い約束が、テストにだけあることがある（「消したあと、写しを残さない」など）。ケースやシナリオとぶつかるものは、前に決めた約束として扱い、ほかの問いと一緒に `cupola ask --loosens` で聞く。固定するとき、`.ael/` を書き換えていなくても `--loosens` を付ける。
+**Before that, read the product's own tests too.** Some promises are only in a test and not in `.ael/` (such as "nothing is kept after a delete"). Treat one that conflicts with the case or a scenario as a promise made before, and ask about it together with the other questions, with `cupola ask --loosens`. When settling, add `--loosens` even if nothing in `.ael/` was rewritten.
 
-Cupola の中では、次だけが違う。
+Only the following is different inside Cupola.
 
-- **人に聞くときは `cupola ask`。** 会話では聞かない。
-- **約束を緩めるとき**（前に決めた要件や約束を消す、弱める）は、先に `cupola ask "…" --loosens` で了解をもらう。何が緩み、そのせいで何が起きうるかを場面で書く。
-- **つなぎのテストは、製品自身のテストに入れる**（`.cupola/config.yaml` の `test` で流れるもの）。`quintael check` は要件とモデルだけを見て、製品は流さない。
-- **探すのは深く、流すのは軽く。** 画面を通して流す製品では一本に何秒もかかるので、`.quintael/config.yml` の `keep` を 10 くらい、`test-steps`（テスト一本の長さ）を 10 くらいから始める。`max-steps`（`check` が探す深さ）は短くしない。浅いと、長い手順でだけ起きる穴を見落とす。
-- **大事な場面は必ず通す。** `quintael generate` は、場面ごとにそれを通るテストの本数を出す。人に聞いて決めた場面と、壊れると困る場面が 0 本なら、案内のとおりに増やすか、次の段で普通のテストを一本書く。ほかの場面は 0 本でもよく、「ここはテストで見ていない」と報告に書く。`observation` には大事な場面だけを挙げ、思いつくものを全部は並べない。
-- つなぎを書くのは次の段。ここでは `check` → `pin` → `generate` まで。`cupola settle` はテストケースを作り直し、差があれば止まる。
+- **Ask people with `cupola ask`**, not in the conversation.
+- **Before loosening a promise** (removing or weakening a requirement or promise made before), get consent with `cupola ask "…" --loosens`. Write as a scene what is loosened and what can happen because of it.
+- **The adapter's test goes into the product's own tests** (the ones `test` in `.cupola/config.yaml` runs). `quintael check` looks only at requirements and models and does not run the product.
+- **Search deep, run light.** Where the product runs through a screen, one test takes seconds, so start with `keep` around 10 and `test-steps` (how long one test is) around 10 in `.quintael/config.yml`. Do not shorten `max-steps` (how deep `check` searches): too shallow, and it misses gaps that only long sequences reach.
+- **Scenes that matter are always covered.** `quintael generate` prints how many tests pass through each scene. If a scene settled by asking a person, or one that would hurt if it broke, has 0, raise the number as it tells you, or write an ordinary test for it at the next stage. Other scenes may have 0; say in the report that no test looks at them. List only scenes that matter in `observation`, not everything you can think of.
+- The adapter is written at the next stage. Here you go as far as `check` → `pin` → `generate`. `cupola settle` makes the test cases anew and stops if they differ.
 
-## 3. 聞く
+## 3. Ask
 
 ```sh
-cupola ask "A さんが確保したまま 15 分たち、B さんが最後の 1 個を注文しました。A さんが開いたままの画面で「支払う」を押したら？" \
-  --option "断る（お勧め。B さんとの約束を守れる）" \
-  --option "ほかに在庫があれば受ける"
+cupola ask "A holds the last item, 15 minutes pass, and B orders it. What happens when A, whose screen is still open, presses Pay?" \
+  --option "Refuse (recommended: it keeps the promise to B)" \
+  --option "Accept if there is other stock"
 cupola wait
 ```
 
-- モデルの言葉でなく、起きる場面で書く。選べる答えとお勧め、その理由を付ける。
-- 聞くことは、できるだけまとめて一度に出してから `cupola wait` する。問いを出したら、人にも会話で見せる。
-- 使う人に違いが無いことは聞かずに決め、AEL の `Decision` に残す。触れば分かる細部はブリーフの「AI が決めた所」に書く。
-- 要らなくなった問いは `cupola withdraw <番号> -c "理由"`。
-- 人が会話で答えたら、その言葉のまま `cupola answer <番号> "…"` で記録する（緩めてよいかの問いは `--yes` か `--no`）。
+- Write what happens, not the words of the model. Give the choices, the one you recommend, and why.
+- Put as many questions as you can at once, then `cupola wait`. Show people the questions in the conversation too.
+- What makes no difference to the people using it, decide without asking and keep as a `Decision` in AEL. Details that touching shows go under "What the AI decided" in the brief.
+- Withdraw a question no longer needed: `cupola withdraw <number> -c "reason"`.
+- When people answer in the conversation, record their exact words with `cupola answer <number> "…"` (for a question of loosening, `--yes` or `--no`).
 
-答えが届くと `wait` が終わる。**cupola-sort** で振り分けてから、手順 2 に戻る。
+When answers arrive, `wait` ends. Sort them with **cupola-sort**, then go back to step 2.
 
-シナリオを変えないと成り立たないと分かったら、その場面を問いにして出す。答えがそうなら `cupola sort use-case` で戻る。
+If you find it cannot hold without changing a scenario, ask about that scene. If the answer says so, go back with `cupola sort use-case`.
 
-## 4. 固定する
+## 4. Settle it
 
-コミットして:
+Commit, then:
 
 ```sh
 cupola settle
 ```
 
-- 前に決めた要件のファイルを書き換えていると止まる。`git diff` で一つずつ見て、緩んだ約束が無ければ `--keeps`、あるなら（了解をもらってから）`--loosens` を付ける。
-- 言い直しただけのつもりでも、条件が一つ増えていたら緩んでいる。
+- It stops if a requirement file settled before was rewritten. Look at each change with `git diff`; add `--keeps` if no promise is loosened, or `--loosens` if one is (after getting consent).
+- Even if you only meant to reword it, one more condition makes it looser.
 
-続きは **cupola-build**。
+Go on with **cupola-build**.
 
-## 報告
+## Report
 
-書いた約束（一つ一行、ふつうの言葉で）、人に聞いたことと答え、AI が決めたこと、モデルにしなかったこと。
+The promises written (one line each, in plain words), what you asked and the answers, what the AI decided, and what was left out of the model.

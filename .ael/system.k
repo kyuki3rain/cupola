@@ -3,8 +3,8 @@ import ael.impl
 import ael.ref
 
 ael.Component("flow") {
-    title = "流れ"
-    statement = "一つのエピックを、三つの合意を経てマージまで進める。"
+    title = "Flow"
+    statement = "Takes one epic through three agreements to the merge."
     satisfies = [
         ref.requirement("three_agreements")
         ref.requirement("fix_behavior")

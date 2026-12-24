@@ -1,22 +1,22 @@
 ---
 name: quintael-ael
-description: 決まった要件・守る性質・設計の理由を AEL（.ael/）に書く、または直す。Quintael の最初の段。
+description: Write decided requirements, what must always hold, and the reasons behind the design in AEL (.ael/), or change them. The first step of Quintael.
 ---
 
-# AEL に書く
+# Writing in AEL
 
-`.ael/` は要件の正本。まず下の見本を写して直す。見本に無い書き方は道具に聞き、覚えている文法で書かない。
+The requirements live in `.ael/`. Start from the sample below. For anything it does not show, ask the tool; do not write syntax from memory. The text goes in `ael-language` (see the skill quintael). `init` leaves `.ael/system.k` in English: if `ael-language` is another, put its `title` and `statement` in that one first.
 
 ```sh
-.quintael/bin/ael-* doc authoring            # 書き方の手引き
+.quintael/bin/ael-* doc authoring            # how to write it
 .quintael/bin/ael-* doc Requirement Invariant Component impl.Bind
-.quintael/bin/ael-* skill show init          # まだ .k ファイルが無いとき
-.quintael/bin/ael-* inspect --kind requirement   # 今あるもの
+.quintael/bin/ael-* skill show init          # when there is no .k file yet
+.quintael/bin/ael-* inspect --kind requirement   # what is there now
 ```
 
-## 見本
+## Sample
 
-一人だけ座れる席。モデルは、スキル quintael-quint にある `seat`。
+A single seat, for one person at a time. Its model is `seat`, in the skill quintael-quint.
 
 ```python
 # .ael/seat.k
@@ -25,36 +25,36 @@ import ael.impl
 import ael.ref
 
 ael.Requirement("take_a_seat") {
-    title = "席を取る"
-    statement = "客は、空いている席を取れる。"
-    description = "ほかの人が座っている間は断られる。"
+    title = "Taking the seat"
+    statement = "A guest can take the seat while it is free."
+    description = "While someone else has it, they are turned away."
 }
 ael.Invariant("taken_by_someone") {
-    title = "断るのは人がいるときだけ"
-    statement = "埋まっていると断るのは、誰かが座っているときだけである。"
+    title = "Turned away only when taken"
+    statement = "A guest is told the seat is taken only while someone has it."
     scope = [ref.component("counter")]
 }
 ael.Invariant("short_name") {
-    title = "名前は一行"
-    statement = "席に出す名前は、20 文字を超えない。"
+    title = "Names fit on one line"
+    statement = "The name shown on the seat is never longer than 20 characters."
     scope = [ref.component("counter")]
 }
 ael.Component("counter") {
-    title = "受付"
-    statement = "席を取ることと、空けることを受け付ける。"
+    title = "Counter"
+    statement = "The counter lets guests take the seat and give it back."
     satisfies = [ref.requirement("take_a_seat")]
     preserves = [ref.invariant("taken_by_someone"), ref.invariant("short_name")]
 }
 ael.Decision("no_waiting_line") {
-    title = "順番待ちは作らない"
-    statement = "席が埋まっているときは、列に並ばせずに断る。"
-    rationale = "席は一つで、すぐ空くため。"
+    title = "No waiting line"
+    statement = "While the seat is taken, guests are turned away instead of put in a line."
+    rationale = "There is one seat, and it is soon free again."
     motivated_by = [ref.requirement("take_a_seat")]
     governs = [ref.component("counter")]
-    rejected_alternatives = { waiting_line = "呼び出しと時間切れの決まりが要り、店の人の手間が増える。" }
+    rejected_alternatives = { waiting_line = "It needs rules for calling guests and for no-shows, and more work from the staff." }
 }
 
-# ここからはモデルとの対応。次の段（quintael-quint）で、モデルと一緒に書く
+# From here on: links to the model. Write these in the next step (quintael-quint), with the model
 impl.Bind(ref.requirement("take_a_seat")) {
     verified_by = [impl.file(".quintael/models/seat.qnt", "someoneWaits"), impl.file(".ael/seat.k")]
 }
@@ -62,37 +62,37 @@ impl.Bind(ref.invariant("taken_by_someone")) {
     verified_by = [impl.file(".quintael/models/seat.qnt", "takenBySomeone")]
 }
 impl.Bind(ref.invariant("short_name")) {
-    unverified = [impl.Gap { reason = "一回の計算で決まり、状態が絡まない" }]
+    unverified = [impl.Gap { reason = "Settled by one calculation; no state is involved" }]
 }
 ```
 
-## 何をどこに書くか
+## What goes where
 
-| 書くもの | 種類 |
+| What | Kind |
 |---|---|
-| 誰が何をして、何が起きるか | `Requirement` |
-| どの順番で何をしても、いつも成り立つこと | `Invariant` |
-| 選んだことと、選ばなかった案とその理由 | `Decision` |
-| 製品の部品と、してはいけない依存 | `Component` |
+| Who does what, and what happens | `Requirement` |
+| What holds whatever is done, in whatever order | `Invariant` |
+| A choice, with the options turned down and why | `Decision` |
+| The parts of the product, and what they must not depend on | `Component` |
 
-- 渡された要件の文を一つずつ追い、どれがどの項目になったかを確かめる。要件に無いことは足さない。
-- 一つの項目に一つのこと。「〜し、かつ〜」は分ける。
-- `Invariant` は、破れたかどうかを外から見て言える文にする。
-- 設計がまだなら、製品全体を一つの `Component` として置く。`Invariant` の `scope` は、それを守る部品にする。
-- 部品の側にも、満たす要件を `satisfies`、守る性質を `preserves` に書く。`scope` だけでは AEL が通さない。
-- 値（15 分、2 個まで、など）は文に書く。モデルに入らない値も、ここには残る。
-- 要件のファイルは、モデルごとに分ける（`stock.qnt` で確かめるものは `.ael/stock.k`）。記録（pin）がファイル単位なので、混ぜると関係ない要件までエラーになる。
-- 「状態が絡まない」とすぐに決めない。「管理者だけが消せる」も、誰が管理者かを状態に持てば、外された直後のことまで調べられる。文言や一回の計算のように、状態にしても調べることが増えないものだけを外す。
-- モデルとの対応（`verified_by`）は、次の段でモデルと一緒に書く。
+- Go through the requirements you were given sentence by sentence, and make sure of which entry each became. Add nothing that is not in them.
+- One thing in one entry. Split "does this, and also that".
+- Word an `Invariant` so that anyone can tell from outside whether it was broken.
+- If nothing is designed yet, make the whole product one `Component`. The `scope` of an `Invariant` is the part that keeps it.
+- The part must also list the requirements it meets in `satisfies` and the invariants it keeps in `preserves`. AEL does not accept `scope` alone.
+- Write values (15 minutes, at most 2) in the text. Those that do not go into the model are still kept here.
+- One file of requirements for each model: what `stock.qnt` checks goes in `.ael/stock.k`. Whole files are pinned, so if they are mixed, requirements that have nothing to do with a change become errors too.
+- Do not be quick to say that no state is involved. "Only an admin can delete" can be followed to the moment just after someone stops being one, if who is an admin is part of the state. Leave out only what gives nothing more to look into as state, such as wording or a single calculation.
+- Links to the model (`verified_by`) are written in the next step, together with the model.
 
-## 直すとき
+## Changing it
 
-- 先に、変わる項目を `inspect` で読む。理由（`Decision`）と食い違うなら、直す前に人に知らせる。
-- 約束を**緩める**変更（`Invariant` や `Requirement` を消す、条件を足す、範囲を狭める）は、理由を添えて人に見せ、認めてもらってから進む。
-- 頼まれていない要件の文は変えない。`.quintael/bin/ael-* diff` で、変えたものを確かめる。
-- 直すと `quintael check` は、直したファイルをエラーに出す。慌てて消さない。モデルの見直しと pin まで済めば消える。
-- 認めるのは人で、コミットかレビューがその印。`--allow-spec-edit` は付けない。
+- First read the entries that will change with `inspect`. If the change goes against a recorded reason (`Decision`), tell a person before making it.
+- Before **loosening** what was promised (removing an `Invariant` or `Requirement`, adding a condition, narrowing its scope), show it to a person with the reason, and go on only once they agree.
+- Do not change the text of requirements you were not asked to change. Look at what you changed with `.quintael/bin/ael-* diff`.
+- After a change, `quintael check` lists the file as an error. That is expected: it goes away once the model has been gone over and pinned.
+- It is a person who approves, by a commit or a review. Do not use `--allow-spec-edit`.
 
-## 次
+## Next
 
-**スキル quintael-quint を実行する。** 言い回しだけを直したときも、モデルが合っているかをそこで見直す。状態で表せる要件が一つも無いときだけ、飛ばして `quintael check` を流す。
+**Use the skill quintael-quint.** Do so even if only the wording changed: that is where you make sure the model still fits. Only if no requirement can be put as state, skip it and run `quintael check`.

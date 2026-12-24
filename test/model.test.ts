@@ -132,14 +132,14 @@ for (const trace of suite("review"))
       approve: ({ named, words }) =>
         unlessDone(() => {
           const version = named === "Newest" ? e.head() : "v-old";
-          const act = { kind: "approve", version, text: words ? "色" : "" } as const;
+          const act = { kind: "approve", version, text: words ? "color" : "" } as const;
           const refused = refusal(e.state, act, e.head());
           e.record(refused ? { ...act, refused } : act);
           if (!refused) return "Ok";
-          return /今の版ではありません/.test(refused) ? "Stale" : "NotShown";
+          return /not the newest version/.test(refused) ? "Stale" : "NotShown";
         }),
-      sendBack: () => unlessDone(say({ kind: "request-changes", text: "違う" })),
-      say: () => unlessDone(say({ kind: "comment", text: "色" })),
+      sendBack: () => unlessDone(say({ kind: "request-changes", text: "not this" })),
+      say: () => unlessDone(say({ kind: "comment", text: "color" })),
       merge: () =>
         unlessDone(() => {
           const why = mergeRefusal(e.state, e.head(), behind);
@@ -147,8 +147,8 @@ for (const trace of suite("review"))
             merged = number(e.head());
             return "Ok";
           }
-          if (/振り分け/.test(why)) return "Unsorted";
-          return /ベースブランチ/.test(why) ? "Behind" : "NotAgreed";
+          if (/not sorted/.test(why)) return "Unsorted";
+          return /base branch/.test(why) ? "Behind" : "NotAgreed";
         }),
       baseMoves: () => {
         behind = !done();
@@ -194,7 +194,7 @@ for (const trace of suite("stages"))
       if (merged || e.state.stage !== stage) return seen({ result: "WrongStage" });
       // The round that leads to it is the other model's: here the version has been offered.
       e.record({ kind: "offer", version: e.head() });
-      const act = { kind: "approve", version: e.head(), text: words ? "色" : "" } as const;
+      const act = { kind: "approve", version: e.head(), text: words ? "color" : "" } as const;
       return does(act, String);
     };
     const wrong = () => "WrongStage";
@@ -211,8 +211,8 @@ for (const trace of suite("stages"))
       },
       agreeUseCase: ({ words }) => agree("use-case")(words),
       agreeFinish: ({ words }) => agree("finish")(words),
-      say: () => does({ kind: "comment", text: "色" }, wrong),
-      sendBack: () => does({ kind: "request-changes", text: "違う" }, wrong),
+      say: () => does({ kind: "comment", text: "color" }, wrong),
+      sendBack: () => does({ kind: "request-changes", text: "not this" }, wrong),
       answer: ({ q }) =>
         does({ kind: "answer", question: asked.get(q) ?? 0, text: "a" }, () =>
           merged ? "WrongStage" : "NothingAsked",
@@ -240,7 +240,7 @@ for (const trace of suite("stages"))
       loosen: () => {
         const act = { kind: "ask", question: next, text: "l", loosens: true } as const;
         const shown = does(act, (why) =>
-          /返事を待って/.test(why) ? "NothingAsked" : "WrongStage",
+          /waiting for its reply/.test(why) ? "NothingAsked" : "WrongStage",
         );
         if (shown.last?.result === "Ok") loosening = next++;
         return shown;
@@ -250,10 +250,10 @@ for (const trace of suite("stages"))
       fix: ({ ready, weakens }) => {
         const act = { kind: "settle", version: e.head(), pins: "p", loosens: weakens } as const;
         // Whether the requirements hold together is asked last, by the command.
-        const why = merged ? "ふるまいの段ではありません" : refusal(e.state, act, e.head());
-        if (why?.includes("ふるまいの段")) return seen({ result: "WrongStage" });
-        if (why?.includes("振り分け")) return seen({ result: "Unsorted" });
-        if (why?.includes("待っている")) return seen({ result: "StillOpen" });
+        const why = merged ? "This is not the behavior stage" : refusal(e.state, act, e.head());
+        if (why?.includes("behavior stage")) return seen({ result: "WrongStage" });
+        if (why?.includes("not sorted")) return seen({ result: "Unsorted" });
+        if (why?.includes("waiting for an answer")) return seen({ result: "StillOpen" });
         if (!ready) return seen({ result: "NotReady" });
         return does(act, () => "NeedsConsent");
       },
@@ -262,7 +262,7 @@ for (const trace of suite("stages"))
         const why = mergeRefusal(e.state, e.head(), false);
         merged = why === undefined;
         return seen({
-          result: merged ? "Ok" : why?.includes("振り分け") ? "Unsorted" : "NotAgreed",
+          result: merged ? "Ok" : why?.includes("not sorted") ? "Unsorted" : "NotAgreed",
         });
       },
     });

@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { must, run } from "./exec.ts";
+import { t } from "./say.ts";
 
 const ZERO = "0000000000000000000000000000000000000000";
 
@@ -57,7 +58,12 @@ export async function catchUp(cwd: string): Promise<void> {
   const r = await run("git", ["merge", "--quiet", "--no-edit", there], { cwd });
   if (r.code === 0) return;
   await run("git", ["merge", "--abort"], { cwd });
-  throw new Error(`${cwd} に origin の変更を取り込めません。手で取り込んでください`);
+  throw new Error(
+    t(
+      `What changed on origin cannot be merged into ${cwd}. Merge it by hand`,
+      `origin の変更を ${cwd} にマージできません。手でマージしてください`,
+    ),
+  );
 }
 
 /** Pushes a checkout's branch. Origin having gone past it already, with a review on top, is fine. */
@@ -173,7 +179,12 @@ async function advance(cwd: string, branch: string, from: string | undefined, co
     const r = await run("git", ["merge", "--quiet", "--ff-only", commit], { cwd: holder.path });
     if (r.code === 0 || origin) return true;
     if ((await sha(cwd, `refs/heads/${branch}`)) !== local) return false;
-    throw new Error(`${holder.path} の未コミットの変更とぶつかるため ${branch} を進められません`);
+    throw new Error(
+      t(
+        `${branch} cannot go on: it conflicts with uncommitted changes in ${holder.path}`,
+        `${holder.path} の未コミットの変更とぶつかるため ${branch} を進められません`,
+      ),
+    );
   }
   const moved = await run("git", ["update-ref", `refs/heads/${branch}`, commit, local ?? ZERO], {
     cwd,
@@ -204,7 +215,8 @@ export async function commitOnto(
   for (let attempt = 0; attempt < 5; attempt++) {
     await fetch(cwd);
     const parent = await tipOf(cwd, branch);
-    if (!parent) throw new Error(`ブランチ ${branch} がありません`);
+    if (!parent)
+      throw new Error(t(`There is no branch ${branch}`, `ブランチ ${branch} がありません`));
     const read = async (path: string) => {
       const r = await run("git", ["show", `${parent}:${path}`], { cwd });
       return r.code === 0 ? r.stdout : undefined;
@@ -218,7 +230,12 @@ export async function commitOnto(
     const commit = await commitFiles(cwd, parent, files, message);
     if (await moveBranch(cwd, branch, parent, commit)) return { commit, files };
   }
-  throw new Error(`${branch} への書き込みが何度もぶつかりました。少し待ってからやり直してください`);
+  throw new Error(
+    t(
+      `Writes to ${branch} kept colliding. Wait a little and try again`,
+      `${branch} への書き込みが何度もぶつかりました。少し待ってからやり直してください`,
+    ),
+  );
 }
 
 /** Builds a commit of `parent` plus the given files, through a scratch index. */
@@ -301,7 +318,12 @@ export async function dropWorktree(cwd: string, path: string): Promise<void> {
   try {
     await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   } catch {
-    console.log(`${path} を消しきれませんでした（要らなければ消してください）`);
+    console.log(
+      t(
+        `${path} could not be removed altogether (remove it if you do not need it)`,
+        `${path} を消しきれませんでした（要らなければ消してください）`,
+      ),
+    );
   }
   await run("git", ["worktree", "prune"], { cwd });
 }

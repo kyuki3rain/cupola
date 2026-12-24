@@ -12,6 +12,7 @@ import {
 import { dropWorktree, fetch, isClean } from "../git.ts";
 import { dropPrototype } from "../prototype.ts";
 import { mustBeReady } from "../ready.ts";
+import { t } from "../say.ts";
 
 /**
  * Merges an epic whose finish was agreed on into the base on a person's go-ahead: the time to merge
@@ -20,7 +21,8 @@ import { mustBeReady } from "../ready.ts";
 export async function mergeCommand(ctx: Ctx, epicArg: string | undefined): Promise<void> {
   const epic = await resolveEpic(ctx, epicArg);
   let f = await syncedFacts(ctx, epic);
-  if (f.merged) return console.log(`${epic.id} はもうマージされています`);
+  if (f.merged)
+    return console.log(t(`${epic.id} is merged already`, `${epic.id} はもうマージされています`));
   const why = mergeRefusal(f.state, f.head, await isBehind(ctx, f));
   if (why) throw new Error(`${epic.id}: ${why}`);
   const wt = await workplaceOf(ctx, f);
@@ -30,18 +32,34 @@ export async function mergeCommand(ctx: Ctx, epicArg: string | undefined): Promi
   const checked = f.head;
   f = await syncedFacts(ctx, epic);
   const onto = await baseTipOf(ctx);
-  const now = f.head === checked ? undefined : "確かめている間に版が変わりました";
+  const now =
+    f.head === checked
+      ? undefined
+      : t(
+          "The version changed while it was being checked",
+          "確かめている間にバージョンが変わりました",
+        );
   const since = now ?? mergeRefusal(f.state, f.head, await isBehind(ctx, f));
   if (since || !onto) {
     await show(ctx, f);
-    throw new Error(`${epic.id}: ${since ?? `ベースブランチ ${ctx.base} がありません`}`);
+    throw new Error(
+      `${epic.id}: ${since ?? t(`There is no base branch ${ctx.base}`, `ベースブランチ ${ctx.base} がありません`)}`,
+    );
   }
   await ctx.host.merge(f.branch, f.tip, ctx.base, onto);
   f = await factsOf(ctx, epic);
-  if (!f.merged) throw new Error(`${epic.id} をマージしたはずが、${ctx.base} に入っていません`);
+  if (!f.merged)
+    throw new Error(
+      t(
+        `${epic.id} should be merged by now, but it is not in ${ctx.base}`,
+        `${epic.id} をマージしたはずが、${ctx.base} に入っていません`,
+      ),
+    );
   await show(ctx, f);
   if (await isClean(wt)) await dropWorktree(ctx.root, wt);
   await dropPrototype(ctx, f);
   await fetch(ctx.root);
-  console.log(`${epic.id} を ${ctx.base} にマージしました`);
+  console.log(
+    t(`Merged ${epic.id} into ${ctx.base}`, `${epic.id} を ${ctx.base} にマージしました`),
+  );
 }

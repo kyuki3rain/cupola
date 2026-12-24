@@ -1,80 +1,80 @@
 ---
 name: cupola-case
-description: 人の一言から Cupola のケースを一緒に作って置く。「ケースにして」「〜したい」と欲しいことを言われたときに使う。
-argument-hint: "[最初の一言]"
+description: Makes a Cupola case together with a person from the one thing they said, and puts it down. Use when someone says "make it a case" or says what they want ("I want to …", 「ケースにして」「〜したい」).
+argument-hint: "[what they first said]"
 ---
 
-# ケースを作る
+# Make a case
 
-`cupola` が見つからなければ、どのコマンドも `npx cupola` で打つ。
+If `cupola` is not found, run every command as `npx cupola`. Write what people read, the case included, in the `language` of `.cupola/config.yaml` (English when it is not set).
 
-ケースは、人が欲しいことを書いたもの。エピックを作る AI が推測で埋める所を減らすために、置く前に少しだけ聞いて揃える。欄はどれも任意で、一言だけのケースでも置いてよい。置いたケースは書き換えない。
+A case is what a person wants, written down. Asking a little before putting it down leaves less for the AI that makes the epic to fill in by guessing. Every field is optional, and a case of a single line may be put down too. Once put down, a case is not rewritten.
 
-## 引数
+## Argument
 
-引数は人の最初の一言（任意）。無ければ会話の中の人の最後の頼みから取り、それも無いときだけ何を欲しいかを聞く。
+The argument is what the person first said (optional). Without it, take their last request in the conversation; ask what they want only when there is none.
 
-## 欄
+## Fields
 
-どれも任意。空の欄は見出しごと省く。
+All optional. Leave an empty one out, heading and all. Write the headings in the language of the case.
 
-- **何をしたいか:** 欲しいこと。
-- **誰がどこで使うか:** 使う人と、使う場面や画面。
-- **今どう困っているか:** 今のやり方と、その不便。
-- **どうなれば解決か:** できたと分かる姿。
+- **What I want to do:** the thing wanted.
+- **Who uses it and where:** the people, and the situation or screen they are in.
+- **What is in the way today:** how it is done now, and what is wrong with that.
+- **How we know it is solved:** what it looks like once it is done.
 
-## 手順
+## Steps
 
 ```
-- [ ] 1. 一言から、読み取れる欄を埋める
-- [ ] 2. 足りない欄を一つずつ聞く（多くても3つ）
-- [ ] 3. まとめを見せて OK をもらう
-- [ ] 4. cupola case で置く
+- [ ] 1. Fill in the fields that can be read from what was said
+- [ ] 2. Ask about missing fields, one at a time (3 at most)
+- [ ] 3. Show the whole and get an OK
+- [ ] 4. Put it down with cupola case
 ```
 
-### 1. 読み取る
+### 1. Read
 
-一言と、その場の会話から読み取れることだけを欄に書く。言われていないことは足さない。推測で埋めるのはエピックを作るときで、その所はブリーフに出る。
+Write into the fields only what can be read from what was said and from the conversation around it. Do not add what was not said. Filling in by guessing is for when the epic is made, and there it shows in the brief.
 
-### 2. 聞く
+### 2. Ask
 
-空の欄のうち、埋まるとエピックの解釈が変わりそうなものから、一つずつ聞く。
+Among the empty fields, ask one at a time, starting with the one most likely to change how the epic is understood.
 
-- 一度に一つ。答えやすいよう、思い当たる選択肢を二つ三つ添えてよい。
-- 多くても3つ。「なし」「飛ばして」と言われたら、その欄は空のまま次へ。
-- 「そのままでいい」と言われたら、すぐ手順 3 へ。
-- どう作るかは聞かない。それはエピックで決める。
+- One at a time. To make answering easy, you may add two or three choices that come to mind.
+- 3 at most. When the person says "none" or "skip it", leave that field empty and go on.
+- When they say "it is fine as it is", go straight to step 3.
+- Do not ask how to build it. The epic decides that.
 
-### 3. 見せる
+### 3. Show
 
-置く形のまま見せ、OK をもらう。直してと言われたら直して、もう一度見せる。
+Show it just as it will be put down and get an OK. If they want changes, make them and show it again.
 
 ```markdown
-## 何をしたいか
+## What I want to do
 
-一覧で、期限を過ぎたタスクがすぐ分かるようにしたい。
+See at once in the list which tasks are past their due date.
 
-## どうなれば解決か
+## How we know it is solved
 
-list を打ったとき、期限切れの行が目に入る。
+When I run list, the overdue lines catch my eye.
 
-## 元の一言
+## What was first said
 
-> 期限を過ぎたタスクが一目で分かるようにしたい
+> I want to see overdue tasks at a glance
 ```
 
-最後の `## 元の一言` には、人の最初の言葉をそのまま引用で添える。言い直さない。
+The last section quotes the person's first words exactly. Do not reword them.
 
-### 4. 置く
+### 4. Put it down
 
-OK をもらった文を標準入力で渡す。
+Pass the text they said OK to on standard input.
 
 ```sh
 cupola case < case.md
 ```
 
-ローカルモードでは `.cupola/cases/<番号>.md` になり、着手順の最後に並ぶ。GitHub モードでは Issue になる。
+In local mode it becomes `.cupola/cases/<number>.md` and goes to the end of the queue. In GitHub mode it becomes an Issue.
 
-## 報告
+## Report
 
-置いたケースの番号と、空のまま置いた欄を一行で返す。
+One line: the number of the case, and the fields left empty.

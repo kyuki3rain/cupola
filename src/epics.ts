@@ -56,6 +56,7 @@ import { githubHost } from "./hosts/github.ts";
 import type { Host } from "./hosts/host.ts";
 import { localHost } from "./hosts/local.ts";
 import { logFiles, readLog, writeLog } from "./log.ts";
+import { t } from "./say.ts";
 
 export interface Ctx {
   /** The checkout the command runs in. */
@@ -80,7 +81,13 @@ export async function context(cwd: string): Promise<Ctx> {
 export async function resolveEpic(ctx: Ctx, arg: string | undefined): Promise<EpicRef> {
   if (arg === undefined) {
     const epic = epicOfBranch(await currentBranch(ctx.here));
-    if (!epic) throw new Error("どのエピックか指定してください（例: 3-todo-filter）");
+    if (!epic)
+      throw new Error(
+        t(
+          "Say which epic (such as 3-todo-filter)",
+          "どのエピックか指定してください（例: 3-todo-filter）",
+        ),
+      );
     return epic;
   }
   const named = parseEpicId(arg.replace(/^(?:epic|prototype)\//, ""));
@@ -96,10 +103,17 @@ export async function resolveEpic(ctx: Ctx, arg: string | undefined): Promise<Ep
     const ids = [...new Set(refs.split("\n").filter((x) => x !== ""))];
     if (ids.length === 1 && ids[0]) return parseEpicId(ids[0]) as EpicRef;
     if (ids.length > 1)
-      throw new Error(`ケース ${arg} のエピックが複数あります: ${ids.join(", ")}`);
-    throw new Error(`ケース ${arg} のエピックはまだありません`);
+      throw new Error(
+        t(
+          `Case ${arg} has several epics: ${ids.join(", ")}`,
+          `ケース ${arg} のエピックが複数あります: ${ids.join(", ")}`,
+        ),
+      );
+    throw new Error(t(`Case ${arg} has no epic yet`, `ケース ${arg} のエピックはまだありません`));
   }
-  throw new Error(`エピックの名前の形が違います: ${arg}`);
+  throw new Error(
+    t(`This is not the name of an epic: ${arg}`, `エピックの名前の形が違います: ${arg}`),
+  );
 }
 
 const exists = async (cwd: string, spec: string) =>
@@ -138,7 +152,7 @@ export async function factsOf(ctx: Ctx, epic: EpicRef): Promise<Facts> {
   const state = stateOf(events);
   const branch = state.place === "epic" ? branchOf(epic) : prototypeOf(epic);
   const at = tips[state.place];
-  if (!at) throw new Error(`${branch} がありません`);
+  if (!at) throw new Error(t(`There is no ${branch}`, `${branch} がありません`));
   const head = await workAt(ctx.root, epic, at);
   const baseTip = await baseTipOf(ctx);
   return {
@@ -191,7 +205,8 @@ async function record(ctx: Ctx, f: Facts, events: Event[]): Promise<void> {
 
 /** Records one act, or says why it is not taken; then reads the epic again. */
 export async function perform(ctx: Ctx, f: Facts, act: Act): Promise<Facts> {
-  if (f.merged) throw new Error(`${f.epic.id} はもうマージされています`);
+  if (f.merged)
+    throw new Error(t(`${f.epic.id} is merged already`, `${f.epic.id} はもうマージされています`));
   const why = refusal(f.state, act, f.head);
   // The words of an approve that is not taken, or of an answer to a question no longer asked, are
   // still a person's word on the epic.
@@ -204,11 +219,22 @@ export async function perform(ctx: Ctx, f: Facts, act: Act): Promise<Facts> {
       why === undefined
         ? act
         : act.kind === "answer"
-          ? { kind: "comment", text: `問い ${act.question} に: ${act.text}` }
+          ? {
+              kind: "comment",
+              text: t(
+                `To question ${act.question}: ${act.text}`,
+                `問い ${act.question} に: ${act.text}`,
+              ),
+            }
           : ({ ...act, refused: why } as Act);
     await record(ctx, f, [eventOf(f.events, event, await userName(ctx.root))]);
   }
-  if (why !== undefined) throw new Error(kept ? `${why}（添えられた言葉は記録しました）` : why);
+  if (why !== undefined)
+    throw new Error(
+      kept
+        ? t(`${why} (the words with it are recorded)`, `${why}（添えられた言葉は記録しました）`)
+        : why,
+    );
   return syncedFacts(ctx, f.epic);
 }
 
@@ -267,7 +293,9 @@ export async function syncedFacts(ctx: Ctx, epic: EpicRef): Promise<Facts> {
 /** A branch was moved by someone else between reading and writing it. */
 class Moved extends Error {
   constructor(branch: string) {
-    super(`${branch} が動いたので、もう一度やり直してください`);
+    super(
+      t(`${branch} has moved. Try again`, `${branch} が動いたので、もう一度やり直してください`),
+    );
   }
 }
 
@@ -283,7 +311,10 @@ async function carry(ctx: Ctx, f: Facts, to: Place): Promise<void> {
   const onto = first ? await followBase(ctx, f) : old;
   if (!onto)
     throw new Error(
-      `${branch} に、${ctx.base} に無いコミットがあるか、ブランチがありません。合意した文書を移せないので、直してください`,
+      t(
+        `${branch} has commits that are not in ${ctx.base}, or is not there. The agreed documents cannot be moved onto it: put that right`,
+        `${branch} に、${ctx.base} に無いコミットがあるか、ブランチがありません。合意した文書を移せないので、直してください`,
+      ),
     );
   const from = (to === "epic" ? f.state.useCase : undefined) ?? f.tip;
   const carried = eventOf(f.events, { kind: "carried", to }, await userName(ctx.root));
@@ -295,7 +326,9 @@ async function carry(ctx: Ctx, f: Facts, to: Place): Promise<void> {
     onto,
     from,
     [BEHAVIORS, folderOf(f.epic)],
-    to === "epic" ? "cupola: 合意したユースケース" : "cupola: ユースケースに戻る",
+    to === "epic"
+      ? t("cupola: the use cases agreed on", "cupola: 合意したユースケース")
+      : t("cupola: back to the use cases", "cupola: ユースケースに戻る"),
     [...logFiles(f.epic, [...f.events, carried]), ...(config ? [{ path: CONFIG, ...config }] : [])],
   );
   if (!(await moveBranch(ctx.root, branch, onto, commit))) throw new Moved(branch);
@@ -386,7 +419,7 @@ export async function worktreeOf(ctx: Ctx, epic: EpicRef, branch: string): Promi
       path,
       `origin/${branch}`,
     ]);
-  } else throw new Error(`${branch} がありません`);
+  } else throw new Error(t(`There is no ${branch}`, `${branch} がありません`));
   return path;
 }
 
@@ -412,7 +445,7 @@ export async function show(ctx: Ctx, f: Facts): Promise<string | undefined> {
     branch: f.branch,
     // A prototype is shown against the epic's branch, so it can never land in the base by mistake.
     base: isPrototype ? branchOf(f.epic) : ctx.base,
-    title: `${isPrototype ? "プロトタイプ " : ""}${f.epic.id}: ${said.length > 60 ? `${said.slice(0, 59)}…` : said}`,
+    title: `${isPrototype ? t("Prototype ", "プロトタイプ ") : ""}${f.epic.id}: ${said.length > 60 ? `${said.slice(0, 59)}…` : said}`,
     brief: [(await briefAt(ctx, f)) ?? "", extra].filter((x) => x !== "").join("\n\n"),
     meets: isPrototype ? undefined : f.epic.case,
     status: statusText({ ...f, behind }, f.epic.id),

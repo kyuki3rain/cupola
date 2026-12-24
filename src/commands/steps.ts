@@ -4,6 +4,7 @@ import { type Ctx, factsOf, perform, resolveEpic, syncedFacts, workplaceOf } fro
 import { currentBranch, fetch, git, publish } from "../git.ts";
 import { describeNow } from "../now.ts";
 import { AEL, checkedOut, mustBeFresh, mustHold, pinsAt, rewritten } from "../ready.ts";
+import { t } from "../say.ts";
 
 /** The acts that only record a step: the person's answers, and what the AI did between two waits. */
 
@@ -20,17 +21,32 @@ export async function answerCommand(
   agree: boolean | undefined,
 ): Promise<void> {
   if (question === undefined || (text.trim() === "" && agree === undefined))
-    throw new Error('cupola answer <番号> "<答え>" [--yes | --no] [-e エピック]');
+    throw new Error(
+      t(
+        'cupola answer <number> "<answer>" [--yes | --no] [-e epic]',
+        'cupola answer <番号> "<答え>" [--yes | --no] [-e エピック]',
+      ),
+    );
   const f = await syncedFacts(ctx, await resolveEpic(ctx, epicArg));
   if (agree !== undefined && !f.state.questions.find((q) => q.number === question)?.loosens)
-    throw new Error("--yes と --no は、約束を緩めてよいかの問いにだけ使います");
+    throw new Error(
+      t(
+        "--yes and --no are only for questions of whether a promise may be loosened",
+        "--yes と --no は、約束を緩めてよいかの問いにだけ使います",
+      ),
+    );
   await perform(ctx, f, {
     kind: "answer",
     question,
     text,
     ...(agree === undefined ? {} : { agree }),
   });
-  console.log(`${f.epic.id}: 問い ${question} の答えを記録しました`);
+  console.log(
+    t(
+      `${f.epic.id}: the answer to question ${question} is recorded`,
+      `${f.epic.id}: 問い ${question} の答えを記録しました`,
+    ),
+  );
 }
 
 export async function askCommand(
@@ -40,7 +56,13 @@ export async function askCommand(
   options: string[],
   loosens: boolean,
 ): Promise<void> {
-  mustSay(text, 'cupola ask "<問い>" [--option "…"]… [--loosens]');
+  mustSay(
+    text,
+    t(
+      'cupola ask "<question>" [--option "…"]… [--loosens]',
+      'cupola ask "<問い>" [--option "…"]… [--loosens]',
+    ),
+  );
   const f = await syncedFacts(ctx, await resolveEpic(ctx, epicArg));
   const question = Math.max(0, ...f.state.questions.map((q) => q.number)) + 1;
   await perform(ctx, f, {
@@ -50,9 +72,12 @@ export async function askCommand(
     ...(options.length === 0 ? {} : { options }),
     ...(loosens ? { loosens } : {}),
   });
-  const how = loosens ? "--yes（または --no）" : '"<答え>"';
+  const how = loosens ? t("--yes (or --no)", "--yes（または --no）") : t('"<answer>"', '"<答え>"');
   console.log(
-    `問い ${question} を出しました。答え方: cupola answer ${question} ${how} -e ${f.epic.id}`,
+    t(
+      `Question ${question} is asked. To answer: cupola answer ${question} ${how} -e ${f.epic.id}`,
+      `問い ${question} を出しました。答え方: cupola answer ${question} ${how} -e ${f.epic.id}`,
+    ),
   );
 }
 
@@ -62,12 +87,12 @@ export async function withdrawCommand(
   question: number | undefined,
   why: string | undefined,
 ): Promise<void> {
-  const usage = 'cupola withdraw <番号> -c "<理由>"';
+  const usage = t('cupola withdraw <number> -c "<reason>"', 'cupola withdraw <番号> -c "<理由>"');
   if (question === undefined) throw new Error(usage);
   const text = mustSay(why, usage);
   const f = await syncedFacts(ctx, await resolveEpic(ctx, epicArg));
   await perform(ctx, f, { kind: "withdraw", question, text });
-  console.log(`問い ${question} を取り下げました`);
+  console.log(t(`Question ${question} is withdrawn`, `問い ${question} を取り下げました`));
 }
 
 export async function sortCommand(
@@ -77,7 +102,10 @@ export async function sortCommand(
   count: number | undefined,
   what: string | undefined,
 ): Promise<void> {
-  const usage = `cupola sort <none | ${STAGES.join(" | ")}> -n <読んだ件数> -c "<どうするか>"`;
+  const usage = t(
+    `cupola sort <none | ${STAGES.join(" | ")}> -n <how many you read> -c "<what you will do>"`,
+    `cupola sort <none | ${STAGES.join(" | ")}> -n <読んだ件数> -c "<どうするか>"`,
+  );
   if ((to !== "none" && !(STAGES as readonly string[]).includes(to ?? "")) || count === undefined)
     throw new Error(usage);
   const text = mustSay(what, usage);
@@ -92,7 +120,7 @@ export async function reopenCommand(
   epicArg: string | undefined,
   why: string | undefined,
 ): Promise<void> {
-  const text = mustSay(why, 'cupola reopen -c "<理由>"');
+  const text = mustSay(why, t('cupola reopen -c "<reason>"', 'cupola reopen -c "<理由>"'));
   const f = await syncedFacts(ctx, await resolveEpic(ctx, epicArg));
   console.log(await describeNow(ctx, await perform(ctx, f, { kind: "reopen", text })));
 }
@@ -103,14 +131,21 @@ export async function settleCommand(
   epicArg: string | undefined,
   said: { loosens: boolean; keeps: boolean },
 ): Promise<void> {
-  if (said.loosens && said.keeps) throw new Error("--loosens と --keeps はどちらか一つです");
+  if (said.loosens && said.keeps)
+    throw new Error(
+      t("Give either --loosens or --keeps", "--loosens と --keeps はどちらか一つです"),
+    );
   let f = await syncedFacts(ctx, await resolveEpic(ctx, epicArg));
-  if (f.merged) throw new Error(`${f.epic.id} はもうマージされています`);
+  if (f.merged)
+    throw new Error(t(`${f.epic.id} is merged already`, `${f.epic.id} はもうマージされています`));
   if (f.state.stage === "behavior" && !said.loosens && !said.keeps) {
     const files = await rewritten(ctx, f);
     if (files.length > 0)
       throw new Error(
-        `前に決めた約束を書き換えています: ${files.join(", ")}\n緩む約束が無ければ --keeps、あるなら人の了解をもらって --loosens を付けてください`,
+        t(
+          `Promises made before are rewritten: ${files.join(", ")}\nIf none is loosened, add --keeps; if one is, get a person's consent and add --loosens`,
+          `前に決めた約束を書き換えています: ${files.join(", ")}\n緩む約束が無ければ --keeps、あるなら人の了解をもらって --loosens を付けてください`,
+        ),
       );
   }
   const act = {
@@ -128,9 +163,21 @@ export async function settleCommand(
   await publish(wt);
   // What was said while it was being checked is read first.
   f = await syncedFacts(ctx, f.epic);
-  if (f.head !== act.version) throw new Error("確かめている間に版が変わりました");
+  if (f.head !== act.version)
+    throw new Error(
+      t(
+        "The version changed while it was being checked",
+        "確かめている間にバージョンが変わりました",
+      ),
+    );
   const after = await perform(ctx, f, act);
-  if (act.pins === "") console.log(`${AEL} が無いので、書いてあるふるまいは無いものとして進みます`);
+  if (act.pins === "")
+    console.log(
+      t(
+        `There is no ${AEL}, so this goes on as having no behavior written down`,
+        `${AEL} が無いので、書いてあるふるまいは無いものとして進みます`,
+      ),
+    );
   console.log(await describeNow(ctx, after));
 }
 
@@ -138,7 +185,9 @@ export async function statusCommand(ctx: Ctx, epicArg: string | undefined): Prom
   if (epicArg === undefined && !epicOfBranch(await currentBranch(ctx.here))) return overview(ctx);
   const f = await syncedFacts(ctx, await resolveEpic(ctx, epicArg));
   console.log(await describeNow(ctx, f));
-  if (f.sealed && !f.merged) console.log(`ワークツリー: ${await workplaceOf(ctx, f)}`);
+  if (!f.sealed || f.merged) return;
+  const wt = await workplaceOf(ctx, f);
+  console.log(t(`Worktree: ${wt}`, `ワークツリー: ${wt}`));
 }
 
 /** Every epic not merged yet, for whoever is in none of them. */
@@ -155,6 +204,9 @@ async function overview(ctx: Ctx): Promise<void> {
   console.log(
     said.length > 0
       ? said.join("\n\n")
-      : "進んでいるエピックはありません。次のケースから始めます（cupola-epic）",
+      : t(
+          "No epic is under way. Start from the next case (cupola-epic)",
+          "進んでいるエピックはありません。次のケースから始めます（cupola-epic）",
+        ),
   );
 }

@@ -14,6 +14,7 @@ import { publish } from "../git.ts";
 import { describeNow } from "../now.ts";
 import { dropPrototype } from "../prototype.ts";
 import { mustBeReady } from "../ready.ts";
+import { t } from "../say.ts";
 
 export const WAITING = 2;
 
@@ -25,14 +26,20 @@ export const WAITING = 2;
 export async function waitCommand(ctx: Ctx, epicArg: string | undefined, limitMs: number) {
   const epic = await resolveEpic(ctx, epicArg);
   let f = await syncedFacts(ctx, epic);
-  if (!f.sealed) throw new Error(`${epic.id} はまだエピックではありません（cupola epic）`);
-  if (f.merged) return merged(ctx, f, "マージされています");
+  if (!f.sealed)
+    throw new Error(
+      t(
+        `${epic.id} is not an epic yet (cupola epic)`,
+        `${epic.id} はまだエピックではありません（cupola epic）`,
+      ),
+    );
+  if (f.merged) return merged(ctx, f, t("It is merged", "マージされています"));
 
   const until = Date.now() + limitMs;
   const interval = ctx.config.mode === "github" ? 20000 : 2000;
   let shown: string | undefined;
   for (;;) {
-    if (f.merged) return merged(ctx, f, "マージされました");
+    if (f.merged) return merged(ctx, f, t("It has been merged", "マージされました"));
     if (isForAI(f) || (await mustTakeIn(ctx, f))) {
       await show(ctx, f);
       return done(await describeNow(ctx, f));
@@ -49,10 +56,15 @@ export async function waitCommand(ctx: Ctx, epicArg: string | undefined, limitMs
       }
       const url = await show(ctx, f);
       shown = standing(f);
-      console.log(`${waitedFor(f)}を待っています${url ? `: ${url}` : ""}`);
+      console.log(
+        `${t(`Waiting for ${waitedFor(f)}`, `${waitedFor(f)}を待っています`)}${url ? `: ${url}` : ""}`,
+      );
       if (f.state.stage !== "behavior" && f.state.finish !== f.head)
         console.log(
-          `触る: cupola try ${epic.id}\nこれでよければ: cupola review ${epic.id} -a ${f.head.slice(0, 7)}`,
+          t(
+            `To touch it: cupola try ${epic.id}\nIf this is it: cupola review ${epic.id} -a ${f.head.slice(0, 7)}`,
+            `触る: cupola try ${epic.id}\nこれでよければ: cupola review ${epic.id} -a ${f.head.slice(0, 7)}`,
+          ),
         );
       continue;
     }
@@ -75,12 +87,14 @@ const standing = (f: Facts) =>
   [f.state.stage, f.head, f.state.offered, f.state.finish, openQuestions(f.state).length].join();
 
 function waitedFor({ state, head }: Facts): string {
-  if (state.stage === "behavior")
-    return `問いの答え（${openQuestions(state)
-      .map((q) => q.number)
-      .join(", ")}）`;
-  if (state.stage === "use-case") return "ユースケースの合意";
-  return state.finish === head ? "マージの合図" : "仕上がりの合意";
+  const numbers = openQuestions(state)
+    .map((q) => q.number)
+    .join(", ");
+  if (state.stage === "behavior") return t(`answers (${numbers})`, `問いの答え（${numbers}）`);
+  if (state.stage === "use-case") return t("agreement to the use cases", "ユースケースの合意");
+  return state.finish === head
+    ? t("the word to merge", "マージの合図")
+    : t("agreement to the finish", "仕上がりの合意");
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -95,6 +109,11 @@ const done = (text: string) => {
   return 0;
 };
 const later = () => {
-  console.log("時間切れで止めました。まだ待つなら、もう一度 cupola wait を打ちます");
+  console.log(
+    t(
+      "Stopped: the time is up. To go on waiting, run cupola wait again",
+      "タイムアウトで止めました。まだ待つなら、もう一度 cupola wait を打ちます",
+    ),
+  );
   return WAITING;
 };

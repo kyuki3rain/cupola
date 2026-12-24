@@ -1,19 +1,19 @@
-name: ケース
-description: 欲しいことを書く。どの欄も任意で、埋められる所だけでよい
+name: Case
+description: Write what you want. Every field is optional; fill in what you can
 body:
   - type: textarea
     id: what
     attributes:
-      label: 何をしたいか
+      label: What I want to do
   - type: textarea
     id: who
     attributes:
-      label: 誰がどこで使うか
+      label: Who uses it and where
   - type: textarea
     id: pain
     attributes:
-      label: 今どう困っているか
+      label: What is in the way today
   - type: textarea
     id: done
     attributes:
-      label: どうなれば解決か
+      label: How we know it is solved

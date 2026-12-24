@@ -1,6 +1,7 @@
 import { titleOf } from "../core/case.ts";
 import { run } from "../exec.ts";
 import { git } from "../git.ts";
+import { t } from "../say.ts";
 import type { Heard, Host } from "./host.ts";
 
 const MARK = (key: string) => `<!-- cupola:${key} -->`;
@@ -59,7 +60,12 @@ async function api<T = unknown>(
     ...(body === undefined ? {} : { input: JSON.stringify(body) }),
   }).catch((e: NodeJS.ErrnoException) => {
     if (e.code === "ENOENT")
-      throw new Error("GitHub モードには gh が要ります（gh auth login まで）");
+      throw new Error(
+        t(
+          "GitHub mode needs gh (signed in with gh auth login)",
+          "GitHub モードには gh が要ります（gh auth login まで）",
+        ),
+      );
     throw e;
   });
   if (r.code !== 0) {
@@ -103,7 +109,13 @@ function readReview(r: ReviewJson): Heard | undefined {
 /** GitHub mode: cases are Issues; reviews given on the pull request are taken in. */
 export async function githubHost(root: string): Promise<Host> {
   const slug = slugOf(await git(root, ["remote", "get-url", "origin"]));
-  if (!slug) throw new Error("origin から GitHub のリポジトリがわかりません");
+  if (!slug)
+    throw new Error(
+      t(
+        "The GitHub repository cannot be told from origin",
+        "origin から GitHub のリポジトリがわかりません",
+      ),
+    );
   const repo = `repos/${slug}`;
   const owner = slug.split("/")[0];
 
@@ -116,7 +128,13 @@ export async function githubHost(root: string): Promise<Host> {
   };
   const mustPull = async (branch: string) => {
     const pr = await pullOf(branch);
-    if (!pr) throw new Error(`${branch} の PR がありません（cupola wait で開きます）`);
+    if (!pr)
+      throw new Error(
+        t(
+          `${branch} has no pull request (cupola wait opens it)`,
+          `${branch} の PR がありません（cupola wait で開きます）`,
+        ),
+      );
     return pr;
   };
 
@@ -154,7 +172,10 @@ export async function githubHost(root: string): Promise<Host> {
         "GET",
         `${repo}/issues/${n}`,
       );
-      if (issue.pull_request) throw new Error(`#${n} は Issue ではなく PR です`);
+      if (issue.pull_request)
+        throw new Error(
+          t(`#${n} is a pull request, not an Issue`, `#${n} は Issue ではなく PR です`),
+        );
       const body = String(issue.body ?? "").trim();
       const title = String(issue.title).trim();
       // A title Cupola gave says only what the text does; one a person gave may say more.
@@ -180,7 +201,9 @@ export async function githubHost(root: string): Promise<Host> {
       return [...reviews, ...inline];
     },
     async show(view) {
-      const parts = [view.brief?.trim() || "（ブリーフはまだありません）"];
+      const parts = [
+        view.brief?.trim() || t("(There is no brief yet)", "（ブリーフはまだありません）"),
+      ];
       if (view.meets !== undefined) parts.push(`Closes #${view.meets}`);
       const body = [...parts, MARK("brief")].join("\n\n");
       let pr = await pullOf(view.branch);
@@ -212,7 +235,12 @@ export async function githubHost(root: string): Promise<Host> {
           cwd: root,
         });
         if (r.code !== 0)
-          throw new Error(`PR #${pr.number} を下書きから外せませんでした: ${r.stderr.trim()}`);
+          throw new Error(
+            t(
+              `Pull request #${pr.number} could not be marked ready: ${r.stderr.trim()}`,
+              `PR #${pr.number} を下書きから外せませんでした: ${r.stderr.trim()}`,
+            ),
+          );
       }
       return pr.html_url;
     },
@@ -223,7 +251,12 @@ export async function githubHost(root: string): Promise<Host> {
       const r = await run("gh", args, { cwd: root });
       // Draft pull requests are not offered on every plan.
       if (r.code !== 0 && !/draft/i.test(r.stderr))
-        throw new Error(`PR #${pr.number} を下書きに戻せませんでした: ${r.stderr.trim()}`);
+        throw new Error(
+          t(
+            `Pull request #${pr.number} could not be made a draft again: ${r.stderr.trim()}`,
+            `PR #${pr.number} を下書きに戻せませんでした: ${r.stderr.trim()}`,
+          ),
+        );
     },
     async retire(branch, status) {
       const pr = await pullOf(branch);

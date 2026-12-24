@@ -4,6 +4,7 @@ import type { Config } from "../config.ts";
 import { BEHAVIORS, type Behavior, parseBehavior } from "../core/behavior.ts";
 import type { Scenario } from "../core/scenario.ts";
 import { run } from "../exec.ts";
+import { t } from "../say.ts";
 import { type Driver, SetupError } from "./driver.ts";
 import { httpDriver } from "./http.ts";
 import { stdioDriver } from "./stdio.ts";
@@ -115,12 +116,20 @@ async function runScenario(driver: Driver, byId: Map<string, Behavior>, s: Scena
   const session = await driver.open().catch((e) => e as Error);
   if (session instanceof SetupError) throw session;
   if (session instanceof Error)
-    return { failure: { where: `シナリオ ${s.number}`, why: session.message } };
+    return {
+      failure: { where: t(`Scenario ${s.number}`, `シナリオ ${s.number}`), why: session.message },
+    };
   try {
     for (const step of s.steps) {
       const where = `${step.behavior}: ${step.example}`;
       const ex = byId.get(step.behavior)?.examples.find((e) => e.name === step.example);
-      if (!ex) return { failure: { where, why: "その振る舞いか例がありません" } };
+      if (!ex)
+        return {
+          failure: {
+            where,
+            why: t("there is no such behavior or example", "そのふるまいか例がありません"),
+          },
+        };
       const why = await session
         .send(ex.input)
         .then((out) => session.check(ex.output, out))
@@ -129,7 +138,9 @@ async function runScenario(driver: Driver, byId: Map<string, Behavior>, s: Scena
     }
     return {};
   } catch (e) {
-    return { failure: { where: `シナリオ ${s.number}`, why: reason(e) } };
+    return {
+      failure: { where: t(`Scenario ${s.number}`, `シナリオ ${s.number}`), why: reason(e) },
+    };
   } finally {
     await session.close();
   }
@@ -142,14 +153,18 @@ export function describeResult(r: Result): string {
     for (const f of b.failures) lines.push(`        ${f.where}\n${indent(f.why, 10)}`);
   }
   for (const s of r.scenarios) {
-    lines.push(`${s.failure ? "red  " : "green"} シナリオ ${s.number}. ${s.name}`);
+    lines.push(
+      `${s.failure ? "red  " : "green"} ${t("Scenario", "シナリオ")} ${s.number}. ${s.name}`,
+    );
     if (s.failure) lines.push(`        ${s.failure.where}\n${indent(s.failure.why, 10)}`);
   }
   if (r.product) {
-    lines.push(`${r.product.passed ? "green" : "red  "} 製品のテスト（${r.product.command}）`);
+    lines.push(
+      `${r.product.passed ? "green" : "red  "} ${t("The product's tests", "製品のテスト")} (${r.product.command})`,
+    );
     if (!r.product.passed) lines.push(indent(lastLines(r.product.output, 40), 10));
   }
-  if (lines.length === 0) lines.push("流すものがまだありません");
+  if (lines.length === 0) lines.push(t("There is nothing to run yet", "流すものがまだありません"));
   return lines.join("\n");
 }
 

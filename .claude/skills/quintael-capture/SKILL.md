@@ -1,88 +1,88 @@
 ---
 name: quintael-capture
-description: もう動いている製品から、今の動きを要件（AEL）とモデル（Quint）に書き起こし、テストケースで固める。要件もモデルも無い機能を変える前、途中から Quintael を入れるときに使う。新しく作る、書き起こしたものを変えるときは quintael。
+description: Write down how a running product behaves today, as requirements (AEL) and a model (Quint), and hold it in place with test cases. Use before changing a feature that has neither, or when bringing Quintael into an existing product. To build something new, or to change what has been written down, use quintael.
 ---
 
-# 今の動きを書き起こす
+# Writing down how it behaves today
 
-変える前に、今どう動いているかを固める。普段（スキル quintael）とは逆になる。
+Before changing something, settle how it works now. This goes the other way round from the usual (the skill quintael).
 
-| | 普段 | 書き起こし |
+| | Usually | Here |
 |---|---|---|
-| 正しいもの | 人が決めた要件 | 今の製品 |
-| 合わないとき直すもの | 製品 | モデル |
-| 実装のコード | 読まない | 読む |
-| バグ | 直す | 直さず、そのまま書く |
+| What is right | The requirements people decided | The product as it is |
+| What to fix when they differ | The product | The model |
+| The code of the product | Do not read it | Read it |
+| Bugs | Fix them | Write them down as they are |
 
-**製品のコードは変えない。**時計を外から渡すなど、試すためにどうしても要る変更は、先に人に聞く。
+**Do not change the code of the product.** If testing it cannot do without a change, such as passing in a clock, ask a person first.
 
-書き方は、スキル quintael-ael と quintael-quint のものを使う。進め方がここと違うときは、ここに従う。
+For the languages, see the skill quintael. For how to write, use quintael-ael and quintael-quint. Where they tell you to go about it differently from here, follow this one.
 
-## 1. 範囲を一つ切る
+## 1. Choose one thing
 
-「結果」を一つ選ぶ（例: 席に座っている人の表示）。全部を書こうとしない。
+Choose one **outcome**, such as who is shown to have the seat. Do not try to write down everything.
 
-1. その結果を決める状態を挙げる。
-2. その状態を書き換える操作を、**全部**入れる。コードを検索し、画面、API、定期の処理、別のタブ、起動と終了、渡した関数の中からまた呼ばれること、途中の例外まで見る。
-3. その操作が見ているほかの値は、中身を追わず「どんな値にもなりうる」とする。操作の引数にし、`step` で選ぶ。作るときに決まって変わらない設定は、「作り直す」操作の引数にする。
+1. List the state that decides the outcome.
+2. Include **every** operation that changes that state. Search the code: screens, APIs, scheduled jobs, another tab, starting and stopping, calls made from inside a function that was passed in, and exceptions on the way.
+3. For other values those operations look at, do not follow where they come from: let them be anything. Make each an argument of the operation, and pick it in `step`. For options that are set at creation and never change, make them arguments of an operation that creates it anew.
 
-一つの状態を持つモデルは一つだけにする。同じ状態を書き換える結果どうしは、一つのモデルにまとめる。
+Each state belongs to one model only. If two outcomes depend on the same state, put them in one model.
 
-## 2. 見落としを探す
+## 2. Look for what you missed
 
-テストケースは、知っている操作しか流さない。見落とした操作には気づけないので、モデルを書く前に探す。
+The test cases only do what you know can be done, so they never show an operation you missed. Look for those before writing the model.
 
-1. 書いた文脈を持たない**別のエージェント**に、選んだ結果とコードだけを渡し、状態を書き換える操作と、結果が変わる条件を全部挙げさせる。自分の一覧は見せない。
-2. 自分の一覧と突き合わせ、違うものを一つずつコードで確かめる。
+1. Give **another agent**, one that has not seen your work, only the outcome you chose and the code. Have it list every operation that changes the state, and every condition that changes the outcome. Do not show it your list.
+2. Compare the two lists, and settle each difference by looking at the code.
 
-## 3. 見たままを書く
+## 3. Write what you see
 
-- モデルには、こうあるべき、ではなく、コードがそうしていることを書く。変だと思っても直さず、控える。
-- AEL には、見たままを `Requirement` として短く書き、`description` を「今の動き。」で始める。決めたことか、たまたまかは、コードからは分からない。
-- `Invariant` はまだ書かない。約束らしく見えるものは、モデルの `invariant` に書いて確かめるだけにし（AEL に対応を書かなくても `check` は調べる）、5 で人に見せる。
-- 場面（`observation`）には、断られる所、端の所、変だと思った所を選ぶ。
+- In the model, write what the code does, not what it should do. If something looks odd, do not correct it: note it.
+- In AEL, write what you see as short `Requirement` entries. Begin each `description` by saying that this is how it behaves today. Code does not tell whether something was decided or just turned out that way.
+- Do not write any `Invariant` yet. Put what looks like one only in the model, as an `invariant` (`check` looks at it without a link from AEL), and show it to a person in 5.
+- As scenes (`observation`), choose where something is refused, the edges, and whatever looked odd.
 
-## 4. 製品に流して合わせる
+## 4. Play it on the product until they agree
 
 ```text
-モデルと AEL を書く → quintael check → pin → generate → 今の製品に流す
-   ↑                                                     │
-   └──────────── 合わなければモデルを直す ───────────────┘
+write the model and AEL -> quintael check -> pin -> generate -> play it on the product
+   ^                                                                 |
+   +------------- where they differ, fix the model ------------------+
 ```
 
-- つなぎの書き方は、スキル quintael の「製品で流す」。`generate` のたびに、製品のテストで流す。
-- 落ちたら、つなぎの書き間違い、モデルの間違いの順に疑う。製品は直さない。比べるのをやめて通さない。
-- `pin` は何度打ってもよい。決まりになるのは、人が PR を見て認めたとき。
-- `check` で約束が破れたら、その手順を製品で試す。起きるなら今の動きなので、約束のほうを外して控える。起きないなら、モデルが違う。1 で「どんな値にもなりうる」とした値が、製品ではありえないせいなら、その値だけを状態に加える。
+- For the adapter, see "Playing them on the product" in the skill quintael. After each `generate`, run it with the product's own tests.
+- When a test fails, suspect the adapter first and then the model. Do not fix the product, and do not make it pass by comparing less.
+- You may run `pin` as often as you like. It becomes settled when a person approves the pull request.
+- If `check` breaks an invariant, try those steps on the product. If it happens there too, that is how it behaves today: remove the invariant and note it. If it does not, the model is wrong. If the reason is that a value you let be anything in 1 cannot be that in the product, add just that value to the state.
 
-## 5. 人に見せる
+## 5. Show it to a person
 
-起きる場面の言葉で、まとめて一度に出す。
+Describe what happens to people, and put it all to them at once.
 
-- **約束にするか**: いつも成り立っていたこと。人が選んだものだけを `Invariant` にし、`verified_by` を書く。
-- **わざとか、バグか**: 変だと思って控えたこと。分からなければ、分からないまま「今の動き」に残す。
+- **Should it always hold?** What held throughout. Only what a person chooses becomes an `Invariant`, with its `verified_by`.
+- **Is it meant, or a bug?** What you noted as odd. If nobody knows, leave it as how it behaves today.
 
-答えを待たずに先へ進んでよい。答えの無いものは質問として PR に書き、`Invariant` にはしない。
+You may go on without waiting for the answers. Put open questions in the pull request, and do not make an `Invariant` of them.
 
-バグと決まったものも、ここでは直さない。
+Do not fix here even what turns out to be a bug.
 
-- あるべき約束を `Invariant` に書き、`verified_by` の代わりに `impl.Gap` で「今は破れている」と、どう破れるかを書く。
-- 壊れている場面を `Requirement` に書き、`observation` に対応させる。直したとき `check` が「場面が一度も起きませんでした」と言うので、消し忘れない。
+- Write what should hold as an `Invariant`. In place of `verified_by`, give an `impl.Gap` that says it is broken for now, and how.
+- Write the broken scene as a `Requirement`, linked to an `observation`. Once the bug is fixed, `check` says that the scene never came about, so nobody forgets to remove it.
 
-## 6. 壊して確かめる
+## 6. Break it on purpose
 
-製品の写しを、条件を逆にする、行を消す、数を一つずらす、などで 10 通りほど一つずつ壊し、テストケースを流す。範囲の中の壊れ方で落ちないものがあれば、何を見ていないのかを調べる（場面が足りない、つなぎが比べていない、モデルに無い）。直して 4 に戻る。壊しても結果が変わらないものは、気づけなくてよい。そう言える理由を控える。元の製品は、必ず壊す前のままにしておく。
+In a copy of the product, make about 10 changes, one at a time: turn a condition around, remove a line, shift a number by one. Play the test cases on each. If a change within what you chose goes unnoticed, find out what is not being looked at: a missing scene, something the adapter does not compare, something not in the model. Fix that and go back to 4. A change that makes no difference to the outcome need not be noticed; note why it makes none. Always leave the real product as it was.
 
-## 7. これだけで一つの PR にする
+## 7. Make it a pull request of its own
 
-`quintael check` と製品のテストが全部通ったら、**変更を始める前に**、書き起こしだけをコミットし、一つの PR にする。先にマージしてもらい、`main` から変更のブランチを切る。
+Once `quintael check` and the product's tests all pass, commit this work alone, **before starting on the change**, as one pull request. Have it merged first, then branch from `main` for the change.
 
-- 変更と同じ PR にすると、スカッシュマージしたとき、変更前の姿が履歴に残らない。
-- マージを待たずに積んだら、マージされたあとに付け替える（`git rebase --onto origin/main <書き起こしのブランチ> <変更のブランチ>`）。
-- `ael.pins` やテストケースが衝突したら、手で混ぜない。要件とモデルの衝突を直してから、`check`、`pin`、`generate` で作り直す。
+- In the same pull request as the change, a squash merge leaves no trace in the history of how it was before.
+- If you went on without waiting for the merge, move the branch once it is merged (`git rebase --onto origin/main <this branch> <branch of the change>`).
+- If `ael.pins` or test cases conflict, do not merge them by hand. Resolve the requirements and the model, then make them again with `check`, `pin` and `generate`.
 
-変えるときは、ここからスキル quintael に移る。
+From the change on, use the skill quintael.
 
-## 報告
+## Report
 
-選んだ結果と範囲、入れなかった操作とその理由、変だと思った動き、人が選んだ約束、壊して気づけなかったもの、製品で比べていない変数。書いた範囲の外は、何も守られていない。
+Tell the outcome you chose and what it covers, operations you left out and why, what looked odd, what a person chose to always hold, changes that went unnoticed, and variables you do not compare with the product. Nothing outside of what you wrote down is protected.

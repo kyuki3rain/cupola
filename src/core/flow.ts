@@ -1,4 +1,5 @@
 import { parse, stringify } from "yaml";
+import { t } from "../say.ts";
 
 /**
  * The flow of one epic, by the events in its log alone: `stateOf` folds them, `refusal` says why
@@ -91,63 +92,118 @@ export function refusal(s: State, a: Act, head: string): string | undefined {
   const question = "question" in a && s.questions.find((q) => q.number === a.question);
   switch (a.kind) {
     case "approve":
-      if (s.stage === "behavior") return "いまはふるまいの段で、approve するものはありません";
-      if (a.version !== head) return `${a.version.slice(0, 7)} は今の版ではありません`;
-      if (s.offered !== head) return "今の版は、まだレビューに出されていません";
+      if (s.stage === "behavior")
+        return t(
+          "This is the behavior stage: there is nothing to approve",
+          "いまはふるまいのステージで、approve するものはありません",
+        );
+      if (a.version !== head)
+        return t(
+          `${a.version.slice(0, 7)} is not the newest version`,
+          `${a.version.slice(0, 7)} は今のバージョンではありません`,
+        );
+      if (s.offered !== head)
+        return t(
+          "The newest version is not offered for review yet",
+          "今のバージョンは、まだレビューに出されていません",
+        );
       return undefined;
     case "answer":
-      if (!question || question.state === "withdrawn") return `問い ${a.question} はありません`;
+      if (!question || question.state === "withdrawn")
+        return t(`There is no question ${a.question}`, `問い ${a.question} はありません`);
       if (question.loosens && question.state !== "open")
-        return `問い ${a.question} の返事は、もう受けました`;
+        return t(
+          `Question ${a.question} has its reply already`,
+          `問い ${a.question} の返事は、もう受けました`,
+        );
       if (question.loosens && a.agree === undefined)
-        return "約束を緩めてよいかの問いです。--yes か --no で答えてください";
+        return t(
+          "This asks whether a promise may be loosened. Answer with --yes or --no",
+          "約束を緩めてよいかの問いです。--yes か --no で答えてください",
+        );
       return undefined;
     case "offer":
-      if (s.stage === "behavior") return "ふるまいの段では、版を出しません";
-      return s.unsorted.length > 0 ? UNSORTED : undefined;
+      if (s.stage === "behavior")
+        return t(
+          "No version is offered at the behavior stage",
+          "ふるまいのステージでは、バージョンを出しません",
+        );
+      return s.unsorted.length > 0 ? unsorted() : undefined;
     case "sort":
-      if (s.unsorted.length === 0) return "振り分ける言葉がありません";
+      if (s.unsorted.length === 0)
+        return t("There are no words to sort", "振り分ける言葉がありません");
       return a.count === s.unsorted.length
         ? undefined
-        : `人の言葉は今 ${s.unsorted.length} 件です。全部読んでから、その数で振り分けてください`;
+        : t(
+            `People have said ${s.unsorted.length} things by now. Read them all, then sort with that count`,
+            `人の言葉は今 ${s.unsorted.length} 件です。全部読んでから、その数で振り分けてください`,
+          );
     case "ask":
       if (s.stage === "use-case")
-        return "ユースケースの段です。問いは控えておき、合意のあとに出してください";
+        return t(
+          "This is the use case stage. Note the question down and ask it after the agreement",
+          "ユースケースのステージです。問いは控えておき、合意のあとに出してください",
+        );
       if (a.loosens && openQuestions(s).some((q) => q.loosens))
-        return "約束を緩める問いが、もう返事を待っています";
+        return t(
+          "A question of loosening is waiting for its reply already",
+          "約束を緩める問いが、もう返事を待っています",
+        );
       return undefined;
     case "withdraw":
       return question && question.state === "open"
         ? undefined
-        : `答えを待っている問い ${a.question} はありません`;
+        : t(
+            `No question ${a.question} is waiting for an answer`,
+            `答えを待っている問い ${a.question} はありません`,
+          );
     case "reopen":
-      return s.stage === "finish" ? undefined : "仕上がりの段ではありません";
+      return s.stage === "finish"
+        ? undefined
+        : t("This is not the finish stage", "仕上がりのステージではありません");
     case "settle":
-      if (s.stage !== "behavior") return "ふるまいの段ではありません";
-      if (s.unsorted.length > 0) return UNSORTED;
+      if (s.stage !== "behavior")
+        return t("This is not the behavior stage", "ふるまいのステージではありません");
+      if (s.unsorted.length > 0) return unsorted();
       if (openQuestions(s).length > 0)
-        return `答えを待っている問いがあります: ${openQuestions(s)
+        return `${t("Questions are waiting for an answer", "答えを待っている問いがあります")}: ${openQuestions(
+          s,
+        )
           .map((q) => q.number)
           .join(", ")}`;
       if (a.loosens && !s.mayLoosen)
-        return "約束を緩めるには、先に人の了解が要ります（cupola ask --loosens）";
+        return t(
+          "Loosening a promise needs a person's consent first (cupola ask --loosens)",
+          "約束を緩めるには、先に人の了解が要ります（cupola ask --loosens）",
+        );
       return undefined;
     default:
       return undefined;
   }
 }
-const UNSORTED = "まだ振り分けていない人の言葉があります（cupola sort）";
+const unsorted = () =>
+  t(
+    "People's words are not sorted yet (cupola sort)",
+    "まだ振り分けていない人の言葉があります（cupola sort）",
+  );
 
 /** Why the epic cannot be merged now. `behind`: the base has gone on without it. */
 export function mergeRefusal(s: State, head: string, behind: boolean): string | undefined {
-  if (s.stage !== "finish") return "まだ仕上がりの段ではありません";
-  if (s.unsorted.length > 0) return UNSORTED;
+  if (s.stage !== "finish")
+    return t("This is not at the finish stage yet", "まだ仕上がりのステージではありません");
+  if (s.unsorted.length > 0) return unsorted();
   if (s.finish !== head)
     return s.finish === undefined
-      ? "仕上がりにまだ合意していません"
-      : "合意のあとに版が変わりました。もう一度触って合意してください";
+      ? t("The finish is not agreed on yet", "仕上がりにまだ合意していません")
+      : t(
+          "The version changed after the agreement. Touch it again and agree",
+          "合意のあとにバージョンが変わりました。もう一度触って合意してください",
+        );
   if (behind)
-    return "ベースブランチが先に進んでいます。取り込んだ版をもう一度触って合意してください";
+    return t(
+      "The base branch has gone on. Once it is merged in, touch that version again and agree",
+      "ベースブランチが先に進んでいます。それをマージしたバージョンを、もう一度触って合意してください",
+    );
   return undefined;
 }
 
@@ -266,27 +322,30 @@ export const renderEvent = (e: Event): string => stringify(e);
 export function parseEvent(source: string): Event {
   const e = parse(source) as Event | null;
   if (!e || typeof e.kind !== "string" || typeof e.at !== "string" || typeof e.ref !== "string")
-    throw new Error("記録のファイルの形が違います");
+    throw new Error(t("This is not the shape of a record file", "記録のファイルの形が違います"));
   return e;
 }
 
 /** People's words, for whoever is to sort them. */
 export function describeWords(said: (Said & Recorded)[]): string {
   const what = {
-    comment: "コメント",
-    "request-changes": "直してほしい",
-    approve: "合意に添えて",
-    answer: "答え",
+    comment: t("comment", "コメント"),
+    "request-changes": t("asks for changes", "直してほしい"),
+    approve: t("said with an agreement", "合意に添えて"),
+    answer: t("answer", "答え"),
   };
   return said
     .map((r) => {
       const where =
         r.kind === "answer"
-          ? `問い ${r.question}: `
+          ? t(`question ${r.question}: `, `問い ${r.question}: `)
           : r.scenario === undefined
             ? ""
-            : `シナリオ ${r.scenario}: `;
-      const text = r.text.trim() === "" ? "（言葉なし）" : r.text.trim().replace(/\n/g, "\n  ");
+            : t(`scenario ${r.scenario}: `, `シナリオ ${r.scenario}: `);
+      const text =
+        r.text.trim() === ""
+          ? t("(no words)", "（言葉なし）")
+          : r.text.trim().replace(/\n/g, "\n  ");
       return `- [${where}${what[r.kind]}, ${r.by}] ${text}`;
     })
     .join("\n");
@@ -294,7 +353,7 @@ export function describeWords(said: (Said & Recorded)[]): string {
 
 export function describeQuestion(q: Question): string {
   return [
-    `${q.number}. ${q.text}${q.loosens ? "（はい / いいえ）" : ""}`,
+    `${q.number}. ${q.text}${q.loosens ? t(" (yes / no)", "（はい / いいえ）") : ""}`,
     ...q.options.map((o, i) => `   ${"abcdefgh"[i] ?? "-"}. ${o}`),
   ].join("\n");
 }

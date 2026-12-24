@@ -1,11 +1,11 @@
-## 何をしたいか
+## What I want to do
 
 
-## 誰がどこで使うか
+## Who uses it and where
 
 
-## 今どう困っているか
+## What is in the way today
 
 
-## どうなれば解決か
+## How we know it is solved
 

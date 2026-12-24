@@ -1,195 +1,201 @@
 # Cupola
 
-> **0.4 を作り直している途中です（alpha）。**
+English | [日本語](README.ja.md)
 
-Cupola は、人が欲しいものを、**三つの合意**で製品にする開発フローです。小さな CLI と、AI に渡すスキルでできています。
+> **0.4 is being rebuilt (alpha).**
 
-| | 合意 | 人がすること | AI がすること |
+Cupola is a development flow that turns what a person wants into a product through **three agreements**. It is a small CLI and the skills that go with it for an AI.
+
+| | Agreement | What people do | What the AI does |
 |---|---|---|---|
-| 1 | **ユースケース**: 欲しいのはこれか | 粗いプロトタイプを触る | ケースから少しのシナリオとプロトタイプを作る |
-| 2 | **ふるまい**: どんなときも破らない約束は何か | 使い心地が変わる問いにだけ答える | 約束を [Quintael](https://github.com/kyuki3rain/quintael) で書き、穴を探し、テストケースを作る |
-| 3 | **仕上がり**: 本物はこれでよいか | マージするそのものを触る | プロトタイプのコードを見ずに、テストから本実装する |
+| 1 | **Use cases**: is this what is wanted? | Touch a rough prototype | Makes a few scenarios and a prototype from the case |
+| 2 | **Behavior**: what must hold at all times? | Answer only the questions that change the experience | Writes the promises with [Quintael](https://github.com/kyuki3rain/quintael), looks for gaps, makes test cases |
+| 3 | **Finish**: is the real thing right? | Touch the very thing that will be merged | Builds it from the tests, without looking at the prototype's code |
 
-- 人は文書を読んで承認しません。触って決め、触っても分からない所だけ聞かれます。
-- ふるまいの段は、人に聞くことが無ければ人を呼ばずに通ります。
-- 人の言葉は、書き換えずに全部記録します。AI が「どの段から直すか」を振り分けるまで、先へは進みません。
-- 前に決めた約束を緩めるときは、必ず人の了解をもらいます。
-- いつマージするかは人が決めます。
+- People do not approve documents. They decide by touching, and are asked only what touching does not show.
+- The behavior stage passes without calling anyone when there is nothing to ask.
+- Everything people say is recorded as they said it. Nothing goes on until the AI has sorted it by the stage to redo from.
+- Loosening a promise made before always takes a person's consent.
+- People decide when to merge.
 
-## 入れ方
+## Setting it up
 
 ```sh
 npm install -D @kyuki3rain/cupola github:kyuki3rain/quintael
-npx cupola init       # 設定のひな形と、スキル（.claude/skills/）を置く
-npx quintael init     # AEL と、Quintael のスキルを置く
+npx cupola init       # puts the configuration and the skills (.claude/skills/) in place
+npx quintael init     # puts AEL and Quintael's skills in place
 ```
 
-`.cupola/config.yaml` を製品に合わせ、`node_modules` のほかを全部コミットしてベースブランチに入れます。Node 26 以上が要ります（Cupola だけなら 22.18 以上）。画面のある製品では `npm install -D playwright` と `npx playwright install chromium` も要ります。
+For Japanese, add `--language ja` to both. Fit `.cupola/config.yaml` to the product, then commit everything but `node_modules` and get it into the base branch. You need Node 26 or later (22.18 for Cupola alone). A product with screens also needs `npm install -D playwright` and `npx playwright install chromium`.
 
-あとは Claude Code に「〜したい。ケースにして」と言うところから始まります。
+Then start by telling Claude Code "I want to …. Make it a case."
 
-## 流れ
+## How it goes
 
-1. 人の一言から、AI が足りない所を少し聞いてケースにする（`cupola case`）。
-2. AI がシナリオと粗いプロトタイプを作り、`cupola wait` で出す。人は `cupola try` で触り、`cupola review` で返す。会話で返してもよく、AI がその言葉のまま記録する。
-3. 合意すると、文書だけが本実装のブランチに移る。AI がふるまいを詰め、要れば `cupola ask` で聞き、`cupola settle` で固定する。
-4. AI がテストを先に書いて本実装し、もう一度出す。人は本物を触って合意する。
-5. 人の合図で `cupola merge`。プロトタイプは消える。
+1. From one thing a person says, the AI asks a little about what is missing and makes a case (`cupola case`).
+2. The AI makes scenarios and a rough prototype and offers them with `cupola wait`. The person touches it with `cupola try` and replies with `cupola review`, or in the conversation, where the AI records their exact words.
+3. After the agreement only the documents move to the branch of the implementation. The AI works out the behavior, asks with `cupola ask` where it has to, and settles it with `cupola settle`.
+4. The AI writes the tests first, builds the real thing and offers it again. The person touches it and agrees.
+5. On the person's word, `cupola merge`. The prototype goes away.
 
-どの段でも、人の言葉が届けば AI が `cupola sort` で振り分け、要る所まで戻ります。戻った段から先の合意は、取り直しになります。合意したあとにコミットが増えたとき、ベースブランチが進んだときも同じです（ケースが増えただけなら、そのまま）。
+At any stage, when people say something the AI sorts it with `cupola sort` and goes back as far as it has to. Agreements from there on are made again. The same goes for commits added after an agreement and for a base branch that has gone on (unless all that is new there is cases).
 
-途中で別のセッションに替わっても、`cupola status` が「今どこで、次は何か」を出します。
+If another session takes over halfway, `cupola status` tells where things stand and what comes next.
 
-## コマンド
+## Commands
 
-人が使うもの:
+For people:
 
-| コマンド | すること |
+| Command | What it does |
 |---|---|
-| `cupola case "<言葉>"` | ケースを置く。置いたら書き換えない（省くと標準入力から） |
-| `cupola try [エピック] [--port N]` | 手元で立てて触る。止めるまで動く |
-| `cupola review [エピック] -c "…" [--scenario N]` | 気づいたことを伝える |
-| `cupola review [エピック] -r [-c "…"]` | 直してほしいと伝える |
-| `cupola review [エピック] -a <版> [-c "…"]` | 触った版に合意する。版は `cupola try` が出す。もっと新しい版があれば通らない（添えた言葉は残る） |
-| `cupola answer <番号> "<答え>" [-e エピック]` | 問いに答える。約束を緩めてよいかの問いは `--yes` か `--no` |
-| `cupola status [エピック]` | 今どこで、次は何か。エピックの外で省くと、進んでいるもの全部 |
-| `cupola merge [エピック]` | 合意した仕上がりをベースブランチに入れる |
+| `cupola case "<words>"` | Puts a case down. It is not rewritten afterwards (from standard input when left out) |
+| `cupola try [epic] [--port N]` | Stands it up here to touch. Runs until stopped |
+| `cupola review [epic] -c "…" [--scenario N]` | Says what you noticed |
+| `cupola review [epic] -r [-c "…"]` | Asks for changes |
+| `cupola review [epic] -a <version> [-c "…"]` | Agrees to the version you touched, which `cupola try` tells. Refused if there is a newer one (words with it are kept) |
+| `cupola answer <number> "<answer>" [-e epic]` | Answers a question. For one about loosening a promise, `--yes` or `--no` |
+| `cupola status [epic]` | Where things stand and what comes next. Outside an epic, all that are under way |
+| `cupola merge [epic]` | Merges an agreed finish into the base branch |
 
-AI が使うもの（エピックのワークツリーで打つ）:
+For the AI, in the epic's worktree:
 
-| コマンド | すること |
+| Command | What it does |
 |---|---|
-| `cupola epic <ケース番号> <短い名前>` | 二つのブランチと、プロトタイプのワークツリーを作る。ほかのセッションが先なら終了コード 3 |
-| `cupola epic` | 書いたシナリオをエピックにする |
-| `cupola test [エピック]` | プロトタイプではシナリオだけ、本実装では例・シナリオ・製品のテストを全部流す |
-| `cupola wait [エピック]` | 版を確かめて出し、人を待つ。AI がすることがあれば、すぐそれを出して終わる。時間切れは終了コード 2 |
-| `cupola sort <none / use-case / behavior / finish> -n <件数> -c "…"` | 人の言葉を振り分ける。件数は読んだ数で、増えていたら止まる |
-| `cupola ask "<問い>" [--option "…"]… [--loosens]` | 人に聞く。`--loosens` は約束を緩めてよいかの問い |
-| `cupola withdraw <番号> -c "<理由>"` | 要らなくなった問いを取り下げる |
-| `cupola settle [--keeps / --loosens]` | ふるまいを確かめて固定する。前に決めた要件を書き換えていたら、緩めたかどうかを言うまで止まる |
-| `cupola reopen -c "<理由>"` | 固定したふるまいを直しに戻る |
+| `cupola epic <case number> <short name>` | Makes the two branches and the prototype's worktree. Exit code 3 if another session was first |
+| `cupola epic` | Makes an epic of the scenarios written |
+| `cupola test [epic]` | On the prototype only the scenarios; on the implementation the examples, the scenarios and the product's tests |
+| `cupola wait [epic]` | Makes sure of the version, offers it and waits for people. If the AI has something to do, prints that at once and ends. Exit code 2 when the time is up |
+| `cupola sort <none / use-case / behavior / finish> -n <count> -c "…"` | Sorts what people said. The count is how many were read; it stops if there are more by now |
+| `cupola ask "<question>" [--option "…"]… [--loosens]` | Asks people. `--loosens` is for whether a promise may be loosened |
+| `cupola withdraw <number> -c "<reason>"` | Withdraws a question no longer needed |
+| `cupola settle [--keeps / --loosens]` | Checks the behavior and settles it. If requirements settled before were rewritten, stops until told whether they got looser |
+| `cupola reopen -c "<reason>"` | Goes back to change settled behavior |
 
-エピックはワークツリーの中では省けます。`3-todo-filter`、`epic/3-todo-filter`、ケース番号 `3` のどれでも指せます。
+The epic can be left out inside its worktree. `3-todo-filter`, `epic/3-todo-filter` and the case number `3` all name it.
 
-## 二つのブランチ
+## Two branches
 
-| ブランチ | 入るもの | 行き先 |
+| Branch | What is in it | Where it goes |
 |---|---|---|
-| `prototype/<番号>-<名前>` | シナリオと粗いプロトタイプ | マージしない。エピックのマージ後に消す |
-| `epic/<番号>-<名前>` | シナリオ・ふるまい・本実装。ユースケースに合意するまでは空 | ベースブランチ |
+| `prototype/<number>-<name>` | The scenarios and the rough prototype | Never merged. Removed once the epic is merged |
+| `epic/<number>-<name>` | The scenarios, the behavior and the implementation. Empty until the use cases are agreed on | The base branch |
 
-ユースケースに合意すると、`.cupola/behaviors/` と `.cupola/epics/<エピック>/` だけが `epic/` に移ります。最初の合意のときは、立て方が分かった `config.yaml` も一緒に移ります。ユースケースの段に戻ると、文書だけが逆に移ります（本実装のコードは `epic/` に残ります）。
+On agreement to the use cases, only `.cupola/behaviors/` and `.cupola/epics/<epic>/` move to `epic/`; at the first agreement `config.yaml` goes along, since by then it is known how to start the product. On going back to the use case stage only the documents move the other way (the implementation stays on `epic/`).
 
-## スキル
+## Skills
 
-| スキル | 使うとき |
+| Skill | When |
 |---|---|
-| `cupola-case [最初の一言]` | 人の一言からケースを作る |
-| `cupola-epic [ケース番号]` | ケースからシナリオを書き、エピックを始める |
-| `cupola-prototype [エピック]` | 粗いプロトタイプを作って触ってもらう |
-| `cupola-behavior [エピック]` | ふるまいを詰めて固定する |
-| `cupola-build [エピック]` | テストから本実装し、触ってもらう |
-| `cupola-sort [エピック]` | 届いた言葉を振り分ける |
+| `cupola-case [what was first said]` | Make a case from one thing a person said |
+| `cupola-epic [case number]` | Write scenarios from a case and start an epic |
+| `cupola-prototype [epic]` | Build a rough prototype and have it touched |
+| `cupola-behavior [epic]` | Work out the behavior and settle it |
+| `cupola-build [epic]` | Build the real thing from the tests and have it touched |
+| `cupola-sort [epic]` | Sort what people said |
 
-## 設定
+## Configuration
 
 `.cupola/config.yaml`:
 
 ```yaml
-mode: local          # local か github
-base: develop        # エピックが始まり、入るブランチ。省くと origin の既定ブランチ（無ければ main）
+language: en         # what people read is written in this (en when left out)
+mode: local          # local or github
+base: develop        # the branch epics start from and merge into; origin's default when left out (main if there is none)
 driver: http         # http / stdio / web
-start: node server.js   # 立ち上げ方。http と web には PORT を渡す。stdio は examples の args を後ろに付ける
-try: npm run dev     # cupola try で立てるもの。省くと start
-test: npm test       # 製品自身のテスト。本実装の cupola test が一緒に流し、終了コード 0 で通ったとみる
-check: npx quintael check   # ふるまいの確かめ。省くと、.ael/ があるときにこれを流す
-generate: npx quintael generate   # テストケース作り。cupola settle が流し、差が出たら止まる。省くと、.quintael/ があるときにこれを流す
-timeout: 10m         # try のほかのコマンドはこの時間で止まる（省くと 10m）。wait は終了コード 2
-timeouts:            # コマンドごとに変えたいときだけ書く。try はここに書いたときだけ時間で止まる
+start: node server.js   # how to start it; http and web are given PORT, stdio gets the args of the examples after it
+try: npm run dev     # what cupola try stands up; start when left out
+test: npm test       # the product's own tests; cupola test runs them with the implementation, and exit code 0 is a pass
+check: npx quintael check   # checks the behavior; this is run when left out and there is an .ael/
+generate: npx quintael generate   # makes the test cases; cupola settle runs it and stops if they differ; this is run when left out and there is a .quintael/
+timeout: 10m         # every command but try stops after this long (10m when left out); for wait that is exit code 2
+timeouts:            # only for commands that should differ; try stops by itself only when it is written here
   test: 30m
 ```
 
-`start` は、前面で動き続け、環境変数 `PORT` で待ち受けるものにします。Astro なら `npm run dev -- --port $PORT --ignore-lock`、Vite なら `npm run dev -- --port $PORT --strictPort` です。
+`language` goes for everything people read. What the commands print, and the pull requests and Issues Cupola writes, are in English or Japanese (`ja`), and in English for any other language. What the AI writes, such as the conversation, questions, scenarios and the brief, is in whatever language is set. The skills are always in English. Quintael has settings of its own (`language` and `ael-language` in `.quintael/config.yml`).
 
-## ケース
+`start` has to keep running in the foreground and listen on `PORT` from the environment. For Astro that is `npm run dev -- --port $PORT --ignore-lock`, for Vite `npm run dev -- --port $PORT --strictPort`.
 
-ケースの欄は「何をしたいか」「誰がどこで使うか」「今どう困っているか」「どうなれば解決か」で、どれも任意です。人が直接書くときも、埋められる所だけ埋めます。ひな形は GitHub モードなら `templates/case.yml` を `.github/ISSUE_TEMPLATE/` に、ローカルモードなら `templates/case.md` を写して `cupola case < case.md` で置きます。
+## Cases
 
-## ファイル
+The fields of a case are "What I want to do", "Who uses it and where", "What is in the way today" and "How we know it is solved", all optional. When writing one yourself, fill in only what you can. There are templates: in GitHub mode put `templates/case.yml` into `.github/ISSUE_TEMPLATE/`; in local mode copy `templates/case.md` and put it down with `cupola case < case.md`.
 
-Cupola のファイルはすべて `.cupola/` にあります。
+## Files
+
+Everything of Cupola's is in `.cupola/`.
 
 ```
 .cupola/
   config.yaml
-  cases/<番号>.md          ローカルモードのケース（ベースブランチ）
-  queue.md                 ローカルモードの着手順（ベースブランチ）
-  behaviors/<入口>/<名前>.yaml
-  epics/<番号>-<名前>/
-    epic.md                元のケース（Cupola が書く）
-    scenarios.md           シナリオの一覧
-    brief.md               ブリーフ
-    log/                   記録（人の言葉と、それをどうしたか。一件ずつ）
-  worktrees/<番号>-<名前>/             ふるまいと本実装のワークツリー（git には入らない）
-  worktrees/<番号>-<名前>-prototype/   プロトタイプのワークツリー（同じ）
+  cases/<number>.md        cases in local mode (base branch)
+  queue.md                 the queue in local mode (base branch)
+  behaviors/<entrance>/<name>.yaml
+  epics/<number>-<name>/
+    epic.md                the case it came from (Cupola writes it)
+    scenarios.md           the scenarios
+    brief.md               the brief
+    log/                   the record (what people said and what was done about it, one file each)
+  worktrees/<number>-<name>/             the worktree of the behavior and the implementation (not in git)
+  worktrees/<number>-<name>-prototype/   the worktree of the prototype (likewise)
 ```
 
-今どの段か、何に合意したか、どの問いが残っているかは、`log/` とブランチから毎回計算し、どこにも保存しません。ふるまい（要件・モデル・テストケース）は `.ael/` と `.quintael/` にあります。
+The stage, what was agreed on and which questions are open are worked out from `log/` and the branches each time and stored nowhere. The behavior (requirements, models, test cases) is in `.ael/` and `.quintael/`.
 
-### 手順の例
+### Examples of a step
 
-シナリオの手順になる、入力と出力の組です。`before` は、例を一つだけで流すときに先に与える入力の列です。
+A pair of input and output that a scenario's step is made of. `before` is a list of inputs given first when the example runs alone.
 
 ```yaml
-label: タスクを完了にする
-condition: ある番号のタスクに done を送ったとき
-result: そのタスクの done を送った値にして返す
+label: Complete a task
+condition: done is sent to the task with a given number
+result: that task is returned with done as it was sent
 examples:
-  - name: 牛乳を完了にする
+  - name: complete milk
     before:
-      - { method: POST, path: /todos, body: { title: 牛乳 } }
+      - { method: POST, path: /todos, body: { title: milk } }
     input: { method: PATCH, path: /todos/1, body: { done: true } }
-    output: { status: 200, body: { id: 1, title: 牛乳, done: true } }
+    output: { status: 200, body: { id: 1, title: milk, done: true } }
 ```
 
 | driver | input | output |
 |---|---|---|
-| http | `method`・`path`・`body`・`headers` | `status`・`body`・`headers`（書いた項目だけ比べる） |
-| stdio | `args`・`stdin` | `stdout`・`stderr`・`exit`（前後の空白は除いて比べる）。HOME は例ごとに空のディレクトリ |
-| web | `goto`・`do`（`click` / `fill: [欄, 値]` / `check` / `uncheck` / `press`） | `see`・`not_see`（Playwright で確かめる） |
+| http | `method`, `path`, `body`, `headers` | `status`, `body`, `headers` (only what is written is compared) |
+| stdio | `args`, `stdin` | `stdout`, `stderr`, `exit` (space around the text is ignored). HOME is an empty directory for each example |
+| web | `goto`, `do` (`click` / `fill: [field, value]` / `check` / `uncheck` / `press`) | `see`, `not_see` (checked with Playwright) |
 
+### Scenarios
 
-### シナリオ
-
-`scenarios.md` は番号付きの行と、字下げした手順の行です。手順は上の例を指し、一つの動いている製品の上で順に流します。
+`scenarios.md` has numbered lines, each followed by indented lines for its steps. A step points at an example as above, and they run in order on one running product.
 
 ```markdown
-1. 足したタスクを完了にする
-   - post-todos/add: 牛乳を足す
-   - patch-todo/complete: 牛乳を完了にする
+1. Complete a task that was added
+   - post-todos/add: add milk
+   - patch-todo/complete: complete milk
 ```
 
-### ブリーフ
+### The brief
 
-`brief.md` は、触る前に人がざっと読むものです。「AI が決めた所」の見出しだけが必須です。前の版への言葉をどうしたかは、Cupola が記録から出します。
+`brief.md` is what people skim before touching. All it must have is the line `<!-- cupola:decided -->` above the heading for what the AI decided; the heading can be in any language. What was done about words on the version before is shown by Cupola from the record.
 
-## GitHub モード
+## GitHub mode
 
-`gh`（`gh auth login` 済み）を使います。ケースは Issue です。PR は二つで、プロトタイプの PR は `epic/` に向けた下書き（マージせず、合意すると閉じる）、本実装の PR はベースブランチに向けた下書きで、仕上がりに合意すると下書きから外れます。どちらもブリーフと問いを映す窓で、状態コメントを一つだけ置きます。
+It uses `gh` (signed in with `gh auth login`). Cases are Issues. There are two pull requests: the prototype's is a draft against `epic/` (never merged; closed on agreement), and the implementation's is a draft against the base branch that is marked ready once the finish is agreed on. Both are windows showing the brief and the questions, with a single status comment.
 
-PR に付いた人のレビュー（コメント・Approve・Request changes・行へのコメント）は、次にコマンドを打ったときに記録に取り込みます（`cupola wait` の間は 20 秒ごと）。PR のふつうの会話欄は読みません。自分の PR には GitHub が Approve させないので、一人のときは `cupola review` で合意します。
+Reviews people leave on them (comments, Approve, Request changes, comments on lines) are added to the record the next time a command runs (every 20 seconds during `cupola wait`). The ordinary conversation of a pull request is not read. GitHub does not let you approve your own pull request, so when working alone agree with `cupola review`.
 
-## 開発
+## Development
 
 ```sh
 npm install
-npm test          # node --test（Node 22.18 以上）
+npm test          # node --test (Node 22.18 or later)
 npm run typecheck
 npm run lint
-npx quintael check   # この流れ自身の約束とモデル
+npx quintael check   # the promises and models of this flow itself
 ```
 
-Cupola 自身のふるまいも Quintael で書いてあります（`.ael/` と `.quintael/`）。`stages` は三つの合意の行き来、`review` は一つの合意の中の往復で、作ったテストケースを `test/model.test.ts` が `src/core/flow.ts` に流します。流れを変えるときは、先に `.ael/` とモデルを直し、`pin` と `generate` をしてから実装します。ブランチやファイルが絡む所は `test/promises.test.ts` に本物のコマンドで足します。
+What the commands print is written as `t("English", "Japanese")` from `src/say.ts`, both side by side.
+
+Cupola's own behavior is written with Quintael too (`.ael/` and `.quintael/`). `stages` is going between the three agreements and `review` the back and forth within one; `test/model.test.ts` plays their test cases on `src/core/flow.ts`. To change the flow, change `.ael/` and the model first, run `pin` and `generate`, then implement it. Where branches and files come in, add to `test/promises.test.ts` with the real commands.
 
 ## License
 

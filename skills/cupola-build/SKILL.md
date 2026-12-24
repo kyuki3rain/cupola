@@ -1,57 +1,58 @@
 ---
 name: cupola-build
-description: Cupola の仕上がりの段。固定したふるまいからテストを先に書き、プロトタイプを見ずに本実装し、人に触ってもらう。cupola が「仕上がりの段」と言ったときに使う。
-argument-hint: "[エピック]"
+description: The finish stage of Cupola - writes tests first from the settled behavior, builds the real thing without looking at the prototype's code, and gives it to a person to touch. Use when cupola says the epic is at the finish stage.
+argument-hint: "[epic]"
 ---
 
-# 本実装する
+# Build the real thing
 
-`cupola` が見つからなければ、どのコマンドも `npx cupola` で打つ。
+If `cupola` is not found, run every command as `npx cupola`. Write what people read, the brief and the chat included, in the `language` of `.cupola/config.yaml` (English when it is not set).
 
-根拠は、シナリオと固定したふるまい（`.ael/` と `.quintael/testcases/`）と、`cupola status` に出る「この段で応えること」。作業は `.cupola/worktrees/<名前>/`（ブランチ `epic/<名前>`）でする。
+It is built from the scenarios, the settled behavior (`.ael/` and `.quintael/testcases/`) and what `cupola status` prints under "To be done at this stage". Work in `.cupola/worktrees/<name>/` (branch `epic/<name>`).
 
-**プロトタイプのコードは読まない。** 粗い作りに引きずられるため。画面の見た目や操作感は、プロトタイプを `cupola try` で動かして見て合わせる（そのワークツリーで打つ）。
+**Do not read the prototype's code**: its rough construction would pull you along. For looks and feel, run the prototype with `cupola try` (in its own worktree) and match what you see.
 
-## 1. テストを先に書く
+## 1. Write the tests first
 
-- テストケースがあれば、製品へ流す「つなぎ」を製品のテストとして書く（スキル quintael の「製品で流す」）。`.cupola/config.yaml` に `test: npm test` のように書くと流れる。ワークツリーの根で打たれるだけなので（製品は立っておらず、PORT も渡らない）、要るならテストが自分で立てる。
-- 製品にテストの仕組みが無ければ、一番小さいもの（`node --test` など）で始める。使う道具は `package.json` などに必ず書く。手元にたまたま入っているだけだと、ほかの環境で落ちる。
-- **人が答えた問いは、テストケースがあっても、一つずつ普通のテストにする。** 問いに書いた場面をそのまま手順にする。テストケースがその場面を通っているとは限らない。
-- テストケースで守れない要件（文言、計算、時間の長さなど）も、AEL の文から一つずつ普通のテストにする。
-- テストには一本ごとの時間切れを付ける（`node --test --test-timeout=60000` など）。`cupola wait` のたびに流れるので、固まると人も待たされる。
-- `cupola test` を流し、**正しい理由で落ちる**のを見てからコミットする。作る前から通るテストは、何も確かめていないおそれがあるので見直す。
+- If there are test cases, write the adapter that plays them on the product as one of the product's tests (in the skill quintael, the part about running them on the product). It runs when `.cupola/config.yaml` says so, such as `test: npm test`. That is only run at the root of the worktree (the product is not up and PORT is not given), so the test starts the product itself where it needs to.
+- If the product has no test setup, start with the smallest one (such as `node --test`). Always write the tools you use into `package.json` or its like: something that merely happens to be installed here fails elsewhere.
+- **Make an ordinary test of each question a person answered, even if there are test cases.** Use the scene in the question as its steps. The test cases do not necessarily pass through that scene.
+- Requirements the test cases cannot guard (wording, calculation, lengths of time) also become ordinary tests, one by one from the text in AEL.
+- Give each test a timeout (such as `node --test --test-timeout=60000`). They run at every `cupola wait`, so one that hangs keeps people waiting too.
+- Run `cupola test` and commit only after seeing it **fail for the right reason**. A test that passes before anything is built may check nothing: look at it again.
+- If a test that was there before fails because of something a person consented to, change it to match. If they did not, do not change it: go back and ask, as below.
 
-## 2. 設計して作る
+## 2. Design and build
 
-データの持ち方、責務の分け方、触るファイルを数行で決める。プロジェクトの決まり（CLAUDE.md、無ければ周りの書き方）に沿う。
+Settle in a few lines how data is held, how responsibilities are split and which files you touch. Follow the project's rules (CLAUDE.md, or else the code around it).
 
-- `cupola test` が全部通るまで作る。例の値を直書きしない。テストを緩めて通さない。
-- 起きない場合のための抽象や、関係ない所の作り直しは足さない。
-- 通ったら、作りを直す。重複、長い関数、名前、責務の混ざりを見て、通ったまま整える。
+- Build until all of `cupola test` passes. Do not hard-code values from the examples, and do not loosen a test to pass it.
+- Do not add abstractions for cases that will not happen, or rework unrelated parts.
+- Once it passes, put the construction right: look for duplication, long functions, names, mixed responsibilities, and tidy while it keeps passing.
 
-作れない、または決まっていないことが見つかったら、勝手に決めない。`cupola reopen -c "理由"` でふるまいの段に戻り、cupola-behavior で詰める。
+If something cannot be built or turns out not to be settled, do not decide it on your own. Go back to the behavior stage with `cupola reopen -c "reason"` and work it out with cupola-behavior.
 
-## 3. 確かめる
+## 3. Check it
 
-- **テストが気づくかを確かめる。** 大事な約束を 2〜3 個（人が答えた問いから先に）選び、製品をわざと壊して `cupola test` が落ちるのを見て、戻す。落ちなければテストを足す。落ちるのを見たら最後まで待たずに止めてよい。
-- 別のエージェントに、AEL・シナリオ・差分だけを渡してレビューさせる。設計の誤り、約束の漏れ、仮の作りの残りを見る。好みの指摘は直さない。使えなければ自分で見て、報告に書く。
-- `cupola try` で立て、シナリオを自分で触る。
+- **Check that the tests notice.** Choose 2 or 3 promises that matter (first the ones from questions people answered), break the product on purpose, see `cupola test` fail, and undo it. If it does not fail, add a test. Once you see it fail you may stop it without waiting for the end.
+- Have another agent review it, given only the AEL, the scenarios and the diff. It looks for design mistakes, promises left out and leftovers of temporary work. Do not act on matters of taste. If you cannot use one, review it yourself and say so in the report.
+- Stand it up with `cupola try` and go through the scenarios yourself.
 
-## 4. 出す
+## 4. Offer it
 
-ブリーフの「AI が決めた所」を今の中身に合わせ、「あとで決めること」は、決まったものを消す。人が触っても気づけない約束は、一行ずつ「触っても分からない約束」に足す。
+Bring "What the AI decided" in the brief up to date, and remove from "To settle later" what has been settled. Add promises that people cannot notice by touching, one line each, under a heading "Promises you cannot see by touching".
 
 ```sh
-git add -A && git commit -m "…"   # 言葉はリポジトリのこれまでに合わせる
+git add -A && git commit -m "…"   # word it as the repository does
 cupola wait
 ```
 
-`wait` は、ふるまいが固定したときのままで、テストが全部通り、ベースブランチが取り込まれていることを確かめてから版を出す。待つ間のことは cupola-prototype と同じ（`wait` が合意を待ち始めてから `cupola try <エピック>` を立て、触り方と合意の行を伝え、会話の返事は言葉のまま記録する）。
+`wait` offers the version after making sure that the behavior is as it was settled, that every test passes and that the base branch is merged in. While waiting, do as in cupola-prototype (run `cupola try <epic>` once `wait` is waiting for the agreement, tell people how to touch it and the line to agree with, and record a reply in the conversation word for word).
 
-ベースブランチを取り込んで、ほかのエピックの約束が入ってきたときは、`cupola reopen` → `cupola settle --keeps` で固定し直す。
+If merging in the base branch brings another epic's promises, settle again with `cupola reopen` → `cupola settle --keeps`.
 
-合意のあとも `wait` は続き、人の合図を待つ。マージされると、このワークツリーは消える。続きはリポジトリの根で。**`cupola merge` は、人がそう言ったときだけ打つ。** 言葉が届いたら **cupola-sort**。
+`wait` goes on after the agreement, until a person gives the word. When the epic is merged this worktree goes away, so go on at the root of the repository. **Run `cupola merge` only when a person says so.** When words arrive, **cupola-sort**.
 
-## 報告
+## Report
 
-作ったもの、壊して確かめた約束、残っている心配を数行で。
+In a few lines: what was built, the promises you checked by breaking them, and what still worries you.

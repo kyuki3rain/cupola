@@ -1,49 +1,67 @@
 ---
 name: quintael
-description: 要件を AEL と Quint に書き、穴を探し、どの言語の実装にも流せるテストケース（ITF）を作る手順。要件が決まった（または変わった）とき、「Quintael で固めて」と言われたとき、quintael check が落ちたときに使う。
+description: Turn requirements into AEL and Quint, look for what breaks them, and make test cases (ITF) that an implementation in any language can play. Use when requirements have been decided or have changed, when asked to settle something with Quintael, or when quintael check fails.
 ---
 
 # Quintael
 
-決まった要件を、確かめられる形にする。要件に無いことを都合よく埋めず、決まっていなければ人に聞く。もう動いている機能で、要件もモデルも無いものを変えるなら、先にスキル quintael-capture で今の動きを固める。`.quintael/config.yml` が無ければ、先に `quintael init`。`quintael` が見つからなければ、どのコマンドも `npx quintael` で打つ。
+Put decided requirements into a form that can be checked. Never fill in what the requirements leave open to suit yourself: ask a person. If the feature already runs but has neither requirements nor a model, first write down how it behaves today with the skill quintael-capture.
 
-1. **quintael-ael**: 要件を AEL に書く
-2. **quintael-quint**: 状態や順番が絡む要件を Quint に書き、AEL と照合する。絡むものが無ければ 1 で終わり
-3. `quintael check`: 穴を探す。出たら下の「穴が出たら」（「pin がまだ」は 4 で消える）
-4. `quintael pin`: 残りが「pin がまだ」だけになり、挙がったのが頼まれたものだけなら流す。「この内容で決まり」という記録で、中では `ael pin` を実行するだけ。穴が残っていれば記録しない
-5. `quintael generate`: テストケースを作る。前のものは置き換わる
-   - 出てきた場面ごとの本数に 0 本があれば、その場面を壊しても気づけない。案内に従って増やす
-6. 製品があれば、製品のテストでテストケースを流す（下の「製品で流す」）
-7. 人に見せて、コミットかレビューで認めてもらう
+If there is no `.quintael/config.yml`, run `quintael init` first. If `quintael` is not found, run every command as `npx quintael`.
 
-仕様を変えるときも同じ。pin は先に外さない。
+## Languages
 
-## 穴が出たら
+Two settings in `.quintael/config.yml` say what to write in. Both are `en` if left out.
 
-| 分かったこと | すること |
+| What | Language |
 |---|---|
-| 要件にははっきり書いてあり、モデルが違う | 2 に戻って直す。人には聞かない |
-| 要件どおりに動いて約束が破れる | **人に聞き**、答えを持って 1 に戻る |
-| 要件が黙っていて、使う人の体験が変わる | **人に聞き**、答えを持って 1 に戻る |
-| 要件が黙っていて、使う人には違いが無い | 決めて AEL の `Decision` に残し、1 に戻る |
-| 要件の場面が一度も起きない | モデルか値の範囲を直す。`--max-steps` や `--max-samples` を増やすと起きるなら、設定（`.quintael/config.yml`）の値を増やす |
+| What you say to a person: questions, explanations, reports, and commit messages and pull requests unless the repository has its own way | `language` |
+| Requirements in `.ael/`: `title`, `statement`, `description`, `rationale`, the reason of an `impl.Gap` | `ael-language` |
+| Quint models: names and comments | always English |
 
-約束を消したり、操作に「このときだけ」を足したりして通さない。
+- If a file in `.ael/` is already written in another language, go on in that one. Do not mix two in a file.
+- A person approves the requirements. If they are written in another language than `language`, explain in `language` what each says when you show them.
+- Use everyday words of that language. Do not carry over the wording of these skills.
 
-人にはモデルの言葉でなく、起きる場面で聞く。選べる答えと、お勧めとその理由を付け、まとめて一度に出す。
+## Steps
 
-> A さんが最後の 1 個を確保したまま 15 分たち、B さんがそれを注文しました。A さんが開いたままの画面で「支払う」を押したら、どうしますか？
-> 1. 断る（お勧め。B さんとの約束を守れる）
-> 2. ほかに在庫があれば受ける
+1. **quintael-ael**: write the requirements in AEL
+2. **quintael-quint**: model in Quint the ones that depend on state or order, and compare the model with AEL. If there are none, stop after 1
+3. `quintael check`: looks for ways to break what must always hold. If it finds one, see "When something breaks" below ("Not pinned yet" goes away in 4)
+4. `quintael pin`: run it once "Not pinned yet" is all that is left and it lists only what was meant to change. It records that this is what was decided; all it does is run `ael pin`. It records nothing while something is broken
+5. `quintael generate`: makes the test cases, in place of those it made before
+   - If a scene is in 0 tests, nothing will notice when that scene breaks. Raise what the message says
+6. If there is a product, have its own tests play the test cases (see "Playing them on the product")
+7. Show it to a person, who approves it by a commit or a review
 
-## 製品で流す
+It goes the same way when requirements change. Do not remove pins first.
 
-テストケースは `.quintael/testcases/<モデル>/*.itf.json`。`mbt::actionTaken` が操作、`mbt::nondetPicks` が引数、ほかはモデルの変数で、操作のあとにそうなっているはずの値。引数の名前は、`step` で付けたものではなく、操作の引数の名前（`take(someone)` を `take(who)` と呼んでも `someone`）。その操作に無い引数は `{ "tag": "None" }` になる。操作を製品の API や画面に置き換える「つなぎ」を、製品の言語で一つ書く。
+## When something breaks
 
-- 製品の外から操作し、外から見えるものを比べる。最初の状態（`init`）も比べる。変数のうち比べないものがあれば、理由を控える（使う人に関係ないなら比べない。関係あるのに見えないなら、人に知らせる）。
-- 時間を進める操作があるなら、製品に時計を外から渡せるようにする。
-- つなぎは製品のテスト（`npm test` など）に入れる。`quintael check` は、テストケースも製品も見ない。モデルや設定を変えたら `quintael generate` で作り直してから流す。
+| What you found | What to do |
+|---|---|
+| The requirements are clear, and the model is wrong | Go back to 2 and fix it. Do not ask |
+| It follows the requirements and still breaks what must hold | **Ask a person**, and go back to 1 with the answer |
+| The requirements say nothing, and users would notice the difference | **Ask a person**, and go back to 1 with the answer |
+| The requirements say nothing, and users would not notice | Decide, record it as a `Decision` in AEL, and go back to 1 |
+| A scene in the requirements never comes about | Fix the model or its sets of values. If it does with a higher `--max-steps` or `--max-samples`, raise that setting in `.quintael/config.yml` |
 
-## 報告
+Never make it pass by dropping what must hold, or by adding "except in this case" to an operation.
 
-人に聞いたことと答え、AI が決めたこと、**モデルにしなかったこと**（時間の長さ、速さ、見た目など。テストケースでは守れない）、`check` の結果。穴が無いとは「この範囲で探して見つからなかった」ことで、証明ではない。
+Ask about what happens to people, not about the model. Give the choices, the one you recommend and why, and put all questions to them at once.
+
+> A held the last item for 15 minutes without paying, and B then ordered it. A still has the page open and presses "Pay". What should happen?
+> 1. Refuse A (recommended: it keeps the promise made to B)
+> 2. Accept if there is another in stock
+
+## Playing them on the product
+
+The test cases are `.quintael/testcases/<model>/*.itf.json`. In each state, `mbt::actionTaken` is the operation, `mbt::nondetPicks` has its arguments, and the rest are the variables of the model: what they should be after the operation. Arguments go by the names the operation gives them, not by those in `step` (`take(someone)` called as `take(who)` is still `someone`). One that the operation does not have is `{ "tag": "None" }`. Write one adapter, in the language of the product, that turns the operations into calls to its API or steps on its screen.
+
+- Work the product from outside, and compare what can be seen from outside. Compare the first state (`init`) too. Note why, for any variable you do not compare: leave it out if it does not matter to users; tell a person if it does and cannot be seen.
+- If an operation makes time pass, the product must take its clock from outside.
+- Put the adapter in the product's own tests (`npm test` or the like). `quintael check` looks at neither the test cases nor the product. After changing a model or a setting, run `quintael generate` before playing them.
+
+## Report
+
+Tell what you asked and the answers, what you decided yourself, **what is not in the model** (lengths of time, speed, looks: the test cases do not protect these), and what `check` said. That nothing broke means that this search found nothing. It is not a proof.

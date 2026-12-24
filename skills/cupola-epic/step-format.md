@@ -1,47 +1,47 @@
-# シナリオの手順の形
+# How a scenario's step is written
 
-`.cupola/behaviors/<入口>/<名前>.yaml`。項目は `label`・`condition`・`result`・`examples` だけ。
+`.cupola/behaviors/<entrance>/<name>.yaml`, with `label`, `condition`, `result` and `examples` and nothing else. The entrance is where the product is used: an endpoint (`post-todos`), a subcommand (`add`), a screen (`todo-list`).
 
 ```yaml
-label: タスクを完了にする
-condition: ある番号のタスクに done を送ったとき
-result: そのタスクの done を送った値にして返す
+label: Complete a task
+condition: done is sent to the task with a given number
+result: that task is returned with done as it was sent
 examples:
-  - name: 牛乳を完了にする
+  - name: complete milk
     before:
-      - { method: POST, path: /todos, body: { title: 牛乳 } }
+      - { method: POST, path: /todos, body: { title: milk } }
     input: { method: PATCH, path: /todos/1, body: { done: true } }
-    output: { status: 200, body: { id: 1, title: 牛乳, done: true } }
+    output: { status: 200, body: { id: 1, title: milk, done: true } }
 ```
 
-- `label`: 人が読む短い名前
-- `condition`: 条件を言葉で
-- `result`: 結果を言葉で
-- `examples`: 一つ以上。それぞれ `name`（そのファイルの中で一意にする。シナリオは `<入口>/<名前>: <name>` で指す）・`before`（任意、先に与える入力の列）・`input`・`output`
+- `label`: a short name for people
+- `condition`: the condition in words
+- `result`: the result in words
+- `examples`: one or more, each with `name` (unique in the file; a scenario points at it as `<entrance>/<name>: <name>`), `before` (optional: a list of inputs given first), `input` and `output`
 
-シナリオでは、手順の `input` を順に送り、`output` を確かめる（`before` は流れない）。仕上がりの段では、例を一つずつ、新しく立てた製品でも流す（こちらは `before` から）。output は書いた項目だけ比べる。
+In a scenario the steps' `input`s are sent in order and each `output` is checked (`before` is not run). At the finish stage each example also runs alone, on a product freshly started (this one from its `before`). Only what is written in output is compared.
 
-## http（API）
+## http (API)
 
-| | 項目 |
+| | Keys |
 |---|---|
-| input | `method`（省くと GET）・`path`・`body`・`headers` |
-| output | `status`・`body`（JSON は丸ごと一致）・`headers`（書いた名前だけ） |
+| input | `method` (GET when left out), `path`, `body`, `headers` |
+| output | `status`, `body` (JSON has to match whole), `headers` (only the names written) |
 
-## stdio（CLI）
+## stdio (CLI)
 
-| | 項目 |
+| | Keys |
 |---|---|
-| input | `args`（列）・`stdin` |
-| output | `stdout`・`stderr`・`exit`（前後の空白は除いて比べる） |
+| input | `args` (a list), `stdin` |
+| output | `stdout`, `stderr`, `exit` (space around the text is ignored) |
 
-HOME は例ごとに空のディレクトリ。ファイルに残る状態は `before` で作る。
+HOME is an empty directory for each example. Make state that stays in files with `before`.
 
-## web（画面）
+## web (screens)
 
-| | 項目 |
+| | Keys |
 |---|---|
-| input | `goto`（省くと最初は `/`）・`do`（操作の列） |
-| output | `see`（見える文字の列）・`not_see`（見えない文字の列） |
+| input | `goto` (at first `/` when left out), `do` (a list of actions) |
+| output | `see` (a list of texts that can be seen), `not_see` (a list of texts that cannot) |
 
-操作: `click: 足す`（ボタン・リンク・文字。同じ名前が並ぶなら `click: [パネル, 8]` で見えているものの 8 番目。押せるようになるまで待つ）、`fill: [欄の名前, 値]`（ラベルか placeholder）、`check: ラベル`、`uncheck: ラベル`、`press: Enter`（`Shift+Tab` のような組も使える）。文字は完全一致で探す。
+Actions: `click: Add` (a button, link or text; where the same name appears more than once, `click: [Panel, 8]` is the 8th that can be seen; it waits until it can be pressed), `fill: [name of the field, value]` (its label or placeholder), `check: label`, `uncheck: label`, `press: Enter` (combinations such as `Shift+Tab` too). Texts are matched whole.

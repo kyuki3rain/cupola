@@ -40,7 +40,7 @@ export async function project(origin = true): Promise<string> {
   await write(join(repo, ".cupola/config.yaml"), CONFIG);
   await write(
     join(repo, ".cupola/behaviors/hello/name.yaml"),
-    "label: 名前に挨拶する\ncondition: 名前を渡したとき\nresult: hello と名前を出す\nexamples:\n  - name: ころ\n    input: { args: [ころ] }\n    output: { stdout: hello ころ }\n",
+    "label: Greet by name\ncondition: a name is given\nresult: hello and the name\nexamples:\n  - name: koro\n    input: { args: [koro] }\n    output: { stdout: hello koro }\n",
   );
   await git(repo, "add", "-A");
   await git(repo, "commit", "-qm", "start");
@@ -52,12 +52,13 @@ export async function project(origin = true): Promise<string> {
   return repo;
 }
 
-export const brief = (decided = "なし") => `# ブリーフ\n\n## AI が決めた所\n\n${decided}\n`;
+export const brief = (decided = "None") =>
+  `# Brief\n\n<!-- cupola:decided -->\n## What the AI decided\n\n${decided}\n`;
 
 export const greet = (word: string) => `console.log("hello " + (process.argv[2] ?? "${word}"));\n`;
 
 export const noName = (word: string) =>
-  `label: 名無しに挨拶する\ncondition: 名前が無いとき\nresult: hello ${word} と出す\nexamples:\n  - name: 空\n    input: { args: [] }\n    output: { stdout: hello ${word} }\n`;
+  `label: Greet nobody\ncondition: no name is given\nresult: hello ${word}\nexamples:\n  - name: empty\n    input: { args: [] }\n    output: { stdout: hello ${word} }\n`;
 
 export const BEHAVIOR = ".cupola/behaviors/hello/no-name.yaml";
 export const RULES = ".ael/hello.k";
@@ -67,14 +68,14 @@ export const BRIEF = ".cupola/epics/1-no-name/brief.md";
 /** A project whose case 1 is sealed as an epic: where its two worktrees are. */
 export async function sealed({ origin = true } = {}) {
   const repo = await project(origin);
-  assert.equal((await cupola(repo, "case", "名前が無いときは名無しに挨拶して")).code, 0);
+  assert.equal((await cupola(repo, "case", "Greet a stranger when there is no name")).code, 0);
   assert.equal((await cupola(repo, "epic", "1", "no-name")).code, 0);
   const epic = join(repo, ".cupola/worktrees/1-no-name");
   const prototype = `${epic}-prototype`;
-  await write(join(prototype, BEHAVIOR), noName("名無し"));
+  await write(join(prototype, BEHAVIOR), noName("stranger"));
   await write(
     join(prototype, ".cupola/epics/1-no-name/scenarios.md"),
-    "1. 名前なし\n   - hello/no-name: 空\n",
+    "1. No name\n   - hello/no-name: empty\n",
   );
   const r = await cupola(prototype, "epic");
   assert.equal(r.code, 0, r.stderr);
@@ -96,7 +97,7 @@ export async function offered(checkout: string) {
 /** An epic whose use cases were agreed on: its work is on the epic's branch, at the behavior. */
 export async function agreed() {
   const p = await sealed();
-  await write(join(p.prototype, "hello.js"), greet("名無し"));
+  await write(join(p.prototype, "hello.js"), greet("stranger"));
   await write(join(p.prototype, BRIEF), brief());
   await commit(p.prototype, "prototype");
   await offered(p.prototype);
@@ -118,7 +119,7 @@ export async function built() {
   const p = await agreed();
   await rules(p.epic, "promise a\n");
   ok(await cupola(p.epic, "settle"));
-  await write(join(p.epic, "hello.js"), greet("名無し"));
+  await write(join(p.epic, "hello.js"), greet("stranger"));
   await commit(p.epic, "implement");
   await offered(p.epic);
   return p;

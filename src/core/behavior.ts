@@ -1,4 +1,5 @@
 import { parse } from "yaml";
+import { t } from "../say.ts";
 
 export const BEHAVIORS = ".cupola/behaviors";
 
@@ -31,25 +32,37 @@ export function behaviorIdOf(path: string): string | undefined {
 
 export function parseBehavior(id: string, source: string): Behavior {
   const fail = (why: string): never => {
-    throw new Error(`振る舞い ${id}: ${why}`);
+    throw new Error(t(`Behavior ${id}: ${why}`, `ふるまい ${id}: ${why}`));
   };
   const raw = parse(source) as Record<string, unknown> | null;
-  if (!raw || typeof raw !== "object") fail("中身が空です");
+  if (!raw || typeof raw !== "object") fail(t("it is empty", "中身が空です"));
   const r = raw as Record<string, unknown>;
   const unknown = Object.keys(r).filter(
     (k) => !["label", "condition", "result", "examples"].includes(k),
   );
-  if (unknown.length > 0) fail(`知らない項目 ${unknown.join(", ")}`);
+  if (unknown.length > 0)
+    fail(t(`unknown keys ${unknown.join(", ")}`, `知らない項目 ${unknown.join(", ")}`));
   const str = (k: string) =>
     typeof r[k] === "string" && (r[k] as string).trim() !== ""
       ? (r[k] as string)
-      : fail(`${k} がありません`);
-  if (!Array.isArray(r.examples) || r.examples.length === 0) fail("examples が一つもありません");
+      : fail(t(`${k} is missing`, `${k} がありません`));
+  if (!Array.isArray(r.examples) || r.examples.length === 0)
+    fail(t("it has no examples", "examples が一つもありません"));
   const examples = (r.examples as unknown[]).map((e, i): Example => {
-    if (!e || typeof e !== "object") return fail(`examples[${i}] が組ではありません`);
+    if (!e || typeof e !== "object")
+      return fail(
+        t(
+          `examples[${i}] is not a set of keys and values`,
+          `examples[${i}] がキーと値の組ではありません`,
+        ),
+      );
     const x = e as Record<string, unknown>;
-    if (!("input" in x) || !("output" in x)) fail(`examples[${i}] に input と output が要ります`);
-    if (x.before !== undefined && !Array.isArray(x.before)) fail(`examples[${i}].before は列です`);
+    if (!("input" in x) || !("output" in x))
+      fail(
+        t(`examples[${i}] needs input and output`, `examples[${i}] に input と output が要ります`),
+      );
+    if (x.before !== undefined && !Array.isArray(x.before))
+      fail(t(`examples[${i}].before is a list`, `examples[${i}].before は列です`));
     return {
       name: typeof x.name === "string" ? x.name : `${i + 1}`,
       before: (x.before as unknown[] | undefined) ?? [],
@@ -59,6 +72,6 @@ export function parseBehavior(id: string, source: string): Behavior {
   });
   const names = examples.map((e) => e.name);
   const twice = names.find((n, i) => names.indexOf(n) !== i);
-  if (twice) fail(`例の名前 ${twice} が重なっています`);
+  if (twice) fail(t(`two examples are named ${twice}`, `例の名前 ${twice} が重なっています`));
   return { id, label: str("label"), condition: str("condition"), result: str("result"), examples };
 }

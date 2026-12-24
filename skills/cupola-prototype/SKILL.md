@@ -1,40 +1,40 @@
 ---
 name: cupola-prototype
-description: Cupola のユースケースの段で、シナリオが通る粗いプロトタイプを作り、人に触ってもらう。エピックを封じた直後、またはユースケースの直しを出し直すときに使う。
-argument-hint: "[エピック]"
+description: The use case stage of Cupola - builds a rough prototype that carries the scenarios and gives it to a person to touch. Use right after an epic is sealed, or when offering changed use cases again.
+argument-hint: "[epic]"
 ---
 
-# プロトタイプを作る
+# Build the prototype
 
-`cupola` が見つからなければ、どのコマンドも `npx cupola` で打つ。
+If `cupola` is not found, run every command as `npx cupola`. Write what people read, the chat included, in the `language` of `.cupola/config.yaml` (English when it is not set).
 
-人が触って「欲しいのはこれか」を確かめるためのもの。**このコードは捨てる。** 本実装はこれを見ずに作り直すので、きれいに作らない。シナリオの流れが触って分かれば足りる。
+This is for a person to touch and see whether it is what they want. **This code is thrown away.** The real thing is built anew without looking at it, so do not make it clean. It is enough when touching it shows the flow of the scenarios.
 
-## 引数
+## Argument
 
-エピックの名前（任意。`3-todo-filter` でもケース番号 `3` でもよい）。無ければ今いるワークツリーから当てる。作業は `.cupola/worktrees/<名前>-prototype/` でする。今どこかは `cupola status` で分かる。
+The epic's name (optional; `3-todo-filter` or the case number `3`). Without it, it is told from the worktree you are in. Work in `.cupola/worktrees/<name>-prototype/`. `cupola status` tells where things stand.
 
-## 守ること
+## Rules
 
-- 外部サービスや本番のデータに触れない。相手が要るなら、にせものを置く。
-- シナリオに無い機能や画面を足さない。端の場合の作り込みもしない。
-- `.cupola/config.yaml` の `start`（と `try`）で立つ。http と web は環境変数 PORT で待ち受ける。直した設定は、合意すると本実装へ引き継がれる。
-- 通らないシナリオを、通すために書き換えない。変えてよいのは、人の言葉がそれを求めるときと、書き方の誤りだけ。
+- Do not touch outside services or production data. Where another side is needed, put a mock there.
+- Do not add features or screens the scenarios do not have, and do not work out edge cases.
+- It starts with `start` (and `try`) of `.cupola/config.yaml`. http and web listen on PORT from the environment. Configuration you correct here is carried over to the implementation at the agreement.
+- Do not rewrite a scenario to make it pass. Change one only when a person's words ask for it or it was written wrongly.
 
-## 手順
+## Steps
 
-1. 作って `cupola test` を通す。この段で流れるのはシナリオだけ。
-2. `cupola try` で立て、自分でシナリオを触る。変なら直す。気づいた分かれ道は、ブリーフの「あとで決めること」に足す。
-3. ブリーフの「AI が決めた所」を今の中身に合わせる。
-4. コミットして出す。
+1. Build it until `cupola test` passes. At this stage only the scenarios run.
+2. Stand it up with `cupola try` and go through the scenarios yourself. Fix what is odd. Add forks you notice to "To settle later" in the brief.
+3. Bring "What the AI decided" in the brief up to date.
+4. Commit and offer it.
 
 ```sh
 git add -A && git commit -m "prototype: 2-done-at"
 cupola wait
 ```
 
-`wait` はシナリオが通ることを確かめ、版を出して待つ。終了コード 2 は時間切れなので、もう一度打つ。
+`wait` makes sure the scenarios pass, offers the version and waits. Exit code 2 means the time is up: run it again.
 
-`wait` は返事が来るまで戻らないので裏で流す。「合意を待っています」と出たら（それより前だと、まだ合意できない版になる）、`cupola try <エピック>` も裏で立て、人に次を伝える: 触り方（画面や API なら開く URL、コマンドなら出てきた「動かし方」の行）、触ってほしいシナリオ、出てきた `cupola review … -a <版>` の行。**人が会話で返事をしたら、その言葉のまま `cupola review` で記録する**（「いいね」なら `-a <版>`、「〜だけ直して」なら `-r -c "…"`）。言い換えない。どちらか分からなければ聞く。待つ間はコミットを足さない。
+`wait` does not return until there is a reply, so run it in the background. Once it says it is waiting for agreement (before that, the version cannot be agreed to yet), run `cupola try <epic>` in the background too and tell the person: how to touch it (the URL to open for screens and APIs, the line "To run it" for commands), the scenarios to go through, and the line `cupola review … -a <version>` it printed. **When they reply in the conversation, record their exact words with `cupola review`** ("nice" is `-a <version>`; "just fix …" is `-r -c "…"`; praise with a change asked for is `-r` too). Do not reword them. If you cannot tell which it is, ask. Add no commits while waiting.
 
-`wait` が終わったら、`try` がまだ動いていれば止め（コマンドの製品では、すぐ終わっている）、最後に出る「次」に従う。人の言葉なら **cupola-sort**、ふるまいの段なら **cupola-behavior**。
+When `wait` ends, stop `try` if it is still running (for a command-line product it ended at once) and follow the "Next" printed last: **cupola-sort** for people's words, **cupola-behavior** for the behavior stage.

@@ -1,4 +1,5 @@
 import { stringify } from "yaml";
+import { t } from "../say.ts";
 
 export const EPICS = ".cupola/epics";
 export const WORKTREES = ".cupola/worktrees";
@@ -13,7 +14,12 @@ const SHORT = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 export function epicOf(caseNumber: number, short: string): EpicRef {
   if (!SHORT.test(short))
-    throw new Error(`短い名前は英小文字・数字・ハイフンで（例: todo-filter）: ${short}`);
+    throw new Error(
+      t(
+        `A short name is lowercase letters, digits and hyphens (such as todo-filter): ${short}`,
+        `短い名前は英小文字・数字・ハイフンで（例: todo-filter）: ${short}`,
+      ),
+    );
   return { id: `${caseNumber}-${short}`, case: caseNumber };
 }
 
@@ -46,8 +52,8 @@ export function renderEpic(e: EpicRef, caseText: string): string {
     .join("\n");
   return [
     `---\n${stringify({ epic: e.id, case: e.case }).trimEnd()}\n---`,
-    `# エピック ${e.id}`,
-    "## ケース",
+    t(`# Epic ${e.id}`, `# エピック ${e.id}`),
+    t("## Case", "## ケース"),
     quoted,
     "",
   ].join("\n\n");
@@ -61,6 +67,9 @@ export const caseIn = (epicMd: string) =>
     .map((l) => l.replace(/^> ?/, ""))
     .join("\n");
 
-/** The one heading brief.md must have; the AI writes the brief, Cupola only checks its shape. */
-export const DECIDED = "AI が決めた所";
-export const hasDecided = (brief: string) => new RegExp(`^##\\s+${DECIDED}\\s*$`, "m").test(brief);
+/**
+ * Marks where brief.md says what the AI decided, whatever language its heading is in: the one thing
+ * Cupola looks for in what the AI writes.
+ */
+export const DECIDED = "<!-- cupola:decided -->";
+export const hasDecided = (brief: string) => brief.split("\n").some((l) => l.trim() === DECIDED);

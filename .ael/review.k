@@ -1,84 +1,84 @@
-# モデルは .quintael/models/review.qnt
+# The model is .quintael/models/review.qnt
 import ael
 import ael.impl
 import ael.ref
 
 ael.Requirement("show_only_ready") {
-    title = "確認を通った版だけを出す"
-    statement = "AI が人に触ってもらうために出せるのは、その段の確認を通り、人の言葉を全部振り分け終えた版だけである。"
-    description = "ユースケースの段の確認は、プロトタイプが立ち上がりシナリオが通ること。仕上がりの段の確認は、固定したテスト群を含む全部のテストが通ること。"
+    title = "Only a version that passed its checks is offered"
+    statement = "The AI can offer people a version to touch only when it passes the checks of its stage and everything people said has been sorted."
+    description = "At the use case stage the check is that the prototype starts and its scenarios pass. At the finish stage it is that every test passes, the settled ones included."
 }
 ael.Requirement("approve_names_version") {
-    title = "触った版にだけ合意できる"
-    statement = "ユースケースと仕上がりの合意は、人が触った版として名指しした版が、AI が出した今の版と同じときだけ成り立つ。"
-    description = "触ったあとに新しい版ができていたときと、今の版がまだ出されていないときは、それぞれの理由で断る。本当に触ったかどうかは確かめない。"
+    title = "Only the version that was touched can be agreed to"
+    statement = "Agreement to the use cases or the finish holds only when the version a person names as the one they touched is the newest one the AI offered."
+    description = "It is refused, each with its own reason, when a newer version was made after the touch and when the newest version has not been offered yet. Whether they really touched it is not checked."
 }
 ael.Requirement("take_back") {
-    title = "差し戻す"
-    statement = "人は、合意したあとでも、マージされるまでは差し戻せる。"
-    description = "差し戻すと、その段の合意は消え、もう一度出すまで合意できない。前の段に戻ってまた来たときも同じで、前に出した版や合意は使えない。ユースケースに合意して次の段へ進んだあとは、差し戻しも言葉として扱い、ユースケースの合意が消えるのは、そこまで戻ると振り分けたとき。"
+    title = "Sending it back"
+    statement = "A person can send the work back until it is merged, even after agreeing."
+    description = "Sending it back undoes the agreement of that stage, and there can be no agreement until a version is offered again. The same goes for coming back to a stage after going to an earlier one: versions offered and agreements made before no longer count. Once the use cases are agreed on and the next stage has begun, sending back is treated as words, and the agreement to the use cases is undone only when they are sorted to go back that far."
 }
 ael.Requirement("keep_words") {
-    title = "人の言葉を残す"
-    statement = "人は、マージされるまでいつでも言葉を残せて、AI はそれを振り分けてから次へ進む。"
-    description = "合意に添えた言葉も同じように扱い、合意が断られても言葉は残す。直さないと応えられない言葉なら、合意は消え、直した版で取り直す。感想のように直す所の無い言葉なら、合意はそのまま残る。"
+    title = "What people say is kept"
+    statement = "A person can say something at any time until the merge, and the AI sorts it before going on."
+    description = "Words that come with an agreement are treated the same, and they are kept even if the agreement is refused. If they cannot be answered without a change, the agreement is undone and made again on the changed version. If nothing has to change, as with an impression, the agreement stays."
 }
 ael.Requirement("merge_agreed_version") {
-    title = "合意した版をマージする"
-    statement = "人は、仕上がりに合意した版が今の版で、ベースブランチの最新を取り込んであるときにマージできる。"
-    description = "合意のあとに版が変わったら、もう一度触って合意する。ベースブランチが先に進んでいたら、取り込んで新しい版にしてからにする。"
+    title = "The agreed version is merged"
+    statement = "A person can merge when the version whose finish was agreed on is the newest and has the latest of the base branch in it."
+    description = "If the version changes after the agreement, it is touched and agreed on again. If the base branch has gone on, it is merged in first, which makes a new version."
 }
 
 ael.Invariant("agreed_on_named") {
-    title = "触っていないものに合意しない"
-    statement = "ユースケースと仕上がりの合意は、いつも、人が触った版として名指しした版への合意である。"
+    title = "No agreement to what was not touched"
+    statement = "Agreement to the use cases or the finish is always to the version a person named as the one they touched."
     scope = [ref.component("flow")]
 }
 ael.Invariant("agreed_on_shown") {
-    title = "通っていないものに合意しない"
-    statement = "ユースケースと仕上がりの合意は、いつも、その段の確認を通って人に出された版への合意である。"
+    title = "No agreement to what does not pass"
+    statement = "Agreement to the use cases or the finish is always to a version that passed the checks of its stage and was offered to people."
     scope = [ref.component("flow")]
 }
 ael.Invariant("merged_as_agreed") {
-    title = "合意したものだけがマージされる"
-    statement = "マージされた版は、仕上がりに合意した版と同じである。"
+    title = "Only what was agreed on is merged"
+    statement = "The merged version is the very version whose finish was agreed on."
     scope = [ref.component("flow")]
 }
 ael.Invariant("words_not_lost") {
-    title = "人の言葉を置き去りにしない"
-    statement = "マージされたエピックに、振り分けていない人の言葉は無い。"
+    title = "No words are left behind"
+    statement = "A merged epic has no words of people that were not sorted."
     scope = [ref.component("flow")]
 }
 ael.Invariant("merged_on_newest_base") {
-    title = "古い土台の上でマージしない"
-    statement = "マージされた版は、マージしたときのベースブランチの最新を含んでいる。"
+    title = "No merge on an old base"
+    statement = "The merged version has in it the latest of the base branch as it was at the merge."
     scope = [ref.component("flow")]
 }
 
 ael.Decision("finish_and_merge_apart") {
-    title = "仕上がりの合意とマージは別"
-    statement = "仕上がりに合意しても、人が合図するまでマージしない。"
-    rationale = "ベースブランチがいつリリースされるかを Cupola は知らない。"
+    title = "Agreeing to the finish is not merging"
+    statement = "Agreement to the finish does not merge the epic until a person says so."
+    rationale = "Cupola does not know when the base branch is released."
     motivated_by = [ref.requirement("merge_agreed_version")]
     governs = [ref.component("flow")]
-    rejected_alternatives = { merge_on_approve = "合意した瞬間に、リリースの都合と関係なく入ってしまう。" }
+    rejected_alternatives = { merge_on_approve = "It would go in the moment it is agreed on, whatever the release needs." }
 }
 
 ael.Decision("cases_do_not_age_the_base") {
-    title = "ケースが増えただけなら、土台は古くならない"
-    statement = "ベースブランチに新しく入ったものがケースと着手順だけなら、最新を取り込んでいるとみなす。"
-    rationale = "製品は変わっていないのに、ケースを置くたびに触り直しと合意の取り直しになる。"
+    title = "More cases do not make the base old"
+    statement = "When all that is new on the base branch is cases and the queue, the latest is taken to be merged in."
+    rationale = "The product has not changed, yet every case put down would mean touching and agreeing again."
     motivated_by = [ref.requirement("merge_agreed_version")]
     governs = [ref.component("flow")]
-    rejected_alternatives = { any_commit = "ローカルモードではケースもベースブランチに入るので、置くだけで全部のエピックの合意が消える。" }
+    rejected_alternatives = { any_commit = "In local mode cases go into the base branch too, so putting one down would undo the agreements of every epic." }
 }
 ael.Decision("sort_what_was_read") {
-    title = "読んだ件数で振り分ける"
-    statement = "AI は読んだ言葉の件数を言って振り分け、件数が今と違えば断られる。"
-    rationale = "読んでいる間に届いた言葉を、読まずに片づけてしまわないため。"
+    title = "Sort by the number that was read"
+    statement = "The AI says how many it read when sorting, and is refused if that is not the number there is now."
+    rationale = "So that words that came in while reading are not dealt with unread."
     motivated_by = [ref.requirement("keep_words")]
     governs = [ref.component("flow")]
-    rejected_alternatives = { sort_all = "振り分けると、まだ読んでいない言葉まで済んだことになる。" }
+    rejected_alternatives = { sort_all = "Sorting would mark words as dealt with that were not read yet." }
 }
 
 impl.Bind(ref.requirement("show_only_ready")) {

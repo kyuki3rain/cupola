@@ -1,24 +1,24 @@
-// 本実装を人に出し、合意を得てマージするまでの往復。ユースケースの合意も、マージのほかは同じ。
-// 要件は .ael/review.k
+// The back and forth of offering the implementation to people, getting their agreement and merging it. The agreement on the use cases is the same but for the merge.
+// The requirements are in .ael/review.k
 module review {
   type Op = Start | Commit | Offer | Approve | SendBack | Say | Sort | Reopen | BaseMoves | TakeInBase | Merge
   type Result = Quiet | Ok | NotReady | Unsorted | NotShown | Stale | NotAgreed | Behind | Done
-  // 人が合意するときに名指しする版。Older は、触ったあとに新しい版ができていたとき
+  // The version a person names when agreeing. Older: a newer version was made after they touched it
   type Named = Newest | Older
-  // 合意したこと。at は合意した版、shown はそのとき人に出してあった版、named は人が名指しした版
+  // What was agreed on. at: the version agreed to; shown: the version on offer then; named: the version the person named
   type Agreement = { at: int, shown: int, named: Named }
 
   pure val NAMED = Set(Newest, Older)
   pure val YES_NO = Set(true, false)
   pure val NONE: Agreement = { at: -1, shown: -1, named: Newest }
 
-  var version: int     // 今の版
-  var shown: int       // 人に出した版。-1 は出していない
+  var version: int     // the newest version
+  var shown: int       // the version offered to people; -1 for none
   var agreement: Agreement
-  var unsorted: bool   // 人の言葉で、まだ振り分けていないものがある
-  var behind: bool     // ベースブランチが先に進んでいる
-  var merged: int      // マージした版。-1 はまだ
-  // had は、この操作の前に合意があったか。words は、合意に言葉を添えたか
+  var unsorted: bool   // people said something that is not sorted yet
+  var behind: bool     // the base branch has gone on
+  var merged: int      // the version merged; -1 for not yet
+  // had: whether there was an agreement before this operation. words: whether words came with the agreement
   var last: { op: Op, result: Result, had: bool, words: bool }
 
   val done = merged != -1
@@ -36,14 +36,14 @@ module review {
 
   // ---- AI ----
 
-  // 作業の途中の版。人には出していない
+  // A version halfway through the work, not offered to people
   action commit =
     if (done) nothing(Commit, Done)
     else all {
       version' = version + 1, shown' = shown, agreement' = agreement, unsorted' = unsorted,
       keepRest, says(Commit, Ok),
     }
-  // 新しい版を、人に触ってもらうために出す。ready は、その段の確認を通ること
+  // Offers a new version for people to touch. ready: it passes the checks of its stage
   action offer(ready: bool): bool =
     if (done) nothing(Offer, Done)
     else if (unsorted) nothing(Offer, Unsorted)
@@ -52,7 +52,7 @@ module review {
       agreement' = agreement, unsorted' = unsorted, keepRest,
       says(Offer, if (ready) Ok else NotReady),
     }
-  // 人の言葉を振り分ける。needsFix は、版を直さないと応えられないこと。直すなら合意は取り直しになる
+  // Sorts what people said. needsFix: it cannot be answered without changing the version, and then the agreement is made again
   action sort(needsFix: bool): bool =
     if (done) nothing(Sort, Done)
     else if (not(unsorted)) nothing(Sort, Quiet)
@@ -60,7 +60,7 @@ module review {
       version' = version, shown' = if (needsFix) -1 else shown,
       agreement' = if (needsFix) NONE else agreement, unsorted' = false, keepRest, says(Sort, Ok),
     }
-  // 前の段に戻り、またこの段に来た（stages で段が戻ったとき）。前に出した版も合意も、もう使えない
+  // Went back to an earlier stage and came to this one again (as stages does). Versions offered and agreements made before no longer count
   action reopen =
     if (done) nothing(Reopen, Done)
     else all {
@@ -75,11 +75,11 @@ module review {
       behind' = false, merged' = merged, says(TakeInBase, Ok),
     }
 
-  // ---- 人 ----
+  // ---- People ----
 
-  // 触った版を名指しして合意する。words は、言葉を添えること
+  // Agrees by naming the version that was touched. words: something is said with it
   action approve(named: Named, words: bool): bool = {
-    // 断っても、添えた言葉は残す
+    // The words are kept even when it is refused
     val answer =
       if (done) Done else if (named == Older) Stale else if (shown != version) NotShown else Ok
     all {
@@ -95,7 +95,7 @@ module review {
       version' = version, shown' = -1, agreement' = NONE, unsorted' = true, keepRest,
       says(SendBack, Ok),
     }
-  // 合意も差し戻しもせず、言葉だけ残す
+  // Only says something, neither agreeing nor sending back
   action say =
     if (done) nothing(Say, Done)
     else all { keepVersion, agreement' = agreement, unsorted' = true, keepRest, says(Say, Ok) }
@@ -109,7 +109,7 @@ module review {
       merged' = version, says(Merge, Ok),
     }
 
-  // ---- ほかの人 ----
+  // ---- Others ----
 
   action baseMoves = all {
     keepVersion, agreement' = agreement, unsorted' = unsorted,
@@ -124,14 +124,14 @@ module review {
     }
   }
 
-  // いつも成り立つ約束
+  // Always holds
   invariant agreedOnNamed = agreement.at != -1 implies agreement.named == Newest
   invariant agreedOnShown = agreement.at == agreement.shown
   invariant mergedAsAgreed = done implies merged == agreement.at
   invariant wordsNotLost = done implies not(unsorted)
   invariant mergedOnNewestBase = done implies not(behind)
 
-  // 一度は起きるはずの場面
+  // Scenes that must come about at least once
   observation notReadyToShow = last.op == Offer and last.result == NotReady
   observation wordsBeforeOffer = last.op == Offer and last.result == Unsorted
   observation agreed = last.op == Approve and last.result == Ok
