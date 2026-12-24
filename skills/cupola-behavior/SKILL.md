@@ -34,7 +34,7 @@ Follow the skill **quintael**. Give it the case, the scenarios, "To settle later
 Only the following is different inside Cupola.
 
 - **Ask people with `cupola ask`**, not in the conversation.
-- **Before loosening a promise** (removing or weakening a requirement or promise made before), get consent with `cupola ask "…" --loosens`. Write as a scene what is loosened and what can happen because of it.
+- **Before loosening a promise** (removing or weakening a requirement or promise made before), get consent with `cupola ask "…" --loosens`. Write as a scene what is loosened and what can happen because of it. What the case or a person's words already asked to change needs no question: only what they may not have noticed does.
 - **The adapter's test goes into the product's own tests** (the ones `test` in `.cupola/config.yaml` runs). `quintael check` looks only at requirements and models and does not run the product.
 - **Search deep, run light.** Where the product runs through a screen, one test takes seconds, so start with `keep` around 10 and `test-steps` (how long one test is) around 10 in `.quintael/config.yml`. Do not shorten `max-steps` (how deep `check` searches): too shallow, and it misses gaps that only long sequences reach.
 - **Scenes that matter are always covered.** `quintael generate` prints how many tests pass through each scene. If a scene settled by asking a person, or one that would hurt if it broke, has 0, raise the number as it tells you, or write an ordinary test for it at the next stage. Other scenes may have 0; say in the report that no test looks at them. List only scenes that matter in `observation`, not everything you can think of.
@@ -51,7 +51,7 @@ cupola wait
 
 - Write what happens, not the words of the model. Give the choices, the one you recommend, and why.
 - Put as many questions as you can at once, then `cupola wait`. Show people the questions in the conversation too.
-- What makes no difference to the people using it, decide without asking and keep as a `Decision` in AEL. Details that touching shows go under "What the AI decided" in the brief.
+- What makes no difference to the people using it, decide without asking and keep as a `Decision` in AEL. Details that touching shows go under "What the AI decided" in the brief. Empty "To settle later" as you go: what is settled moves to "What the AI decided" or into the requirements.
 - Withdraw a question no longer needed: `cupola withdraw <number> -c "reason"`.
 - When people answer in the conversation, record their exact words with `cupola answer <number> "…"` (for a question of loosening, `--yes` or `--no`).
 
