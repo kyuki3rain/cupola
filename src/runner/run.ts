@@ -162,7 +162,13 @@ export function describeResult(r: Result): string {
     lines.push(
       `${r.product.passed ? "green" : "red  "} ${t("The product's tests", "製品のテスト")} (${r.product.command})`,
     );
-    if (!r.product.passed) lines.push(indent(lastLines(r.product.output, 40), 10));
+    if (!r.product.passed) {
+      lines.push(indent(lastLines(r.product.output, 40), 10));
+      if (r.product.output.trimEnd().split("\n").length > 40)
+        lines.push(
+          `        ${t(`(only the end; ${r.product.command} shows it all)`, `（終わりの部分だけです。全部見るには ${r.product.command}）`)}`,
+        );
+    }
   }
   if (lines.length === 0) lines.push(t("There is nothing to run yet", "流すものがまだありません"));
   return lines.join("\n");
