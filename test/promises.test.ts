@@ -89,7 +89,20 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     await git(repo, "switch", "-q", "main");
     await git(repo, "merge", "-q", "--no-ff", "--no-edit", "capture/1-no-name");
     await git(repo, "push", "-q", "origin", "main");
-    assert.match(await next(), /ふるまいを詰め/);
+    assert.match(await next(), /先に .* に取り込みます\n.*ふるまいを詰め/);
+    await git(epic, "fetch", "-q", "origin");
+    await git(epic, "merge", "-q", "--no-edit", "origin/main");
+    assert.doesNotMatch(await next(), /取り込みます/);
+  });
+
+  test("questions put at once can be answered in any order, one of loosening among them", async () => {
+    const { repo, epic } = await agreed();
+    ok(await cupola(epic, "ask", "空白だけなら？"));
+    ok(await cupola(epic, "ask", "a を緩めてよいか", "--loosens"));
+    ok(await cupola(repo, "answer", "1", "名無しと同じ", "-e", "1"));
+    ok(await cupola(repo, "answer", "2", "--yes", "-e", "1"));
+    ok(await cupola(epic, "sort", "behavior", "-n", "1", "-c", "同じにする"));
+    ok(await cupola(epic, "settle", "--loosens"));
   });
 
   test("test cases left from before a change are made anew, not fixed as they are", async () => {

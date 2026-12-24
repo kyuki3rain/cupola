@@ -52,7 +52,10 @@ async function nextOf(ctx: Ctx, f: Facts, look: boolean): Promise<string> {
     if (await awaitsCapture(ctx, epic))
       return `今の動きの書き起こし（${captureOf(epic)}）を人が認め、${ctx.base} に入るのを待ちます。入ったら ${wt} に ${ctx.base} を取り込みます（cupola-behavior）`;
     const prototype = await foundWorktree(ctx, prototypeOf(epic));
+    // Such as what was just written down of the product as it is: the behavior starts from there.
+    const behind = await isBehind(ctx, f);
     return [
+      ...(behind ? [`${ctx.base} が先に進んでいます。先に ${wt} に取り込みます`] : []),
       `${wt}（${branchOf(epic)}）でふるまいを詰め、cupola settle で固定します（cupola-behavior）`,
       ...(prototype ? [`触って合意したプロトタイプ: ${prototype}`] : []),
     ].join("\n");
