@@ -1,4 +1,4 @@
-// テスト群を製品で流す「つなぎ」の見本。ほかの言語でも同じことをします。
+// テストケースを製品で流す「つなぎ」の見本。ほかの言語でも同じことをします。
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";

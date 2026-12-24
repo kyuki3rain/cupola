@@ -5,13 +5,65 @@ description: 決まった要件・守る性質・設計の理由を AEL（.ael/�
 
 # AEL に書く
 
-`.ael/` は要件の正本。書き方は道具に聞く。覚えている文法で書かない。
+`.ael/` は要件の正本。まず下の見本を写して直す。見本に無い書き方は道具に聞き、覚えている文法で書かない。
 
 ```sh
 .quintael/bin/ael-* doc authoring            # 書き方の手引き
 .quintael/bin/ael-* doc Requirement Invariant Component impl.Bind
 .quintael/bin/ael-* skill show init          # まだ .k ファイルが無いとき
 .quintael/bin/ael-* inspect --kind requirement   # 今あるもの
+```
+
+## 見本
+
+一人だけ座れる席。モデルは、スキル quintael-quint にある `seat`。
+
+```python
+# .ael/seat.k
+import ael
+import ael.impl
+import ael.ref
+
+ael.Requirement("take_a_seat") {
+    title = "席を取る"
+    statement = "客は、空いている席を取れる。"
+    description = "ほかの人が座っている間は断られる。"
+}
+ael.Invariant("taken_by_someone") {
+    title = "断るのは人がいるときだけ"
+    statement = "埋まっていると断るのは、誰かが座っているときだけである。"
+    scope = [ref.component("counter")]
+}
+ael.Invariant("short_name") {
+    title = "名前は一行"
+    statement = "席に出す名前は、20 文字を超えない。"
+    scope = [ref.component("counter")]
+}
+ael.Component("counter") {
+    title = "受付"
+    statement = "席を取ることと、空けることを受け付ける。"
+    satisfies = [ref.requirement("take_a_seat")]
+    preserves = [ref.invariant("taken_by_someone"), ref.invariant("short_name")]
+}
+ael.Decision("no_waiting_line") {
+    title = "順番待ちは作らない"
+    statement = "席が埋まっているときは、列に並ばせずに断る。"
+    rationale = "席は一つで、すぐ空くため。"
+    motivated_by = [ref.requirement("take_a_seat")]
+    governs = [ref.component("counter")]
+    rejected_alternatives = { waiting_line = "呼び出しと時間切れの決まりが要り、店の人の手間が増える。" }
+}
+
+# ここからはモデルとの対応。次の段（quintael-quint）で、モデルと一緒に書く
+impl.Bind(ref.requirement("take_a_seat")) {
+    verified_by = [impl.file(".quintael/models/seat.qnt", "someoneWaits"), impl.file(".ael/seat.k")]
+}
+impl.Bind(ref.invariant("taken_by_someone")) {
+    verified_by = [impl.file(".quintael/models/seat.qnt", "takenBySomeone")]
+}
+impl.Bind(ref.invariant("short_name")) {
+    unverified = [impl.Gap { reason = "一回の計算で決まり、状態が絡まない" }]
+}
 ```
 
 ## 何をどこに書くか
