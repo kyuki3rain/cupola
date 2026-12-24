@@ -82,12 +82,14 @@ module stages {
       keepFixes, questions' = questions, loosening' = loosening,
       unsorted' = true, says(SendBack, Ok),
     }
-  // 問いに答える。前の答えを変えることもできる。答えも人の言葉なので、振り分けて行き先を決める
+  // 問いに答える。前の答えを変えることもでき、変えたら緩める案は今の話ではない。
+  // 答えも人の言葉なので、振り分けて行き先を決める
   action answer(q: str): bool =
     if (stage == Merged) nothing(Answer, WrongStage)
     else if (questions.get(q) == Unasked) nothing(Answer, NothingAsked)
     else all {
-      backTo(Behavior), questions' = questions.set(q, Answered), loosening' = NoLoosening,
+      backTo(Behavior), questions' = questions.set(q, Answered),
+      loosening' = if (questions.get(q) == Answered) NoLoosening else loosening,
       unsorted' = true, says(Answer, Ok),
     }
   // 緩める案への返事
@@ -209,6 +211,8 @@ module stages {
   observation answerOverturns = last.op == Sort and last.from == Behavior and stage == UseCase
     and QUESTIONS.exists(x => questions.get(x) == Answered)
   observation answerChanged = last.op == Answer and last.result == Ok and last.from == Finish
+  // 緩める案の返事を待つ間に、ほかの問いに初めて答えた
+  observation answeredBesideLoosening = last.op == Answer and last.result == Ok and loosening == Proposed
   observation questionDropped = last.op == Withdraw and last.result == Ok
   observation fixedInPlace = last.op == Sort and last.result == Ok and last.had
     and stage == Finish and not(finishAgreed)

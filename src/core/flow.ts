@@ -187,16 +187,18 @@ export function apply(before: State, e: Event): State {
     case "request-changes":
       return { ...s, finish: undefined, offered: undefined };
     case "answer": {
-      const loosens = s.questions.find((q) => q.number === e.question)?.loosens;
+      const question = s.questions.find((q) => q.number === e.question);
       const answered = { state: "answered" as const, answer: e.text };
-      if (loosens) {
+      if (question?.loosens) {
         const questions = withQuestion(s, e.question, { ...answered, agree: e.agree === true });
         // A yes or a no with nothing added says all there is to it.
         const unsorted = e.text.trim() === "" ? before.unsorted : s.unsorted;
         return { ...s, questions, unsorted, mayLoosen: e.agree === true };
       }
-      const back = forgetLoosening(backTo(s, "behavior"));
-      return { ...back, questions: withQuestion(back, e.question, answered) };
+      // A first answer leaves what was asked beside it; a changed one takes the ground from under it.
+      const back = backTo(s, "behavior");
+      const now = question?.state === "answered" ? forgetLoosening(back) : back;
+      return { ...now, questions: withQuestion(now, e.question, answered) };
     }
     case "offer":
       return { ...s, offered: e.version };

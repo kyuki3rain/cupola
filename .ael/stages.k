@@ -31,7 +31,7 @@ ael.Requirement("go_back") {
 ael.Requirement("loosen_with_consent") {
     title = "約束を緩めるときは人に聞く"
     statement = "固定した約束を緩めるときは、理由を添えて人に見せ、認められてから固定し直す。"
-    description = "前のエピックで固定した約束も同じ。断られたら、元の約束のまま固定し直す。人の答えや差し戻しの言葉から緩むときも、何が緩むかを見せて確かめる。緩めてよいという返事は、見せたものを次に固定する一回だけに効き、問いの答えが変わるか、ふるまいより前から直すことになったら無効になる。要らなくなった案は取り下げる。"
+    description = "前のエピックで固定した約束も同じ。断られたら、元の約束のまま固定し直す。人の答えや差し戻しの言葉から緩むときも、何が緩むかを見せて確かめる。緩めてよいという返事は、見せたものを次に固定する一回だけに効き、前に答えた問いの答えが変わるか、ふるまいより前から直すことになったら無効になる。要らなくなった案は取り下げる。ほかの問いと一緒に出したときは、どちらから答えてもよい。"
 }
 ael.Requirement("tighten_silently") {
     title = "約束を緩めない変更"
@@ -122,6 +122,7 @@ impl.Bind(ref.requirement("loosen_with_consent")) {
     verified_by = [
         impl.file(".quintael/models/stages.qnt", "looseningAsked")
         impl.file(".quintael/models/stages.qnt", "looseningRefused")
+        impl.file(".quintael/models/stages.qnt", "answeredBesideLoosening")
         impl.file(".quintael/models/stages.qnt", "loosened")
         impl.file(".quintael/models/stages.qnt", "loosenedSilently")
         impl.file(".quintael/models/stages.qnt", "looseningDropped")
