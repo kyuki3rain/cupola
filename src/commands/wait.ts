@@ -1,5 +1,7 @@
+import { captureOf } from "../core/epic.ts";
 import { openQuestions } from "../core/flow.ts";
 import {
+  awaitsCapture,
   type Ctx,
   type Facts,
   factsOf,
@@ -40,7 +42,9 @@ export async function waitCommand(ctx: Ctx, epicArg: string | undefined, limitMs
   let shown: string | undefined;
   for (;;) {
     if (f.merged) return merged(ctx, f, t("It has been merged", "マージされました"));
-    if (isForAI(f) || (await mustTakeIn(ctx, f))) {
+    // Neither the AI nor a question goes on before what was written down of today is in the base.
+    const capture = isForAI(f) && f.state.unsorted.length === 0 && (await awaitsCapture(ctx, epic));
+    if (!capture && (isForAI(f) || (await mustTakeIn(ctx, f)))) {
       await show(ctx, f);
       return done(await describeNow(ctx, f));
     }
@@ -57,7 +61,12 @@ export async function waitCommand(ctx: Ctx, epicArg: string | undefined, limitMs
       const url = await show(ctx, f);
       shown = standing(f);
       console.log(
-        `${t(`Waiting for ${waitedFor(f)}`, `${waitedFor(f)}を待っています`)}${url ? `: ${url}` : ""}`,
+        capture
+          ? t(
+              `Waiting for ${captureOf(epic)} to be accepted and merged into ${ctx.base}`,
+              `${captureOf(epic)} が認められ、${ctx.base} にマージされるのを待っています`,
+            )
+          : `${t(`Waiting for ${waitedFor(f)}`, `${waitedFor(f)}を待っています`)}${url ? `: ${url}` : ""}`,
       );
       if (f.state.stage !== "behavior" && f.state.finish !== f.head)
         console.log(

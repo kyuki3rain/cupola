@@ -38,6 +38,8 @@ export interface Host {
   incoming(branch: string, also?: { closed: boolean }): Promise<Heard[]>;
   /** Makes the epic's window show the view; returns its address, if it has one. */
   show(view: EpicView): Promise<string | undefined>;
+  /** The address of a branch's window, if it has one by now. */
+  find(branch: string): Promise<string | undefined>;
   /** Takes back that a branch is ready to merge, until it is shown so again. */
   hold(branch: string): Promise<void>;
   /** Closes a branch's window, saying why, once nothing more is asked of people there. */

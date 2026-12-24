@@ -23,13 +23,13 @@ The epic's name (optional; `3-todo-filter` or the case number `3`). Without it, 
 
 ## Steps
 
-1. Build it until `cupola test` passes. At this stage only the scenarios run.
+1. Build it until the scenarios pass in `cupola test`. The product's own tests run too, but only to tell you what breaks. Leave them as they are. If one fails because something the product keeps today would change (such as "nothing is kept after a delete"), write that under "What the AI decided" in the brief, so that the person agrees knowing it, and under "To settle later".
 2. Stand it up with `cupola try` and go through the scenarios yourself. Fix what is odd. Add forks you notice to "To settle later" in the brief.
 3. Bring "What the AI decided" in the brief up to date.
 4. Commit and offer it.
 
 ```sh
-git add -A && git commit -m "prototype: 2-done-at"
+git add -A && git commit -m "prototype: <epic name>"
 cupola wait
 ```
 

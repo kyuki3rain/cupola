@@ -90,13 +90,44 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     await write(join(repo, "today.txt"), "hello world\n");
     await commit(repo, "capture");
     assert.match(await next(), /today's behavior \(capture\/1-no-name\)/);
+    assert.match((await offered(epic)).stdout, /Waiting for capture\/1-no-name to be accepted/);
     await git(repo, "switch", "-q", "main");
     await git(repo, "merge", "-q", "--no-ff", "--no-edit", "capture/1-no-name");
     await git(repo, "push", "-q", "origin", "main");
     assert.match(await next(), /First merge it into .*\n.*work out the behavior/);
+    const now = await cupola(epic, "wait");
+    ok(now);
+    assert.match(now.stdout, /First merge it into/);
     await git(epic, "fetch", "-q", "origin");
     await git(epic, "merge", "-q", "--no-edit", "origin/main");
     assert.doesNotMatch(await next(), /merge it into/);
+  });
+
+  test("a prototype tells what it breaks of the product, and is offered all the same", async () => {
+    const { repo, prototype } = await sealed();
+    await write(join(prototype, "hello.js"), greet("stranger"));
+    await write(join(prototype, BRIEF), brief());
+    await write(join(prototype, ".cupola/config.yaml"), `test: "false"\n${CONFIG}`);
+    await commit(prototype, "prototype");
+    const tested = await cupola(prototype, "test");
+    ok(tested);
+    assert.match(tested.stdout, /red {3}The product's tests[\s\S]*may be offered all the same/);
+    await offered(prototype);
+    assert.match(
+      (await cupola(repo, "status", "1")).stdout,
+      /cupola review 1-no-name -a [0-9a-f]{7}/,
+    );
+  });
+
+  test("status tells a person how to answer each question", async () => {
+    const { repo, epic } = await agreed();
+    ok(await cupola(epic, "ask", "What if it is only spaces?"));
+    ok(await cupola(epic, "ask", "May a be loosened?", "--loosens"));
+    const { stdout } = await cupola(repo, "status", "1");
+    assert.match(
+      stdout,
+      /cupola answer 1 "…" -e 1-no-name\n {2}cupola answer 2 <--yes \| --no> -e/,
+    );
   });
 
   test("questions put at once can be answered in any order, one of loosening among them", async () => {

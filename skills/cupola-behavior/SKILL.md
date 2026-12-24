@@ -22,7 +22,7 @@ If you do, run `npx quintael init` in the worktree (safe to repeat; each worktre
 
 - **If what you change has no model yet, first write down what it does today.** Apart from the epic, make a branch `capture/<epic name>` (such as `capture/3-todo-filter`) from the base branch, at `.cupola/worktrees/<epic name>-capture`, and follow the skill **quintael-capture** there (only for this do you read the product's code). Cover only the results this case changes. A wholly new feature does not need it.
 - What was written down goes into the base branch before the change. Show it as a pull request in GitHub mode, in the conversation in local mode, and **merge it only once a person accepts it**. Do not fix bugs a person finds in it; if they have nothing to do with this case, note them with **cupola-case**.
-- `cupola status` says so while you wait. Once it is in, remove that worktree, merge the base branch into the epic's branch, and come back here. In local mode merge it with `git merge --no-ff` (a squash hides that it went in).
+- Wait for that with `cupola wait` (exit code 2: run it again). It hears only the epic, so each time look at the reviews on that pull request yourself. Once it is in, remove that worktree, merge the base branch into the epic's branch, and come back here. In local mode merge it with `git merge --no-ff` (a squash hides that it went in).
 - **If there is a model, read `impl.Gap` first** (`quintael check` prints the reasons). If this change relies on a promise that is broken today, or makes the break worse, ask with `cupola ask` whether to fix it first.
 
 ## 2. Work it out

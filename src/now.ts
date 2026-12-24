@@ -17,6 +17,22 @@ const stageName = (stage: Stage) =>
     finish: t("the finish stage", "仕上がりのステージ"),
   })[stage];
 
+/** What a person types now, when the epic waits for one. */
+export function howToReply({ state, epic, head }: Facts): string[] {
+  if (state.unsorted.length > 0) return [];
+  if (state.stage === "behavior")
+    return openQuestions(state).map(
+      (q) => `  cupola answer ${q.number} ${q.loosens ? "<--yes | --no>" : '"…"'} -e ${epic.id}`,
+    );
+  if (state.offered !== head) return [];
+  if (state.stage === "finish" && state.finish === head) return [`  cupola merge ${epic.id}`];
+  return [
+    `  cupola try ${epic.id}`,
+    `  cupola review ${epic.id} -a ${head.slice(0, 7)}`,
+    `  cupola review ${epic.id} -r -c "…"`,
+  ];
+}
+
 /**
  * Where an epic stands and what the AI does next, from the record alone: whoever picks it up, in
  * whatever session, reads the same. The worktree to go on in is made, unless this is only a look.
@@ -86,8 +102,8 @@ async function nextOf(ctx: Ctx, f: Facts, look: boolean): Promise<string> {
       return t("wait for the answers with cupola wait", "cupola wait で答えを待ちます");
     if (await awaitsCapture(ctx, epic))
       return t(
-        `wait for a person to accept what was written down of today's behavior (${captureOf(epic)}) and for it to be merged into ${ctx.base}. Then merge ${ctx.base} into ${wt} (cupola-behavior)`,
-        `今の動きの書き起こし（${captureOf(epic)}）を人が認め、${ctx.base} にマージされるのを待ちます。マージされたら、${ctx.base} を ${wt} にマージします（cupola-behavior）`,
+        `with cupola wait, wait for a person to accept what was written down of today's behavior (${captureOf(epic)}) and for it to be merged into ${ctx.base}. Then merge ${ctx.base} into ${wt} (cupola-behavior)`,
+        `今の動きの書き起こし（${captureOf(epic)}）を人が認め、${ctx.base} にマージされるのを、cupola wait で待ちます。マージされたら、${ctx.base} を ${wt} にマージします（cupola-behavior）`,
       );
     const prototype = await foundWorktree(ctx, prototypeOf(epic));
     // Such as what was just written down of the product as it is: the behavior starts from there.

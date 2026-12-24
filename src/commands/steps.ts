@@ -2,7 +2,7 @@ import { epicOfBranch, parseEpicId } from "../core/epic.ts";
 import { refusal, STAGES, type Stage } from "../core/flow.ts";
 import { type Ctx, factsOf, perform, resolveEpic, syncedFacts, workplaceOf } from "../epics.ts";
 import { currentBranch, fetch, git, publish } from "../git.ts";
-import { describeNow } from "../now.ts";
+import { describeNow, howToReply } from "../now.ts";
 import { AEL, checkedOut, mustBeFresh, mustHold, pinsAt, rewritten } from "../ready.ts";
 import { t } from "../say.ts";
 
@@ -188,6 +188,11 @@ export async function statusCommand(ctx: Ctx, epicArg: string | undefined): Prom
   if (!f.sealed || f.merged) return;
   const wt = await workplaceOf(ctx, f);
   console.log(t(`Worktree: ${wt}`, `ワークツリー: ${wt}`));
+  const url = await ctx.host.find(f.branch);
+  if (url) console.log(`PR: ${url}`);
+  const reply = howToReply(f);
+  if (reply.length > 0)
+    console.log(`\n${t("For people to reply", "人が返すには")}:\n${reply.join("\n")}`);
 }
 
 /** Every epic not merged yet, for whoever is in none of them. */

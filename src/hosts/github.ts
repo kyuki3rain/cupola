@@ -244,6 +244,9 @@ export async function githubHost(root: string): Promise<Host> {
       }
       return pr.html_url;
     },
+    async find(branch) {
+      return (await pullOf(branch))?.html_url;
+    },
     async hold(branch) {
       const pr = await pullOf(branch);
       if (pr?.state !== "open" || pr.draft) return;

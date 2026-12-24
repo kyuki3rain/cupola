@@ -63,7 +63,7 @@ For the AI, in the epic's worktree:
 |---|---|
 | `cupola epic <case number> <short name>` | Makes the two branches and the prototype's worktree. Exit code 3 if another session was first |
 | `cupola epic` | Makes an epic of the scenarios written |
-| `cupola test [epic]` | On the prototype only the scenarios; on the implementation the examples, the scenarios and the product's tests |
+| `cupola test [epic]` | On the prototype the scenarios, and the product's tests only to tell what breaks; on the implementation the examples, the scenarios and the product's tests, all of which have to pass |
 | `cupola wait [epic]` | Makes sure of the version, offers it and waits for people. If the AI has something to do, prints that at once and ends. Exit code 2 when the time is up |
 | `cupola sort <none / use-case / behavior / finish> -n <count> -c "…"` | Sorts what people said. The count is how many were read; it stops if there are more by now |
 | `cupola ask "<question>" [--option "…"]… [--loosens]` | Asks people. `--loosens` is for whether a promise may be loosened |
