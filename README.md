@@ -93,6 +93,10 @@ On agreement to the use cases, only `.cupola/behaviors/` and `.cupola/epics/<epi
 | `cupola-build [epic]` | Build the real thing from the tests and have it touched |
 | `cupola-sort [epic]` | Sort what people said |
 
+### In prerelease builds
+
+A build whose version has a prerelease part (such as `0.4.0-beta.1`) also has the skill `cupola-feedback` and the command `cupola feedback`. After a merge, or when a problem can be shown to be Cupola's, the AI proposes feedback on Cupola: how often work was done over, what went well and what got in the way. It shows you the whole text, and files it as a public Issue here, under your GitHub account, only once you say OK. To stop the proposals, delete `.claude/skills/cupola-feedback/`. Released builds do not contain any of this; when you move to one, `npx cupola init --renew-skills` removes the skill.
+
 ## Configuration
 
 `.cupola/config.yaml`:
@@ -184,6 +188,8 @@ It uses `gh` (signed in with `gh auth login`). Cases are Issues. There are two p
 Reviews people leave on them (comments, Approve, Request changes, comments on lines) are added to the record the next time a command runs (every 20 seconds during `cupola wait`). The ordinary conversation of a pull request is not read. GitHub does not let you approve your own pull request, so when working alone agree with `cupola review`.
 
 ## Development
+
+`src/beta/` goes only into prerelease builds (`scripts/build.mjs`).
 
 ```sh
 npm install

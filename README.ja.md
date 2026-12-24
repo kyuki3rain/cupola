@@ -93,6 +93,10 @@ AI が使うもの（エピックのワークツリーで打つ）:
 | `cupola-build [エピック]` | テストから本実装し、触ってもらう |
 | `cupola-sort [エピック]` | 届いた言葉を振り分ける |
 
+### 開発用ビルドだけのもの
+
+バージョンに `-beta.1` などが付くビルド（例: `0.4.0-beta.1`）には、スキル `cupola-feedback` とコマンド `cupola feedback` も入っています。マージのあとか、Cupola のせいだと示せる問題が起きたときに、AI が Cupola へのフィードバック（手戻りの回数、良かったところ、困ったところ）を提案します。全文を見せ、OK をもらったときだけ、あなたの GitHub アカウントでこのリポジトリの公開の Issue にします。提案が要らなければ `.claude/skills/cupola-feedback/` を消してください。正式版にはどれも入っていません。正式版に替えたときは、`npx cupola init --renew-skills` がスキルを消します。
+
 ## 設定
 
 `.cupola/config.yaml`:
@@ -185,6 +189,8 @@ examples:
 PR に付いた人のレビュー（コメント・Approve・Request changes・行へのコメント）は、次にコマンドを打ったときに記録に加えます（`cupola wait` の間は 20 秒ごと）。PR のふつうの会話欄は読みません。自分の PR には GitHub が Approve させないので、一人のときは `cupola review` で合意します。
 
 ## 開発
+
+`src/beta/` は、開発用ビルドにだけ入ります（`scripts/build.mjs`）。
 
 ```sh
 npm install

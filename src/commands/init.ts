@@ -1,6 +1,7 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BETA_SKILL, betaSkills } from "../beta.ts";
 import { CONFIG, languageAt } from "../config.ts";
 import { rootOf } from "../git.ts";
 import { speak, t } from "../say.ts";
@@ -45,13 +46,26 @@ export async function initCommand(
     console.log(`${now === undefined ? t("Made", "作成") : t("Renewed", "更新")}: ${path}`);
   };
   await put(CONFIG, start(language ?? (await languageAt(cwd))), false);
-  for (const skill of (await readdir(SKILLS)).sort())
-    for (const file of (await readdir(join(SKILLS, skill))).sort())
-      await put(join(PLACE, skill, file), await readFile(join(SKILLS, skill, file), "utf8"), renew);
+  const extra = betaSkills();
+  for (const from of extra ? [SKILLS, extra] : [SKILLS])
+    for (const skill of (await readdir(from)).sort())
+      for (const file of (await readdir(join(from, skill))).sort())
+        await put(join(PLACE, skill, file), await readFile(join(from, skill, file), "utf8"), renew);
+  if (renew && !extra) await dropBetaSkills(root);
   console.log(
     t(
       `\nNext: fit ${CONFIG} to the product, commit, and get it into the base branch`,
       `\n次: ${CONFIG} を製品に合わせ、コミットしてベースブランチに入れてください`,
     ),
   );
+}
+
+/** Takes away what a prerelease build had put there and this one does not have. */
+async function dropBetaSkills(root: string): Promise<void> {
+  for (const skill of (await readdir(join(root, PLACE))).sort()) {
+    const text = await readFile(join(root, PLACE, skill, "SKILL.md"), "utf8").catch(() => "");
+    if (!text.split("\n").includes(BETA_SKILL)) continue;
+    await rm(join(root, PLACE, skill), { recursive: true });
+    console.log(`${t("Removed", "削除")}: ${join(PLACE, skill)}`);
+  }
 }

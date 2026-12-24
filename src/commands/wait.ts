@@ -1,3 +1,4 @@
+import { loadBeta } from "../beta.ts";
 import { captureOf } from "../core/epic.ts";
 import { openQuestions } from "../core/flow.ts";
 import {
@@ -111,7 +112,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const merged = async (ctx: Ctx, f: Facts, text: string) => {
   await show(ctx, f);
   await dropPrototype(ctx, await factsOf(ctx, f.epic));
-  return done(text);
+  const more = (await loadBeta())?.afterMerge(ctx, f.epic.id);
+  return done(more ? `${text}\n${more}` : text);
 };
 const done = (text: string) => {
   console.log(text);

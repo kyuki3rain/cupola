@@ -1,3 +1,4 @@
+import { loadBeta } from "../beta.ts";
 import { mergeRefusal } from "../core/flow.ts";
 import {
   baseTipOf,
@@ -62,4 +63,6 @@ export async function mergeCommand(ctx: Ctx, epicArg: string | undefined): Promi
   console.log(
     t(`Merged ${epic.id} into ${ctx.base}`, `${epic.id} を ${ctx.base} にマージしました`),
   );
+  const more = (await loadBeta())?.afterMerge(ctx, epic.id);
+  if (more) console.log(more);
 }

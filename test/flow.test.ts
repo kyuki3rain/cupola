@@ -101,6 +101,12 @@ test("one epic through the three agreements to the base branch, in local mode", 
   assert.equal(after.code, 0, after.stderr);
   assert.match(after.stdout, /It is merged/);
   assert.ok(!existsSync(epic) && !existsSync(prototype));
+  assert.doesNotMatch(after.stdout, /cupola-feedback/, "nothing is proposed without its skill");
+  ok(await cupola(repo, "init"));
+  assert.match((await cupola(repo, "wait", "1")).stdout, /cupola-feedback 1-no-name/);
+  const numbers = await cupola(repo, "feedback", "1-no-name");
+  assert.match(numbers.stdout, /\| Use cases \| 2 \| 1 \| 0 \|[\s\S]*Questions asked: 1 /);
+  assert.doesNotMatch(numbers.stdout, /no-name|polite|spaces/);
   assert.doesNotMatch(await git(repo, "ls-remote", "origin"), /prototype/);
   assert.doesNotMatch(await git(repo, "log", "--format=%s", "origin/main"), /^prototype$/m);
 });

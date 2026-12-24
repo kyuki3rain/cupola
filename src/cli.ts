@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { loadBeta } from "./beta.ts";
 import { caseCommand } from "./commands/case.ts";
 import { epicCommand } from "./commands/epic.ts";
 import { initCommand } from "./commands/init.ts";
@@ -78,6 +79,14 @@ AI が使うもの（エピックのワークツリーで）
 async function main(argv: string[]): Promise<number> {
   speak(await languageAt(process.cwd()));
   const [command, ...rest] = argv;
+  const beta = await loadBeta();
+  const extra = Object.hasOwn(beta?.commands ?? {}, command ?? "")
+    ? beta?.commands[command ?? ""]
+    : undefined;
+  if (extra && !rest.some((x) => x === "-h" || x === "--help")) {
+    await extra(await context(process.cwd()), rest);
+    return 0;
+  }
   const a = rest.findIndex((x) => x === "-a" || x === "--approve");
   if (command === "review" && a >= 0 && (rest[a + 1] ?? "-").startsWith("-"))
     throw new Error(
@@ -108,7 +117,7 @@ async function main(argv: string[]): Promise<number> {
     },
   });
   if (!command || values.help || command === "help" || command === "--help" || command === "-h") {
-    console.log(usage());
+    console.log([usage(), beta?.usage()].filter((x) => x !== undefined).join("\n\n"));
     return command ? 0 : 1;
   }
   const num = (v: string | undefined, name: string) => {
