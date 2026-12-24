@@ -131,6 +131,14 @@ export async function githubHost(root: string): Promise<Host> {
     }
   };
 
+  /** GitHub closes a case by itself only for a merge into the default branch. */
+  const closeCase = async (n: number) => {
+    const { state } = await api<{ state: string }>(root, "GET", `${repo}/issues/${n}`);
+    if (state !== "open") return;
+    const body = { state: "closed", state_reason: "completed" };
+    await api(root, "PATCH", `${repo}/issues/${n}`, body);
+  };
+
   return {
     async addCase(text) {
       const title = titleOf(text);
@@ -147,7 +155,10 @@ export async function githubHost(root: string): Promise<Host> {
         `${repo}/issues/${n}`,
       );
       if (issue.pull_request) throw new Error(`#${n} は Issue ではなく PR です`);
-      return String(issue.body ?? "").trim() || String(issue.title);
+      const body = String(issue.body ?? "").trim();
+      const title = String(issue.title).trim();
+      // A title Cupola gave says only what the text does; one a person gave may say more.
+      return body === "" || titleOf(body) === title ? body || title : `${title}\n\n${body}`;
     },
     async incoming(branch, also) {
       const pr = await pullOf(branch, also?.closed);
@@ -169,7 +180,9 @@ export async function githubHost(root: string): Promise<Host> {
       return [...reviews, ...inline];
     },
     async show(view) {
-      const body = `${view.brief?.trim() || "（ブリーフはまだありません）"}\n\n${MARK("brief")}`;
+      const parts = [view.brief?.trim() || "（ブリーフはまだありません）"];
+      if (view.meets !== undefined) parts.push(`Closes #${view.meets}`);
+      const body = [...parts, MARK("brief")].join("\n\n");
       let pr = await pullOf(view.branch);
       if (!pr && view.merged) return undefined;
       if (!pr) {
@@ -192,6 +205,7 @@ export async function githubHost(root: string): Promise<Host> {
         await api(root, "PATCH", `${repo}/pulls/${pr.number}`, { body });
       }
       await say(pr, view.status);
+      if (view.merged && view.meets !== undefined) await closeCase(view.meets);
       if (view.ready && pr.state === "open" && pr.draft) {
         // Leaving draft has no REST endpoint; gh's own command does it.
         const r = await run("gh", ["pr", "ready", String(pr.number), "--repo", slug], {

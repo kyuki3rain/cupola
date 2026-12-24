@@ -15,6 +15,8 @@ export interface EpicView {
   base: string;
   title: string;
   brief: string | undefined;
+  /** The case that is met once this is merged; none for a prototype, which never is. */
+  meets: number | undefined;
   /** One short paragraph on where it stands and what anyone may do now. */
   status: string;
   /** Out of draft: its finish is agreed on, and it waits for the go-ahead to merge. */
@@ -30,6 +32,7 @@ export interface EpicView {
  */
 export interface Host {
   addCase(text: string): Promise<number>;
+  /** Everything the person wrote, the title included where a case has one of its own. */
   readCase(n: number): Promise<string>;
   /** Reviews given on the host itself (the pull request), even once it is `closed` if asked. */
   incoming(branch: string, also?: { closed: boolean }): Promise<Heard[]>;

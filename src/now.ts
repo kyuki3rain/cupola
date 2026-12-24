@@ -1,6 +1,13 @@
-import { branchOf, prototypeOf } from "./core/epic.ts";
+import { branchOf, captureOf, prototypeOf } from "./core/epic.ts";
 import { describeQuestion, describeWords, openQuestions, toDoAt } from "./core/flow.ts";
-import { type Ctx, type Facts, foundWorktree, isBehind, workplaceOf } from "./epics.ts";
+import {
+  awaitsCapture,
+  type Ctx,
+  type Facts,
+  foundWorktree,
+  isBehind,
+  workplaceOf,
+} from "./epics.ts";
 
 const NAMES = { "use-case": "ユースケース", behavior: "ふるまい", finish: "仕上がり" };
 const DECIDED = { true: "はい", false: "いいえ" };
@@ -42,6 +49,8 @@ async function nextOf(ctx: Ctx, f: Facts, look: boolean): Promise<string> {
     return `言葉を全部読み、cupola sort <none | use-case | behavior | finish> -n ${state.unsorted.length} -c "どうするか" で振り分けます（cupola-sort）`;
   if (state.stage === "behavior") {
     if (openQuestions(state).length > 0) return "cupola wait で答えを待ちます";
+    if (await awaitsCapture(ctx, epic))
+      return `今の動きの書き起こし（${captureOf(epic)}）を人が認め、${ctx.base} に入るのを待ちます。入ったら ${wt} に ${ctx.base} を取り込みます（cupola-behavior）`;
     const prototype = await foundWorktree(ctx, prototypeOf(epic));
     return [
       `${wt}（${branchOf(epic)}）でふるまいを詰め、cupola settle で固定します（cupola-behavior）`,

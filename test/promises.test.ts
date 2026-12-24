@@ -78,6 +78,20 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     ok(await cupola(repo, "merge", "1"));
   });
 
+  test("while what the product does today waits to be merged, that is what comes next", async () => {
+    const { repo, epic } = await agreed();
+    const next = async () => (await cupola(epic, "status")).stdout;
+    assert.match(await next(), /ふるまいを詰め/);
+    await git(repo, "switch", "-qc", "capture/1-no-name");
+    await write(join(repo, "today.txt"), "hello world\n");
+    await commit(repo, "capture");
+    assert.match(await next(), /書き起こし（capture\/1-no-name）/);
+    await git(repo, "switch", "-q", "main");
+    await git(repo, "merge", "-q", "--no-ff", "--no-edit", "capture/1-no-name");
+    await git(repo, "push", "-q", "origin", "main");
+    assert.match(await next(), /ふるまいを詰め/);
+  });
+
   test("test cases left from before a change are made anew, not fixed as they are", async () => {
     const { epic } = await agreed();
     await write(join(epic, ".cupola/config.yaml"), `${CONFIG}generate: cp .ael/hello.k cases\n`);

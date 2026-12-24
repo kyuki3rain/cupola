@@ -22,9 +22,14 @@ export function statusText({ state, merged, head, behind }: Standing, id: string
     ].join("\n\n");
   }
   if (state.stage === "behavior") {
-    if (openQuestions(state).length === 0)
+    const open = openQuestions(state);
+    if (open.length === 0)
       return "**ふるまいを決めています（2/3）**\n\nいまは何もしなくて大丈夫です。";
-    return `**答え待ち（2/3 ふるまい）**\n\n下の問いに、\`cupola answer <番号> "…" -e ${id}\` で答えてください。`;
+    return `**答え待ち（2/3 ふるまい）**\n\n下の問いに、\`cupola answer <番号> "…" -e ${id}\` で答えてください。${
+      open.some((q) => q.loosens)
+        ? '「はい / いいえ」と付いた問いには、`"…"` の代わりに `--yes` か `--no` を付けます。'
+        : ""
+    }`;
   }
   if (state.finish === head && state.unsorted.length > 0)
     return "**届いた言葉を読んでいます**\n\nまだマージしないでください。";

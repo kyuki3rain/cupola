@@ -26,6 +26,8 @@ export function parseEpicId(id: string): EpicRef | undefined {
 export const branchOf = (e: EpicRef) => `epic/${e.id}`;
 /** Where the use cases are agreed on by touching a rough prototype; thrown away, never merged. */
 export const prototypeOf = (e: EpicRef) => `prototype/${e.id}`;
+/** Where what the product does today is written down before the epic changes it, by a merge of its own. */
+export const captureOf = (e: EpicRef) => `capture/${e.id}`;
 /** The epic either of its two branches belongs to. */
 export const epicOfBranch = (branch: string | undefined): EpicRef | undefined =>
   parseEpicId(/^(?:epic|prototype)\/(.+)$/.exec(branch ?? "")?.[1] ?? "");
@@ -50,6 +52,14 @@ export function renderEpic(e: EpicRef, caseText: string): string {
     "",
   ].join("\n\n");
 }
+
+/** The person's words back out of epic.md. */
+export const caseIn = (epicMd: string) =>
+  epicMd
+    .split("\n")
+    .filter((l) => l.startsWith(">"))
+    .map((l) => l.replace(/^> ?/, ""))
+    .join("\n");
 
 /** The one heading brief.md must have; the AI writes the brief, Cupola only checks its shape. */
 export const DECIDED = "AI が決めた所";

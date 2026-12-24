@@ -54,6 +54,7 @@ test("a merged pull request's status comment says it was merged", async () => {
       base: "main",
       title: "t",
       brief: "b",
+      meets: undefined,
       status: "**マージ済み**",
       ready: false,
       merged: true,
@@ -163,7 +164,11 @@ test("a review taken in twice is recorded once", async () => {
 });
 
 /** Runs `act` against a pull request list for epic/1-x and returns the calls it made. */
-async function callsWith(pulls: unknown[], act: (h: Host) => Promise<unknown>) {
+async function callsWith(
+  pulls: unknown[],
+  act: (h: Host) => Promise<unknown>,
+  more: Record<string, unknown> = {},
+) {
   const repo = await mkdtemp(join(tmpdir(), "cupola-repo-"));
   await run("git", ["init", "-q", repo]);
   await run("git", ["remote", "add", "origin", "https://github.com/o/r.git"], { cwd: repo });
@@ -174,6 +179,7 @@ async function callsWith(pulls: unknown[], act: (h: Host) => Promise<unknown>) {
     "GET repos/o/r/issues/5/comments": [],
     "GET repos/o/r/pulls/5/reviews": [],
     "GET repos/o/r/pulls/5/comments": [],
+    ...more,
   });
   const path = process.env.PATH;
   process.env.PATH = `${gh.dir}:${path}`;
@@ -204,6 +210,7 @@ test("a pull request closed without merging is not picked up again", async () =>
       base: "main",
       title: "t",
       brief: "b",
+      meets: undefined,
       status: "s",
       ready: false,
       merged: false,
@@ -238,4 +245,38 @@ test("reviews on a closed window come in only when asked for", async () => {
   assert.ok(calls.some((c) => c.args[3]?.startsWith("repos/o/r/pulls/5/reviews")));
   const without = await callsWith([pull("closed")], (h) => h.incoming("epic/1-x"));
   assert.equal(without.calls.length, 1);
+});
+
+test("a case is read with the title a person gave it, and with its own title once", async () => {
+  const read = async (title: string, body: string | null) => {
+    const { result } = await callsWith([], (h) => h.readCase(7), {
+      "GET repos/o/r/issues/7": { title, body },
+    });
+    return result;
+  };
+  assert.equal(await read("何回も戻したい", "今は一回だけ"), "何回も戻したい\n\n今は一回だけ");
+  assert.equal(await read("何回も戻したい", null), "何回も戻したい");
+  assert.equal(
+    await read("戻したい", "## 何をしたいか\n\n戻したい"),
+    "## 何をしたいか\n\n戻したい",
+  );
+});
+
+test("a merged epic closes its case, unless it is closed already", async () => {
+  const view = { branch: "epic/1-x", base: "dev", title: "t", brief: "b", status: "s" };
+  const closing = async (merged: boolean, state: string) => {
+    const { calls } = await callsWith(
+      [pull(merged ? "closed" : "open", merged ? "t" : null)],
+      (h) => h.show({ ...view, meets: 1, ready: false, merged }),
+      { "GET repos/o/r/issues/1": { state } },
+    );
+    return calls.filter((c) => c.args[2] === "PATCH").map((c) => [c.args[3], c.input] as const);
+  };
+  const [closed] = await closing(true, "open");
+  assert.equal(closed?.[0], "repos/o/r/issues/1");
+  assert.match(closed?.[1] ?? "", /"state":"closed"/);
+  assert.deepEqual(await closing(true, "closed"), []);
+  const [body] = await closing(false, "open");
+  assert.equal(body?.[0], "repos/o/r/pulls/5");
+  assert.match(body?.[1] ?? "", /Closes #1/);
 });

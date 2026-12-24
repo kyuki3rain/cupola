@@ -3,9 +3,10 @@ import { test } from "node:test";
 import { limitOf, parseConfig } from "../src/config.ts";
 import { behaviorIdOf, parseBehavior } from "../src/core/behavior.ts";
 import { enqueue, nextNumber, parseCase, renderCase, titleOf } from "../src/core/case.ts";
-import { epicOf, hasDecided, renderEpic } from "../src/core/epic.ts";
+import { caseIn, epicOf, hasDecided, renderEpic } from "../src/core/epic.ts";
 import { type Act, type Event, refusal, stateOf, toDoAt } from "../src/core/flow.ts";
 import { parseScenarios } from "../src/core/scenario.ts";
+import { extraOf, statusText } from "../src/core/status.ts";
 
 test("a case keeps the words exactly", () => {
   const text = "完了にしたい。\n\n  インデントもそのまま";
@@ -149,4 +150,18 @@ test("what is put off to a later stage is told when that stage comes", () => {
   assert.deepEqual(toDoAt("finish", settled), ["色を濃く"]);
   assert.deepEqual(toDoAt("behavior", settled), []);
   assert.deepEqual(toDoAt("finish", log(...settled, { kind: "offer", version: "v3" })), []);
+});
+
+test("a question of yes or no says so, and how to answer it", () => {
+  const asked = stateOf(log(...AGREED, loosen));
+  const at = { state: asked, merged: false, head: "v1", behind: false };
+  assert.match(statusText(at, "1-x"), /--yes/);
+  assert.match(extraOf([], asked), /a を緩める（はい \/ いいえ）/);
+  const plain = stateOf(log(...AGREED, { kind: "ask", question: 1, text: "色は？" }));
+  assert.doesNotMatch(statusText({ ...at, state: plain }, "1-x"), /--yes/);
+});
+
+test("an epic is called by what the person wants, past the headings of the case", () => {
+  const md = renderEpic(epicOf(3, "x"), "## 何をしたいか\n\n戻したい");
+  assert.equal(titleOf(caseIn(md)), "戻したい");
 });

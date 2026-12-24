@@ -4,10 +4,12 @@ import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { baseOf, CONFIG, type Config, loadConfig } from "./config.ts";
 import { BEHAVIORS } from "./core/behavior.ts";
-import { CASES, QUEUE } from "./core/case.ts";
+import { CASES, QUEUE, titleOf } from "./core/case.ts";
 import {
   branchOf,
   briefFile,
+  captureOf,
+  caseIn,
   type EpicRef,
   epicFile,
   epicOfBranch,
@@ -327,6 +329,15 @@ export async function isBehind(ctx: Ctx, f: Facts): Promise<boolean> {
     .some((file) => file !== "" && file !== QUEUE && !file.startsWith(`${CASES}/`));
 }
 
+/** Whether what the product does today is written down for the epic, but not in the base yet. */
+export async function awaitsCapture(ctx: Ctx, epic: EpicRef): Promise<boolean> {
+  const branch = captureOf(epic);
+  const at = await tip(ctx.root, branch);
+  const baseTip = await baseTipOf(ctx);
+  if (!at || !baseTip || (await isAncestor(ctx.root, at, baseTip))) return false;
+  return !(await ctx.host.merged(branch));
+}
+
 /** A file of the epic as it stands on its branch. */
 export async function readAt(ctx: Ctx, at: string, path: string): Promise<string | undefined> {
   const r = await run("git", ["show", `${at}:${path}`], { cwd: ctx.root });
@@ -387,7 +398,7 @@ export async function configAt(ctx: Ctx, checkout: string): Promise<Config> {
 /** Makes the epic's window (the pull request on GitHub) show where it stands now. */
 export async function show(ctx: Ctx, f: Facts): Promise<string | undefined> {
   const epicMd = (await readAt(ctx, f.tip, epicFile(f.epic))) ?? "";
-  const said = /^> (.+)$/m.exec(epicMd)?.[1] ?? "";
+  const said = titleOf(caseIn(epicMd));
   const isPrototype = f.state.place === "prototype";
   if (isPrototype)
     await followBase(ctx, f).catch((e: unknown) => {
@@ -403,6 +414,7 @@ export async function show(ctx: Ctx, f: Facts): Promise<string | undefined> {
     base: isPrototype ? branchOf(f.epic) : ctx.base,
     title: `${isPrototype ? "プロトタイプ " : ""}${f.epic.id}: ${said.length > 60 ? `${said.slice(0, 59)}…` : said}`,
     brief: [(await briefAt(ctx, f)) ?? "", extra].filter((x) => x !== "").join("\n\n"),
+    meets: isPrototype ? undefined : f.epic.case,
     status: statusText({ ...f, behind }, f.epic.id),
     ready,
     merged: f.merged,

@@ -294,7 +294,7 @@ export function describeWords(said: (Said & Recorded)[]): string {
 
 export function describeQuestion(q: Question): string {
   return [
-    `${q.number}. ${q.text}`,
+    `${q.number}. ${q.text}${q.loosens ? "（はい / いいえ）" : ""}`,
     ...q.options.map((o, i) => `   ${"abcdefgh"[i] ?? "-"}. ${o}`),
   ].join("\n");
 }
