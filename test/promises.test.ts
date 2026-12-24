@@ -78,6 +78,18 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     ok(await cupola(repo, "merge", "1"));
   });
 
+  test("test cases left from before a change are made anew, not fixed as they are", async () => {
+    const { epic } = await agreed();
+    await write(join(epic, ".cupola/config.yaml"), `${CONFIG}generate: cp .ael/hello.k cases\n`);
+    await write(join(epic, "cases"), "promise a\n");
+    await rules(epic, "promise b\n");
+    assert.match((await cupola(epic, "settle")).stderr, /テストケースが古いまま/);
+    assert.equal(await readFile(join(epic, "cases"), "utf8"), "promise b\n");
+    assert.match((await cupola(epic, "settle")).stderr, /未コミット/);
+    await commit(epic, "made anew");
+    ok(await cupola(epic, "settle"));
+  });
+
   test("what is given to touch is what was fixed, on the newest base", async () => {
     const { repo, epic } = await built();
     ok(await approve(repo));

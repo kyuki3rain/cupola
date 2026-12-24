@@ -3,7 +3,7 @@ import { refusal, STAGES, type Stage } from "../core/flow.ts";
 import { type Ctx, factsOf, perform, resolveEpic, syncedFacts, workplaceOf } from "../epics.ts";
 import { currentBranch, fetch, git, publish } from "../git.ts";
 import { describeNow } from "../now.ts";
-import { AEL, checkedOut, mustHold, pinsAt, rewritten } from "../ready.ts";
+import { AEL, checkedOut, mustBeFresh, mustHold, pinsAt, rewritten } from "../ready.ts";
 
 /** The acts that only record a step: the person's answers, and what the AI did between two waits. */
 
@@ -124,6 +124,7 @@ export async function settleCommand(
   if (why) throw new Error(why);
   const wt = await checkedOut(ctx, f);
   await mustHold(ctx, wt);
+  await mustBeFresh(ctx, wt);
   await publish(wt);
   // What was said while it was being checked is read first.
   f = await syncedFacts(ctx, f.epic);

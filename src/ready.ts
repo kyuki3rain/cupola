@@ -41,6 +41,26 @@ export async function mustHold(ctx: Ctx, wt: string): Promise<void> {
   throw new Error(`ふるまいの確かめ（${command}）が通りません`);
 }
 
+/**
+ * Makes the test cases anew, by Quintael unless the configuration names something else: checking
+ * the behavior says nothing of those left from before a change. Any difference stays to be committed.
+ */
+export async function mustBeFresh(ctx: Ctx, wt: string): Promise<void> {
+  const command =
+    (await configAt(ctx, wt)).generate ??
+    (existsSync(join(wt, ".quintael")) ? "npx --no-install quintael generate" : undefined);
+  if (!command) return;
+  const r = await run("sh", ["-c", command], { cwd: wt, group: true });
+  if (r.code !== 0) {
+    console.log(lastLines(`${r.stdout}${r.stderr}`, 40));
+    throw new Error(`テストケース作り（${command}）が通りません`);
+  }
+  if (!(await isClean(wt)))
+    throw new Error(
+      "テストケースが古いままでした。作り直したので、git diff で見てコミットし、もう一度 cupola settle を打ってください",
+    );
+}
+
 /** What was pinned at a version, or nothing when its product has no behavior written down. */
 export async function pinsAt(ctx: Ctx, version: string): Promise<string> {
   const r = await run("git", ["rev-parse", "--verify", "--quiet", `${version}:${PINS}`], {

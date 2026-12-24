@@ -21,6 +21,8 @@ export interface Config {
   test?: string;
   /** Checks the behavior itself; `npx quintael check` when unset and there is an .ael folder. */
   check?: string;
+  /** Makes the test cases anew; `npx quintael generate` when unset and there is a .quintael folder. */
+  generate?: string;
   /** How long any command may run before Cupola stops it. */
   timeout: number;
   /** How long a command may run, where it differs from `timeout`. */
@@ -80,7 +82,8 @@ const text = (v: unknown, key: string): string => {
 
 export function parseConfig(source: string): Config {
   const raw = (parse(source) ?? {}) as Record<string, unknown>;
-  const known = ["mode", "base", "driver", "start", "try", "test", "check", "timeout", "timeouts"];
+  const commands = ["start", "try", "test", "check", "generate"];
+  const known = ["mode", "base", "driver", ...commands, "timeout", "timeouts"];
   const unknown = Object.keys(raw).filter((k) => !known.includes(k));
   if (unknown.length > 0) throw new Error(`${CONFIG}: 知らない項目 ${unknown.join(", ")}`);
   const config: Config = {
@@ -107,6 +110,7 @@ export function parseConfig(source: string): Config {
   if (raw.try !== undefined) config.try = text(raw.try, "try");
   if (raw.test !== undefined) config.test = text(raw.test, "test");
   if (raw.check !== undefined) config.check = text(raw.check, "check");
+  if (raw.generate !== undefined) config.generate = text(raw.generate, "generate");
   return config;
 }
 

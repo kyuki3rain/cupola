@@ -103,6 +103,7 @@ start: node server.js   # 立ち上げ方。http と web には PORT を渡す�
 try: npm run dev     # cupola try で立てるもの。省くと start
 test: npm test       # 製品自身のテスト。本実装の cupola test が一緒に流し、終了コード 0 で通ったとみる
 check: npx quintael check   # ふるまいの確かめ。省くと、.ael/ があるときにこれを流す
+generate: npx quintael generate   # テストケース作り。cupola settle が流し、差が出たら止まる。省くと、.quintael/ があるときにこれを流す
 timeout: 10m         # try のほかのコマンドはこの時間で止まる（省くと 10m）。wait は終了コード 2
 timeouts:            # コマンドごとに変えたいときだけ書く。try はここに書いたときだけ時間で止まる
   test: 30m
