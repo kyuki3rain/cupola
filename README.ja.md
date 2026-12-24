@@ -33,7 +33,7 @@ npx quintael init --language ja   # AEL と、Quintael のスキルを置く
 ## 流れ
 
 1. 人の一言から、AI が足りない所を少し聞いてケースにする（`cupola case`）。
-2. AI がシナリオとラフなプロトタイプを作り、`cupola wait` で出す。人は `cupola try` で触り、`cupola review` で返す。会話で返してもよく、AI がその言葉のまま記録する。
+2. AI がスコープ（入れるもの、入れないもの、分けるかどうか）を人に 1 回だけ確認してから、シナリオとラフなプロトタイプを作り、`cupola wait` で出す。人は `cupola try` で触り、`cupola review` で返す。会話で返してもよく、AI がその言葉のまま記録する。
 3. 合意すると、文書だけが本実装のブランチに移る。AI がふるまいを詰め、要れば `cupola ask` で聞き、`cupola settle` で固定する。
 4. AI がテストを先に書いて本実装し、もう一度出す。人は本物を触って合意する。
 5. 人の合図で `cupola merge`。プロトタイプは消える。

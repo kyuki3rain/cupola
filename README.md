@@ -33,7 +33,7 @@ Then start by telling Claude Code "I want to …. Make it a case."
 ## How it goes
 
 1. From one thing a person says, the AI asks a little about what is missing and makes a case (`cupola case`).
-2. The AI makes scenarios and a rough prototype and offers them with `cupola wait`. The person touches it with `cupola try` and replies with `cupola review`, or in the conversation, where the AI records their exact words.
+2. The AI confirms the scope with the person once (what is in, what is not, whether to split it), then makes scenarios and a rough prototype and offers them with `cupola wait`. The person touches it with `cupola try` and replies with `cupola review`, or in the conversation, where the AI records their exact words.
 3. After the agreement only the documents move to the branch of the implementation. The AI works out the behavior, asks with `cupola ask` where it has to, and settles it with `cupola settle`.
 4. The AI writes the tests first, builds the real thing and offers it again. The person touches it and agrees.
 5. On the person's word, `cupola merge`. The prototype goes away.
