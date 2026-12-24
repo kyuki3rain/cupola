@@ -8,7 +8,8 @@ import { webDriver } from "../src/runner/web.ts";
 
 const PAGE = `<dialog><a href="#menu">Home</a><p>Draft</p></dialog>
 <nav><a href="#top" onclick="document.title = 'clicked'">Home</a></nav><p>List</p>
-<button onclick="this.after('first')">Panel</button><button onclick="document.getElementById('said').textContent = 'second'">Panel</button><p id="said">not yet</p>`;
+<button onclick="this.after('first')">Panel</button><button onclick="document.getElementById('said').textContent = 'second'">Panel</button><p id="said">not yet</p>
+<script>setTimeout(() => { const b = document.createElement("button"); b.textContent = "Late"; b.onclick = () => { document.getElementById("said").textContent = "came up"; }; document.body.append(b); }, 1500)</script>`;
 
 test("words count as seen when any of them can be seen", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "cupola-web-"));
@@ -39,6 +40,9 @@ test("words count as seen when any of them can be seen", async (t) => {
       );
       const second = await session.send({ do: [{ click: ["Panel", 2] }] });
       assert.equal(await session.check({ see: ["second"] }, second), undefined);
+      // Such as a dialog that comes up after an animation.
+      const late = await session.send({ goto: "/", do: [{ click: "Late" }] });
+      assert.equal(await session.check({ see: ["came up"] }, late), undefined);
       await assert.rejects(
         session.send({ do: [{ click: ["Panel", 3] }] }),
         /not on the screen 3 times/,

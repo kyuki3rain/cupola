@@ -83,9 +83,11 @@ impl.Bind(ref.invariant("taken_by_someone")) {
 - **Every operation can happen at any time.** Do not assume "the button is not shown, so it cannot be pressed": things can change while a page is open. When it cannot be done, return a result that says it was refused.
 - **Do not pick values inside operations or `init`** (`nondet`, `oneOf`). Make them arguments, and pick them in `step`.
 - **Do not call a variable or an argument by a name that Quint has built in** (`head`, `tail`, `to`, `next`, `item`, `size`, `length`, `keys`, `get`, `set`, `put`, `map`, `filter`, `select`, `contains`, `exists`, `range`, `indices`, `field`, `fields`, `with`, `in`, `fail`, `run`, `type` and others). The model then cannot be read, often with `QNT101`. Use another word, such as `version` for the current one, or `goal` for where something goes.
+- Put parentheses around a condition you assign: `lost' = (n > 3 and ready)`. Without them it fails with `QNT200`, whose advice to use `all { ... }` does not help.
 - Make time an operation, such as "the deadline passes". Its length does not go into the model, so note it. If which of two lengths is longer changes the outcome (2 seconds or 3, say), count in small ticks such as 1, 2, 3, and make the passing of time an operation.
 - Keep sets of values as small as they can be while things still collide. With 1 item in stock, a second one lost cannot be seen. Have enough people that someone loses out.
 - As scenes, choose where something is refused, and the edges. **Make a scene of whatever a person decided when you asked, too.** Each scene is in at least one test case, provided it comes about in the runs `generate` makes.
+- If a requirement says that something changes, put how it was before into the scene, too. For "clearing everything takes undo away", `did == Clear and not(undoable)` also comes about when there was nothing to undo.
 - If the variables there are cannot tell a scene ("this was not cleaned up"), you may add one for it. It is not compared with the product.
 - To make a rare scene more likely, pick from smaller sets, or make one operation of those that only ever follow each other. Listing an operation twice in `step` changes nothing. While a scene never comes about, finding nothing broken means little.
 
@@ -95,7 +97,8 @@ impl.Bind(ref.invariant("taken_by_someone")) {
    - requirements that are not in the model
    - behavior that the model decides and the requirements do not mention
    - differences in meaning ("within" and "before", "anyone" and "only the owner"), each with concrete steps where the two part
-2. If the model is wrong, fix it and go back to 1.
+   - scenes (`observation`) that can come about, and invariants that can hold, even though the requirement they are linked to is not met, each with concrete steps
+2. If the model is wrong, fix it. If you changed how it behaves, go back to 1. If you changed only scenes, invariants or the variables that are there for them, have just those looked at again.
 3. If the model decides something the requirements leave open, do not remove it: follow "When something breaks" in the skill quintael.
 4. If they still do not agree after three rounds, the requirements are probably ambiguous. Show a person the steps where they part, and ask.
 

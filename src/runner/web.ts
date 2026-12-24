@@ -32,22 +32,34 @@ async function launch(): Promise<Browser> {
 
 type Role = Parameters<Page["getByRole"]>[0];
 
-/** `nth` tells apart things of the same name that can be seen, counted from 1 in page order. */
+/** How long something may take to come up, such as after an animation or an answer from a server. */
+const COMES_UP_MS = 5000;
+
+/**
+ * `nth` tells apart things of the same name that can be seen, counted from 1 in page order. What
+ * can be seen is waited for; only then is something that is there but hidden taken.
+ */
 async function find(page: Page, text: string, kinds: string[], nth = 1): Promise<Locator> {
-  for (const kind of kinds) {
-    const loc =
-      kind === "label"
-        ? page.getByLabel(text, { exact: true })
-        : kind === "placeholder"
-          ? page.getByPlaceholder(text, { exact: true })
-          : kind === "text"
-            ? page.getByText(text, { exact: true })
-            : page.getByRole(kind as Role, { name: text, exact: true });
-    // The same words may also be in something closed, such as a dialog: what people see comes first.
-    const seen = loc.filter({ visible: true });
-    if ((await seen.count()) >= nth) return seen.nth(nth - 1);
-    if ((await loc.count()) >= nth) return loc.nth(nth - 1);
+  const places = kinds.map((kind) =>
+    kind === "label"
+      ? page.getByLabel(text, { exact: true })
+      : kind === "placeholder"
+        ? page.getByPlaceholder(text, { exact: true })
+        : kind === "text"
+          ? page.getByText(text, { exact: true })
+          : page.getByRole(kind as Role, { name: text, exact: true }),
+  );
+  const until = Date.now() + COMES_UP_MS;
+  for (;;) {
+    for (const loc of places) {
+      // The same words may also be in something closed, such as a dialog.
+      const seen = loc.filter({ visible: true });
+      if ((await seen.count()) >= nth) return seen.nth(nth - 1);
+    }
+    if (Date.now() > until) break;
+    await page.waitForTimeout(100);
   }
+  for (const loc of places) if ((await loc.count()) >= nth) return loc.nth(nth - 1);
   throw new Error(
     t(
       `"${text}" is not on the screen${nth > 1 ? ` ${nth} times` : ""}`,
