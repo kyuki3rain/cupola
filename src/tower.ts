@@ -1,0 +1,119 @@
+/** 監視塔（.cupola/ のあるリポジトリ）と、そこから見るプロジェクトの置き場所。 */
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { parse } from "yaml";
+import { git, gitOk, Stop } from "./run.ts";
+
+export interface Project {
+  name: string;
+  path: string;
+  base: string;
+  /** ワークツリーを作った直後に一度だけ動かす。 */
+  setup?: string;
+  /** シナリオを流す。CUPOLA_FEATURES、CUPOLA_PLACE、CUPOLA_REPORT を渡す。 */
+  scenarios?: string;
+  /** プロジェクト自身のテスト。 */
+  test?: string;
+  /** 決まりの検査。無ければ ael check。 */
+  check?: string;
+}
+export interface Tower {
+  /** 元のチェックアウト。 */
+  root: string;
+  /** 今いるチェックアウト。エピックのワークツリーの中なら、そのワークツリー。 */
+  here: string;
+  /** コミットしないものの置き場所。 */
+  store: string;
+  base: string;
+  projects: Project[];
+}
+
+export function findUp(from: string, what: string): string | undefined {
+  for (let dir = resolve(from); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, what))) return dir;
+    if (dirname(dir) === dir) return undefined;
+  }
+}
+
+export function openTower(cwd: string): Tower {
+  const here = findUp(cwd, ".cupola/config.yaml");
+  if (!here) throw new Stop("Cupola のあるリポジトリではありません。使い始めるには cupola init");
+  const common = resolve(here, git(here, "rev-parse", "--git-common-dir"));
+  const root = basename(common) === ".git" ? dirname(common) : here;
+  const y = parse(readFileSync(join(here, ".cupola/config.yaml"), "utf8")) as {
+    base?: string;
+    projects?: Record<string, Partial<Project> | null>;
+  } | null;
+  const base = y?.base ?? "main";
+  const projects = Object.entries(y?.projects ?? {}).map(([name, p]) => {
+    if (!/^[\w-]+$/.test(name)) throw new Stop(`プロジェクトの名前は英数字とハイフンにしてください: ${name}`);
+    return { base, ...p, name, path: p?.path ?? "." };
+  });
+  if (projects.length === 0) throw new Stop(".cupola/config.yaml の projects が空です");
+  return { root, here, store: join(common, "cupola"), base, projects };
+}
+
+const inside = (root: string, path: string) => {
+  const r = relative(root, path);
+  return r === "" || (!r.startsWith("..") && !isAbsolute(r));
+};
+/** プロジェクトの元の場所。 */
+export function homeOf(t: Tower, p: Project): string {
+  const home = resolve(t.root, p.path);
+  if (!existsSync(home)) throw new Stop(`プロジェクト ${p.name} が見つかりません: ${home}`);
+  return home;
+}
+/** 監視塔と同じリポジトリの中にあるか。 */
+export const isOurs = (t: Tower, p: Project) =>
+  resolve(homeOf(t, p), git(homeOf(t, p), "rev-parse", "--show-toplevel")) === git(t.root, "rev-parse", "--show-toplevel");
+
+export const TREES = ".cupola/worktrees";
+export const treeOf = (t: Tower, epic: string, kind: "epic" | "try") =>
+  join(t.root, TREES, kind === "try" ? `${epic}-try` : epic);
+
+/** そのチェックアウトの中での、プロジェクトの場所。 */
+export function placeOf(t: Tower, tree: string, p: Project): string {
+  if (tree === t.root) return homeOf(t, p);
+  const home = homeOf(t, p);
+  return join(tree, inside(t.root, home) ? relative(t.root, home) : p.name);
+}
+/** そのワークツリーで開いてあるか。 */
+export const isOpen = (t: Tower, tree: string, p: Project) =>
+  isOurs(t, p) || existsSync(join(placeOf(t, tree, p), ".git"));
+
+export function addTree(t: Tower, repo: string, at: string, args: string[]): void {
+  git(repo, "worktree", "prune");
+  git(repo, "worktree", "add", ...args.slice(0, -1), at, args.at(-1)!);
+}
+
+export function epicsIn(tree: string): string[] {
+  const dir = join(tree, ".cupola/epics");
+  return existsSync(dir) ? readdirSync(dir).filter((f) => existsSync(join(dir, f, "epic.md"))).sort() : [];
+}
+
+/** 進んでいるエピック（ワークツリーのあるもの）。 */
+export function openEpics(t: Tower): string[] {
+  const dir = join(t.root, TREES);
+  return existsSync(dir)
+    ? readdirSync(dir).filter((f) => !f.endsWith("-try") && existsSync(join(dir, f, ".cupola/config.yaml"))).sort()
+    : [];
+}
+
+/** 名前、番号、または今いる場所から、エピックを一つに決める。 */
+export function whichEpic(t: Tower, told?: string): string {
+  const open = openEpics(t);
+  if (told) {
+    const hit = open.filter((e) => e === told || e.split("-")[0] === told);
+    if (hit.length === 1) return hit[0]!;
+    throw new Stop(hit.length ? `どのエピックですか: ${hit.join("、")}` : `進んでいるエピックに ${told} はありません`);
+  }
+  const at = open.find((e) => t.here === treeOf(t, e, "epic") || t.here === treeOf(t, e, "try"));
+  if (at) return at;
+  if (open.length === 1) return open[0]!;
+  throw new Stop(open.length ? `どのエピックか言ってください: ${open.join("、")}` : "進んでいるエピックがありません");
+}
+
+export const branchOf = (epic: string) => `epic/${epic}`;
+export const hasBranch = (repo: string, name: string) => gitOk(repo, "rev-parse", "-q", "--verify", `refs/heads/${name}`);
+/** 比べる相手。ベースブランチと分かれた所。 */
+export const forkOf = (repo: string, base: string) => git(repo, "merge-base", base, "HEAD");
