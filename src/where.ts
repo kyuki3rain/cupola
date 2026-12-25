@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { codeOf, EMPTY, type Model, readModel, type Rule } from "./ael.ts";
 import { featuresIn, type Kept } from "./features.ts";
 import { run } from "./run.ts";
-import { isOpen, placeOf, type Project, type Tower } from "./tower.ts";
+import { isOpen, openEpics, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
 
 export interface Hit {
   file: string;
@@ -95,7 +95,10 @@ export function looseOf(dir: string, model: Model, rules: Rule[], features: Kept
 }
 
 const MOST = 40;
-export function where(t: Tower, words: string[]): string[] {
+export function where(tower: Tower, words: string[]): string[] {
+  // 元のチェックアウトで聞かれても、進んでいるエピックが一つなら、その中身で答える。
+  const open = tower.here === tower.root ? openEpics(tower) : [];
+  const t = open.length === 1 ? { ...openTower(treeOf(tower, open[0]!, "epic")), root: tower.root } : tower;
   const seen = t.projects.map((project: Project) => {
     const dir = placeOf(t, t.here !== t.root && !isOpen(t, t.here, project) ? t.root : t.here, project);
     return { project, dir, model: existsSync(dir) ? readModel(dir) : EMPTY };
@@ -104,6 +107,10 @@ export function where(t: Tower, words: string[]): string[] {
   const ids = words.filter((w) => seen.some((s) => s.model.rules.some((r) => r.id === w)));
   const more = words.filter((w) => !ids.includes(w)).map(wordClue);
   const out: string[] = [];
+  if (open.length === 1) out.push(`（エピック ${open[0]} の中身です）`);
+  if (open.length > 1) out.push(`（${tower.base} の中身です。エピックの中身は、それぞれのワークツリーで: ${open.join("、")}）`);
+  for (const w of words)
+    for (const l of new Set(seen.flatMap((s) => s.model.decisions).filter((d) => d.id === w).map((d) => `決定 [${d.by ?? "?"}] ${d.id}: ${d.statement}${d.words ? ` 「${d.words}」` : ""}（決まり: ${d.rules.join("、")}）`))) out.push(l);
   for (const id of ids) {
     const rule = seen.flatMap((s) => s.model.rules).find((r) => r.id === id)!;
     out.push(`決まり ${id}: ${rule.text.split("\n").slice(1).join(" ")}`);
@@ -126,5 +133,5 @@ export function where(t: Tower, words: string[]): string[] {
     for (const h of hits.slice(0, MOST)) out.push(`  ${h.file}:${h.line} [${h.clue}]  ${h.text}`);
     if (hits.length > MOST) out.push(`  ほか ${hits.length - MOST} 件。もっと珍しい言葉にすると減ります`);
   }
-  return out.length ? out : ["見つかりません"];
+  return out.some((l) => !l.startsWith("（")) ? out : [...out, "見つかりません"];
 }

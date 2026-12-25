@@ -74,7 +74,13 @@ test("ケースからマージまで一周する", () => {
   const { spawnSync } = process.getBuiltinModule("node:child_process");
   spawnSync("ael", ["pin"], { cwd: join(tree, "web"), env: { ...process.env, AEL_NO_DAEMON: "1" } });
   ok(tower, ["test"]);
+  todo(/段 5\/5[\s\S]*エピックにコミットしていない変更があります/);
+  commit(tree);
+  commit(join(tree, "web"));
   assert.match(ok(tower, ["check"]), /段 5\/5/);
+  edit(web, "place.mjs", "console.log", "/* 書きかけ */ console.log");
+  todo(/web の main に、コミットしていない変更があります.*place\.mjs/);
+  git(web, "checkout", "place.mjs");
 
   // 合意したシナリオを後から変えると、触る所に戻る
   edit(tree, `${dir}/handover.feature`, "100円買う", "200円買う");
@@ -83,8 +89,6 @@ test("ケースからマージまで一周する", () => {
   edit(tree, `${dir}/handover.feature`, "200円買う", "100円買う");
 
   // 届ける
-  commit(tree);
-  commit(join(tree, "web"));
   assert.equal(cupola(tower, ["merge", "マージして"]).code, 2);
   say("マージして！");
   assert.match(ok(tower, ["check"]), /web で変わった所: cart\.mjs \+\d+ -\d+/);

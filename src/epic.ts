@@ -14,9 +14,9 @@ import {
   plain,
   sameSteps,
 } from "./formats.ts";
-import { git, run } from "./run.ts";
+import { git, gitOk, run } from "./run.ts";
 import { lastRun } from "./scenarios.ts";
-import { forkOf, homeOf, isOpen, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
+import { forkOf, homeOf, isOpen, isOurs, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
 import { isDoc, isImport, isTest, looseOf } from "./where.ts";
 import { saidIn, wordsOf } from "./words.ts";
 
@@ -143,7 +143,37 @@ export function look(t: Tower, name: string): Look {
   if (ran !== "通った") built.push(ran === "落ちた" ? "シナリオかテストが落ちています（cupola test）" : "今の中身で cupola test を通してください");
   if (built.length) return result("作り直す", built);
   for (const s of sides) tell.push(...sizes(s), ...strays(s, features));
-  return result("仕上げる", (h?.later ?? []).filter((l) => !l.done).map((l) => `後で直すこと: ${l.text}`));
+  return result("仕上げる", [
+    ...(h?.later ?? []).filter((l) => !l.done).map((l) => `後で直すこと: ${l.text}`),
+    ...mergeGaps(t, reposOf(t, tree, sides)),
+  ]);
+}
+
+/** マージする時に動かすリポジトリ。 */
+export interface Repo {
+  home: string;
+  at: string;
+  base: string;
+}
+export const reposOf = (t: Tower, tree: string, sides: Side[]): Repo[] => [
+  { home: t.root, at: tree, base: t.base },
+  ...sides.filter((s) => !isOurs(t, s.project)).map((s) => ({ home: homeOf(t, s.project), at: s.dir, base: s.project.base })),
+];
+
+/** マージできない訳。人に聞く前に分かるように、仕上げの段で見る。 */
+function mergeGaps(t: Tower, repos: Repo[]): string[] {
+  const dirty = (dir: string, ...more: string[]) => git(dir, "status", "--porcelain", ...more).split("\n").filter(Boolean).map((l) => l.slice(3));
+  return repos.flatMap(({ home, at, base }) => {
+    const mine = dirty(at);
+    const theirs = dirty(home, "--untracked-files=no");
+    const on = git(home, "branch", "--show-current");
+    return [
+      ...(mine.length ? [`エピックにコミットしていない変更があります（${at}）: ${mine.join("、")}`] : []),
+      ...(gitOk(at, "merge-base", "--is-ancestor", base, "HEAD") ? [] : [`${base} が先へ進んでいます。${at} に ${base} をマージし、cupola test を通してください`]),
+      ...(on === base ? [] : [`${home} が ${base} ではなく ${on || "枝の無い所"} にいます`]),
+      ...(theirs.length ? [`${home} の ${base} に、コミットしていない変更があります。人のものなら、どうするかを聞いてください: ${theirs.join("、")}`] : []),
+    ];
+  });
 }
 
 function projectsOf(t: Tower, tree: string, epic: Epic, wrong: string[]): Project[] {
@@ -219,7 +249,7 @@ function staleScenarios(sides: Side[], now: Kept[], old: Kept[]): string[] {
   const moved = new Set(changedScenarios(now, old).map((c) => c.name));
   const changed = new Set(sides.flatMap((s) => changedRules(s)));
   const stale = now.filter((s) => !moved.has(s.name) && s.tags.some((x) => changed.has(x)));
-  return stale.length ? [`決まりを変えましたが、変えていないシナリオがあります。今も正しいか読んでください: ${stale.slice(0, 5).map((s) => `「${s.name}」`).join("")}${stale.length > 5 ? `ほか ${stale.length - 5}（cupola where <決まりの id>）` : ""}`] : [];
+  return stale.length ? [`決まりを変えましたが、変えていないシナリオがあります。今も正しいか読んでください: ${stale.map((s) => `「${s.name}」`).join("")}`] : [];
 }
 
 function ruleGaps(sides: Side[], features: Kept[]): string[] {

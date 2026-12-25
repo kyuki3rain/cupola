@@ -10,7 +10,7 @@
   "files": [
     "dist",
     "skills",
-    "ael",
+    "shared",
     "README.md"
   ],
   "engines": {

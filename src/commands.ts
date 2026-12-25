@@ -2,7 +2,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ael, readModel } from "./ael.ts";
-import { type Look, epicFile, look, STAGES } from "./epic.ts";
+import { type Look, epicFile, look, reposOf, STAGES } from "./epic.ts";
 import { FEATURES, featuresIn } from "./features.ts";
 import { markOf, parseHandover, plain, titleOf, withAgreement } from "./formats.ts";
 import { git, gitOk, shell, Stop, tail } from "./run.ts";
@@ -39,9 +39,11 @@ projects:
     # check: npx quintael check   # 決まりの検査。無ければ ael check
     # シナリオを流すコマンド。CUPOLA_FEATURES のシナリオを CUPOLA_PLACE の場所に流し、
     # Cucumber の JSON を CUPOLA_REPORT に書く
-    # scenarios: npx cucumber-js "$CUPOLA_FEATURES" --format json:"$CUPOLA_REPORT"
+    # scenarios: node_modules/.bin/cucumber-js "$CUPOLA_FEATURES" --format json:"$CUPOLA_REPORT"
 `;
-const HOOK = "npx cupola hear --hook";
+// npx は使わない。入っていない時に、npm にある同じ名前の別のものが動く。
+const HOOK =
+  'PATH="$PATH:$CLAUDE_PROJECT_DIR/node_modules/.bin"; if command -v cupola >/dev/null; then cupola hear --hook; fi';
 
 export function init(cwd: string, say: Say): void {
   const root = git(cwd, "rev-parse", "--show-toplevel");
@@ -361,7 +363,10 @@ export function report(l: Look): string[] {
 
 export function status(t: Tower, say: Say): void {
   const open = openEpics(t);
-  for (const e of open) for (const line of report(look(t, e))) say(line);
+  for (const e of open) {
+    for (const line of report(look(t, e))) say(line);
+    say(`  場所: ${treeOf(t, e, "epic")}`);
+  }
   const taken = new Set(open.map((e) => Number(e.split("-")[0])));
   const done = new Set(
     git(t.root, "ls-tree", "-d", "--name-only", t.base, ".cupola/epics/").split("\n").map((p) => Number(/(\d+)-[^/]*$/.exec(p)?.[1])),
@@ -399,22 +404,14 @@ export function merge(t: Tower, epic: string, words: string, say: Say): void {
   const l = look(t, epic);
   if (l.stage !== "仕上げる" || l.todo.length) throw new Stop(report(l).join("\n"));
   const branch = branchOf(epic);
-  const repos = new Map([[t.root, { at: l.tree, base: t.base }]]);
-  for (const s of l.sides) if (!isOurs(t, s.project)) repos.set(homeOf(t, s.project), { at: s.dir, base: s.project.base });
-  for (const [home, { at, base }] of repos) {
-    if (git(at, "status", "--porcelain")) throw new Stop(`コミットしていない変更があります: ${at}`);
-    if (!gitOk(at, "merge-base", "--is-ancestor", base, "HEAD"))
-      throw new Stop(`${base} が先へ進んでいます。${at} に ${base} をマージし、cupola test を通してください`);
-    if (git(home, "branch", "--show-current") !== base) throw new Stop(`${home} を ${base} にしてください`);
-    if (git(home, "status", "--porcelain", "--untracked-files=no")) throw new Stop(`${home} にコミットしていない変更があります`);
-  }
+  const repos = reposOf(t, l.tree, l.sides);
   const agreed = l.handover?.agreement?.words;
-  for (const [home, { base }] of repos) {
+  for (const { home, base } of repos) {
     if (gitOk(home, "merge-base", "--is-ancestor", branch, base)) continue;
     git(home, "merge", "--no-ff", "-q", "-m", `${l.epic.title}\n\nケース: ${l.epic.case}${agreed ? `\n触った時: 「${agreed}」` : ""}\nマージ: 「${words}」`, branch);
     say(`マージしました: ${home} の ${base}`);
   }
   throwAway(t, epic, "try");
   throwAway(t, epic, "epic");
-  for (const home of repos.keys()) if (hasBranch(home, branch)) git(home, "branch", "-d", branch);
+  for (const { home } of repos) if (hasBranch(home, branch)) git(home, "branch", "-d", branch);
 }

@@ -110,7 +110,7 @@ export function whichEpic(t: Tower, told?: string): string {
   const at = open.find((e) => t.here === treeOf(t, e, "epic") || t.here === treeOf(t, e, "try"));
   if (at) return at;
   if (open.length === 1) return open[0]!;
-  throw new Stop(open.length ? `どのエピックか言ってください: ${open.join("、")}` : "進んでいるエピックがありません");
+  throw new Stop(open.length ? `どのエピックか言ってください: ${open.join("、")}` : "進んでいるエピックがありません（全部のシナリオを流すなら cupola test --all）");
 }
 
 export const branchOf = (epic: string) => `epic/${epic}`;
