@@ -93,7 +93,17 @@ export function look(t: Tower, name: string): Look {
     } catch (e) {
       wrong.push((e as Error).message);
     }
-    s.before = readModelAt(s.dir, s.fork);
+    try {
+      s.before = readModelAt(s.dir, s.fork);
+    } catch (e) {
+      wrong.push(`${s.project.name} の、エピックを始める前の .ael が読めないので、人の決定が変わっていないかを確かめられません。${s.project.base} で直し、エピックに取り込んでください\n${(e as Error).message}`);
+    }
+  }
+  // 同じリポジトリの中の、対象でないプロジェクト。下で見るのは対象だけなので、黙って通ってしまう。
+  for (const p of tower.projects.filter((p) => existsSync(join(tree, p.path)) && isOurs(t, p) && !sides.some((s) => s.project.name === p.name))) {
+    const dir = placeOf(t, tree, p);
+    if (changedFiles({ dir, fork: forkOf(dir, p.base) }).some((f) => f.startsWith(".ael/")))
+      wrong.push(`対象でない ${p.name} の .ael が変わっています。epic.md の「- 対象:」に ${p.name} を足すか、元に戻してください`);
   }
   const features = featuresIn(tree);
   const result = (stage: Stage, more: string[]): Look => ({
@@ -341,7 +351,7 @@ function decisionGaps(h: Handover, t: Tower, sides: Side[], tell: string[]): str
   };
   for (const i of mine) check(i);
   const asked = new Set(mine.filter((i) => i.by === "人").map((i) => i.to));
-  const gone = new Set(h.goneDecisions.filter((i) => i.by === "人").map((i) => i.to));
+  const gone = new Map(h.goneDecisions.filter((i) => i.by === "人").map((i) => [i.to, i.because]));
   for (const s of sides) {
     for (const { was, is } of changedDecisions(s)) {
       const what = `${was.id}「${was.statement}」`;
@@ -351,6 +361,8 @@ function decisionGaps(h: Handover, t: Tower, sides: Side[], tell: string[]): str
         gaps.push(
           `人の決定 ${what}（「${was.words}」）を${is ? "変えて" : "消して"}います。本人に聞き、${is ? `答えを [人] … → ${was.id}` : `「なくなる決定:」に [人] … → ${was.id}`} と書いてください`,
         );
+      else if (plain(was.words ?? "") === plain((is ? is.words : gone.get(was.id)) ?? "") && plain(was.statement) !== plain(is?.statement ?? ""))
+        gaps.push(`人の決定 ${what}を、前と同じ言葉「${was.words}」のまま${is ? "変えて" : "消して"}います。本人に聞き直し、その答えを引用してください`);
     }
     for (const d of s.now.decisions)
       if (!d.by && !s.before.decisions.some((o) => o.id === d.id))
@@ -374,7 +386,7 @@ function checkSide(s: Side): string[] {
 }
 
 /** ベースから変わったファイル。まだコミットしていないものも入る。 */
-export function changedFiles(s: Side): string[] {
+export function changedFiles(s: Pick<Side, "dir" | "fork">): string[] {
   return [
     ...git(s.dir, "diff", "--name-only", "--relative", s.fork).split("\n"),
     ...git(s.dir, "ls-files", "--others", "--exclude-standard").split("\n"),

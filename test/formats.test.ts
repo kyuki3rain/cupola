@@ -39,6 +39,7 @@ test("合意の印は、見えるものが変わった時だけ変わる", () =>
   const text = sample("handover.feature");
   const mark = (t: string) => markOf(parseHandover(t).value);
   const was = mark(text);
+  assert.equal(parseHandover(text).value.agreement?.mark, was, "見本の印も、計算した値");
   assert.equal(mark(text.replace("（理由: 会員の特典は会員の間だけのもの）", "（理由: 別の理由）")), was);
   assert.equal(mark(text.replace(" → free_label", "")), was);
   assert.equal(mark(text.replace(/ （理由: 「[^」]*」）/, "")), was, "本人の理由を足しても消しても、合意はそのまま");

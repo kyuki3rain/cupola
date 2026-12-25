@@ -84,7 +84,9 @@ export function readModel(dir: string): Model {
       `.ael を読めません（${dir}）\n${said}${/panicked/.test(said) ? "\nAEL そのものが落ちています。最後に書いた文に ${…} があれば、別の書き方にしてください" : ""}`,
     );
   }
-  const all = (JSON.parse(r.out) as { matches: Match[] }).matches;
+  // 書き方の間違いがあると、AEL は成功と言いながら、中身を空で返す。
+  const { matches: all, compile_errors: broken = [] } = JSON.parse(r.out) as { matches: Match[]; compile_errors?: string[] };
+  if (broken.length) throw new Stop(`.ael を読めません（${dir}）\n${broken.join("\n")}`);
   const model: Model = { rules: [], places: [], decisions: [] };
   for (const { entity: e, impl_binding: b } of all) {
     const body = Object.values(e.body)[0] ?? {};
