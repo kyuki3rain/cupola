@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { limitOf, parseConfig } from "../src/config.ts";
-import { behaviorIdOf, parseBehavior } from "../src/core/behavior.ts";
+import { linksIn, missing, promisesIn } from "../src/core/behavior.ts";
 import { enqueue, nextNumber, parseCase, renderCase, titleOf } from "../src/core/case.ts";
-import { caseIn, epicOf, hasDecided, renderEpic } from "../src/core/epic.ts";
+import { caseIn, epicOf, renderEpic } from "../src/core/epic.ts";
 import { type Act, type Event, refusal, stateOf, toDoAt } from "../src/core/flow.ts";
 import { parseScenarios } from "../src/core/scenario.ts";
 import { extraOf, statusText } from "../src/core/status.ts";
@@ -22,35 +22,17 @@ test("new cases go to the end of the queue", () => {
   assert.match(q, /\n\n- 1\n- 2\n$/);
 });
 
-test("a behavior needs label, condition, result and examples", () => {
-  const b = parseBehavior(
-    "get-todos/list",
-    "label: L\ncondition: C\nresult: R\nexamples:\n  - input: {path: /}\n    output: {status: 200}\n",
-  );
-  assert.equal(b.examples[0]?.name, "1");
-  assert.deepEqual(b.examples[0]?.before, []);
-  assert.throws(
-    () => parseBehavior("a/b", "label: L\ncondition: C\nresult: R\nexamples: []\n"),
-    /examples/,
-  );
-  assert.throws(
-    () => parseBehavior("a/b", "label: L\nresult: R\nexamples: [{input: 1, output: 1}]\n"),
-    /condition/,
-  );
-  assert.throws(
-    () =>
-      parseBehavior(
-        "a/b",
-        "label: L\ncondition: C\nresult: R\ntest: x\nexamples: [{input: 1, output: 1}]\n",
-      ),
-    /test/,
-  );
-});
-
-test("behavior paths name an entrance and a behavior", () => {
-  assert.equal(behaviorIdOf(".cupola/behaviors/完了ボタン/押す.yaml"), "完了ボタン/押す");
-  assert.equal(behaviorIdOf(".cupola/behaviors/a/b/c.yaml"), undefined);
-  assert.equal(behaviorIdOf(".cupola/epics/1-x/epic.md"), undefined);
+test("a link to a test says nothing new of the behavior; its text does", () => {
+  const text = 'ael.Requirement("a") {\n    statement = "A."\n}\n';
+  const gap =
+    'impl.Bind(ref.requirement("a")) {\n    unverified = [impl.Gap { reason = "later" }]\n}\n';
+  const bound = 'impl.Bind(ref.requirement("a")) { verified_by = [impl.file("a.test.ts")] }\n';
+  assert.deepEqual(promisesIn(`import ael\n# note\n${gap}${text}`), promisesIn(bound + text));
+  assert.notDeepEqual(promisesIn(text), promisesIn(text.replace("A.", "B.")));
+  assert.deepEqual(missing(["a", "a", "b"], ["a", "c"]), ["a", "b"]);
+  const pins = '{"entities":{"requirement.a":{"verifier_files":{"a.qnt":{},"a.test.ts":{}}}}}';
+  assert.deepEqual(linksIn(pins), ["requirement.a a.qnt", "requirement.a a.test.ts"]);
+  assert.deepEqual(linksIn(""), []);
 });
 
 test("an epic quotes its case word for word", () => {
@@ -59,40 +41,30 @@ test("an epic quotes its case word for word", () => {
   assert.throws(() => epicOf(1, "Complete Todo"), /short name/);
 });
 
-test("scenarios are numbered lines with indented steps", () => {
+test("scenarios are numbered lines; what is beneath is for people", () => {
   const s = parseScenarios(
-    "# Scenarios\n\n1. Add and remove\n   - add/title: milk\n   - remove/number: the first\na line of prose\n2. Empty\n",
+    "# Scenarios\n\n1. Go on the next day\n   1. Close the page\n   - Reset asks first (the person)\na line of prose\n2. Empty\n",
   );
   assert.deepEqual(s, [
-    {
-      number: 1,
-      name: "Add and remove",
-      steps: [
-        { behavior: "add/title", example: "milk" },
-        { behavior: "remove/number", example: "the first" },
-      ],
-    },
-    { number: 2, name: "Empty", steps: [] },
+    { number: 1, name: "Go on the next day" },
+    { number: 2, name: "Empty" },
   ]);
   assert.throws(() => parseScenarios("1. a\n1. b\n"), /two scenarios/);
 });
 
 test("the configuration sets the base branch apart from git's", () => {
-  const c = parseConfig("mode: github\nbase: develop\ndriver: http\nstart: node server.js\n");
+  const c = parseConfig("mode: github\nbase: develop\ntest: npm test\n");
   assert.equal(c.base, "develop");
-  assert.equal(parseConfig("driver: http\nstart: x\ntest: npm test\n").test, "npm test");
-  assert.equal(parseConfig("driver: stdio\nstart: node cli.js\n").mode, "local");
-  const timed = parseConfig("driver: http\nstart: x\ntimeout: 90s\ntimeouts:\n  test: 30m\n");
-  assert.equal(limitOf(timed, "test"), 30 * 60_000);
+  assert.equal(c.test, "npm test");
+  assert.equal(parseConfig("").mode, "local");
+  const timed = parseConfig("timeout: 90s\ntimeouts:\n  merge: 30m\n");
+  assert.equal(limitOf(timed, "merge"), 30 * 60_000);
+  assert.equal(limitOf(timed, "settle"), 90_000);
   assert.equal(limitOf(timed, "wait"), 8 * 60 * 60_000, "people may be away for hours");
-  assert.equal(limitOf(timed, "try"), undefined, "a prototype stays up unless try has a limit");
-  const short = parseConfig("driver: http\nstart: x\ntimeouts:\n  try: 1h\n");
-  assert.equal(limitOf(short, "try"), 60 * 60_000);
-  assert.equal(limitOf(short, "test"), 10 * 60_000);
-  assert.throws(() => parseConfig("driver: http\nstart: x\ntimeouts:\n  deploy: 1m\n"), /deploy/);
-  assert.throws(() => parseConfig("driver: http\nstart: x\ntimeout: soon\n"), /timeout/);
-  assert.throws(() => parseConfig("driver: grpc\nstart: x\n"), /driver/);
-  assert.throws(() => parseConfig("driver: http\nstart: x\nports: 3\n"), /ports/);
+  assert.throws(() => parseConfig("timeouts:\n  deploy: 1m\n"), /deploy/);
+  assert.throws(() => parseConfig("timeout: soon\n"), /timeout/);
+  assert.throws(() => parseConfig("mode: gitlab\n"), /mode/);
+  assert.throws(() => parseConfig("ports: 3\n"), /ports/);
 });
 
 test("a case's Issue title is its first line of content", () => {
@@ -101,19 +73,13 @@ test("a case's Issue title is its first line of content", () => {
   assert.equal(titleOf("As it is"), "As it is");
 });
 
-test("the brief says what the AI decided, under a heading in any language", () => {
-  assert.ok(hasDecided("# ブリーフ\n\n<!-- cupola:decided -->\n## AI が決めた所\n\nなし\n"));
-  assert.ok(!hasDecided("## What the AI decided\n"));
-});
-
 const log = (...acts: Act[]): Event[] =>
   acts.map((a, i) => ({ ...a, by: "x", at: `2026-01-01T00:00:${10 + i}Z`, ref: `r${i}` }));
 const AGREED: Act[] = [
   { kind: "offer", version: "v1" },
   { kind: "approve", version: "v1", text: "" },
 ];
-const settle = (loosens: boolean) =>
-  ({ kind: "settle", version: "v2", pins: "p", loosens }) as const;
+const settle = (loosens: boolean) => ({ kind: "settle", version: "v2", loosens }) as const;
 const loosen = { kind: "ask", question: 1, text: "loosen a", loosens: true } as const;
 
 // The model has this too, but the test cases made from it seldom get here.
@@ -169,7 +135,7 @@ test("an epic is called by what the person wants, past the headings of the case"
 
 test("Cupola speaks Japanese where that is set, and English everywhere else", () => {
   const said = (language: string) => {
-    speak(parseConfig(`language: ${language}\ndriver: http\nstart: x\n`).language);
+    speak(parseConfig(`language: ${language}\n`).language);
     try {
       return statusText({ state: stateOf([]), merged: true, head: "v1", behind: false }, "1-x");
     } finally {
@@ -179,5 +145,5 @@ test("Cupola speaks Japanese where that is set, and English everywhere else", ()
   assert.equal(said("ja"), "**マージ済み**");
   assert.equal(said("en"), "**Merged**");
   assert.equal(said("fr"), "**Merged**");
-  assert.equal(parseConfig("driver: http\nstart: x\n").language, "en");
+  assert.equal(parseConfig("").language, "en");
 });

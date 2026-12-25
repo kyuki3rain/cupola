@@ -1,6 +1,6 @@
 ---
 name: cupola-behavior
-description: The behavior stage of Cupola - from the agreed use cases, works out with Quintael the promises that hold at all times, asks people only where the experience would change, and settles them. Use when cupola says the epic is at the behavior stage.
+description: The behavior stage of Cupola - turns the agreed requirements into the behavior of the product with Quintael (AEL and models), asks people only about corner cases and changes to what the product does today, and settles it. Use when cupola says the epic is at the behavior stage.
 argument-hint: "[epic]"
 ---
 
@@ -8,39 +8,35 @@ argument-hint: "[epic]"
 
 If `cupola` is not found, run every command as `npx cupola`. Write what people read, the questions included, in the `language` of `.cupola/config.yaml` (English when it is not set). For `.ael/` and models, go by the skill **quintael**.
 
-People agreed only to the flow of the scenarios. Here you work out what touching does not show: things happening in another order or at once, timeouts, retries, values at the edges. **Ask people only where the answer changes the experience.** If there is nothing like that, settle it without calling anyone.
+The requirements say what people want; they belong to this epic. The behavior says what the product does; it is in `.ael/`, one for the whole product, and goes on after the epic. Here you turn the one into the other, and find out before building whether it fits: what conflicts with what the product does today, and what touching did not show.
 
-Work in `.cupola/worktrees/<name>/` (branch `epic/<name>`). It holds only the documents, not the prototype's code. **Do not read the prototype's code** (running it to see is fine). Do not write product code yet either.
+Work in `.cupola/worktrees/<name>/` (branch `epic/<name>`). It holds the documents, not the prototype's code. Do not write product code yet.
 
-## 1. Decide whether to write it in Quintael
+If the epic changes only looks nobody spoke of, there is nothing to write down: go to step 4.
 
-Write it if the case touches any of these: results that depend on what happened before, promises to keep, permissions, rules of calculation. If it only changes wording or looks, do not, and go to step 4. When in doubt, write it.
+## 1. Know what it does today
 
-If you do, run `npx quintael init` in the worktree (safe to repeat; each worktree needs its tools). If there is no `.quintael/config.yml` yet, add `--language <language>` with the one of `.cupola/config.yaml`. `npx` works inside worktrees.
+Run `npx quintael init` in the worktree (safe to repeat; add `--language <language>` if there is no `.quintael/config.yml` yet).
 
-### When changing something that exists
+- **If what you change exists and has no model or requirement yet, write down first what it does today.** Make a branch from the base with `git worktree add --no-track -b capture/<epic name> <repository>/.cupola/worktrees/<epic name>-capture origin/<base>` (the local base branch without an origin) and follow **quintael-capture** there, for the results this epic changes only. It goes into the base branch before the change, and only once a person accepts it: a pull request they merge in GitHub mode; in local mode, on their yes, `git merge --no-ff` and push. Wait with `cupola wait`, and look at the reviews of that pull request yourself. Then remove that worktree and merge the base into the epic's branch. Bugs a person finds in it that have nothing to do with this case go into **cupola-case**.
+- **Read `impl.Gap`** (`quintael check` prints them). If this change relies on something broken today, or makes it worse, ask whether to fix it first.
+- Read the product's own tests: some behavior is only there. What conflicts with a requirement counts as settled before, as below.
 
-- **If what you change has no model yet, first write down what it does today.** Apart from the epic, make a branch from the base branch with `git worktree add --no-track -b capture/<epic name> <repository>/.cupola/worktrees/<epic name>-capture origin/<base>` (such as `capture/3-todo-filter`; the local base branch when there is no origin), and follow the skill **quintael-capture** there (only for this do you read the product's code). Cover only the results this case changes. A wholly new feature does not need it.
-- What was written down goes into the base branch before the change. Show it as a pull request in GitHub mode, in the conversation in local mode, and **it goes in only once a person accepts it**: in GitHub mode they merge the pull request; in local mode, once they have said yes, you merge it and push the base branch. Do not fix bugs a person finds in it; if they have nothing to do with this case, note them with **cupola-case**.
-- Wait for that with `cupola wait` (exit code 2: run it again). It hears only the epic, so each time look at the reviews on that pull request yourself. Once it is in, remove that worktree, merge the base branch into the epic's branch, and come back here. In local mode merge with `git merge --no-ff` (a squash hides that it went in).
-- **If there is a model, read `impl.Gap` first** (`quintael check` prints the reasons). If this change relies on a promise that is broken today, or makes the break worse, ask with `cupola ask` whether to fix it first.
+## 2. Turn requirements into behavior
 
-## 2. Work it out
+Give **quintael** `scenarios.md`, "To settle later" from the brief and what `cupola status` prints. Every requirement becomes behavior in `.ael/`, whether or not it can be modelled, split by component. Write the IDs behind each requirement in `scenarios.md`: one without an ID is left out. Read the new behavior against all of `.ael/`: `check` sees contradictions only in what is modelled.
 
-Follow the skill **quintael**. Give it the case, the scenarios, "To settle later" from the brief, what `cupola status` prints (what is to be done at this stage, questions and answers) and the `.ael/` there is.
+How each is verified:
 
-**Before that, read the product's own tests too.** Some promises are only in a test and not in `.ael/` (such as "nothing is kept after a delete"). Treat one that conflicts with the case or a scenario as a promise made before, and ask about it together with the other questions, with `cupola ask --loosens`. When settling, add `--loosens` even if nothing in `.ael/` was rewritten.
+- **A model**, where the result depends on what happened before, or where something besides the formula itself must hold (the refunds never exceed the payment). For a calculation too, first ask what would hurt if it broke. Failures outside, two at once and retries go in as operations. See to it that every scenario can be gone through in the model.
+- **An ordinary test**, for the rest: wording a person asked for, a formula, the shape of input. It is written at the next stage; until then write `impl.Gap` with that as the reason.
+- What neither tells (speed, an outside service, moving existing data) and would hurt: try it out small now. For what differs each time, such as an AI's answer, write only what must always hold.
 
-Only the following is different inside Cupola.
-
-- **Ask people with `cupola ask`**, not in the conversation.
-- **Before loosening a promise** (removing or weakening a requirement or promise made before), get consent with `cupola ask "…" --loosens`. Write as a scene what is loosened and what can happen because of it. What the case or a person's words already asked to change needs no question: only what they may not have noticed does.
-- **The adapter's test goes into the product's own tests** (the ones `test` in `.cupola/config.yaml` runs). `quintael check` looks only at requirements and models and does not run the product.
-- **Search deep, run light.** Where the product runs through a screen, one test takes seconds, so start with `keep` around 10 and `test-steps` (how long one test is) around 10 in `.quintael/config.yml`. Do not shorten `max-steps` (how deep `check` searches): too shallow, and it misses gaps that only long sequences reach.
-- **Scenes that matter are always covered.** `quintael generate` prints how many tests pass through each scene. If a scene settled by asking a person, or one that would hurt if it broke, has 0, raise the number as it tells you, or write an ordinary test for it at the next stage. Other scenes may have 0; say in the report that no test looks at them. List only scenes that matter in `observation`, not everything you can think of.
-- The adapter is written at the next stage. Here you go as far as `check` → `pin` → `generate`. `cupola settle` makes the test cases anew and stops if they differ.
+Go as far as `check` → `pin` → `generate`. Where the product runs through a screen, one test takes seconds: begin with `keep` and `test-steps` around 10, but do not shorten `max-steps`. The test cases are there to show that the code does what the model does, so every operation and each of its branches is passed at least once.
 
 ## 3. Ask
+
+People are asked two things only: **corner cases whose answer changes the experience**, and **what the product does today that would change**. With neither, settle it without calling anyone. A requirement marked "must be answered" that still is not comes here too.
 
 ```sh
 cupola ask "A holds the last item, 15 minutes pass, and B orders it. What happens when A, whose screen is still open, presses Pay?" \
@@ -49,29 +45,19 @@ cupola ask "A holds the last item, 15 minutes pass, and B orders it. What happen
 cupola wait
 ```
 
-- Write what happens, not the words of the model. Give the choices, the one you recommend, and why.
-- Put as many questions as you can at once, then `cupola wait`. Show people the questions in the conversation too.
-- What makes no difference to the people using it, decide without asking and keep as a `Decision` in AEL. Details that touching shows go under "What the AI decided" in the brief. Empty "To settle later" as you go: what is settled moves to "What the AI decided" or into the requirements.
-- Withdraw a question no longer needed: `cupola withdraw <number> -c "reason"`.
-- When people answer in the conversation, record their exact words with `cupola answer <number> "…"` (for a question of loosening, `--yes` or `--no`).
+- Write what happens, not the words of the model. Give the choices and the one you recommend, with why. Ask as many at once as you can, in the conversation too.
+- **Loosening** what was settled before takes consent: `cupola ask "…" --loosens`, as a scene of before and after. What the case or the person already asked for needs no question; what they may not have noticed does.
+- What makes no difference to people, decide yourself, and keep it as a `Decision` in AEL.
+- Withdraw a question no longer needed: `cupola withdraw <number> -c "reason"`. Record answers given in the conversation word for word with `cupola answer <number> "…"` (`--yes` or `--no` for loosening).
 
-When answers arrive, `wait` ends. Sort them with **cupola-sort**, then go back to step 2.
-
-If you find it cannot hold without changing a scenario, ask about that scene. If the answer says so, go back with `cupola sort use-case`.
+When `wait` ends, sort the answers with **cupola-sort**, put them into `scenarios.md` as requirements of **the person**, and go back to step 2. If it cannot hold without changing a scenario, ask about that scene, and go back with `cupola sort use-case` if the answer says so.
 
 ## 4. Settle it
 
-Commit, then:
-
-```sh
-cupola settle
-```
-
-- It stops if a requirement file settled before was rewritten. Look at each change with `git diff`; add `--keeps` if no promise is loosened, or `--loosens` if one is (after getting consent).
-- Even if you only meant to reword it, one more condition makes it looser.
+Commit, then `cupola settle`. It stops if something settled before was rewritten: look at each with `git diff`, and add `--keeps` if none is loosened, `--loosens` if one is. One more condition makes it looser, even if you only meant to reword it.
 
 Go on with **cupola-build**.
 
 ## Report
 
-The promises written (one line each, in plain words), what you asked and the answers, what the AI decided, and what was left out of the model.
+The new behavior and what changed of the old (one line each, in plain words), what you asked and the answers, and what is left for ordinary tests.

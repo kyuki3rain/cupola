@@ -18,6 +18,7 @@ ael.Component("flow") {
         ref.requirement("approve_names_version")
         ref.requirement("take_back")
         ref.requirement("keep_words")
+        ref.requirement("take_back_words")
         ref.requirement("merge_agreed_version")
     ]
     preserves = [

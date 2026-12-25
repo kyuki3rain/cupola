@@ -1,6 +1,6 @@
 ---
 name: cupola-build
-description: The finish stage of Cupola - writes tests first from the settled behavior, builds the real thing without looking at the prototype's code, and gives it to a person to touch. Use when cupola says the epic is at the finish stage.
+description: The finish stage of Cupola - writes tests first from the settled behavior, builds the real thing, compares it with the prototype and gives it to a person to touch. Use when cupola says the epic is at the finish stage.
 argument-hint: "[epic]"
 ---
 
@@ -8,51 +8,43 @@ argument-hint: "[epic]"
 
 If `cupola` is not found, run every command as `npx cupola`. Write what people read, the brief and the chat included, in the `language` of `.cupola/config.yaml` (English when it is not set).
 
-It is built from the scenarios, the settled behavior (`.ael/` and `.quintael/testcases/`) and what `cupola status` prints under "To be done at this stage". Work in `.cupola/worktrees/<name>/` (branch `epic/<name>`).
+It is built from `scenarios.md`, the settled behavior (`.ael/`, `.quintael/testcases/`) and what `cupola status` prints under "To be done at this stage". Work in `.cupola/worktrees/<name>/` (branch `epic/<name>`).
 
-**Do not read the prototype's code**: its rough construction would pull you along. For looks and feel, run the prototype with `cupola try` (in its own worktree) and match what you see.
+**The running prototype is the example for looks and feel; its code is not read.** People speak of what is wrong and not of what they liked, so what they liked is only there. Whoever wrote the prototype knows its code: hand steps 1 and 2 to another agent that has not seen it, with this skill and the worktree. Only where a feel cannot be matched from outside, look at that part.
 
 ## 1. Write the tests first
 
-- If there are test cases, write the adapter that plays them on the product as one of the product's tests (in the skill quintael, the part about running them on the product). It runs when `.cupola/config.yaml` says so, such as `test: npm test`. That is only run at the root of the worktree (the product is not up and PORT is not given), so the test starts the product itself where it needs to.
-- If the product has no test setup, start with the smallest one (such as `node --test`). Always write the tools you use into `package.json` or its like: something that merely happens to be installed here fails elsewhere.
-- **Make an ordinary test of each question a person answered, even if there are test cases.** Use the scene in the question as its steps. The test cases do not necessarily pass through that scene.
-- Requirements the test cases cannot guard (wording, calculation, lengths of time) also become ordinary tests, one by one from the text in AEL.
-- Give each test a timeout (such as `node --test --test-timeout=60000`). They run at every `cupola wait`, so one that hangs keeps people waiting too.
-- Run `cupola test` and commit only after seeing it **fail for the right reason**. A test that passes before anything is built may check nothing: look at it again.
-- If a test that was there before fails because of something a person consented to, change it to match. If they did not, do not change it: go back and ask, as below.
+They are the product's own tests, in its language, its tools and its style; without any, set up the smallest with the person's OK. `test` in `.cupola/config.yaml` runs them all from the root of the worktree.
 
-## 2. Design and build
+- **Acceptance tests:** one for each scenario, from end to end, as a person would use it. They stay, so that a later epic that breaks the scenario is noticed.
+- **What is modelled:** an adapter that plays the test cases on the product (the skill quintael, on running them on the product). It only translates, operations into the product's and what the product shows into the model's state. It holds no judgment of its own on what should be: that would let a wrong product pass.
+- **What is not modelled:** an ordinary test for each, from its text in AEL. List it in `verified_by` in place of the `impl.Gap`, then `quintael pin`. Where something must hold of a calculation, try it with many values, large ones and fractions too.
+- Tests never send anything outside, and make time go on by themselves. Give each a time limit.
 
-Settle in a few lines how data is held, how responsibilities are split and which files you touch. Follow the project's rules (CLAUDE.md, or else the code around it).
+See them **fail for the right reason** before building. A test that was there before and now fails is changed only if a person agreed to what changed; otherwise go back and ask.
 
-- Build until all of `cupola test` passes. Do not hard-code values from the examples, and do not loosen a test to pass it.
-- Do not add abstractions for cases that will not happen, or rework unrelated parts.
-- Once it passes, put the construction right: look for duplication, long functions, names, mixed responsibilities, and tidy while it keeps passing.
+## 2. Build
 
-If something cannot be built or turns out not to be settled, do not decide it on your own. Go back to the behavior stage with `cupola reopen -c "reason"` and work it out with cupola-behavior.
+Follow the project's rules (CLAUDE.md, or else the code around it). Build test by test until all pass, then put the construction right while they keep passing. Do not hard-code values from the tests, loosen one, or add what no case needs.
+
+If something turns out not to be settled, do not decide it: `cupola reopen -c "reason"` and work it out with cupola-behavior. Only the ways to verify may be added after settling; Cupola stops when the behavior or a model changed.
 
 ## 3. Check it
 
-- **Check that the tests notice.** Choose 2 or 3 promises that matter (first the ones from questions people answered), break the product on purpose, see `cupola test` fail, and undo it. If it does not fail, add a test. Once you see it fail you may stop it without waiting for the end.
-- Have another agent review it, given only the AEL, the scenarios and the diff. It looks for design mistakes, promises left out and leftovers of temporary work. Do not act on matters of taste. If you cannot use one, review it yourself and say so in the report.
-- Stand it up with `cupola try` and go through the scenarios yourself.
+- **Break the product on purpose** in 2 or 3 places that matter, first those people answered, and see a test fail each time. If none does, add one, or put the adapter right.
+- **Compare it with the prototype.** Run both, go through the scenarios, and measure rather than guess: colors, spacing, sizes, how long things take, the output of commands. Put right what differs without a reason, and list the rest in the brief.
+- Have another agent review it, given only the AEL, the scenarios and the diff: design mistakes, behavior left out, leftovers. Do not act on matters of taste.
 
 ## 4. Offer it
 
-Bring "What the AI decided" in the brief up to date, and remove from "To settle later" what has been settled. Add promises that people cannot notice by touching, one line each, under a heading "Promises you cannot see by touching".
+In the brief write, one line each: what differs from the prototype, which recommended requirements you changed, and what cannot be seen by touching. Commit, then `cupola wait`.
 
-```sh
-git add -A && git commit -m "…"   # word it as the repository does
-cupola wait
-```
+It offers the version once the behavior is as settled, every test passes and the base branch is merged in. While waiting do as in cupola-prototype: stand it up as `.cupola/run.md` says, tell the person where to touch it, what differs, and the line to agree with, and record their reply word for word. When the prototype was as good as the real thing and nothing differs, say just that.
 
-`wait` offers the version after making sure that the behavior is as it was settled, that every test passes and that the base branch is merged in. While waiting, do as in cupola-prototype (run `cupola try <epic>` once `wait` is waiting for the agreement, tell people how to touch it and the line to agree with, and record a reply in the conversation word for word).
+If merging in the base brings another epic's behavior, settle again with `cupola reopen` → `cupola settle --keeps`.
 
-If merging in the base branch brings another epic's promises, settle again with `cupola reopen` → `cupola settle --keeps`.
-
-`wait` goes on after the agreement, until a person gives the word. When the epic is merged this worktree goes away, so go on at the root of the repository. **Run `cupola merge` only when a person says so.** When words arrive, **cupola-sort**.
+After the agreement `wait` goes on until a person gives the word. **Run `cupola merge` only when a person says so**, and from the root of the repository, since this worktree goes away. When words arrive, **cupola-sort**.
 
 ## Report
 
-In a few lines: what was built, the promises you checked by breaking them, and what still worries you.
+In a few lines: what was built, what you broke on purpose and whether it was noticed, and what still worries you.

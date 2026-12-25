@@ -1,77 +1,42 @@
-import { parse } from "yaml";
-import { t } from "../say.ts";
+/**
+ * The behavior of the product as .ael/ has it, apart from how it is verified: a test may be linked to
+ * it after it was settled, but what it says may not change.
+ */
 
-export const BEHAVIORS = ".cupola/behaviors";
-
-/** One example of a behavior: the inputs before it, the input, and the output it gives. */
-export interface Example {
-  name: string;
-  before: unknown[];
-  input: unknown;
-  output: unknown;
+/** What a requirement file says, line by line, without its links (`impl.Bind`), comments and imports. */
+export function promisesIn(source: string): string[] {
+  const out: string[] = [];
+  let inLinks = false;
+  for (const line of source.split("\n")) {
+    if (inLinks) {
+      if (line.startsWith("}")) inLinks = false;
+    } else if (line.startsWith("impl.Bind(")) {
+      inLinks = !line.trimEnd().endsWith("}");
+    } else if (line.trim() !== "" && !/^(#|import )/.test(line)) out.push(line.trimEnd());
+  }
+  return out;
 }
 
-/** "condition → result" at one entrance. Its examples are its test. */
-export interface Behavior {
-  /** `<entrance>/<name>`, its path under .cupola/behaviors without `.yaml`. */
-  id: string;
-  label: string;
-  condition: string;
-  result: string;
-  examples: Example[];
-}
-
-const SEGMENT = /^[\p{L}\p{N}][\p{L}\p{N}_.-]*$/u;
-
-/** The behavior id of a path under .cupola/behaviors, or undefined for any other file. */
-export function behaviorIdOf(path: string): string | undefined {
-  const m = /^\.cupola\/behaviors\/([^/]+)\/([^/]+)\.ya?ml$/.exec(path);
-  if (!m?.[1] || !m[2] || !SEGMENT.test(m[1]) || !SEGMENT.test(m[2])) return undefined;
-  return `${m[1]}/${m[2]}`;
-}
-
-export function parseBehavior(id: string, source: string): Behavior {
-  const fail = (why: string): never => {
-    throw new Error(t(`Behavior ${id}: ${why}`, `ふるまい ${id}: ${why}`));
-  };
-  const raw = parse(source) as Record<string, unknown> | null;
-  if (!raw || typeof raw !== "object") fail(t("it is empty", "中身が空です"));
-  const r = raw as Record<string, unknown>;
-  const unknown = Object.keys(r).filter(
-    (k) => !["label", "condition", "result", "examples"].includes(k),
-  );
-  if (unknown.length > 0)
-    fail(t(`unknown keys ${unknown.join(", ")}`, `知らない項目 ${unknown.join(", ")}`));
-  const str = (k: string) =>
-    typeof r[k] === "string" && (r[k] as string).trim() !== ""
-      ? (r[k] as string)
-      : fail(t(`${k} is missing`, `${k} がありません`));
-  if (!Array.isArray(r.examples) || r.examples.length === 0)
-    fail(t("it has no examples", "examples が一つもありません"));
-  const examples = (r.examples as unknown[]).map((e, i): Example => {
-    if (!e || typeof e !== "object")
-      return fail(
-        t(
-          `examples[${i}] is not a set of keys and values`,
-          `examples[${i}] がキーと値の組ではありません`,
-        ),
-      );
-    const x = e as Record<string, unknown>;
-    if (!("input" in x) || !("output" in x))
-      fail(
-        t(`examples[${i}] needs input and output`, `examples[${i}] に input と output が要ります`),
-      );
-    if (x.before !== undefined && !Array.isArray(x.before))
-      fail(t(`examples[${i}].before is a list`, `examples[${i}].before は列です`));
-    return {
-      name: typeof x.name === "string" ? x.name : `${i + 1}`,
-      before: (x.before as unknown[] | undefined) ?? [],
-      input: x.input,
-      output: x.output,
+/** What is linked to what, from ael.pins: `<entity> <file>`. */
+export function linksIn(pins: string): string[] {
+  try {
+    const { entities } = JSON.parse(pins) as {
+      entities?: Record<string, { verifier_files?: Record<string, unknown> }>;
     };
+    return Object.entries(entities ?? {}).flatMap(([entity, { verifier_files }]) =>
+      Object.keys(verifier_files ?? {}).map((file) => `${entity} ${file}`),
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** Those of `before` that are not in `after`, each counted as often as it is there. */
+export function missing(before: string[], after: string[]): string[] {
+  const left = [...after];
+  return before.filter((x) => {
+    const at = left.indexOf(x);
+    if (at >= 0) left.splice(at, 1);
+    return at < 0;
   });
-  const names = examples.map((e) => e.name);
-  const twice = names.find((n, i) => names.indexOf(n) !== i);
-  if (twice) fail(t(`two examples are named ${twice}`, `例の名前 ${twice} が重なっています`));
-  return { id, label: str("label"), condition: str("condition"), result: str("result"), examples };
 }

@@ -27,7 +27,6 @@ export function howToReply({ state, epic, head }: Facts): string[] {
   if (state.offered !== head) return [];
   if (state.stage === "finish" && state.finish === head) return [`  cupola merge ${epic.id}`];
   return [
-    `  cupola try ${epic.id}`,
     `  cupola review ${epic.id} -a ${head.slice(0, 7)}`,
     `  cupola review ${epic.id} -r -c "…"`,
   ];

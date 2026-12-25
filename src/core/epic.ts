@@ -3,6 +3,8 @@ import { t } from "../say.ts";
 
 export const EPICS = ".cupola/epics";
 export const WORKTREES = ".cupola/worktrees";
+/** How the product is stood up and touched: the project's own words, which Cupola does not read. */
+export const RUN = ".cupola/run.md";
 
 export interface EpicRef {
   /** `<case>-<short name>`. */
@@ -64,10 +66,3 @@ export const caseIn = (epicMd: string) =>
     .filter((l) => l.startsWith(">"))
     .map((l) => l.replace(/^> ?/, ""))
     .join("\n");
-
-/**
- * Marks where brief.md says what the AI decided, whatever language its heading is in: the one thing
- * Cupola looks for in what the AI writes.
- */
-export const DECIDED = "<!-- cupola:decided -->";
-export const hasDecided = (brief: string) => brief.split("\n").some((l) => l.trim() === DECIDED);

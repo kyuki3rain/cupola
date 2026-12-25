@@ -11,7 +11,7 @@ import {
 } from "../epics.ts";
 import { currentBranch, fetch, git, publish } from "../git.ts";
 import { describeNow, howToReply } from "../now.ts";
-import { AEL, checkedOut, mustBeFresh, mustHold, pinsAt, rewritten } from "../ready.ts";
+import { AEL, checkedOut, hasBehavior, mustBeFresh, mustHold, rewritten } from "../ready.ts";
 import { t } from "../say.ts";
 
 /** The acts that only record a step: the person's answers, and what the AI did between two waits. */
@@ -180,7 +180,6 @@ export async function settleCommand(
   const act = {
     kind: "settle",
     version: f.head,
-    pins: await pinsAt(ctx, f.head),
     loosens: said.loosens,
   } as const;
   // What only the record can refuse comes first: checking the behavior takes a while.
@@ -200,7 +199,7 @@ export async function settleCommand(
       ),
     );
   const after = await perform(ctx, f, act);
-  if (act.pins === "")
+  if (!(await hasBehavior(ctx, act.version)))
     console.log(
       t(
         `There is no ${AEL}, so this goes on as having no behavior written down`,

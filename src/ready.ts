@@ -1,24 +1,27 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { testCheckout } from "./commands/test.ts";
-import { DECIDED, hasDecided } from "./core/epic.ts";
+import { CONFIG } from "./config.ts";
+import { linksIn, missing, promisesIn } from "./core/behavior.ts";
 import {
   baseTipOf,
-  briefAt,
   type Ctx,
   configAt,
   type Facts,
   isBehind,
+  readAt,
   workAt,
   workplaceOf,
 } from "./epics.ts";
 import { run } from "./exec.ts";
 import { git, isClean, mergeBase } from "./git.ts";
-import { describeResult, green, lastLines } from "./runner/run.ts";
 import { t } from "./say.ts";
 
 export const AEL = ".ael";
 const PINS = `${AEL}/ael.pins`;
+const MODELS = ".quintael/models";
+
+/** The end of a long output, where test runners put what failed. */
+const lastLines = (text: string, n: number) => text.trimEnd().split("\n").slice(-n).join("\n");
 
 /** The worktree of the epic's work, holding exactly the version the facts are of. */
 export async function checkedOut(ctx: Ctx, f: Facts): Promise<string> {
@@ -82,26 +85,55 @@ export async function mustBeFresh(ctx: Ctx, wt: string): Promise<void> {
     );
 }
 
-/** What was pinned at a version, or nothing when its product has no behavior written down. */
-export async function pinsAt(ctx: Ctx, version: string): Promise<string> {
-  const r = await run("git", ["rev-parse", "--verify", "--quiet", `${version}:${PINS}`], {
-    cwd: ctx.root,
-  });
-  return r.code === 0 ? r.stdout.trim() : "";
+/** What each requirement file says at a version. */
+async function promisesAt(ctx: Ctx, version: string): Promise<Map<string, string[]>> {
+  const names = await git(ctx.root, ["ls-tree", "-r", "-z", "--name-only", version, "--", AEL]);
+  const files = names.split("\0").filter((file) => file.endsWith(".k"));
+  return new Map(
+    await Promise.all(
+      files.map(
+        async (file) => [file, promisesIn((await readAt(ctx, version, file)) ?? "")] as const,
+      ),
+    ),
+  );
 }
 
-/** How many lines of each requirement file at `from` are no longer there at `to`. */
+/** Whether the product has any behavior written down at a version. */
+export const hasBehavior = async (ctx: Ctx, version: string) =>
+  (await promisesAt(ctx, version)).size > 0;
+
+/** How much of what each requirement file says at `from` is no longer there at `to`. */
 async function goneFrom(ctx: Ctx, from: string, to: string): Promise<Map<string, number>> {
-  // -z: without it a name that is not ASCII comes quoted.
-  const range = ["diff", "--numstat", "-z", "--no-renames", from, to, "--", AEL];
-  const gone = new Map<string, number>();
-  for (const line of (await git(ctx.root, range)).split("\0")) {
-    const [, count, file] = line.split("\t");
-    if (file?.endsWith(".k") && count !== "0") gone.set(file, Number(count));
-  }
-  return gone;
+  const [before, after] = await Promise.all([promisesAt(ctx, from), promisesAt(ctx, to)]);
+  return new Map(
+    [...before].flatMap(([file, lines]) => {
+      const n = missing(lines, after.get(file) ?? []).length;
+      return n > 0 ? [[file, n] as const] : [];
+    }),
+  );
 }
 
+/**
+ * What is not as it was settled: what the behavior says, a model, or a link that was there. A new
+ * link, such as to a test written since, is not a change.
+ */
+async function changedSince(ctx: Ctx, from: string, to: string): Promise<string[]> {
+  const [before, after] = await Promise.all([promisesAt(ctx, from), promisesAt(ctx, to)]);
+  const files = [...new Set([...before.keys(), ...after.keys()])];
+  const said = files.filter(
+    (file) => (before.get(file) ?? []).join("\n") !== (after.get(file) ?? []).join("\n"),
+  );
+  const range = ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=MD", from, to];
+  const models = await git(ctx.root, [...range, "--", MODELS]);
+  const links = async (at: string) => linksIn((await readAt(ctx, at, PINS)) ?? "");
+  return [
+    ...said,
+    ...models.split("\0").filter((file) => file !== ""),
+    ...missing(await links(from), await links(to)),
+  ];
+}
+
+/** The version settled last, also while the behavior is open again. */
 const settledAt = (f: Facts) => {
   const e = f.events.findLast((x) => x.kind === "settle");
   return e?.kind === "settle" ? e.version : undefined;
@@ -129,52 +161,57 @@ export async function rewritten(ctx: Ctx, f: Facts): Promise<string[]> {
   return [...new Set([...own, ...(await lostFromBase(ctx, f))])].sort();
 }
 
+/** Runs the product's own tests; only their exit code counts. */
+async function mustPass(ctx: Ctx, wt: string): Promise<void> {
+  const { test } = await configAt(ctx, wt);
+  if (!test)
+    throw new Error(
+      t(
+        `Write test in ${CONFIG}: the command that runs all of the product's tests`,
+        `${CONFIG} に test を書いてください。製品のテストを全部流すコマンドです`,
+      ),
+    );
+  // It may take minutes, or hang: whoever waits can tell which part is running.
+  console.error(`${t("Running the product's tests", "製品のテストを流しています")}: ${test}`);
+  const r = await run("sh", ["-c", test], { cwd: wt, group: true });
+  if (r.code === 0) return;
+  console.log(lastLines(`${r.stdout}${r.stderr}`, 40));
+  throw new Error(
+    t(`The product's tests (${test}) do not pass`, `製品のテスト（${test}）が通りません`),
+  );
+}
+
 /**
- * What a version goes by before people are given it to touch, and before it is merged: the very
- * commit the facts are of passes, and what was fixed is still what it was.
+ * What a version goes by before people are given it to touch, and before it is merged: it is the very
+ * commit the facts are of, and at the finish the behavior is as it was settled and every test passes.
+ * A prototype only has to be good to touch, which the AI sees to.
  */
 export async function mustBeReady(ctx: Ctx, f: Facts): Promise<void> {
   const wt = await checkedOut(ctx, f);
-  if (!hasDecided((await briefAt(ctx, f)) ?? ""))
+  if (f.state.stage !== "finish") return;
+  if (await isBehind(ctx, f))
     throw new Error(
       t(
-        `The brief does not have ${DECIDED} above what the AI decided`,
-        `ブリーフの、AI が決めた所の見出しの上に ${DECIDED} がありません`,
+        `${ctx.base} has gone on. Merge it into ${wt}, then try again`,
+        `${ctx.base} が先に進んでいます。${wt} へマージしてからやり直してください`,
       ),
     );
-  if (f.state.stage === "finish") {
-    if (await isBehind(ctx, f))
-      throw new Error(
-        t(
-          `${ctx.base} has gone on. Merge it into ${wt}, then try again`,
-          `${ctx.base} が先に進んでいます。${wt} へマージしてからやり直してください`,
-        ),
-      );
-    if ((await pinsAt(ctx, f.head)) !== f.state.settled?.pins)
-      throw new Error(
-        t(
-          "The settled behavior has changed. Go back to the behavior stage with cupola reopen and settle it again",
-          "固定したふるまいが変わっています。cupola reopen でふるまいのステージに戻り、固定し直してください",
-        ),
-      );
-    const lost = await lostFromBase(ctx, f);
-    if (lost.length > 0)
-      throw new Error(
-        t(
-          `Promises that are in ${ctx.base} are gone: ${lost.join(", ")}\nIf a merge dropped them, put them back; then settle again after cupola reopen`,
-          `${ctx.base} にある約束が消えています: ${lost.join(", ")}\nマージで落としたなら戻し、cupola reopen で固定し直してください`,
-        ),
-      );
-    await mustHold(ctx, wt);
-  }
-  const result = await testCheckout(ctx, wt);
-  if (!green(result)) {
-    console.log(describeResult(result));
+  const lost = await lostFromBase(ctx, f);
+  if (lost.length > 0)
     throw new Error(
       t(
-        "Something does not pass, so this cannot go on yet",
-        "通らないものがあるので、まだ先へ進めません",
+        `Behavior that is in ${ctx.base} is gone: ${lost.join(", ")}\nIf a merge dropped it, put it back; then settle again after cupola reopen`,
+        `${ctx.base} にあるふるまいが消えています: ${lost.join(", ")}\nマージで落としたなら戻し、cupola reopen で固定し直してください`,
       ),
     );
-  }
+  const changed = await changedSince(ctx, f.state.settled ?? f.head, f.head);
+  if (changed.length > 0)
+    throw new Error(
+      t(
+        `The settled behavior has changed: ${changed.join(", ")}\nOnly links to tests may be added. Go back to the behavior stage with cupola reopen and settle it again`,
+        `固定したふるまいが変わっています: ${changed.join(", ")}\n足せるのは、テストへの紐づけだけです。cupola reopen でふるまいのステージに戻り、固定し直してください`,
+      ),
+    );
+  await mustHold(ctx, wt);
+  await mustPass(ctx, wt);
 }

@@ -13,10 +13,10 @@ export const git = async (cwd: string, ...args: string[]) => {
   assert.equal(r.code, 0, r.stderr);
   return r.stdout.trim();
 };
-/** Agrees to the version on offer, as `cupola try` tells it. */
+/** Agrees to the version on offer, as `cupola status` tells it. */
 export async function approve(repo: string, ...more: string[]) {
-  const version = / -a ([0-9a-f]{7})$/m.exec((await cupola(repo, "try", "1")).stdout)?.[1];
-  assert.ok(version, "try tells the version");
+  const version = / -a ([0-9a-f]{7})$/m.exec((await cupola(repo, "status", "1")).stdout)?.[1];
+  assert.ok(version, "status tells the version");
   return cupola(repo, "review", "1", "-a", version, ...more);
 }
 /** The command succeeded; what it said is shown when it did not. */
@@ -27,9 +27,9 @@ export const write = async (path: string, text: string) => {
 };
 
 export const CONFIG =
-  "driver: stdio\nstart: node hello.js\ncheck: test ! -e broken\ntimeouts:\n  wait: 1s\n";
+  'test: sh test.sh\ncheck: test ! -e broken\ngenerate: "true"\ntimeouts:\n  wait: 1s\n';
 
-/** A small command-line component with one behavior, pushed to a bare origin. */
+/** A small command-line component with one test, pushed to a bare origin. */
 export async function project(origin = true): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "cupola-flow-"));
   const repo = join(dir, "repo");
@@ -38,10 +38,7 @@ export async function project(origin = true): Promise<string> {
   await git(repo, "config", "user.email", "t@example.invalid");
   await write(join(repo, "hello.js"), 'console.log("hello " + (process.argv[2] ?? "world"));\n');
   await write(join(repo, ".cupola/config.yaml"), CONFIG);
-  await write(
-    join(repo, ".cupola/behaviors/hello/name.yaml"),
-    "label: Greet by name\ncondition: a name is given\nresult: hello and the name\nexamples:\n  - name: koro\n    input: { args: [koro] }\n    output: { stdout: hello koro }\n",
-  );
+  await write(join(repo, "test.sh"), expects("koro", "koro"));
   await git(repo, "add", "-A");
   await git(repo, "commit", "-qm", "start");
   if (!origin) return repo;
@@ -52,17 +49,20 @@ export async function project(origin = true): Promise<string> {
   return repo;
 }
 
-export const brief = (decided = "None") =>
-  `# Brief\n\n<!-- cupola:decided -->\n## What the AI decided\n\n${decided}\n`;
+export const brief = (said = "Run it with no name") => `# Brief\n\n${said}\n`;
 
 export const greet = (word: string) => `console.log("hello " + (process.argv[2] ?? "${word}"));\n`;
 
-export const noName = (word: string) =>
-  `label: Greet nobody\ncondition: no name is given\nresult: hello ${word}\nexamples:\n  - name: empty\n    input: { args: [] }\n    output: { stdout: hello ${word} }\n`;
+/** The product's test: what it says when it is given a name, or none. */
+export const expects = (word: string, name = "") =>
+  `test "$(node hello.js ${name})" = "hello ${word}" || { echo "not ${word}"; exit 1; }\n`;
 
-export const BEHAVIOR = ".cupola/behaviors/hello/no-name.yaml";
+export const SCENARIOS = ".cupola/epics/1-no-name/scenarios.md";
+export const scenarios = (word: string) =>
+  `1. No name\n   1. Run it without a name: it says hello ${word}\n   - Spaces count as a name (recommended)\n`;
+
 export const RULES = ".ael/hello.k";
-export const PINS = ".ael/ael.pins";
+export const MODEL = ".quintael/models/hello.qnt";
 export const BRIEF = ".cupola/epics/1-no-name/brief.md";
 
 /** A project whose case 1 is sealed as an epic: where its two worktrees are. */
@@ -72,11 +72,8 @@ export async function sealed({ origin = true } = {}) {
   assert.equal((await cupola(repo, "epic", "1", "no-name")).code, 0);
   const epic = join(repo, ".cupola/worktrees/1-no-name");
   const prototype = `${epic}-prototype`;
-  await write(join(prototype, BEHAVIOR), noName("stranger"));
-  await write(
-    join(prototype, ".cupola/epics/1-no-name/scenarios.md"),
-    "1. No name\n   - hello/no-name: empty\n",
-  );
+  await write(join(prototype, SCENARIOS), scenarios("stranger"));
+  await write(join(prototype, BRIEF), brief());
   const r = await cupola(prototype, "epic");
   assert.equal(r.code, 0, r.stderr);
   return { repo, epic, prototype };
@@ -108,10 +105,22 @@ export async function agreed() {
   return p;
 }
 
+/** Links the requirement to files, as `quintael pin` leaves it. */
+export const pin = (epic: string, ...files: string[]) =>
+  write(
+    join(epic, ".ael/ael.pins"),
+    JSON.stringify({
+      entities: {
+        "requirement.a": { verifier_files: Object.fromEntries(files.map((f) => [f, {}])) },
+      },
+    }),
+  );
+
 /** Writes the behavior down as Quintael would leave it: a requirement and its pin. */
 export async function rules(epic: string, text: string) {
   await write(join(epic, RULES), text);
-  await write(join(epic, PINS), `pins of ${text}`);
+  await write(join(epic, MODEL), `// ${text}`);
+  await pin(epic, MODEL);
   await commit(epic, "behavior");
 }
 
@@ -120,6 +129,7 @@ export async function built() {
   const p = await agreed();
   await rules(p.epic, "promise a\n");
   ok(await cupola(p.epic, "settle"));
+  await write(join(p.epic, "test.sh"), expects("stranger"));
   await write(join(p.epic, "hello.js"), greet("stranger"));
   await commit(p.epic, "implement");
   await offered(p.epic);

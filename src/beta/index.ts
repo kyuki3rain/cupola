@@ -37,7 +37,7 @@ async function feedback(ctx: Ctx, args: string[]): Promise<void> {
     throw new Error(t("cupola feedback [epic]", "cupola feedback [エピック]"));
   const source = await readFile(new URL("../../package.json", import.meta.url), "utf8");
   const { version } = JSON.parse(source) as { version: string };
-  const build = `Cupola ${version} / ${ctx.config.mode} / ${ctx.config.driver}`;
+  const build = `Cupola ${version} / ${ctx.config.mode}`;
   // Trouble with Cupola may come up outside any epic.
   if (args.length === 0 && !epicOfBranch(await currentBranch(ctx.here))) return console.log(build);
   const epic = await resolveEpic(ctx, args[0]);

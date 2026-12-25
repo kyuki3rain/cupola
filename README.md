@@ -4,19 +4,22 @@ English | [日本語](README.ja.md)
 
 > **0.4 is being rebuilt (alpha).**
 
-Cupola is a development flow that turns what a person wants into a product through **three agreements**. It is a small CLI and the skills that go with it for an AI.
+Cupola is a development flow, a small CLI and the skills that go with it, in which **the AI is never in doubt about what to do next, nor about where it needs a person's agreement**.
 
-| | Agreement | What people do | What the AI does |
-|---|---|---|---|
-| 1 | **Use cases**: is this what is wanted? | Touch a rough prototype | Makes a few scenarios and a prototype from the case |
-| 2 | **Behavior**: what must hold at all times? | Answer only the questions that change the experience | Writes the promises with [Quintael](https://github.com/kyuki3rain/quintael), looks for gaps, makes test cases |
-| 3 | **Finish**: is the real thing right? | Touch the very thing that will be merged | Builds it from the tests, without looking at the prototype's code |
+A case (what a person wants) becomes an epic, the epic becomes behavior, and the behavior becomes the product. Each step has its own way of making sure that nothing was lost:
 
-- People do not approve documents. They decide by touching, and are asked only what touching does not show.
-- The behavior stage passes without calling anyone when there is nothing to ask.
+| From | To | What makes sure of it |
+|---|---|---|
+| Case | **Use cases**: scenarios, with the requirements they need | A person touches a rough prototype and agrees |
+| Use cases | **Behavior**: how the product acts, in [AEL](https://github.com/kyuki3rain/quintael) | A person answers the corner cases, and says yes or no to changes of what the product does today |
+| Behavior | Model, where order matters or a property has to hold | `quintael check`, and another agent reading the two side by side |
+| Behavior and model | **Finish**: the real thing | Tests; then a person touches the very thing that will be merged and agrees |
+
+- The requirements belong to one epic and say what people want. The behavior is one for the whole product, goes on after the epic, and says what the product does.
+- People do not approve documents. They decide by touching, and are asked only what touching does not show. The behavior stage passes without calling anyone when there is nothing to ask.
 - Everything people say is recorded as they said it. Nothing goes on until the AI has sorted it by the stage to redo from.
-- Loosening a promise made before always takes a person's consent.
-- People decide when to merge.
+- Loosening what was settled before always takes a person's consent. People decide when to merge.
+- **How to build, start and test the product is the project's own.** Cupola keeps the flow, people's words and the agreed behavior, and nothing else: the tests are ordinary tests of the product, and how to touch it is in a short note the AI writes with you (`.cupola/run.md`).
 
 ## Setting it up
 
@@ -26,16 +29,16 @@ npx cupola init       # puts the configuration and the skills (.claude/skills/) 
 npx quintael init     # puts AEL and Quintael's skills in place
 ```
 
-For Japanese, add `--language ja` to both. Fit `.cupola/config.yaml` to the product, then commit everything but `node_modules` and get it into the base branch. You need Node 26 or later (22.18 for Cupola alone). A product with screens also needs `npm install -D playwright` and `npx playwright install chromium`.
+For Japanese, add `--language ja` to both. Write the command that runs your tests as `test` in `.cupola/config.yaml`, then commit everything but `node_modules` and get it into the base branch. You need Node 26 or later (22.18 for Cupola alone).
 
 Then start by telling Claude Code "I want to …. Make it a case."
 
 ## How it goes
 
 1. From one thing a person says, the AI asks a little about what is missing and makes a case (`cupola case`).
-2. The AI confirms the scope with the person once (what is in, what is not, whether to split it), then makes scenarios and a rough prototype and offers them with `cupola wait`. The person touches it with `cupola try` and replies with `cupola review`, or in the conversation, where the AI records their exact words.
-3. After the agreement only the documents move to the branch of the implementation. The AI works out the behavior, asks with `cupola ask` where it has to, and settles it with `cupola settle`.
-4. The AI writes the tests first, builds the real thing and offers it again. The person touches it and agrees.
+2. The AI confirms the scope with the person once (what is in, what is not, whether to split it), writes scenarios with their requirements, builds a rough prototype and offers it with `cupola wait`. Each requirement says whether the person gave it or the AI recommends it. The person touches the prototype and replies with `cupola review`, or in the conversation, where the AI records their exact words.
+3. After the agreement only the documents move to the branch of the implementation. The AI turns the requirements into behavior, asks with `cupola ask` where it has to, and settles it with `cupola settle`.
+4. The AI writes the tests first (one acceptance test for each scenario, and one for each behavior), builds the real thing without reading the prototype's code, compares the two running side by side and offers it. The person touches it and agrees.
 5. On the person's word, `cupola merge`. The prototype goes away.
 
 At any stage, when people say something the AI sorts it with `cupola sort` and goes back as far as it has to. Agreements from there on are made again. The same goes for commits added after an agreement and for a base branch that has gone on (unless all that is new there is cases).
@@ -49,10 +52,9 @@ For people:
 | Command | What it does |
 |---|---|
 | `cupola case "<words>"` | Puts a case down. It is not rewritten afterwards (from standard input when left out) |
-| `cupola try [epic] [--port N]` | Stands it up here to touch, at the same port each time while that is free. Runs until stopped |
 | `cupola review [epic] -c "…" [--scenario N]` | Says what you noticed |
 | `cupola review [epic] -r [-c "…"]` | Asks for changes |
-| `cupola review [epic] -a <version> [-c "…"]` | Agrees to the version you touched, which `cupola try` tells. Refused if there is a newer one (words with it are kept) |
+| `cupola review [epic] -a <version> [-c "…"]` | Agrees to the version you touched, which `cupola status` tells. Refused if there is a newer one (words with it are kept) |
 | `cupola answer <number> "<answer>" [-e epic]` | Answers a question. For one about loosening a promise, `--yes` or `--no` |
 | `cupola status [epic]` | Where things stand and what comes next. Outside an epic, all that are under way |
 | `cupola merge [epic]` | Merges an agreed finish into the base branch |
@@ -63,8 +65,9 @@ For the AI, in the epic's worktree:
 |---|---|
 | `cupola epic <case number> <short name>` | Makes the two branches and the prototype's worktree. Exit code 3 if another session was first |
 | `cupola epic` | Makes an epic of the scenarios written |
-| `cupola test [epic]` | On the prototype the scenarios, and the product's tests only to tell what breaks; on the implementation the examples, the scenarios and the product's tests, all of which have to pass |
-| `cupola wait [epic]` | Makes sure of the version, offers it and waits for people. If the AI has something to do, prints that at once and ends. Exit code 2 when the time is up |
+| `cupola review … --sort <stage> --do "…"` | Records what a person said in the conversation and sorts it at once |
+| `cupola unsay -c "<reason>"` | Takes back the newest words, recorded by mistake |
+| `cupola wait [epic]` | Makes sure of the version, offers it and waits for people. If the AI has something to do, prints that at once and ends. It ends by itself after 8 hours: run it again |
 | `cupola sort <none / use-case / behavior / finish> -n <count> -c "…"` | Sorts what people said. The count is how many were read; it stops if there are more by now |
 | `cupola ask "<question>" [--option "…"]… [--loosens]` | Asks people. `--loosens` is for whether a promise may be loosened |
 | `cupola withdraw <number> -c "<reason>"` | Withdraws a question no longer needed |
@@ -80,7 +83,7 @@ The epic can be left out inside its worktree. `3-todo-filter`, `epic/3-todo-filt
 | `prototype/<number>-<name>` | The scenarios and the rough prototype | Never merged. Removed once the epic is merged |
 | `epic/<number>-<name>` | The scenarios, the behavior and the implementation. Empty until the use cases are agreed on | The base branch |
 
-On agreement to the use cases, only `.cupola/behaviors/` and `.cupola/epics/<epic>/` move to `epic/`; at the first agreement `config.yaml` goes along, since by then it is known how to start the product. On going back to the use case stage only the documents move the other way (the implementation stays on `epic/`).
+On agreement to the use cases, only `.cupola/epics/<epic>/` moves to `epic/`; at the first agreement `.cupola/run.md` goes along, since by then it is known how to touch the product. On going back to the use case stage only the documents move the other way (the implementation stays on `epic/`).
 
 ## Skills
 
@@ -88,7 +91,7 @@ On agreement to the use cases, only `.cupola/behaviors/` and `.cupola/epics/<epi
 |---|---|
 | `cupola-case [what was first said]` | Make a case from one thing a person said |
 | `cupola-epic [case number]` | Write scenarios from a case and start an epic |
-| `cupola-prototype [epic]` | Build a rough prototype and have it touched |
+| `cupola-prototype [epic]` | Build a prototype and have it touched |
 | `cupola-behavior [epic]` | Work out the behavior and settle it |
 | `cupola-build [epic]` | Build the real thing from the tests and have it touched |
 | `cupola-sort [epic]` | Sort what people said |
@@ -105,20 +108,15 @@ A build whose version has a prerelease part (such as `0.4.0-beta.1`) also has th
 language: en         # what people read is written in this (en when left out)
 mode: local          # local or github
 base: develop        # the branch epics start from and merge into; origin's default when left out (main if there is none)
-driver: http         # http / stdio / web
-start: node server.js   # how to start it; http and web are given PORT, stdio gets the args of the examples after it
-try: npm run dev     # what cupola try stands up; start when left out
-test: npm test       # the product's own tests; cupola test runs them with the implementation, and exit code 0 is a pass
+test: npm test       # runs all of the product's tests; exit code 0 is a pass. The finish cannot be offered without it
 check: npx quintael check   # checks the behavior; this is run when left out and there is an .ael/
 generate: npx quintael generate   # makes the test cases; cupola settle runs it and stops if they differ; this is run when left out and there is a .quintael/
-timeout: 10m         # every command but try stops after this long (10m when left out); for wait that is exit code 2
-timeouts:            # only for commands that should differ; try stops by itself only when it is written here
-  test: 30m
+timeout: 10m         # a command stops after this long (10m when left out; 8h for wait)
+timeouts:            # only for commands that should differ
+  merge: 30m
 ```
 
 `language` goes for everything people read. What the commands print, and the pull requests and Issues Cupola writes, are in English or Japanese (`ja`), and in English for any other language. What the AI writes, such as the conversation, questions, scenarios and the brief, is in whatever language is set. The skills are always in English. Quintael has settings of its own (`language` and `ael-language` in `.quintael/config.yml`).
-
-`start` has to keep running in the foreground and listen on `PORT` from the environment. For Astro that is `npm run dev -- --port $PORT --ignore-lock`, for Vite `npm run dev -- --port $PORT --strictPort`.
 
 ## Cases
 
@@ -133,53 +131,34 @@ Everything of Cupola's is in `.cupola/`.
   config.yaml
   cases/<number>.md        cases in local mode (base branch)
   queue.md                 the queue in local mode (base branch)
-  behaviors/<entrance>/<name>.yaml
+  run.md                   how to start and touch the product (the project's own; Cupola does not read it)
   epics/<number>-<name>/
     epic.md                the case it came from (Cupola writes it)
-    scenarios.md           the scenarios
+    scenarios.md           the scenarios and their requirements
     brief.md               the brief
-    log/                   the record (what people said and what was done about it, one file each)
   worktrees/<number>-<name>/             the worktree of the behavior and the implementation (not in git)
   worktrees/<number>-<name>-prototype/   the worktree of the prototype (likewise)
 ```
 
-The stage, what was agreed on and which questions are open are worked out from `log/` and the branches each time and stored nowhere. The behavior (requirements, models, test cases) is in `.ael/` and `.quintael/`.
-
-### Examples of a step
-
-A pair of input and output that a scenario's step is made of. `before` is a list of inputs given first when the example runs alone.
-
-```yaml
-label: Complete a task
-condition: done is sent to the task with a given number
-result: that task is returned with done as it was sent
-examples:
-  - name: complete milk
-    before:
-      - { method: POST, path: /todos, body: { title: milk } }
-    input: { method: PATCH, path: /todos/1, body: { done: true } }
-    output: { status: 200, body: { id: 1, title: milk, done: true } }
-```
-
-| driver | input | output |
-|---|---|---|
-| http | `method`, `path`, `body`, `headers` | `status`, `body`, `headers` (only what is written is compared) |
-| stdio | `args`, `stdin` | `stdout`, `stderr`, `exit` (space around the text is ignored). HOME is an empty directory for each example |
-| web | `goto`, `do` (`click` / `fill: [field, value]` / `check` / `uncheck` / `press`) | `see`, `not_see` (checked with Playwright) |
+The stage, what was agreed on and which questions are open are worked out from the record and the branches each time and stored nowhere. The record (what people said and what was done about it, one file each) is on a ref of its own, `refs/cupola/<epic>`, so that it starts no build and shows in no pull request; `git log -p refs/cupola/<epic>` shows it (`refs/cupola-origin/<epic>` where there is an origin). The behavior (requirements, models, test cases) is in `.ael/` and `.quintael/`.
 
 ### Scenarios
 
-`scenarios.md` has numbered lines, each followed by indented lines for its steps. A step points at an example as above, and they run in order on one running product.
+`scenarios.md` has a numbered line for each scenario. What a person does and gets is beneath it, and then the requirements. Cupola reads only the numbered lines.
 
 ```markdown
-1. Complete a task that was added
-   - post-todos/add: add milk
-   - patch-todo/complete: complete milk
+1. Stop halfway and go on the next day
+   1. Draw some lines and close the page
+   2. Open it the next day: the lines are still there
+   - What stays is only in the same browser on the same device (recommended) → save_on_device
+   - Reset always asks first (the person) → ask_before_reset
 ```
+
+Requirements marked "recommended" stand when nobody objects. The names after the arrows are the behavior in `.ael/`, written in at the behavior stage.
 
 ### The brief
 
-`brief.md` is what people skim before touching. All it must have is the line `<!-- cupola:decided -->` above the heading for what the AI decided; the heading can be in any language. What was done about words on the version before is shown by Cupola from the record.
+`brief.md` is what people skim before touching: what one has to know to touch it, the scope, and at the finish what differs from the prototype. Changing it alone makes no new version. What was done about words on the version before is shown by Cupola from the record.
 
 ## GitHub mode
 

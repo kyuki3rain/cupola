@@ -37,7 +37,7 @@ test("feedback is in a prerelease build, and not at all in a released one", asyn
   assert.ok(existsSync(join(repo, SKILL, "SKILL.md")));
   assert.match((await pre.cupola(repo, "help")).stdout, /feedback \[epic\]/);
   const said = await pre.cupola(repo, "feedback");
-  assert.equal(said.stdout.trim(), "Cupola 9.0.0-beta.1 / local / stdio");
+  assert.equal(said.stdout.trim(), "Cupola 9.0.0-beta.1 / local");
 
   const files = await readdir(released.dist, { recursive: true });
   assert.deepEqual(
@@ -65,9 +65,9 @@ test("the numbers count what was done over, and hold no words", async () => {
     { kind: "ask", question: 1, text: "secret" },
     { kind: "answer", question: 1, text: "secret" },
     { kind: "sort", to: "behavior", text: "secret", count: 1 },
-    { kind: "settle", version: "b", pins: "p", loosens: false },
+    { kind: "settle", version: "b", loosens: false },
     { kind: "reopen", text: "secret" },
-    { kind: "settle", version: "c", pins: "p", loosens: false },
+    { kind: "settle", version: "c", loosens: false },
     { kind: "offer", version: "c" },
     { kind: "request-changes", text: "secret" },
     { kind: "sort", to: "use-case", text: "secret", count: 1 },

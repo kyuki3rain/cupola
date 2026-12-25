@@ -34,7 +34,7 @@ All optional. Leave an empty one out, heading and all. Write the headings in the
 
 ### 1. Read
 
-Write into the fields only what can be read from what was said and from the conversation around it. Do not add what was not said. Filling in by guessing is for when the epic is made, and there it shows in the brief.
+Write into the fields only what can be read from what was said and from the conversation around it. Do not add what was not said. Filling in by guessing is for when the epic is made, and there the person sees it as a recommended requirement.
 
 ### 2. Ask
 
@@ -43,6 +43,7 @@ Among the empty fields, ask one at a time, starting with the one most likely to 
 - One at a time. To make answering easy, you may add two or three choices that come to mind.
 - 3 at most. When the person says "none" or "skip it", leave that field empty and go on.
 - When they say "it is fine as it is", go straight to step 3.
+- When they plainly tell you to put it down ("just make it a case"), ask nothing: put it down at once, then show it.
 - Do not ask how to build it. The epic decides that.
 
 ### 3. Show

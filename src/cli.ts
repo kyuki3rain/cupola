@@ -17,8 +17,6 @@ import {
   unsayCommand,
   withdrawCommand,
 } from "./commands/steps.ts";
-import { testCommand } from "./commands/test.ts";
-import { tryCommand } from "./commands/try.ts";
 import { waitCommand } from "./commands/wait.ts";
 import { COMMANDS, type Command, describeDuration, languageAt, limitOf } from "./config.ts";
 import { context } from "./epics.ts";
@@ -33,10 +31,9 @@ const usage = () =>
 
 For people
   case "<words>"                       put a case down (kept word for word; from standard input when left out)
-  try [epic] [--port N]                stand it up here and touch it (runs until stopped)
   review [epic] -c "…" [--scenario N]  say what you noticed
   review [epic] -r [-c "…"]            ask for changes
-  review [epic] -a <version> [-c "…"]  agree to the version you touched (cupola try tells it)
+  review [epic] -a <version> [-c "…"]  agree to the version you touched (cupola status tells it)
   answer <number> "<answer>" [-e epic] answer a question (--yes or --no when it is about loosening a promise)
   merge [epic]                         merge an epic whose finish was agreed on into the base branch
   status [epic]                        see where things stand and what comes next
@@ -44,7 +41,6 @@ For people
 For the AI (in the epic's worktree)
   epic <case number> <short name>      make the epic's branches and the prototype's worktree
   epic                                 make an epic of the scenarios written there
-  test [epic]                          run the scenarios and the product's tests (red / green)
   wait [epic]                          offer a version and wait for people (run it again when the time is up)
   sort <none|use-case|behavior|finish> -n <count> -c "…"   sort what people said
     [--instead]                          …in place of what was still to be done at that stage
@@ -60,10 +56,9 @@ For the AI (in the epic's worktree)
 
 人が使うもの
   case "<言葉>"                        ケースを置く（言葉は書き換えない。省くと標準入力から）
-  try [エピック] [--port N]              手元で立てて触る（止めるまで動く）
   review [エピック] -c "…" [--scenario N]  気づいたことを伝える
   review [エピック] -r [-c "…"]           直してほしいと伝える
-  review [エピック] -a <バージョン> [-c "…"]  触ったバージョン（cupola try が出す）に合意する
+  review [エピック] -a <バージョン> [-c "…"]  触ったバージョン（cupola status が出す）に合意する
   answer <番号> "<答え>" [-e エピック]     問いに答える（約束を緩めてよいかの問いは --yes か --no）
   merge [エピック]                       仕上がりに合意したエピックをベースブランチにマージする
   status [エピック]                      今どこで、次は何かを見る
@@ -71,7 +66,6 @@ For the AI (in the epic's worktree)
 AI が使うもの（エピックのワークツリーで）
   epic <ケース番号> <短い名前>            エピックのブランチとプロトタイプのワークツリーを作る
   epic                                 そこに書いたシナリオをエピックにする
-  test [エピック]                        シナリオと製品のテストを流す（red / green）
   wait [エピック]                        バージョンを出し、人を待つ（タイムアウトしたら、もう一度）
   sort <none|use-case|behavior|finish> -n <件数> -c "…"   人の言葉を振り分ける
     [--instead]                          …そのステージで応えることの残りと置き換える
@@ -98,8 +92,8 @@ async function main(argv: string[]): Promise<number> {
   if (command === "review" && a >= 0 && (rest[a + 1] ?? "-").startsWith("-"))
     throw new Error(
       t(
-        "To approve, name the version you touched (-a <version>, as cupola try tells it)",
-        "approve には触ったバージョンが要ります（cupola try が出す -a <バージョン>）",
+        "To approve, name the version you touched (-a <version>, as cupola status tells it)",
+        "approve には触ったバージョンが要ります（cupola status が出す -a <バージョン>）",
       ),
     );
   const { values, positionals } = parseArgs({
@@ -110,7 +104,6 @@ async function main(argv: string[]): Promise<number> {
       scenario: { type: "string" },
       approve: { type: "string", short: "a" },
       "request-changes": { type: "boolean", short: "r" },
-      port: { type: "string" },
       epic: { type: "string", short: "e" },
       number: { type: "string", short: "n" },
       sort: { type: "string" },
@@ -148,7 +141,7 @@ async function main(argv: string[]): Promise<number> {
   const ctx = await context(process.cwd());
   const limit = limitOf(ctx.config, command as Command);
   // wait keeps its own time and says when it is up; every other command is stopped here.
-  if (command !== "wait" && limit !== undefined) stopAfter(limit, command === "try");
+  if (command !== "wait") stopAfter(limit);
   switch (command) {
     case "case": {
       const text = positionals.length > 0 ? positionals.join(" ") : readFileSync(0, "utf8");
@@ -157,10 +150,6 @@ async function main(argv: string[]): Promise<number> {
     }
     case "epic":
       return epicCommand(ctx, positionals);
-    case "test":
-      return testCommand(ctx, epicArg);
-    case "try":
-      return tryCommand(ctx, epicArg, num(values.port, "--port"), limit);
     case "review":
       await reviewCommand(ctx, {
         epic: epicArg,
@@ -226,7 +215,7 @@ async function main(argv: string[]): Promise<number> {
       await reopenCommand(ctx, epicArg, values.comment);
       return 0;
     case "wait":
-      return waitCommand(ctx, epicArg, limit ?? ctx.config.timeout);
+      return waitCommand(ctx, epicArg, limit);
     case "merge":
       await mergeCommand(ctx, epicArg);
       return 0;
@@ -240,8 +229,6 @@ async function main(argv: string[]): Promise<number> {
 const USES: Record<Command, [options: string[], args: number]> = {
   case: [[], Number.POSITIVE_INFINITY],
   epic: [[], 2],
-  test: [["epic"], 1],
-  try: [["epic", "port"], 1],
   review: [["epic", "comment", "scenario", "approve", "request-changes", "sort", "do"], 1],
   unsay: [["epic", "comment"], 1],
   status: [["epic"], 1],
@@ -255,17 +242,7 @@ const USES: Record<Command, [options: string[], args: number]> = {
   merge: [["epic"], 1],
 };
 /** Commands whose plain argument is the epic. */
-const NAMED = new Set([
-  "test",
-  "try",
-  "review",
-  "status",
-  "unsay",
-  "settle",
-  "reopen",
-  "wait",
-  "merge",
-]);
+const NAMED = new Set(["review", "status", "unsay", "settle", "reopen", "wait", "merge"]);
 
 function mustUse(command: Command, values: Record<string, unknown>, args: number): void {
   const [options, most] = USES[command];
@@ -311,19 +288,16 @@ function plain(args: string[]): string[] {
 }
 
 /** Stops the command and everything it started once its time limit has passed. */
-function stopAfter(ms: number, expected: boolean): void {
+function stopAfter(ms: number): void {
   const timer = setTimeout(() => {
-    const said = t(
-      `Stopped: the time limit (${describeDuration(ms)}) has passed`,
-      `時間の制限（${describeDuration(ms)}）を過ぎたので止めました`,
+    console.error(
+      `cupola: ${t(
+        `Stopped: the time limit (${describeDuration(ms)}) has passed (change it with timeout / timeouts in .cupola/config.yaml)`,
+        `時間の制限（${describeDuration(ms)}）を過ぎたので止めました（.cupola/config.yaml の timeout / timeouts で変えられます）`,
+      )}`,
     );
-    if (expected) console.log(said);
-    else
-      console.error(
-        `cupola: ${said}${t(" (change it with timeout / timeouts in .cupola/config.yaml)", "（.cupola/config.yaml の timeout / timeouts で変えられます）")}`,
-      );
     stopAll();
-    process.exit(expected ? 0 : 1);
+    process.exit(1);
   }, ms);
   timer.unref();
 }

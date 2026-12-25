@@ -1,6 +1,7 @@
 import { loadBeta } from "../beta.ts";
 import { captureOf } from "../core/epic.ts";
 import { openQuestions } from "../core/flow.ts";
+import { handledSince } from "../core/status.ts";
 import {
   awaitsCapture,
   type Ctx,
@@ -67,13 +68,15 @@ export async function waitCommand(ctx: Ctx, epicArg: string | undefined, limitMs
             )
           : `${t(`Waiting for ${waitedFor(f)}`, `${waitedFor(f)}を待っています`)}${url ? `: ${url}` : ""}`,
       );
-      if (f.state.stage !== "behavior" && f.state.finish !== f.head)
-        console.log(
-          t(
-            `To touch it: cupola try ${epic.id}\nIf this is it: cupola review ${epic.id} -a ${f.head.slice(0, 7)}`,
-            `触る: cupola try ${epic.id}\nこれでよければ: cupola review ${epic.id} -a ${f.head.slice(0, 7)}`,
-          ),
-        );
+      if (f.state.stage !== "behavior" && f.state.finish !== f.head) {
+        const handled = handledSince(f.events);
+        if (handled.length > 0)
+          console.log(
+            `${t("What was done about the words on the version before", "前のバージョンへの言葉をどうしたか")}:\n${handled.map((x) => `- ${x}`).join("\n")}`,
+          );
+        const agree = `cupola review ${epic.id} -a ${f.head.slice(0, 7)}`;
+        console.log(t(`If this is it: ${agree}`, `これでよければ: ${agree}`));
+      }
       continue;
     }
     if (Date.now() > until) return later();

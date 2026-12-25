@@ -5,18 +5,19 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   approve,
-  BEHAVIOR,
   BRIEF,
   brief,
   CONFIG,
   commit,
   cupola,
+  expects,
   git,
   greet,
-  noName,
   offered,
   ok,
   rules,
+  SCENARIOS,
+  scenarios,
   sealed,
   write,
 } from "./support.ts";
@@ -24,14 +25,10 @@ import {
 test("one epic through the three agreements to the base branch, in local mode", async () => {
   const { repo, epic, prototype } = await sealed();
   assert.equal((await cupola(repo, "epic", "1", "no-name")).code, 3, "the case is taken");
-  const red = await cupola(prototype, "wait");
-  assert.equal(red.code, 1, "a prototype that does not carry its use cases is not handed over");
-
   // 1. The use cases, on a rough prototype.
   await write(join(prototype, "hello.js"), greet("stranger"));
   await write(join(prototype, BRIEF), brief());
-  const found = `${CONFIG}try: node hello.js\n`;
-  await write(join(prototype, ".cupola/config.yaml"), found);
+  await write(join(prototype, ".cupola/run.md"), "node hello.js\n");
   await commit(prototype, "prototype");
   assert.match((await offered(prototype)).stdout, /Waiting for agreement to the use cases/);
   ok(await cupola(repo, "review", "1", "-r", "-c", "more politely", "--scenario", "1"));
@@ -43,18 +40,17 @@ test("one epic through the three agreements to the base branch, in local mode", 
   );
   ok(await cupola(prototype, "sort", "use-case", "-n", "1", "-c", "say guest"));
   await write(join(prototype, "hello.js"), greet("guest"));
-  await write(join(prototype, BEHAVIOR), noName("guest"));
+  await write(join(prototype, SCENARIOS), scenarios("guest"));
   await commit(prototype, "fix");
-  await offered(prototype);
-  assert.match((await cupola(repo, "try", "1")).stdout, /version before:\n {2}- say guest/);
+  assert.match((await offered(prototype)).stdout, /version before:\n- say guest/);
   ok(await approve(repo));
 
   // 2. The behavior, on the epic's branch, where only the documents went.
   const now = await cupola(prototype, "wait");
   assert.match(now.stdout, /the behavior stage[\s\S]*cupola settle/);
-  assert.match(await readFile(join(epic, BEHAVIOR), "utf8"), /guest/);
+  assert.match(await readFile(join(epic, SCENARIOS), "utf8"), /guest/);
   assert.match(await readFile(join(epic, "hello.js"), "utf8"), /world/);
-  assert.equal(await readFile(join(epic, ".cupola/config.yaml"), "utf8"), found);
+  assert.equal(await readFile(join(epic, ".cupola/run.md"), "utf8"), "node hello.js\n");
   const asked = await cupola(
     epic,
     "ask",
@@ -77,7 +73,11 @@ test("one epic through the three agreements to the base branch, in local mode", 
   ok(await cupola(epic, "settle"));
 
   // 3. The finish, made anew from the tests.
-  assert.equal((await cupola(epic, "wait")).code, 1, "red until it is built");
+  await write(join(epic, "test.sh"), expects("guest"));
+  await commit(epic, "test");
+  const red = await cupola(epic, "wait");
+  assert.equal(red.code, 1, "it is not handed over until it is built");
+  assert.match(red.stdout, /not guest/);
   await write(join(epic, "hello.js"), greet("guest"));
   await commit(epic, "implement");
   assert.match((await offered(epic)).stdout, /Waiting for agreement to the finish/);

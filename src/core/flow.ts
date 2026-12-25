@@ -41,8 +41,8 @@ export type Done =
   | { kind: "reopen"; text: string }
   /** The newest words were recorded by mistake: things stand as before them. */
   | { kind: "unsay"; text: string }
-  /** The behavior is fixed as it is at `version`; `pins` is what was pinned then. */
-  | { kind: "settle"; version: string; pins: string; loosens: boolean }
+  /** The behavior is fixed as it is at `version`. */
+  | { kind: "settle"; version: string; loosens: boolean }
   /** The documents were taken to the other branch, where the work goes on. */
   | { kind: "carried"; to: Place };
 export type Act = Said | Done;
@@ -63,8 +63,8 @@ export interface State {
   /** The versions agreed on, while the agreement holds. */
   useCase: string | undefined;
   finish: string | undefined;
-  /** What the behavior is fixed as, while it is. */
-  settled: { version: string; pins: string } | undefined;
+  /** The version the behavior is fixed as, while it is. */
+  settled: string | undefined;
   /** The version people were given to touch in this stage. */
   offered: string | undefined;
   place: Place;
@@ -313,7 +313,7 @@ function fold(before: State, e: Event): State {
       return {
         ...s,
         stage: "finish",
-        settled: { version: e.version, pins: e.pins },
+        settled: e.version,
         mayLoosen: false,
       };
     case "carried":

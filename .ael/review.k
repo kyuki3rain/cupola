@@ -6,7 +6,7 @@ import ael.ref
 ael.Requirement("show_only_ready") {
     title = "Only a version that passed its checks is offered"
     statement = "The AI can offer people a version to touch only when it passes the checks of its stage and everything people said has been sorted."
-    description = "At the use case stage the check is that the prototype starts and its scenarios pass. At the finish stage it is that every test passes, the settled ones included."
+    description = "At the finish stage the checks are that the behavior is as it was settled, that every test of the product passes and that the base branch is merged in. A prototype has no such check: the AI goes through the scenarios itself, and a person touches it."
 }
 ael.Requirement("approve_names_version") {
     title = "Only the version that was touched can be agreed to"

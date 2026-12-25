@@ -50,7 +50,7 @@ type Epic = ReturnType<typeof epic>;
 function toFinish(e: Epic) {
   e.act({ kind: "offer", version: e.head() });
   e.act({ kind: "approve", version: e.head(), text: "" });
-  assert.ok(e.act({ kind: "settle", version: e.head(), pins: "p", loosens: false }));
+  assert.ok(e.act({ kind: "settle", version: e.head(), loosens: false }));
 }
 
 const number = (version: string | undefined) => (version ? Number(version.slice(1)) : -1);
@@ -118,7 +118,7 @@ for (const trace of suite("review"))
         unlessDone(() => {
           assert.ok(e.act({ kind: "reopen", text: "" }));
           // People's words may wait in between: they do not stop the stage from coming round.
-          const settle = { kind: "settle", version: e.head(), pins: "p", loosens: false } as const;
+          const settle = { kind: "settle", version: e.head(), loosens: false } as const;
           e.record(settle);
           return "Ok";
         }),
@@ -250,7 +250,7 @@ for (const trace of suite("stages"))
       dropLoosening: () => does({ kind: "withdraw", question: loosening, text: "" }, nothing),
       reopen: () => does({ kind: "reopen", text: "" }, wrong),
       fix: ({ ready, weakens }) => {
-        const act = { kind: "settle", version: e.head(), pins: "p", loosens: weakens } as const;
+        const act = { kind: "settle", version: e.head(), loosens: weakens } as const;
         // Whether the requirements hold together is asked last, by the command.
         const why = merged ? "This is not the behavior stage" : refusal(e.state, act, e.head());
         if (why?.includes("behavior stage")) return seen({ result: "WrongStage" });

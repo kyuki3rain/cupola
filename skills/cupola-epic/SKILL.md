@@ -1,16 +1,14 @@
 ---
 name: cupola-epic
-description: Starts an epic from a Cupola case (what a person wants, written down) by writing how it is used as scenarios. Use when told to make the epic of case N, or when taking up the first case in the queue.
+description: Starts an epic from a Cupola case (what a person wants, written down) by confirming its scope and writing how it is used as scenarios with their requirements. Use when told to make the epic of case N, or when taking up the first case in the queue.
 argument-hint: "[case number]"
 ---
 
 # Start an epic
 
-If `cupola` is not found, run every command as `npx cupola`. Write what people read, the scenarios, examples and brief included, in the `language` of `.cupola/config.yaml` (English when it is not set).
+If `cupola` is not found, run every command as `npx cupola`. Write what people read in the `language` of `.cupola/config.yaml` (English when it is not set).
 
-An epic goes through three agreements: **the use cases** (is this what is wanted?) → **the behavior** (what must hold at all times?) → **the finish** (is the real thing right?). This is the way into the first: it turns the words of the case into a few scenarios that can be touched and checked.
-
-Do not settle fine rules or edge cases yet. If the wrong thing is being made, all of that is wasted, so the second agreement settles them. Note the ones you see in the brief.
+An epic goes case → **use cases** (is this what is wanted? agreed on by touching a prototype) → **behavior** (what does the product do then, corner cases included?) → **finish** (is the real thing what was agreed on?). This is the way into the first: the case becomes a few scenarios, with the requirements they need beneath.
 
 ## Argument
 
@@ -20,16 +18,16 @@ The number of the case (optional; in GitHub mode, of the Issue). Without it, go 
 
 ### 1. Read the case
 
-Only the words of the case count. Read until you can say in one sentence why it is wanted. If you feel like adding something the words do not have, that is outside this case. If it is too large, narrow it to the smallest form that satisfies the words.
+Only the words of the case count. Read until you can say in one sentence why it is wanted. What the words do not have is outside this case; if it is too large, narrow it to the smallest form that satisfies them. Read the other cases not started yet too: one may already hold what you would leave out, or have to come first.
 
 ### 2. Confirm the scope
 
-Before making anything, show the person the scope and wait for the reply. Always do it, even when the case looks plain, and do it once: a wrong scope found by touching the prototype costs the whole prototype. One short message:
+Before making anything, show the person the scope and wait for the reply. Do it always, and once: a wrong scope found by touching costs the whole prototype. One short message:
 
-- **In this epic:** what a person will be able to do at the end, in 1 to 4 lines (the scenarios to be).
+- **In this epic:** what a person will be able to do at the end, in 1 to 4 lines.
 - **Not in this epic:** what someone reading the case could expect and will not get.
-- **Split or not:** when a part is of use by itself, or another part cannot be tried without it, propose separate epics, which comes first, and why. Otherwise leave this out.
-- Where the experience would differ widely and asking is quicker than building and showing, a question with choices and the one you recommend (2 at most).
+- **Split or not:** when a part is of use by itself, or another cannot be tried without it, propose separate epics, which comes first, and why. Otherwise leave this out.
+- Where the experience would differ widely and asking is quicker than building, a question with choices and the one you recommend (2 at most).
 
 Take the reply as it is and go on; do not come back for another OK. When it changes the scope, say in one line how you took it. Put parts split off down with `cupola case`, in the words of the case and of the reply, and when one of those comes first, start with it instead.
 
@@ -41,50 +39,33 @@ cupola epic <case number> <short name>     # such as: cupola epic 3 todo-filter
 
 Exit code 3 means another session has it already: stop and report. Otherwise work in the worktree it prints (branch `prototype/<epic>`).
 
-### 4. Write the scenarios
+### 4. Write the scenarios and their requirements
 
-In `.cupola/epics/<epic>/scenarios.md`, write 1 to 4 flows of a person using it. Every part of the scope is checked by one of them. Requirements that are fixed from outside (law, the shape of another system) go below them as sentences.
+`.cupola/epics/<epic>/scenarios.md` holds 1 to 4 scenarios: a numbered line with the name, then, indented, what a person does and gets, and the requirements it takes for that to hold.
 
 ```markdown
-1. Complete a task that was added
-   - post-todos/add: add milk
-   - patch-todo/complete: complete milk
+1. Stop halfway and go on the next day
+   1. Draw some lines and close the page
+   2. Open it the next day: the lines are still there
+   - What stays is only in the same browser on the same device (recommended)
+   - With two tabs open, the later change stays (recommended)
+   - Reset always asks first (the person)
+   - **Must be answered:** a save that cannot be read starts from an empty board
 ```
 
-A step is `<entrance>/<name>: <example name>` and points at an example in `.cupola/behaviors/<entrance>/<name>.yaml`. How to write one is in [step-format.md](step-format.md).
+This list is what the epic decides. People read the scenarios, and correct only the requirements that catch their eye. So say of each requirement whose it is, in the `language`:
 
-- The steps of a scenario run in order on one running product. State such as "the second one gets number 2" is made by the steps before.
-- Use realistic values ("milk", "2026-12-19"). If the time or something random shows in the result, make it something that can be passed in, and write it in the example.
-- Do not add examples where the existing ones will do.
+- **the person**: they said it, or answered it. It changes only after asking them again.
+- **recommended**: your choice. It stands when nobody objects, and you may change it later, telling the person.
+- **must be answered**: a wrong guess would cost much: data is lost, money moves, or it is hard to change once released (the shape of an API or of stored data). Keep these few.
+
+Estimate beforehand what the prototype should settle, and write it here. It need not be complete: touching it and working out the behavior add more. Leave out looks such as a color or a margin unless the person spoke of them.
 
 ### 5. Seal it
 
-Write `.cupola/epics/<epic>/brief.md`:
-
-```markdown
-# Brief
-
-To touch it: after adding one, press the circle on its left.
-
-## Scope
-
-- In: completing a task, and seeing that it is done.
-- Not in: taking a completion back (case 7).
-
-<!-- cupola:decided -->
-## What the AI decided
-
-- Completed ones stay in the list, struck through.
-
-## To settle later
-
-- Adding the same name twice.
-```
-
-Keep the line `<!-- cupola:decided -->` as it is, whatever language the headings are in: Cupola looks for it. Write "To touch it" only when there is something one has to know (an answer, a value to try). "Scope" is what was confirmed with the person. "What the AI decided" is what the case does not say and touching shows; leave out choices nobody can see. "To settle later" is what you noticed but do not ask yet; the next stage uses it.
+Write `.cupola/epics/<epic>/brief.md`, which a person skims before touching: what one has to know to touch it, the scope as confirmed (in, not in), and "To settle later": corner cases you noticed and do not ask yet. Then:
 
 ```sh
-cupola test     # nothing is built yet, so it fails: see that "not there yet" is the only reason
 cupola epic
 ```
 

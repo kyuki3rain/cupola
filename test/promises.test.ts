@@ -11,19 +11,23 @@ import type { EpicView, Heard } from "../src/hosts/host.ts";
 import {
   agreed,
   approve,
-  BEHAVIOR,
   BRIEF,
   brief,
   built,
   CONFIG,
   commit,
   cupola,
+  expects,
   git,
   greet,
+  MODEL,
   offered,
   ok,
+  pin,
   project,
+  RULES,
   rules,
+  SCENARIOS,
   sealed,
   write,
 } from "./support.ts";
@@ -41,7 +45,7 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
       (await cupola(repo, "review", "1", "-a", early)).stderr,
       /not offered for review yet/,
     );
-    assert.doesNotMatch((await cupola(repo, "try", "1")).stdout, / -a /);
+    assert.doesNotMatch((await cupola(repo, "status", "1")).stdout, / -a /);
     await offered(prototype);
     await write(join(prototype, "hello.js"), `${greet("stranger")}// more\n`);
     await commit(prototype, "after the touch");
@@ -103,20 +107,35 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     assert.doesNotMatch(await next(), /merge it into/);
   });
 
-  test("a prototype tells what it breaks of the product, and is offered all the same", async () => {
-    const { repo, prototype } = await sealed();
-    await write(join(prototype, "hello.js"), greet("stranger"));
-    await write(join(prototype, BRIEF), brief());
-    await write(join(prototype, ".cupola/config.yaml"), `test: "false"\n${CONFIG}`);
-    await commit(prototype, "prototype");
-    const tested = await cupola(prototype, "test");
-    ok(tested);
-    assert.match(tested.stdout, /red {3}The product's tests[\s\S]*may be offered all the same/);
-    await offered(prototype);
-    assert.match(
-      (await cupola(repo, "status", "1")).stdout,
-      /cupola review 1-no-name -a [0-9a-f]{7}/,
-    );
+  test("after the behavior is settled only links to tests may be added", async () => {
+    const { epic } = await agreed();
+    await rules(epic, "promise a\n");
+    ok(await cupola(epic, "settle"));
+    await write(join(epic, "test.sh"), expects("stranger"));
+    await write(join(epic, "hello.js"), greet("stranger"));
+    const link = 'impl.Bind(ref.requirement("a")) { verified_by = [impl.file("test.sh")] }\n';
+    await write(join(epic, RULES), `promise a\n${link}`);
+    await pin(epic, MODEL, "test.sh");
+    await commit(epic, "a test for it");
+    await offered(epic);
+    const stopped = async (path: string, text: string, why: RegExp) => {
+      await write(join(epic, path), text);
+      await commit(epic, "more");
+      assert.match((await cupola(epic, "wait")).stderr, why);
+      await git(epic, "revert", "--no-edit", "HEAD");
+    };
+    await stopped(RULES, `promise b\n${link}`, /has changed: \.ael\/hello\.k/);
+    await stopped(MODEL, "// weaker\n", /has changed: \.quintael\/models\/hello\.qnt/);
+    await stopped(".ael/ael.pins", "{}", /has changed: requirement\.a \.quintael/);
+    await offered(epic);
+  });
+
+  test("the finish is not offered without the product's tests", async () => {
+    const { epic } = await agreed();
+    await write(join(epic, ".cupola/config.yaml"), CONFIG.replace("test: sh test.sh\n", ""));
+    await commit(epic, "no tests");
+    ok(await cupola(epic, "settle"));
+    assert.match((await cupola(epic, "wait")).stderr, /Write test in/);
   });
 
   test("status tells a person how to answer each question", async () => {
@@ -142,7 +161,10 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
 
   test("test cases left from before a change are made anew, not fixed as they are", async () => {
     const { epic } = await agreed();
-    await write(join(epic, ".cupola/config.yaml"), `${CONFIG}generate: cp .ael/hello.k cases\n`);
+    await write(
+      join(epic, ".cupola/config.yaml"),
+      `${CONFIG.replace(/^generate.*\n/m, "")}generate: cp .ael/hello.k cases\n`,
+    );
     await write(join(epic, "cases"), "promise a\n");
     await rules(epic, "promise b\n");
     assert.match((await cupola(epic, "settle")).stderr, /test cases were out of date/);
@@ -184,15 +206,15 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     ok(sorted);
     assert.match(sorted.stdout, /the use case stage[\s\S]*prototype/);
     assert.match(await readFile(join(prototype, BRIEF), "utf8"), /Made it stranger/);
-    await write(join(prototype, ".cupola/config.yaml"), `${CONFIG}try: node rough.js\n`);
+    await write(join(prototype, ".cupola/run.md"), "node rough.js\n");
     await write(join(prototype, "why.txt"), "again\n");
     await commit(prototype, "again");
     await offered(prototype);
     ok(await approve(repo));
     assert.match((await cupola(epic, "status")).stdout, /the behavior stage/);
-    assert.equal(await readFile(join(epic, ".cupola/config.yaml"), "utf8"), CONFIG);
+    assert.ok(!existsSync(join(epic, ".cupola/run.md")), "the implementation keeps its own");
     assert.match(await readFile(join(epic, "hello.js"), "utf8"), /stranger/);
-    assert.match(await readFile(join(epic, BEHAVIOR), "utf8"), /stranger/);
+    assert.match(await readFile(join(epic, SCENARIOS), "utf8"), /stranger/);
     const record = await git(repo, "ls-remote", "origin", "refs/cupola/*");
     assert.match(record, /refs\/cupola\/1-no-name$/);
     assert.doesNotMatch(await git(epic, "log", "--format=%s"), /^cupola: (offer|approve|sort)/m);
@@ -343,6 +365,7 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     const arm = await during(epic, repo);
     await rules(epic, "promise a\n");
     ok(await cupola(epic, "settle"));
+    await write(join(epic, "test.sh"), expects("stranger"));
     await write(join(epic, "hello.js"), greet("stranger"));
     await commit(epic, "implement");
     await offered(epic);
@@ -374,7 +397,7 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     await git(epic, "merge", "-q", "--no-edit", "origin/main");
     await git(epic, "rm", "-q", ".ael/約束.k");
     await commit(epic, "keep ours");
-    assert.match((await cupola(epic, "wait")).stderr, /are gone: .ael\/約束.k/);
+    assert.match((await cupola(epic, "wait")).stderr, /is gone: .ael\/約束.k/);
     ok(await cupola(epic, "reopen", "-c", "merge it again"));
     assert.match((await cupola(epic, "settle")).stderr, /are rewritten: .ael\/約束.k/);
     await write(join(epic, ".ael/約束.k"), "promise b\n");
@@ -470,7 +493,7 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     await write(join(prototype, BRIEF), brief());
     await commit(prototype, "one");
     await offered(prototype);
-    ok(await cupola(other, "try", "1"));
+    ok(await cupola(other, "status", "1"));
     await write(join(prototype, "hello.js"), `${greet("stranger")}// two\n`);
     await commit(prototype, "two");
     await offered(prototype);
@@ -483,6 +506,6 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
       "--",
       "hello.js",
     );
-    assert.match((await cupola(other, "try", "1")).stdout, new RegExp(` -a ${version}`));
+    assert.match((await cupola(other, "status", "1")).stdout, new RegExp(` -a ${version}`));
   });
 });

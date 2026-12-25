@@ -7,7 +7,7 @@ export interface ReviewArgs {
   epic: string | undefined;
   comment: string | undefined;
   scenario: number | undefined;
-  /** The version the person touched, as `cupola try` told it. */
+  /** The version the person touched, as `cupola status` told it. */
   approve: string | undefined;
   requestChanges: boolean;
   /** Words said in the conversation can be sorted at once: where to, and what will be done. */
@@ -38,8 +38,8 @@ export async function reviewCommand(ctx: Ctx, a: ReviewArgs): Promise<void> {
   if (a.approve !== undefined && !/^[0-9a-f]{7,40}$/.test(a.approve))
     throw new Error(
       t(
-        `A version is the 7 or more letters and digits cupola try tells: ${a.approve}`,
-        `バージョンは cupola try が出す 7 桁以上の英数字です: ${a.approve}`,
+        `A version is the 7 or more letters and digits cupola status tells: ${a.approve}`,
+        `バージョンは cupola status が出す 7 桁以上の英数字です: ${a.approve}`,
       ),
     );
   if ((a.sort === undefined) !== (a.what === undefined))

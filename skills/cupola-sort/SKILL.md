@@ -20,9 +20,9 @@ Go not by how strong the words are but by **what has to change to answer them**.
 
 | Goes to | When |
 |---|---|
-| `use-case` | The thing wanted is different. A scenario changes or is added, or the result of one of its steps does |
-| `behavior` | It is the thing wanted, but a promise or rule about how it behaves changes. Answers to questions usually go here too |
-| `finish` | The promises are right; how it is built or looks is not |
+| `use-case` | The thing wanted is different: a scenario, or a requirement a person gave, changes or is added |
+| `behavior` | It is the thing wanted, but how the product behaves changes, or a recommended requirement does. Answers to questions usually go here too |
+| `finish` | The behavior is right; how it is built or looks is not |
 | `none` | Nothing to change. Only a question, only an impression, or an answer that takes what you proposed as it is |
 
 - If there are several and they go to different places, take the earliest stage. Redoing from there takes care of the rest.
@@ -38,4 +38,4 @@ cupola sort behavior -n 2 -c "\"15 minutes is short\": make it 30. \"The color i
 
 ## 3. Go on
 
-Follow the "Next" that `cupola sort` prints. `use-case`: change it, then cupola-prototype from step 3. `behavior`: cupola-behavior. `finish`: cupola-build from step 3.
+Follow the "Next" that `cupola sort` prints. `use-case`: cupola-prototype, for what changes. `behavior`: cupola-behavior. `finish`: cupola-build from step 2.

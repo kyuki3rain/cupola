@@ -33,6 +33,9 @@ export function measure(events: Event[]): Measures {
     const at = m.stages[state.stage];
     if (e.kind === "offer") at.offered++;
     if (e.kind === "request-changes") at.changes++;
+    // Recorded by mistake: nobody asked for it.
+    if (e.kind === "unsay" && state.unsorted.at(-1)?.kind === "request-changes")
+      m.stages[state.before?.stage ?? state.stage].changes--;
     if (e.kind === "ask") m.questions++;
     if (e.kind === "withdraw") m.withdrawn++;
     if (e.kind === "reopen") m.reopened++;

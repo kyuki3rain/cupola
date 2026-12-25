@@ -22,8 +22,8 @@ export function statusText({ state, merged, head, behind }: Standing, id: string
     return [
       t("**Waiting for agreement to the use cases (1/3)**", "**ユースケースの合意待ち（1/3）**"),
       t(
-        `Stand it up with \`cupola try ${id}\`, touch it, and see whether this is what you want. Its looks and details are still rough.`,
-        `\`cupola try ${id}\` で立てて触り、これが欲しいものかを見てください。見た目や細かい動きは、まだラフなままです。`,
+        `Touch it (\`.cupola/run.md\` on this branch says how, or ask the AI) and see whether this is what you want. Its looks and details are still rough.`,
+        `触って、これが欲しいものかを見てください（触り方は、このブランチの \`.cupola/run.md\` にあります。AI に頼んでもかまいません）。見た目や細かい動きは、まだラフなままです。`,
       ),
       t(
         "Reply with a review of this pull request (Comment / Approve / Request changes) or with `cupola review`. This pull request is only for touching: do not merge it.",
@@ -71,8 +71,8 @@ export function statusText({ state, merged, head, behind }: Standing, id: string
   return [
     t("**Waiting for agreement to the finish (3/3)**", "**仕上がりの合意待ち（3/3）**"),
     t(
-      `Touch the real thing with \`cupola try ${id}\`. All its tests pass.`,
-      `\`cupola try ${id}\` で本物を触ってください。テストは全部通っています。`,
+      `Touch the real thing (\`.cupola/run.md\` on this branch says how, or ask the AI). All its tests pass.`,
+      `本物を触ってください（触り方は、このブランチの \`.cupola/run.md\` にあります。AI に頼んでもかまいません）。テストは全部通っています。`,
     ),
     t(
       "Reply with a review of this pull request or with `cupola review`.",

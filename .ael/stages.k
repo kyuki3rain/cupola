@@ -36,7 +36,7 @@ ael.Requirement("loosen_with_consent") {
 ael.Requirement("tighten_silently") {
     title = "Changes that loosen nothing"
     statement = "A change that loosens no promise is not shown to people, but the epic goes back to the behavior stage to settle it again."
-    description = "Such as adding a missing test, making a promise stricter, or changing the wording."
+    description = "Such as making a promise stricter, or changing the wording. Linking one more test to a settled promise changes nothing about it, and needs no going back."
 }
 ael.Requirement("hole_found_late") {
     title = "Gaps found late"

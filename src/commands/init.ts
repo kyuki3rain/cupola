@@ -13,10 +13,7 @@ const start = (language: string) => {
   const note = (en: string, ja: string) => `# ${t(en, ja)}`;
   return `language: ${language}${" ".repeat(Math.max(1, 13 - language.length))}${note("what people read is written in this", "人が読むものを書く言語")}
 mode: local            ${note("local or github", "local か github")}
-driver: web            ${note("web (screens) / http (API) / stdio (commands)", "web（画面）/ http（API）/ stdio（コマンド）")}
-start: npm run dev     ${note("how to start it; web and http are given PORT in the environment", "立ち上げ方。web と http には環境変数 PORT を渡す")}
-# try: npm run dev     ${note("what cupola try stands up; start when left out", "cupola try で立てるもの。省くと start")}
-# test: npm test       ${note("the product's own tests; exit code 0 is a pass", "製品自身のテスト。終了コード 0 で通ったとみる")}
+# test: npm test       ${note("runs all of the product's tests; exit code 0 is a pass. The finish needs it", "製品のテストを全部流す。終了コード 0 で通ったとみる。仕上がりまでに要る")}
 # base: main           ${note("the branch epics start from and merge into; origin's default when left out", "エピックが始まり、マージされるブランチ。省くと origin の既定ブランチ")}
 `;
 };

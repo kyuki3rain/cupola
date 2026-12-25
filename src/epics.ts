@@ -2,8 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { baseOf, CONFIG, type Config, loadConfig } from "./config.ts";
-import { BEHAVIORS } from "./core/behavior.ts";
+import { baseOf, type Config, loadConfig } from "./config.ts";
 import { CASES, QUEUE, titleOf } from "./core/case.ts";
 import {
   branchOf,
@@ -16,6 +15,7 @@ import {
   folderOf,
   parseEpicId,
   prototypeOf,
+  RUN,
   scenariosFile,
   WORKTREES,
 } from "./core/epic.ts";
@@ -314,18 +314,17 @@ async function carry(ctx: Ctx, f: Facts, to: Place): Promise<void> {
   // What was agreed on, with what was put into the brief since.
   const agreed = to === "epic" && f.head !== f.state.useCase ? f.state.useCase : undefined;
   const from = agreed ?? f.tip;
-  // How the product is started was found out in the prototype; later each keeps its own.
-  const content = first ? await readAt(ctx, from, CONFIG) : undefined;
-  const config = content === undefined ? undefined : { content };
+  // How the product is touched was found out in the prototype; later each keeps its own.
+  const how = first ? await readAt(ctx, from, RUN) : undefined;
   const commit = await carryPaths(
     ctx.root,
     onto,
     from,
-    [BEHAVIORS, folderOf(f.epic)],
+    [folderOf(f.epic)],
     to === "epic"
       ? t("cupola: the use cases agreed on", "cupola: 合意したユースケース")
       : t("cupola: back to the use cases", "cupola: ユースケースに戻る"),
-    config ? [{ path: CONFIG, ...config }] : [],
+    how === undefined ? [] : [{ path: RUN, content: how }],
   );
   if (!(await moveBranch(ctx.root, branch, onto, commit))) throw new Moved(branch);
   // Its name is the same for whoever does this at once, or again after being cut off here.
