@@ -15,6 +15,19 @@ export interface Word {
 }
 const fileOf = (t: Tower) => join(t.store, "words.jsonl");
 
+/**
+ * フックに来た文から、人が打った言葉だけを残す。
+ * このフックは、裏で動くサブエージェントの報告や、別のセッションからの知らせでも動く。貼り付けた文も、本人の言葉とは限らない。
+ */
+export function spoken(prompt: string): string {
+  const own = prompt
+    .replace(/<pasted_content\b[^>]*>[\s\S]*?<\/pasted_content\b[^>]*>/g, "")
+    .replace(/<(system-reminder|ide_\w+)\b[^>]*>[\s\S]*?<\/\1>/g, "")
+    .trim();
+  const sent = /^(<(task-notification|agent-message|teammate-message|cross-session-message)\b|\[SYSTEM NOTIFICATION|Another Claude session sent)/;
+  return sent.test(own) ? "" : own;
+}
+
 export function hear(t: Tower, text: string, via: Word["via"], by?: string): void {
   if (text.trim() === "") return;
   mkdirSync(dirname(fileOf(t)), { recursive: true });

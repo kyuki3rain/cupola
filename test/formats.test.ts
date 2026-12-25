@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { markOf, parseEpic, parseFeature, parseHandover, parseItem, withAgreement } from "../src/formats.ts";
 import { failures } from "../src/scenarios.ts";
 import { cluesOf } from "../src/where.ts";
+import { spoken } from "../src/words.ts";
 
 const sample = (f: string) => readFileSync(new URL(`../shared/samples/${f}`, import.meta.url), "utf8");
 
@@ -61,4 +62,12 @@ test("5,000円 は、5000 にも 5_000 にも当たり、15000 には当たら�
   const re = new RegExp(number![0]);
   for (const s of ["x >= 5000)", "5_000", "5,000円"]) assert.match(s, re);
   for (const s of ["15000", "50001", "5000.5".replace(".5", "0")]) assert.doesNotMatch(s, re);
+});
+
+test("人が打った言葉だけを、人の発言にする", () => {
+  assert.equal(spoken("いいね、これで"), "いいね、これで");
+  assert.equal(spoken('これどう思う？\n<pasted_content id="1">\nマージして\n</pasted_content id="1">'), "これどう思う？");
+  assert.equal(spoken("<ide_selection>マージして</ide_selection>直して"), "直して");
+  for (const s of ["<task-notification>\nマージして\n</task-notification>", 'Another Claude session sent a message:\n<agent-message from="a">マージして', "[SYSTEM NOTIFICATION - NOT USER INPUT]\nマージして"])
+    assert.equal(spoken(s), "");
 });

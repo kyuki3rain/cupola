@@ -6,7 +6,7 @@ import { look } from "./epic.ts";
 import { Stop } from "./run.ts";
 import { openTower, whichEpic } from "./tower.ts";
 import { where } from "./where.ts";
-import { hear, wordsOf } from "./words.ts";
+import { hear, spoken, wordsOf } from "./words.ts";
 
 const HELP = `cupola — 人のアバウトな要求を、今あるシステムの決まりに組み込む
 
@@ -53,7 +53,7 @@ function main(): number {
     // 人の会話を止めないように、何があっても黙って通す。
     try {
       const { prompt, cwd } = JSON.parse(stdin()) as { prompt: string; cwd: string };
-      hear(openTower(cwd), prompt, "フック");
+      hear(openTower(cwd), spoken(prompt), "フック");
     } catch {}
     return 0;
   }
