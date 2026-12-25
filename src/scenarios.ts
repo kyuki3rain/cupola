@@ -16,14 +16,14 @@ export interface Turn {
   scenarios: Kept[];
 }
 
-/** どの場所に、どのシナリオを流すか。プロジェクト名のタグがあれば、そのプロジェクトだけ。 */
+/** どの場所に、どのシナリオを流すか。プロジェクトの名前か場所の id のタグがあれば、そこだけ。 */
 export function turnsOf(tower: Tower, sides: Runnable[], features: Kept[]): Turn[] {
-  const names = new Set(tower.projects.map((p) => p.name));
+  const names = new Set([...tower.projects.map((p) => p.name), ...sides.flatMap((s) => s.now.places.map((p) => p.id))]);
   return sides.flatMap((side) =>
     side.now.places.flatMap((p) => {
       const scenarios = features.filter((s) => {
         const only = s.tags.filter((x) => names.has(x));
-        return s.tags.some((x) => p.rules.includes(x)) && (only.length === 0 || only.includes(side.project.name));
+        return s.tags.some((x) => p.rules.includes(x)) && (only.length === 0 || only.includes(side.project.name) || only.includes(p.id));
       });
       return scenarios.length ? [{ side, place: p.id, scenarios }] : [];
     }),
@@ -96,7 +96,7 @@ export function runAll(tower: Tower, tree: string, sides: Runnable[], log: strin
       const r = shell(side.project.scenarios, side.dir, { CUPOLA_FEATURES: features, CUPOLA_PLACE: place, CUPOLA_REPORT: report });
       appendFileSync(log, `\n# ${where}\n${r.out}\n`);
       if (!existsSync(report)) {
-        fail(`${where}: 結果のファイル（CUPOLA_REPORT）ができていません\n${tail(r.out, 15)}`);
+        fail(`${where}: 結果のファイル（CUPOLA_REPORT）ができていません${side.project.setup ? `（準備がまだなら、${side.dir} で ${side.project.setup}）` : ""}\n${tail(r.out, 15)}`);
         continue;
       }
       const bad = failures(JSON.parse(readFileSync(report, "utf8")), scenarios);

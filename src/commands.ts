@@ -237,6 +237,12 @@ function mustHaveSaid(t: Tower, words: string, after?: string): void {
 
 // ---- 組み込む
 
+/** 題名にする。長ければ、区切りの良い所まで。 */
+const shorten = (s: string) => {
+  const one = s.split("。")[0]!;
+  return one.length <= 24 ? one : (one.split("、")[0] ?? one).slice(0, 24);
+};
+
 /** 引き継ぎテキストの、タグの付いたシナリオを features へ、id の付いた決定を AEL へ写す。考える所は無いので機械でする。 */
 export function weave(t: Tower, epic: string, say: Say): void {
   const l = look(t, epic);
@@ -251,19 +257,18 @@ export function weave(t: Tower, epic: string, say: Say): void {
     lines.splice(at.lines[0] - 1, at.lines[1] - at.lines[0] + 1, ...block);
     writeFileSync(join(dir, at.file), `${lines.join("\n").trimEnd()}\n`);
   };
+  const bare = l.handover.scenarios.filter((s) => !s.tags.some((x) => rules.has(x)));
+  if (bare.length)
+    throw new Stop(`まだ何も写していません。先に、AEL に決まりを書き、これらのシナリオに決まりのタグ（@決まりの id）を付けてください: ${bare.map((s) => `「${s.name}」`).join("")}`);
   const governed = new Set<string>();
   for (const s of l.handover.scenarios) {
     const tags = s.tags.filter((x) => rules.has(x));
     for (const x of tags) governed.add(x);
     const kept = same(s.name);
-    if (tags.length === 0) {
-      if (!kept) say(`✗ シナリオ「${s.name}」に、決まりのタグ（@決まりの id）を付けてください`);
-      continue;
-    }
     const block = [...text.slice(s.lines[0] - 1, s.lines[1]).join("\n").trimEnd().split("\n"), ""];
     if (kept) replace(kept, block);
     else {
-      const file = `${tags[0]}.feature`;
+      const file = featuresIn(l.tree).find((f) => f.tags.includes(tags[0]!))?.file ?? `${tags[0]}.feature`;
       const now = existsSync(join(dir, file)) ? readFileSync(join(dir, file), "utf8").trimEnd() : `# language: ja\n機能: ${rules.get(tags[0]!)!.title}`;
       writeFileSync(join(dir, file), `${now}\n\n${block.join("\n")}`);
       say(`写しました: シナリオ「${s.name}」 → ${file}`);
@@ -277,19 +282,21 @@ export function weave(t: Tower, epic: string, say: Say): void {
     }
   }
   const kcl = (s: string) => JSON.stringify(s).replace(/\$/g, "$$$$");
-  for (const i of [...l.handover.requirements, ...l.handover.looks, ...l.handover.decisions]) {
+  for (const i of [...l.handover.decisions, ...l.handover.looks, ...l.handover.requirements]) {
     if (!i.to || i.to === "なし" || rules.has(i.to)) continue;
     if (!/^[a-z][a-z0-9_]*$/.test(i.to)) throw new Stop(`決定の id は英小文字と _ で書いてください: ${i.to}`);
+    if (l.sides.some((s) => s.now.decisions.some((d) => d.id === i.to))) continue;
+    for (const x of i.over ?? []) if (!rules.has(x)) throw new Stop(`決定 ${i.to} が効く決まり ${x} が AEL にありません`);
     for (const s of l.sides) {
-      const over = [...governed].filter((g) => s.now.rules.some((r) => r.id === g));
-      if (over.length === 0 || s.now.decisions.some((d) => d.id === i.to)) continue;
+      const over = (i.over ?? [...governed]).filter((g) => s.now.rules.some((r) => r.id === g));
+      if (over.length === 0) continue;
       const file = join(s.dir, ".ael/decisions.k");
       const now = existsSync(file) ? readFileSync(file, "utf8") : "import ael.ref\nimport ext.decided\n";
       if (now.includes(`decided.Decided(${kcl(i.to)})`)) continue;
       writeFileSync(
         file,
         `${now.trimEnd()}\n\ndecided.Decided(${kcl(i.to)}) {
-    title = ${kcl(i.text.replace(/。$/, "").slice(0, 30))}
+    title = ${kcl(shorten(i.text))}
     statement = ${kcl(i.text)}
     rationale = ${kcl(i.by === "人" ? "理由は聞いていない。" : i.because)}
     by = ${kcl(i.by)}${i.by === "人" ? `\n    words = ${kcl(i.because)}` : ""}

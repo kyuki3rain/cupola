@@ -1,5 +1,5 @@
 /** AEL の道具を動かして、決まり、場所、決定を読む。 */
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findUp } from "./tower.ts";
@@ -169,11 +169,24 @@ export function codeOf(dir: string, ids: string[]): { found: Bound[]; lost: stri
     end_line: number;
     body?: string;
   }
-  const y = JSON.parse(r.out) as Record<"resolved_anchors" | "unresolved_anchors" | "snippets", Anchor[] | undefined>;
+  const y = JSON.parse(r.out) as Record<"resolved_anchors" | "unresolved_anchors" | "snippets", Anchor[] | undefined> & {
+    impl_bindings?: Record<string, { code?: { kind: string; path?: string }[] }>;
+  };
+  // ファイルごとのひも付けは、AEL がどちらの一覧にも出さない。AEL が読めない言語では、これだけが頼り。
+  const files = ids.flatMap((id) =>
+    keys.flatMap((k) => (k.endsWith(`.${id}`) ? (y.impl_bindings?.[k]?.code ?? []) : [])).flatMap((c) => (c.kind === "file" && c.path ? [{ id, path: c.path }] : [])),
+  );
+  const there = files.filter((f) => existsSync(join(dir, f.path)));
   const mine = (all: Anchor[] | undefined) => (all ?? []).filter((a) => ids.includes(a.entity.id));
   return {
-    found: mine(y.resolved_anchors).map((a) => ({ place: a.entity.id, file: a.file, from: a.start_line, to: a.end_line })),
-    lost: mine(y.unresolved_anchors).map((a) => `${a.entity.id}（${a.anchor}）`),
-    bodies: mine(y.snippets).map((a) => a.body ?? ""),
+    found: [
+      ...mine(y.resolved_anchors).map((a) => ({ place: a.entity.id, file: a.file, from: a.start_line, to: a.end_line })),
+      ...there.map((f) => ({ place: f.id, file: f.path, from: 1, to: readFileSync(join(dir, f.path), "utf8").split("\n").length })),
+    ],
+    lost: [
+      ...mine(y.unresolved_anchors).map((a) => `${a.entity.id}（${a.anchor}）`),
+      ...files.filter((f) => !there.includes(f)).map((f) => `${f.id}（${f.path}）`),
+    ],
+    bodies: [...mine(y.snippets).map((a) => a.body ?? ""), ...there.map((f) => readFileSync(join(dir, f.path), "utf8"))],
   };
 }

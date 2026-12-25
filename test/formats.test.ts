@@ -26,6 +26,8 @@ test("人の決定には引用、AI の決定には理由が要る", () => {
     because: "『無料』って出して",
     to: "free",
   });
+  const over = parseItem("[AI] 赤にする。 （理由: 目立つ（多分）） → red（line, cart）");
+  assert.deepEqual(typeof over === "object" && [over.because, over.to, over.over], ["目立つ（多分）", "red", ["line", "cart"]]);
 });
 
 test("合意の印は、見えるものが変わった時だけ変わる", () => {

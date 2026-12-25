@@ -31,7 +31,7 @@ test("二周目: 人の決定、頼まれていないシナリオ、ほかのプ
   const nextDir = ".cupola/epics/1-member-line";
   put(next, {
     [`${nextDir}/epic.md`]: "# 会員も1,000円から\n\n- ケース: 1\n- 対象: web\n- モデル: かかる\n\n## すること\n\n- [人] 会員も1,000円からにする。 「会員も1,000円から」\n",
-    [`${nextDir}/handover.feature`]: `# language: ja\n機能: 会員も1,000円から\n\n  要件:\n  - [人] 会員も1,000円から無料。 「会員も1,000円から」 → shipping_fee\n\n  深掘り:\n  - 無い: 無い\n\n  @shipping_fee\n  シナリオ: 会員は1,000円から無料\n    前提 会員が1,000円買う\n    ならば 送料は0円\n`,
+    [`${nextDir}/handover.feature`]: `# language: ja\n機能: 会員も1,000円から\n\n  要件:\n  - [AI] 会員も1,000円から無料。 （理由: ケースの通り） → shipping_fee\n\n  深掘り:\n  - 無い: 無い\n\n  @shipping_fee\n  シナリオ: 会員は1,000円から無料\n    前提 会員が1,000円買う\n    ならば 送料は0円\n`,
   });
   ok(tower, ["hear", "会員も1,000円からにして。これでいい"]);
   todo(/合意を cupola agree/);

@@ -9,8 +9,10 @@ export interface Item {
   text: string;
   /** 人なら本人の言葉、AI なら理由。 */
   because: string;
-  /** `→` の後ろ。 */
+  /** `→` の後ろの、決定の id。 */
   to?: string;
+  /** `→ id（決まり、決まり）` の、その決定が効く決まり。 */
+  over?: string[];
 }
 export interface Epic {
   title: string;
@@ -68,7 +70,14 @@ export function parseItem(line: string): Item | string {
   if (!tail) return by === "人" ? "最後に本人の言葉を「」で書いてください（中のかぎかっこは『』）" : "最後に（理由: …）を書いてください";
   const text = rest.slice(0, tail.index).trim();
   if (text === "" || tail[1]!.trim() === "") return "決めたことと、言葉や理由の両方が要ります";
-  return { by, text, because: tail[1]!.trim(), ...(arrow ? { to: arrow[1]!.trim() } : {}) };
+  const to = arrow && /^(.+?)\s*(?:[（(](.+)[）)])?$/.exec(arrow[1]!.trim());
+  return {
+    by,
+    text,
+    because: tail[1]!.trim(),
+    ...(to ? { to: to[1]! } : {}),
+    ...(to?.[2] ? { over: to[2].split(/[,、\s]+/).filter(Boolean) } : {}),
+  };
 }
 
 /** 見出しごとの箇条書き。`heading` は見出しなら名前を返す。 */

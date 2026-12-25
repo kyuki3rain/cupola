@@ -6,6 +6,7 @@
 
 - 同じ決まりを複数の場所で使うなら、まず一つの部品にできないかを考える。言語やリポジトリが違ってできなければ、別々に書き、全部の場所で同じシナリオを通す。
 - 決まりの文とシナリオ（`.ael/` と `.cupola/features/`）を変えない。合わないと思ったら、止めて理由を返す。変えてよいのは、`impl.Bind` の `code` と、新しい場所の `Operation` だけ。
+- 部品に切り出したら、使う場所の `code` に部品も足す。
 - シナリオに無い機能を足さない。関係の無い行（整形、改行コード、名前）を変えない。
 - 検査を弱めて通さない（lint の ignore、テストの skip、並列数やタイムアウトの変更）。今あるテストが落ちたら、引き継ぎテキストに「今のテスト…を変える」とあるものだけを直し、ほかは製品を直す。
 
@@ -23,10 +24,11 @@
 
 ```yaml
 setup: npm ci
-scenarios: npx cucumber-js "$CUPOLA_FEATURES" --import scenarios/steps.ts --format json:"$CUPOLA_REPORT"
+scenarios: node_modules/.bin/cucumber-js "$CUPOLA_FEATURES" --import scenarios/steps.ts --format json:"$CUPOLA_REPORT"
 ```
 
-- cucumber-js 以外でも同じ形。pytest-bdd は `scenarios(os.environ["CUPOLA_FEATURES"])` と `--cucumberjson="$CUPOLA_REPORT"`。godog は `Paths` と `Format: "cucumber:<ファイル>"`。
+- `npx` で呼ばない。入っていない時に、同じ名前の別のパッケージを取ってくる。
+- cucumber-js 以外でも同じ形。Ruby は `bundle exec cucumber --publish-quiet "$CUPOLA_FEATURES" --require scenarios --format json --out "$CUPOLA_REPORT"`。pytest-bdd は `scenarios(os.environ["CUPOLA_FEATURES"])` と `--cucumberjson="$CUPOLA_REPORT"`。godog は `Paths` と `Format: "cucumber:<ファイル>"`。
 - behave は、シナリオと同じフォルダの `steps/` を探すので、フォルダを写してから流す。
 - 決まりのタグが pytest の知らない印と警告されたら、`pytest_bdd_apply_tag` で受ける。
 
