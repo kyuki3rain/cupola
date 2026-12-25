@@ -38,7 +38,7 @@ For people
   merge [epic]                         merge an epic whose finish was agreed on into the base branch
   status [epic]                        see where things stand and what comes next
 
-For the AI (in the epic's worktree)
+For the AI (in the epic's worktree; elsewhere name the epic with -e <epic>)
   epic <case number> <short name>      make the epic's branches and the prototype's worktree
   epic                                 make an epic of the scenarios written there
   wait [epic]                          offer a version and wait for people (run it again when the time is up)
@@ -63,7 +63,7 @@ For the AI (in the epic's worktree)
   merge [エピック]                       仕上がりに合意したエピックをベースブランチにマージする
   status [エピック]                      今どこで、次は何かを見る
 
-AI が使うもの（エピックのワークツリーで）
+AI が使うもの（エピックのワークツリーで。ほかの場所では -e <エピック> を付ける）
   epic <ケース番号> <短い名前>            エピックのブランチとプロトタイプのワークツリーを作る
   epic                                 そこに書いたシナリオをエピックにする
   wait [エピック]                        バージョンを出し、人を待つ（タイムアウトしたら、もう一度）

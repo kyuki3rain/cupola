@@ -21,13 +21,13 @@ They are the product's own tests, in its language, its tools and its style; with
 - **What is not modelled:** an ordinary test for each, from its text in AEL. List it in `verified_by` in place of the `impl.Gap`, then `quintael pin`. Where something must hold of a calculation, try it with many values, large ones and fractions too.
 - Tests never send anything outside, and make time go on by themselves. Give each a time limit.
 
-See them **fail for the right reason** before building. A test that was there before and now fails is changed only if a person agreed to what changed; otherwise go back and ask.
+See them **fail for the right reason** before building (put in empty functions first, so that it is not only that nothing is there). A test that was there before and now fails is changed only if a person agreed to what changed; otherwise go back and ask.
 
 ## 2. Build
 
 Follow the project's rules (CLAUDE.md, or else the code around it). Build test by test until all pass, then put the construction right while they keep passing. Do not hard-code values from the tests, loosen one, or add what no case needs.
 
-If something turns out not to be settled, do not decide it: `cupola reopen -c "reason"` and work it out with cupola-behavior. Only the ways to verify may be added after settling; Cupola stops when the behavior or a model changed.
+If something turns out not to be settled and it changes the experience, do not decide it: `cupola reopen -c "reason"` and work it out with cupola-behavior. What is rare and easily undone goes into the brief instead. Only the ways to verify may be added after settling; Cupola stops when the behavior or a model changed.
 
 ## 3. Check it
 

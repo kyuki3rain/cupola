@@ -37,7 +37,7 @@ How a product is stood up and touched is the project's own, in `.cupola/run.md`.
 cupola wait      # does not return until there is a reply: run it in the background
 ```
 
-Once it says it is waiting for the agreement, stand the prototype up and tell the person: where to touch it, the scenarios to go through with the requirements beneath, first those that must be answered, and the line `cupola review … -a <version>` it printed (leave that out while they reply in the conversation). Add no commits while waiting.
+Once it says it is waiting for the agreement, stand the prototype up and tell the person: where to touch it, the scenarios to go through with the requirements beneath, first those that must be answered, and the line `cupola review … -a <version>` it printed (leave that out while they reply in the conversation). From the second time on, tell only what changed. Add no commits while waiting.
 
 **When they reply in the conversation, record their exact words with `cupola review`**: "nice" is `-a <version>`, with `-c` only for words that say more than yes; "just fix …" is `-r -c "…"`, praise with a change asked for too. If you cannot tell which it is, ask. If only something about a tool was recorded by mistake, take it back with `cupola unsay`.
 

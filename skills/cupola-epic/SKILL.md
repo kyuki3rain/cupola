@@ -12,7 +12,7 @@ An epic goes case → **use cases** (is this what is wanted? agreed on by touchi
 
 ## Argument
 
-The number of the case (optional; in GitHub mode, of the Issue). Without it, go down the queue and take the first case that has no epic yet (local mode: `.cupola/queue.md`; GitHub mode: the board; whether it has one: `git branch -a --list "*epic/<number>-*"`). Ask only when that does not settle it.
+The number of the case (optional; in GitHub mode, of the Issue). Without it, go down the queue and take the first case that has no epic yet (local mode: `.cupola/queue.md`; GitHub mode: the board; it has one if `.cupola/epics/<number>-*` is there, or `git branch -a --list "*epic/<number>-*"` lists a branch). Ask only when that does not settle it.
 
 ## Steps
 
