@@ -328,16 +328,17 @@ ${l.sides.map((s) => `- ${s.project.name}: ${s.dir}`).join("\n")}
 ${l.epic.does.map((i) => `- する: ${i.text}`).join("\n")}
 ${l.epic.doesNot.map((i) => `- しない: ${i.text}`).join("\n")}
 `);
+  const told = new Set(l.handover ? [...l.handover.requirements, ...l.handover.looks, ...l.handover.decisions].map((i) => i.to) : []);
   if (l.handover) say(`## 合意したこと（${h}）\n\n${readFileSync(h, "utf8").trim()}\n`);
   for (const s of l.sides) {
-    say(`## ${s.project.name} の決まり\n`);
+    say(`## ${s.project.name} の決まりと、前からある決定\n`);
     for (const r of s.now.rules.filter((r) => used.has(r.id))) say(`- ${r.id}: ${r.text.split("\n").slice(1).join(" ")}`);
-    for (const d of s.now.decisions.filter((d) => d.rules.some((r) => used.has(r)))) say(`- 決定 [${d.by ?? "?"}] ${d.id}: ${d.statement}`);
-    say(`\nこの決まりを使う場所と、そこで通すシナリオ:\n`);
+    for (const d of s.now.decisions.filter((d) => d.rules.some((r) => used.has(r)) && !told.has(d.id))) say(`- 決定 [${d.by ?? "?"}] ${d.id}: ${d.statement}`);
+    say(`\nこの決まりを使う場所。場所ごとに、そこの決まりのシナリオを cupola test が流す:\n`);
     for (const turn of turnsOf(l.tower, [s], l.features).filter((x) => x.scenarios.some((c) => c.tags.some((g) => used.has(g))))) {
       const p = s.now.places.find((p) => p.id === turn.place)!;
       say(`- ${p.id}「${p.title}」${p.anchors.join("、") || "（まだコードが無い。作ったら impl.Bind で code をつなぐ）"}`);
-      say(`  ${p.rules.join("、")}: ${turn.scenarios.map((c) => c.name).join(" / ")}`);
+      say(`  ${p.rules.join("、")}（シナリオ ${turn.scenarios.length} 件）`);
     }
     say(`\n- 今ある部品を探す: cupola where <言葉>\n- 直す前にファイルの決まりを見る: ael contract <ファイル>`);
     say(`- シナリオを流すコマンド: ${s.project.scenarios ?? "まだ無い。仕組みを作り、.cupola/config.yaml の scenarios に書く"}`);

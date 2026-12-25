@@ -18,6 +18,9 @@ export type Clue = [pattern: string, name: string];
 export const isDoc = (f: string) => /\.(md|mdx|txt|rst|adoc)$/i.test(f);
 export const isTest = (f: string) => /(^|\/)(tests?|spec|specs|scenarios|features|__tests__)\/|[._-](test|spec|steps)\.|(^|\/)test_/.test(f);
 
+/** 部品を読み込むだけの行と、コメント。 */
+export const isImport = (h: Hit) => /^(import|export .* from|from|use|require|package|#|\/\/|\/?\*)/.test(h.text);
+
 /** 5000 を、5,000 や 5_000 とも当てる。 */
 const numberClue = (n: string): Clue => [`(^|[^0-9._,])${n.replace(/\B(?=(\d{3})+$)/g, "[_,]?")}([^0-9]|$)`, n];
 const escape = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -43,7 +46,7 @@ function likesOf(dir: string, bodies: string[], loose: (hits: Hit[]) => Hit[]): 
   const sets = bodies.map((b) => new Set(b.match(/[A-Za-z_][A-Za-z0-9_]{4,}/g) ?? []));
   const names = [...new Set(sets.flatMap((s) => [...s]))].filter((n) => sets.length < 2 || sets.filter((s) => s.has(n)).length >= 2);
   if (names.length === 0) return [];
-  const hits = loose(search(dir, names.map((n) => [n, n]))).filter((h) => !isDoc(h.file) && !isTest(h.file));
+  const hits = loose(search(dir, names.map((n) => [n, n]))).filter((h) => !isDoc(h.file) && !isTest(h.file) && !isImport(h));
   const inLine = (h: Hit) => names.filter((n) => new RegExp(`(^|\\W)${n}(\\W|$)`).test(h.text));
   const at = hits.map((h) => ({ file: h.file, line: h.line, names: inLine(h) })).filter((h) => h.names.length);
   const often = new Map(names.map((n) => [n, at.filter((h) => h.names.includes(n)).length]));
@@ -108,6 +111,8 @@ export function where(t: Tower, words: string[]): string[] {
     const decisions = seen.flatMap((s) => s.model.decisions).filter((d) => d.rules.includes(id));
     for (const l of new Set(decisions.map((d) => `  決定 [${d.by ?? "?"}] ${d.id}: ${d.statement}${d.words ? ` 「${d.words}」` : ""}`))) out.push(l);
   }
+  for (const w of words.filter((w) => !ids.includes(w)))
+    for (const l of new Set(seen.flatMap((s) => s.model.rules).filter((r) => r.text.includes(w)).map((r) => `決まり ${r.id}: ${r.text.split("\n").slice(1).join(" ")}`))) out.push(l);
   for (const s of seen) {
     const { found, lost } = codeOf(s.dir, s.model.places.filter((p) => p.rules.some((r) => ids.includes(r))).map((p) => p.id));
     for (const l of found) out.push(`  場所 ${s.project.name} の ${l.place}（${l.file}:${l.from}-${l.to}）`);

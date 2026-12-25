@@ -17,7 +17,7 @@ import {
 import { git, run } from "./run.ts";
 import { lastRun } from "./scenarios.ts";
 import { forkOf, homeOf, isOpen, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
-import { isDoc, isTest, looseOf } from "./where.ts";
+import { isDoc, isImport, isTest, looseOf } from "./where.ts";
 import { saidIn, wordsOf } from "./words.ts";
 
 export const STAGES = ["触る", "組み込む", "深掘りする", "作り直す", "仕上げる"] as const;
@@ -350,19 +350,28 @@ function sizes(s: Side): string[] {
   return files.length ? [`${s.project.name} で変わった所: ${files.map(([a, d, f]) => `${f} +${a} -${d}`).join("、")}`] : [];
 }
 
-/** この変更で足した行のうち、決まりに触れていそうなのに、どの場所にも入っていないもの。 */
-function strays(s: Side, features: Kept[]): string[] {
-  const added = new Set<string>();
+/** この変更で足した行と、消した所のすぐ後の行。 */
+function movedLines(s: Side): Set<string> {
+  const moved = new Set<string>();
   let file = "";
   let line = 0;
   for (const l of git(s.dir, "diff", "-U0", "--relative", s.fork).split("\n")) {
     if (l.startsWith("+++ ")) file = l.slice(6);
-    else if (l.startsWith("@@")) line = Number(/\+(\d+)/.exec(l)?.[1]);
-    else if (l.startsWith("+")) added.add(`${file}:${line++}`);
+    else if (l.startsWith("@@")) {
+      line = Number(/\+(\d+)/.exec(l)?.[1]);
+      moved.add(`${file}:${line}`);
+    }
+    else if (l.startsWith("+")) moved.add(`${file}:${line++}`);
   }
+  return moved;
+}
+
+/** この変更で足した行のうち、決まりに触れていそうなのに、どの場所にも入っていないもの。 */
+function strays(s: Side, features: Kept[]): string[] {
+  const added = movedLines(s);
   const { hits, likes } = looseOf(s.dir, s.now, s.now.rules, features);
   const loose = [
-    ...hits.filter((h) => added.has(`${h.file}:${h.line}`) && !isTest(h.file) && !isDoc(h.file) && !/^(import|export .* from|from|use|require|package|#|\/\/|\/?\*)/.test(h.text)).map((h) => `${h.file}:${h.line}（${h.clue}）`),
+    ...hits.filter((h) => added.has(`${h.file}:${h.line}`) && !isTest(h.file) && !isDoc(h.file) && !isImport(h)).map((h) => `${h.file}:${h.line}（${h.clue}）`),
     ...likes.filter((l) => l.lines.filter((n) => added.has(`${l.file}:${n}`)).length * 2 > l.lines.length).map((l) => `${l.file}:${l.from}-${l.to}（${l.names.slice(0, 4).join("、")}）`),
   ];
   return loose.length
@@ -371,8 +380,11 @@ function strays(s: Side, features: Kept[]): string[] {
 }
 
 function touchedPlaces(s: Side): string[] {
-  const files = new Set(changedFiles(s));
-  return codeOf(s.dir, s.now.places.map((p) => p.id)).found
-    .filter((l) => files.has(l.file))
-    .map((l) => `${s.project.name}/${l.file} には決まりの場所 ${l.place} があります。決まりが変わるなら「モデル: かかる」です`);
+  const moved = [...movedLines(s)].map((m) => m.split(":") as [string, string]);
+  const places = codeOf(s.dir, s.now.places.map((p) => p.id))
+    .found.filter((l) => moved.some(([f, n]) => f === l.file && Number(n) >= l.from && Number(n) <= l.to))
+    .map((l) => l.place);
+  return places.length
+    ? [`${s.project.name} の、決まりを使う場所を直しています（${[...new Set(places)].join("、")}）。決まりが変わるなら「モデル: かかる」です`]
+    : [];
 }

@@ -34,4 +34,6 @@ scenarios: node_modules/.bin/cucumber-js "$CUPOLA_FEATURES" --import scenarios/s
 
 ## 終わりに
 
-`ael pin`、`cupola test`、`cupola check` の順に通し、変わったファイルと、迷って決めたことを返す。
+`ael pin`、`cupola test`、`cupola check` の順に通し、エピックの枝（`epic/…`）にコミットする。変わったファイルと、迷って決めたことを返す。
+
+`ael check` を直に打つと、コミットの前は `spec/readonly` のエラーが出る。コミットすれば消えるので、気にしない。
