@@ -20,8 +20,10 @@ const HELP = `cupola — 人のアバウトな要求を、今あるシステム�
   try [エピック]                       捨てるための置き場所を作る
   agree [エピック] "<人の言葉>"         触って合意したことに、合意の印を付ける
   check [エピック]                     今の段で足りない所。あれば終了コード 1
+  weave [エピック]                     タグの付いたシナリオと、id の付いた決定を写す
   build [エピック]                     プロトタイプを捨て、作る AI に渡す物を出す
   test [エピック]                      決まりを使う全部の場所にシナリオを流し、テストを流す
+  test --all                          エピックと関係なく、今の全部を流す（CI で使う）
   merge [エピック] "<人の言葉>"         ベースブランチにマージして片付ける
 
   hear "<言葉>" [--by 名前]            フックで拾えない人の言葉を記録する
@@ -90,10 +92,14 @@ function main(): number {
       for (const line of report(l)) say(line);
       return l.todo.length ? 1 : 0;
     }
+    case "weave":
+      run.weave(t, whichEpic(t, args[0]), say);
+      return 0;
     case "build":
       run.build(t, whichEpic(t, args[0]), say);
       return 0;
     case "test":
+      if (args[0] === "--all") return run.testAll(t, say) ? 0 : 1;
       return run.test(t, whichEpic(t, args[0]), say) ? 0 : 1;
     case "merge":
       run.merge(t, ...epicAndWords(t), say);

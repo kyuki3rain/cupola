@@ -49,14 +49,14 @@ test("シナリオの行は、タグから次の手前まで", () => {
 
 test("流れていないシナリオと、定義の無いステップは落ちたと数える", () => {
   const passed = { result: { status: "passed" } };
-  const report = [{ elements: [{ name: "一", steps: [passed] }, { name: "二", steps: [passed, { result: { status: "undefined" } }] }, { name: "三 -- @1.1 例", steps: [passed] }, { name: "五", steps: [] }] }];
-  const bad = failures(report, ["一", "二", "三", "四", "五"].map((name) => ({ name })));
-  assert.deepEqual(bad, ["二: undefined", "四: 流れていません", "五: ステップの定義がありません"]);
+  const report = [{ elements: [{ name: "一", steps: [passed] }, { name: "二", steps: [passed, { result: { status: "undefined" } }] }, { name: "三 -- @1.1 例", steps: [passed] }, { name: "五", steps: [] }, { name: "六", steps: [passed] }] }];
+  const bad = failures(report, ["一", "二", "三", "四", "五", "六"].map((name) => ({ name, count: name === "六" ? 2 : 1 })));
+  assert.deepEqual(bad, ["二: undefined", "四: 流れていません", "五: 1 ステップのうち 0 しか流れていません（ステップの定義が無い？）", "六: 2 ステップのうち 1 しか流れていません（ステップの定義が無い？）"]);
 });
 
 test("5,000円 は、5000 にも 5_000 にも当たり、15000 には当たらない", () => {
   const [, number] = cluesOf("shipping_fee", ["5,000円以上で無料"]);
-  const re = new RegExp(number!);
+  const re = new RegExp(number![0]);
   for (const s of ["x >= 5000)", "5_000", "5,000円"]) assert.match(s, re);
   for (const s of ["15000", "50001", "5000.5".replace(".5", "0")]) assert.doesNotMatch(s, re);
 });

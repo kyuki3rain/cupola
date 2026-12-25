@@ -1,12 +1,12 @@
 /** 同じ決まりのシナリオを、その決まりを使う全部の場所に流す。 */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Side } from "./epic.ts";
 import { FEATURES, featuresIn, type Kept } from "./features.ts";
 import { plain } from "./formats.ts";
-import { git, run, shell } from "./run.ts";
+import { git, run, shell, tail } from "./run.ts";
 import type { Tower } from "./tower.ts";
 
 type Runnable = Pick<Side, "project" | "dir" | "now">;
@@ -43,23 +43,40 @@ function cut(tree: string, scenarios: Kept[], to: string): void {
 }
 
 interface Report {
-  elements?: { type?: string; name: string; steps?: { result?: { status?: string; error_message?: string | string[] } }[] }[];
+  elements?: { type?: string; name: string; steps?: { hidden?: boolean; result?: { status?: string; error_message?: string | string[] } }[] }[];
+}
+
+/** 失敗の訳から、何が違ったかの分かる所だけを残す。 */
+function gist(message: string): string {
+  const lines = message.replace(/\x1b\[[0-9;]*m/g, "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim());
+  const kept = /^Traceback|\bconftest\.py\b|^\w+ = <function/m.test(message) ? lines.slice(-6) : lines.filter((l) => !/^\s+at /.test(l)).slice(0, 8);
+  return kept.map((l) => `\n      ${l}`).join("");
 }
 
 /** Cucumber の JSON から、通らなかったシナリオとその訳を拾う。 */
-export function failures(report: unknown, scenarios: { name: string }[]): string[] {
-  const ran = (Array.isArray(report) ? (report as Report[]) : []).flatMap((f) => f.elements ?? []).filter((e) => e.type !== "background");
+export function failures(report: unknown, scenarios: { name: string; count: number }[]): string[] {
+  const all = (Array.isArray(report) ? (report as Report[]) : []).flatMap((f) => f.elements ?? []);
+  const ran = all.filter((e) => e.type !== "background");
+  // 背景を別の要素に分ける道具では、すぐ前の背景のステップも足して数える。
+  const before = new Map(ran.map((e) => [e, all[all.indexOf(e) - 1]?.type === "background" ? (all[all.indexOf(e) - 1]?.steps?.length ?? 0) : 0]));
   return scenarios.flatMap((s) => {
     const mine = ran.filter((e) => plain(e.name) === plain(s.name) || plain(e.name).startsWith(`${plain(s.name)}--@`));
     if (mine.length === 0) return [`${s.name}: 流れていません`];
-    const bad = mine.flatMap((e) => (e.steps?.length ? e.steps : [{}])).find((p) => p.result?.status !== "passed");
-    if (!bad) return [];
-    const why = [bad.result?.error_message ?? ""].flat().join("\n").trim().split("\n")[0];
-    return [`${s.name}: ${bad.result?.status ?? "ステップの定義がありません"}${why ? `（${why}）` : ""}`];
+    return mine.flatMap((e) => {
+      const as = mine.length > 1 ? `${s.name}（${mine.indexOf(e) + 1}つ目の例）` : s.name;
+      const bad = (e.steps ?? []).find((p) => p.result?.status !== "passed");
+      if (bad) return [`${as}: ${bad.result?.status ?? "結果がありません"}${gist([bad.result?.error_message ?? ""].flat().join("\n"))}`];
+      // 定義の無いステップを、報告に書かずに黙って落とす道具がある（pytest-bdd）。
+      const ran = (e.steps ?? []).filter((p) => !p.hidden).length + (before.get(e) ?? 0);
+      return ran < s.count ? [`${as}: ${s.count} ステップのうち ${ran} しか流れていません（ステップの定義が無い？）`] : [];
+    });
   });
 }
 
-export function runAll(tower: Tower, tree: string, sides: Runnable[], say: (line: string) => void): boolean {
+/** コマンドの出力は `log` に残し、落ちた時だけ終わりの方を見せる。 */
+export function runAll(tower: Tower, tree: string, sides: Runnable[], log: string, say: (line: string) => void): boolean {
+  mkdirSync(dirname(log), { recursive: true });
+  writeFileSync(log, "");
   let ok = true;
   const fail = (line: string) => {
     ok = false;
@@ -76,13 +93,15 @@ export function runAll(tower: Tower, tree: string, sides: Runnable[], say: (line
       const features = join(tmp, "features");
       const report = join(tmp, "report.json");
       cut(tree, scenarios, features);
-      shell(side.project.scenarios, side.dir, { CUPOLA_FEATURES: features, CUPOLA_PLACE: place, CUPOLA_REPORT: report });
+      const r = shell(side.project.scenarios, side.dir, { CUPOLA_FEATURES: features, CUPOLA_PLACE: place, CUPOLA_REPORT: report });
+      appendFileSync(log, `\n# ${where}\n${r.out}\n`);
       if (!existsSync(report)) {
-        fail(`${where}: 結果のファイル（CUPOLA_REPORT）ができていません`);
+        fail(`${where}: 結果のファイル（CUPOLA_REPORT）ができていません\n${tail(r.out, 15)}`);
         continue;
       }
       const bad = failures(JSON.parse(readFileSync(report, "utf8")), scenarios);
       if (bad.length) for (const b of bad) fail(`${where}: ${b}`);
+      else if (r.code !== 0) fail(`${where}: 報告では全部通っていますが、コマンドは失敗しています（終了コード ${r.code}）\n${tail(r.out, 15)}`);
       else say(`✓ ${where}: ${scenarios.length} 件`);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
@@ -90,9 +109,12 @@ export function runAll(tower: Tower, tree: string, sides: Runnable[], say: (line
   }
   for (const s of sides)
     if (s.project.test) {
-      if (shell(s.project.test, s.dir) === 0) say(`✓ ${s.project.name} のテスト`);
-      else fail(`${s.project.name} のテスト（${s.project.test}）`);
+      const r = shell(s.project.test, s.dir);
+      appendFileSync(log, `\n# ${s.project.name} のテスト\n${r.out}\n`);
+      if (r.code === 0) say(`✓ ${s.project.name} のテスト`);
+      else fail(`${s.project.name} のテスト（${s.project.test}）\n${tail(r.out, 25)}`);
     }
+  if (!ok) say(`出力の全部: ${log}`);
   return ok;
 }
 

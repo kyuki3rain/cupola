@@ -3,13 +3,13 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { commit, component, edit, HEAD, place, put, RULE, SCENARIOS, setUp } from "./kit.ts";
+import { commit, component, DECISIONS, edit, HEAD, place, put, RULE, SCENARIOS, setUp } from "./kit.ts";
 
 test("二周目: 人の決定、頼まれていないシナリオ、ほかのプロジェクトの同じ決まり", () => {
   const { tower, web, mail, cupola } = setUp();
-  put(tower, { ".cupola/features/shipping.feature": SCENARIOS });
-  put(web, { ".ael/system.k": HEAD + component("app") + RULE + place("app", "cart", 'impl.symbol("cartFee", file = "cart.mjs")') });
-  put(mail, { ".ael/system.k": HEAD + component("mail") + RULE + place("mail", "line", 'impl.symbol("shipping_line", file = "mail.py")') });
+  put(tower, { ".cupola/features/送料.feature": SCENARIOS });
+  put(web, { ".ael/system.k": HEAD + component("app") + RULE + DECISIONS + place("app", "cart", 'impl.symbol("cartFee", file = "cart.mjs")') });
+  put(mail, { ".ael/system.k": HEAD + component("mail") + RULE + DECISIONS + place("mail", "line", 'impl.symbol("shipping_line", file = "mail.py")') });
   const type = readFileSync(new URL("../shared/decided.k", import.meta.url), "utf8");
   for (const d of [web, mail]) {
     spawnSync("ael", ["init"], { cwd: d });
@@ -25,23 +25,27 @@ test("二周目: 人の決定、頼まれていないシナリオ、ほかのプ
   const todo = (what: RegExp) => assert.match(cupola(tower, ["check"]).out, what);
   assert.match(ok(tower, ["where", "shipping_fee"]), /場所 mail の mail::line（mail\.py:4-5）/);
 
-  ok(tower, ["hear", "会員も1,000円からにして。これでいい"]);
   ok(tower, ["case"], "# 会員も1,000円から\n");
   ok(tower, ["epic", "1", "member-line", "web"]);
   const next = join(tower, ".cupola/worktrees/1-member-line");
   const nextDir = ".cupola/epics/1-member-line";
   put(next, {
     [`${nextDir}/epic.md`]: "# 会員も1,000円から\n\n- ケース: 1\n- 対象: web\n- モデル: かかる\n\n## すること\n\n- [人] 会員も1,000円からにする。 「会員も1,000円から」\n",
-    [`${nextDir}/handover.feature`]: `# language: ja\n機能: 会員も1,000円から\n\n  要件:\n  - [人] 会員も1,000円から無料。 「会員も1,000円から」\n\n  深掘り:\n  - 無い: 無い\n\n  シナリオ: 会員は1,000円から無料\n    前提 会員が1,000円買う\n    ならば 送料は0円\n`,
+    [`${nextDir}/handover.feature`]: `# language: ja\n機能: 会員も1,000円から\n\n  要件:\n  - [人] 会員も1,000円から無料。 「会員も1,000円から」 → shipping_fee\n\n  深掘り:\n  - 無い: 無い\n\n  @shipping_fee\n  シナリオ: 会員は1,000円から無料\n    前提 会員が1,000円買う\n    ならば 送料は0円\n`,
   });
+  ok(tower, ["hear", "会員も1,000円からにして。これでいい"]);
+  todo(/合意を cupola agree/);
+  assert.doesNotMatch(cupola(tower, ["check"]).out, /足したこと/, "日本語の名前の feature も、前のコミットから読める");
   ok(tower, ["agree", "これでいい"]);
-  edit(next, ".cupola/features/shipping.feature", "シナリオ: 会員は無料\n    前提 会員が100円買う", "シナリオ: 会員は1,000円から無料\n    前提 会員が1,000円買う");
+  edit(next, ".cupola/features/送料.feature", "シナリオ: 会員は無料\n    前提 会員が100円買う", "シナリオ: 会員は1,000円から無料\n    前提 会員が1,000円買う");
   edit(join(next, "web"), ".ael/system.k", "会員は送料が無料。", "会員は1,000円以上で無料。");
   edit(join(next, "web"), ".ael/system.k", "会員は、いくら買っても送料を無料にする。", "会員は、1,000円以上で無料にする。");
   edit(join(next, "web"), ".ael/system.k", "5,000円ちょうどは無料に含める。", "ちょうどの金額は無料に含める。");
   todo(/シナリオ「会員は無料」を消したことが、引き継ぎテキストにありません/);
   todo(/人の決定 member_any「会員は、いくら買っても送料を無料にする。」（「金額は関係なし」）を変えています/);
   todo(/・AI の決定を変えました: line_included/);
+  todo(/・決まりを変えましたが、変えていないシナリオがあります.*「会員でない人は5,000円から無料」/);
+  todo(/決定 member_any の中身が web と mail で違います/);
   todo(/変えた決まり shipping_fee を mail も使っています/);
 
   // 対象に足すと、二つの文が揃うまで通らない

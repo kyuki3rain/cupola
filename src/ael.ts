@@ -7,6 +7,7 @@ import { git, gitOk, run, Stop } from "./run.ts";
 
 export interface Rule {
   id: string;
+  kind: "requirement" | "invariant";
   title: string;
   /** 決まりの文。題名、本文、補足。 */
   text: string;
@@ -76,7 +77,10 @@ export function readModel(dir: string): Model {
   const r = ael(dir, "inspect", "--all", "--json", "--root", dir);
   if (r.code !== 0) {
     if (!readdirSync(join(dir, ".ael")).some((f) => f.endsWith(".k"))) return EMPTY;
-    throw new Stop(`.ael を読めません（${dir}）\n${(r.out + r.err).trim()}`);
+    const said = (r.out + r.err).trim();
+    throw new Stop(
+      `.ael を読めません（${dir}）\n${said}${/panicked/.test(said) ? "\nAEL そのものが落ちています。最後に書いた文に ${…} があれば、別の書き方にしてください" : ""}`,
+    );
   }
   const all = (JSON.parse(r.out) as { matches: Match[] }).matches;
   const model: Model = { rules: [], places: [], decisions: [] };
@@ -87,6 +91,7 @@ export function readModel(dir: string): Model {
     if (kind === "requirement" || kind === "invariant")
       model.rules.push({
         id,
+        kind,
         title: e.title,
         text: [e.title, e.statement, e.description ?? ""].join("\n").trim(),
         covered: Boolean(b?.verified_by?.length || b?.unverified?.length),
@@ -144,19 +149,31 @@ export function checkModel(dir: string): string[] {
     .map((d) => `${d.loc ? `${d.loc.file}:${d.loc.line ?? ""} ` : ""}${d.message}（${d.rule}）`);
 }
 
-/** 場所ごとの、コードの行。見つからないものは入らない。 */
-export function linesOf(dir: string, ids: string[]): { place: string; file: string; from: number; to: number }[] {
-  if (ids.length === 0) return [];
+export interface Bound {
+  place: string;
+  file: string;
+  from: number;
+  to: number;
+}
+/** 場所ごとの、コードの行と中身。`lost` は、コードが見つからないもの。 */
+export function codeOf(dir: string, ids: string[]): { found: Bound[]; lost: string[]; bodies: string[] } {
+  if (ids.length === 0) return { found: [], lost: [], bodies: [] };
   const keys = ids.map((i) => `${i.includes("::") ? "operation" : "component"}.${i}`);
-  const r = ael(dir, "inspect", ...keys, "--json", "--root", dir);
-  if (r.code !== 0) return [];
-  const found = (JSON.parse(r.out).resolved_anchors ?? []) as {
+  const r = ael(dir, "inspect", ...keys, "--json", "--snippets", "--root", dir);
+  if (r.code !== 0) return { found: [], lost: [], bodies: [] };
+  interface Anchor {
     entity: Key;
+    anchor: string;
     file: string;
     start_line: number;
     end_line: number;
-  }[];
-  return found
-    .filter((a) => ids.includes(a.entity.id))
-    .map((a) => ({ place: a.entity.id, file: a.file, from: a.start_line, to: a.end_line }));
+    body?: string;
+  }
+  const y = JSON.parse(r.out) as Record<"resolved_anchors" | "unresolved_anchors" | "snippets", Anchor[] | undefined>;
+  const mine = (all: Anchor[] | undefined) => (all ?? []).filter((a) => ids.includes(a.entity.id));
+  return {
+    found: mine(y.resolved_anchors).map((a) => ({ place: a.entity.id, file: a.file, from: a.start_line, to: a.end_line })),
+    lost: mine(y.unresolved_anchors).map((a) => `${a.entity.id}（${a.anchor}）`),
+    bodies: mine(y.snippets).map((a) => a.body ?? ""),
+  };
 }

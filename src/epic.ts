@@ -1,7 +1,7 @@
 /** エピックがどの段にいて、何が足りないかを、ファイルと git から毎回計算する。どこにも覚えない。 */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkModel, type Decision, EMPTY, linesOf, type Model, readModel, readModelAt } from "./ael.ts";
+import { checkModel, codeOf, type Decision, EMPTY, type Model, readModel, readModelAt } from "./ael.ts";
 import { featuresAt, featuresIn, type Kept } from "./features.ts";
 import {
   DEEP,
@@ -17,6 +17,7 @@ import {
 import { git, run } from "./run.ts";
 import { lastRun } from "./scenarios.ts";
 import { forkOf, homeOf, isOpen, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
+import { isDoc, isTest, looseOf } from "./where.ts";
 import { saidIn, wordsOf } from "./words.ts";
 
 export const STAGES = ["触る", "組み込む", "深掘りする", "作り直す", "仕上げる"] as const;
@@ -108,6 +109,7 @@ export function look(t: Tower, name: string): Look {
 
   const oldFeatures = featuresAt(tree, forkOf(tree, t.base));
   if (epic.value.model) {
+    tell.push(...staleScenarios(sides, features, oldFeatures));
     const open = agreementGaps(h);
     if (open.length) return result("触る", open);
     if (words.length && !saidIn(words, h!.agreement!.words))
@@ -116,7 +118,7 @@ export function look(t: Tower, name: string): Look {
       ...scenarioGaps(h!, features, oldFeatures, sides, t.projects),
       ...ruleGaps(sides, features),
       ...elsewhere(t, sides),
-      ...decisionGaps(h!, sides, tell),
+      ...decisionGaps(h!, t, sides, tell),
     ];
     if (woven.length) return result("組み込む", woven);
     if (h!.corners.length === 0)
@@ -128,14 +130,18 @@ export function look(t: Tower, name: string): Look {
     for (const s of sides) for (const l of touchedPlaces(s)) tell.push(l);
   }
 
+  if (sides.every((s) => !codeChanged(s))) return result("作り直す", ["まだ実装の変更がありません（cupola build）"]);
   const built = sides.flatMap((s) => [
     ...anchorGaps(s),
+    ...(s.now.places.length && !s.project.scenarios && features.length
+      ? [`${s.project.name} にシナリオを流すコマンドがありません（.cupola/config.yaml の scenarios）`]
+      : []),
     ...(existsSync(join(s.dir, ".ael")) ? checkSide(s) : []),
   ]);
-  if (sides.every((s) => !codeChanged(s))) built.push("まだ実装の変更がありません");
   const ran = lastRun(tower, name, sides);
   if (ran !== "通った") built.push(ran === "落ちた" ? "シナリオかテストが落ちています（cupola test）" : "今の中身で cupola test を通してください");
   if (built.length) return result("作り直す", built);
+  for (const s of sides) tell.push(...sizes(s), ...strays(s, features));
   return result("仕上げる", (h?.later ?? []).filter((l) => !l.done).map((l) => `後で直すこと: ${l.text}`));
 }
 
@@ -207,6 +213,14 @@ const changedRules = (s: Side) =>
     ...s.before.rules.filter((o) => !s.now.rules.some((r) => r.id === o.id)),
   ].map((r) => r.id);
 
+/** 決まりを変えたのに、変えていないシナリオ。今も正しいかは、読まないと分からない。 */
+function staleScenarios(sides: Side[], now: Kept[], old: Kept[]): string[] {
+  const moved = new Set(changedScenarios(now, old).map((c) => c.name));
+  const changed = new Set(sides.flatMap((s) => changedRules(s)));
+  const stale = now.filter((s) => !moved.has(s.name) && s.tags.some((x) => changed.has(x)));
+  return stale.length ? [`決まりを変えましたが、変えていないシナリオがあります。今も正しいか読んでください: ${stale.map((s) => `「${s.name}」`).join("")}`] : [];
+}
+
 function ruleGaps(sides: Side[], features: Kept[]): string[] {
   const gaps: string[] = [];
   const seen = new Map<string, [string, string]>();
@@ -247,11 +261,26 @@ const changedDecisions = (s: Side) =>
     return is && sameDecision(is, was) ? [] : [{ was, is }];
   });
 
-function decisionGaps(h: Handover, sides: Side[], tell: string[]): string[] {
+function decisionGaps(h: Handover, t: Tower, sides: Side[], tell: string[]): string[] {
   const gaps: string[] = [];
   const all = sides.flatMap((s) => s.now.decisions);
+  const rules = new Set(sides.flatMap((s) => s.now.rules.map((r) => r.id)));
+  // 同じ id の決定は、どのプロジェクトでも同じ中身。
+  const others = t.projects.filter((p) => !sides.some((s) => s.project.name === p.name));
+  const shared = [
+    ...sides.map((s) => ({ name: s.project.name, decisions: s.now.decisions })),
+    ...others.map((p) => ({ name: p.name, decisions: readModel(homeOf(t, p)).decisions })),
+  ];
+  shared.forEach((a, i) => {
+    for (const b of shared.slice(i + 1))
+      for (const d of a.decisions) {
+        const e = b.decisions.find((x) => x.id === d.id);
+        if (e && !sameDecision(d, e) && i < sides.length) gaps.push(`決定 ${d.id} の中身が ${a.name} と ${b.name} で違います`);
+      }
+  });
   const check = (i: Item) => {
     if (!i.to) return gaps.push(`「${i.text}」に、AEL の決定の id がありません（→ id。組み込まない AI の決定なら → なし）`);
+    if (h.requirements.includes(i) && rules.has(i.to)) return;
     if (i.to === "なし") {
       if (i.by === "人") gaps.push(`人の決定「${i.text}」は、AEL に残してください（→ なし にはできません）`);
       return;
@@ -262,8 +291,8 @@ function decisionGaps(h: Handover, sides: Side[], tell: string[]): string[] {
     else if (i.by === "人" && plain(d.words ?? "") !== plain(i.because))
       gaps.push(`決定 ${i.to} の words が、引き継ぎテキストの引用「${i.because}」と違います`);
   };
-  for (const i of [...h.looks, ...h.decisions]) check(i);
-  const asked = new Set([...h.looks, ...h.decisions].filter((i) => i.by === "人").map((i) => i.to));
+  for (const i of [...h.requirements, ...h.looks, ...h.decisions]) check(i);
+  const asked = new Set([...h.requirements, ...h.looks, ...h.decisions].filter((i) => i.by === "人").map((i) => i.to));
   const gone = new Set(h.goneDecisions.filter((i) => i.by === "人").map((i) => i.to));
   for (const s of sides) {
     for (const { was, is } of changedDecisions(s)) {
@@ -303,9 +332,38 @@ export function changedFiles(s: Side): string[] {
 }
 const codeChanged = (s: Side) => changedFiles(s).some((f) => !/^\.(cupola|ael|claude|quintael)\//.test(f));
 
+/** ファイルごとの、変わった行の数。頼んでいない大きな変更に、人が気づけるように。 */
+function sizes(s: Side): string[] {
+  const files = git(s.dir, "diff", "--numstat", "--relative", s.fork, "--", ".", ":(exclude).cupola", ":(exclude).ael")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => l.split("\t"));
+  return files.length ? [`${s.project.name} で変わった所: ${files.map(([a, d, f]) => `${f} +${a} -${d}`).join("、")}`] : [];
+}
+
+/** この変更で足した行のうち、決まりに触れていそうなのに、どの場所にも入っていないもの。 */
+function strays(s: Side, features: Kept[]): string[] {
+  const added = new Set<string>();
+  let file = "";
+  let line = 0;
+  for (const l of git(s.dir, "diff", "-U0", "--relative", s.fork).split("\n")) {
+    if (l.startsWith("+++ ")) file = l.slice(6);
+    else if (l.startsWith("@@")) line = Number(/\+(\d+)/.exec(l)?.[1]);
+    else if (l.startsWith("+")) added.add(`${file}:${line++}`);
+  }
+  const { hits, likes } = looseOf(s.dir, s.now, s.now.rules, features);
+  const loose = [
+    ...hits.filter((h) => added.has(`${h.file}:${h.line}`) && !isTest(h.file) && !isDoc(h.file)).map((h) => `${h.file}:${h.line}（${h.clue}）`),
+    ...likes.filter((l) => l.lines.filter((n) => added.has(`${l.file}:${n}`)).length * 2 > l.lines.length).map((l) => `${l.file}:${l.from}-${l.to}（${l.names.slice(0, 4).join("、")}）`),
+  ];
+  return loose.length
+    ? [`${s.project.name} に足した所で、決まりに触れていそうなのに、どの場所にもひも付いていないもの: ${loose.slice(0, 8).join("、")}`]
+    : [];
+}
+
 function touchedPlaces(s: Side): string[] {
   const files = new Set(changedFiles(s));
-  return linesOf(s.dir, s.now.places.map((p) => p.id))
+  return codeOf(s.dir, s.now.places.map((p) => p.id)).found
     .filter((l) => files.has(l.file))
     .map((l) => `${s.project.name}/${l.file} には決まりの場所 ${l.place} があります。決まりが変わるなら「モデル: かかる」です`);
 }

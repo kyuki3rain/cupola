@@ -24,6 +24,8 @@ export interface Scenario {
   name: string;
   tags: string[];
   steps: string[];
+  /** 一回に流れるステップの数（背景を含む）。 */
+  count: number;
   /** ファイルの中の行（1 から、両端を含む）。タグの行から次のシナリオの手前まで。 */
   lines: [number, number];
 }
@@ -88,9 +90,11 @@ function sections(text: string, heading: (line: string) => [string, string] | un
   return { found, stray };
 }
 
+export const titleOf = (text: string) => /^#[ \t]+(\S.*)$/m.exec(text)?.[1]?.trim() ?? "";
+
 export function parseEpic(text: string): Read<Epic> {
   const errors: string[] = [];
-  const title = /^#\s+(.+)$/m.exec(text)?.[1]?.trim() ?? "";
+  const title = titleOf(text);
   if (!title) errors.push("1行目に「# 題名」が要ります");
   const field = (name: string) => new RegExp(`^- ${name}[:：]\\s*(.*)$`, "m").exec(text)?.[1]?.trim();
   const number = Number(field("ケース"));
@@ -145,6 +149,7 @@ export function parseFeature(text: string): Feature {
     }
   }
   const last = text.split("\n").length;
+  const background = feature.children.reduce((n, c) => n + (c.background?.steps.length ?? 0), 0);
   const above = [...feature.tags.map((t) => t.name.slice(1))];
   return {
     name: feature.name,
@@ -168,6 +173,7 @@ export function parseFeature(text: string): Feature {
             [e.tableHeader, ...e.tableBody].map((r) => `例 ${r?.cells.map((x) => x.value).join("|")}`),
           ),
         ],
+        count: background + s.steps.length,
         lines: [start, end],
       };
     }),

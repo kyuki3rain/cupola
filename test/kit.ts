@@ -34,7 +34,7 @@ const elements = readdirSync(process.env.CUPOLA_FEATURES).flatMap((f) =>
     const m = /前提 (会員|会員でない人)が([\\d,]+)円買う[\\s\\S]*ならば 送料は([\\d,]+)円/.exec(rest.join("\\n"));
     const n = (s) => s.replace(/,/g, "");
     const got = spawnSync(cmd[0], [...cmd.slice(1), process.env.CUPOLA_PLACE, n(m[2]), m[1] === "会員" ? "1" : "0"], { encoding: "utf8" }).stdout.trim();
-    return { type: "scenario", name: name.trim(), steps: [{ result: { status: got === n(m[3]) ? "passed" : "failed", error_message: "送料が " + got } }] };
+    return { type: "scenario", name: name.trim(), steps: [{ result: { status: "passed" } }, { result: { status: got === n(m[3]) ? "passed" : "failed", error_message: "送料が " + got } }] };
   }));
 writeFileSync(process.env.CUPOLA_REPORT, JSON.stringify([{ elements }]));
 `;
@@ -80,16 +80,18 @@ export const HANDOVER = `# language: ja
 機能: 会員の送料を無料にする
 
   要件:
-  - [人] 会員が、買い物の途中で、送料がかからないと分かる。 「会員なら送料タダにしたい」
+  - [人] 会員が、買い物の途中で、送料がかからないと分かる。 「会員なら送料タダにしたい」 → shipping_fee
 
   決めたこと:
   - [人] 会員は、いくら買っても無料にする。 「金額は関係なし」 → member_any
   - [AI] 5,000円ちょうどは無料に含める。 （理由: カートが今そうなっている） → line_included
 
+  @shipping_fee
   シナリオ: 会員は無料
     前提 会員が100円買う
     ならば 送料は0円
 
+  @shipping_fee
   シナリオ: 会員でない人は5,000円から無料
     前提 会員でない人が5,000円買う
     ならば 送料は0円
@@ -98,7 +100,8 @@ export const RULE = `ael.Requirement("shipping_fee") {
     title = "送料"
     statement = "会員は送料が無料。会員でない人は、5,000円以上で無料、それより下は500円かかる。"
 }
-decided.Decided("member_any") {
+`;
+export const DECISIONS = `decided.Decided("member_any") {
     title = "会員は金額を問わない"
     statement = "会員は、いくら買っても送料を無料にする。"
     rationale = "理由は聞いていない。"
@@ -125,4 +128,4 @@ export const HEAD = "import ael\nimport ael.impl\nimport ael.ref\nimport ext.dec
 export const component = (c: string) =>
   `ael.Component("${c}") { title = "${c}", statement = "全体。" }\nimpl.Bind(ref.component("${c}")) { owns = [impl.glob("**")] }\n`;
 
-export const SCENARIOS = `# language: ja\n機能: 送料\n\n${HANDOVER.slice(HANDOVER.indexOf("  シナリオ:")).replace(/ {2}シナリオ:/g, "  @shipping_fee\n  シナリオ:")}`;
+export const SCENARIOS = `# language: ja\n機能: 送料\n\n${HANDOVER.slice(HANDOVER.indexOf("  @shipping_fee"))}`;

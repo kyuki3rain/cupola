@@ -2,7 +2,7 @@
  * 人が言った言葉。Claude Code のフックが、人の発言をそのまま書き足す。
  * git の共通フォルダに置くので、コミットにも枝にも出ず、どのワークツリーからも同じものが見える。
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { plain } from "./formats.ts";
 import type { Tower } from "./tower.ts";
@@ -26,6 +26,21 @@ export function wordsOf(t: Tower): Word[] {
   return readFileSync(fileOf(t), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Word);
 }
 
-/** その引用を含む、いちばん新しい発言。 */
-export const saidIn = (words: Word[], quote: string) =>
-  words.findLast((w) => plain(w.text).includes(plain(quote)));
+/** その引用を含む、いちばん新しい発言。`after` より前のものは数えない。 */
+export const saidIn = (words: Word[], quote: string, after = "") =>
+  words.findLast((w) => w.at > after && plain(w.text).includes(plain(quote)));
+
+/** 合意やマージの言葉が、前のものの使い回しでないかを見るための時刻。 */
+export interface Times {
+  opened?: string;
+  agreed?: string;
+  /** 合意の後で、最初に cupola test が通った時。 */
+  passed?: string;
+}
+const timesFile = (t: Tower, epic: string) => join(t.store, "epics", `${epic}.json`);
+export const timesOf = (t: Tower, epic: string): Times =>
+  existsSync(timesFile(t, epic)) ? JSON.parse(readFileSync(timesFile(t, epic), "utf8")) : {};
+export function setTimes(t: Tower, epic: string, times: Times): void {
+  mkdirSync(dirname(timesFile(t, epic)), { recursive: true });
+  writeFileSync(timesFile(t, epic), JSON.stringify(times));
+}
