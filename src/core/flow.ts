@@ -41,8 +41,11 @@ export type Done =
   | { kind: "reopen"; text: string }
   /** The newest words were recorded by mistake: things stand as before them. */
   | { kind: "unsay"; text: string }
-  /** The behavior is fixed as it is at `version`. */
-  | { kind: "settle"; version: string; loosens: boolean }
+  /**
+   * The behavior is fixed as it is at `version`. `asked`: the person's words that asked for what it
+   * loosens, when they were not asked about it by itself.
+   */
+  | { kind: "settle"; version: string; loosens: boolean; asked?: string }
   /** The documents were taken to the other branch, where the work goes on. */
   | { kind: "carried"; to: Place };
 export type Act = Said | Done;
@@ -71,6 +74,8 @@ export interface State {
   questions: Question[];
   /** A person said yes to the loosening shown to them; good for the next settling alone. */
   mayLoosen: boolean;
+  /** A person said no to it: no other words of theirs stand for a yes, until it is proposed anew. */
+  mayNotLoosen: boolean;
   /** People's words not sorted yet. */
   unsorted: (Said & Recorded)[];
   /** How things stood before the newest words, while nothing was recorded after them. */
@@ -86,6 +91,7 @@ export const START: State = {
   place: "prototype",
   questions: [],
   mayLoosen: false,
+  mayNotLoosen: false,
   unsorted: [],
 };
 
@@ -185,10 +191,15 @@ export function refusal(s: State, a: Act, head: string): string | undefined {
         )
           .map((q) => q.number)
           .join(", ")}`;
-      if (a.loosens && !s.mayLoosen)
+      if (a.loosens && s.mayNotLoosen)
         return t(
-          "Loosening a promise needs a person's consent first (cupola ask --loosens)",
-          "約束を緩めるには、先に人の了解が要ります（cupola ask --loosens）",
+          "A person said no to loosening it. Settle it without, or propose anew (cupola ask --loosens)",
+          "緩めることに、人が「いいえ」と答えています。緩めずに固定するか、もう一度聞いてください（cupola ask --loosens）",
+        );
+      if (a.loosens && !s.mayLoosen && !a.asked?.trim())
+        return t(
+          'Loosening a promise needs a person\'s consent. If they asked for just that, add their words with -c "…"; otherwise ask (cupola ask --loosens)',
+          '約束を緩めるには、人の了解が要ります。人がまさにそれを頼んでいたなら、その言葉を -c "…" で添えてください。そうでなければ聞いてください（cupola ask --loosens）',
         );
       return undefined;
     default:
@@ -240,6 +251,7 @@ const withQuestion = (s: State, number: number, change: Partial<Question>): Ques
 const forgetLoosening = (s: State): State => ({
   ...s,
   mayLoosen: false,
+  mayNotLoosen: false,
   questions: s.questions.map((q) =>
     q.loosens && q.state === "open" ? { ...q, state: "withdrawn" as const } : q,
   ),
@@ -273,7 +285,13 @@ function fold(before: State, e: Event): State {
         const questions = withQuestion(s, e.question, { ...answered, agree: e.agree === true });
         // A yes or a no with nothing added says all there is to it.
         const unsorted = e.text.trim() === "" ? before.unsorted : s.unsorted;
-        return { ...s, questions, unsorted, mayLoosen: e.agree === true };
+        return {
+          ...s,
+          questions,
+          unsorted,
+          mayLoosen: e.agree === true,
+          mayNotLoosen: e.agree !== true,
+        };
       }
       // A first answer leaves what was asked beside it; a changed one takes the ground from under it.
       const back = backTo(s, "behavior");
@@ -303,6 +321,7 @@ function fold(before: State, e: Event): State {
         ...back,
         questions: [...back.questions, asked],
         mayLoosen: asked.loosens ? false : back.mayLoosen,
+        mayNotLoosen: asked.loosens ? false : back.mayNotLoosen,
       };
     }
     case "withdraw":
@@ -315,6 +334,7 @@ function fold(before: State, e: Event): State {
         stage: "finish",
         settled: e.version,
         mayLoosen: false,
+        mayNotLoosen: false,
       };
     case "carried":
       return { ...s, place: e.to };

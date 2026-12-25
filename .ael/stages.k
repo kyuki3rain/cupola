@@ -30,8 +30,8 @@ ael.Requirement("go_back") {
 }
 ael.Requirement("loosen_with_consent") {
     title = "Loosening a promise takes a person's consent"
-    statement = "To loosen a settled promise, it is shown to a person with the reason, and settled again only after they accept."
-    description = "The same goes for promises settled in earlier epics. If it is refused, the behavior is settled again with the promise as it was. When the loosening follows from a person's answer or from sending back, what gets looser is still shown and confirmed. The consent is good for settling what was shown, once, and is void if an answer given before changes or if the epic is to be redone from before the behavior. A proposal no longer needed is withdrawn. When it is asked beside other questions, they can be answered in any order."
+    statement = "A settled promise is loosened only when a person asked for that change, or accepted it after it was shown to them with the reason."
+    description = "The same goes for promises settled in earlier epics. If it is refused, the behavior is settled again with the promise as it was. When it is just what a person asked for, by an answer or by any other words, they are not asked again: the words it rests on are recorded with the settling. When it turns out to reach further than that, it is shown and asked about. What a person refused is not done on the strength of other words: it takes a new proposal. The consent is good for settling what was shown, once, and is void if an answer given before changes or if the epic is to be redone from before the behavior. A proposal no longer needed is withdrawn. When it is asked beside other questions, they can be answered in any order."
 }
 ael.Requirement("tighten_silently") {
     title = "Changes that loosen nothing"
@@ -60,7 +60,7 @@ ael.Invariant("fixed_with_nothing_open") {
 }
 ael.Invariant("loosened_with_consent") {
     title = "No promise is loosened in silence"
-    statement = "A settled promise gets looser only after a person has accepted it."
+    statement = "A settled promise gets looser only after a person has asked for it or accepted it, and never against their refusal."
     scope = [ref.component("flow")]
 }
 ael.Invariant("consent_falls") {
@@ -124,6 +124,8 @@ impl.Bind(ref.requirement("loosen_with_consent")) {
         impl.file(".quintael/models/stages.qnt", "looseningRefused")
         impl.file(".quintael/models/stages.qnt", "answeredBesideLoosening")
         impl.file(".quintael/models/stages.qnt", "loosened")
+        impl.file(".quintael/models/stages.qnt", "loosenedAsAsked")
+        impl.file(".quintael/models/stages.qnt", "refusalStands")
         impl.file(".quintael/models/stages.qnt", "loosenedSilently")
         impl.file(".quintael/models/stages.qnt", "looseningDropped")
     ]

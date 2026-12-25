@@ -46,7 +46,7 @@ cupola wait
 ```
 
 - Write what happens, not the words of the model. Give the choices and the one you recommend, with why. Ask as many at once as you can, in the conversation too.
-- **Loosening** what was settled before takes consent: `cupola ask "…" --loosens`, as a scene of before and after. What the case or the person already asked for needs no question; what they may not have noticed does.
+- **Loosening** what was settled before takes consent, once. If it is just what the person asked for (in the case, in words on the prototype, by an answer to a question), do not ask again: give those words when you settle. Ask with `cupola ask "…" --loosens`, as a scene of before and after, only when they do not know of it: nobody asked for it, or what they asked for turns out to reach further.
 - What makes no difference to people, decide yourself, and keep it as a `Decision` in AEL.
 - Withdraw a question no longer needed: `cupola withdraw <number> -c "reason"`. Record answers given in the conversation word for word with `cupola answer <number> "…"` (`--yes` or `--no` for loosening).
 
@@ -54,7 +54,7 @@ When `wait` ends, sort the answers with **cupola-sort**, put them into `scenario
 
 ## 4. Settle it
 
-Commit, then `cupola settle`. It stops if something settled before was rewritten: look at each with `git diff`, and add `--keeps` if none is loosened, `--loosens` if one is. One more condition makes it looser, even if you only meant to reword it.
+Commit, then `cupola settle`. It stops if something settled before was rewritten: look at each with `git diff`, and add `--keeps` if none is loosened, `--loosens` if one is (with `-c "<their words>"` when they asked for just that). One more condition makes it looser, even if you only meant to reword it.
 
 Go on with **cupola-build**.
 

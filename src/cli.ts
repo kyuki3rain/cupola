@@ -48,7 +48,7 @@ For the AI (in the epic's worktree)
   unsay -c "<reason>"                  take the newest words back: they were recorded by mistake
   ask "<question>" [--option "…"]… [--loosens]   ask people, at the behavior stage
   withdraw <number> -c "<reason>"      withdraw a question no longer needed
-  settle [--keeps | --loosens]         settle the behavior and go on to the implementation
+  settle [--keeps | --loosens [-c "<their words>"]]   settle the behavior and go on to the implementation
   reopen -c "<reason>"                 go back to change settled behavior`,
     `cupola <command>
 
@@ -73,7 +73,7 @@ AI が使うもの（エピックのワークツリーで）
   unsay -c "<理由>"                      間違えて記録した、最後の言葉を取り下げる
   ask "<問い>" [--option "…"]… [--loosens]   ふるまいのステージで人に聞く
   withdraw <番号> -c "<理由>"             要らなくなった問いを取り下げる
-  settle [--keeps | --loosens]          ふるまいを固定し、本実装へ進む
+  settle [--keeps | --loosens [-c "<人の言葉>"]]   ふるまいを固定し、本実装へ進む
   reopen -c "<理由>"                     固定したふるまいを直しに戻る`,
   );
 
@@ -209,6 +209,7 @@ async function main(argv: string[]): Promise<number> {
       await settleCommand(ctx, epicArg, {
         loosens: values.loosens ?? false,
         keeps: values.keeps ?? false,
+        asked: values.comment,
       });
       return 0;
     case "reopen":
@@ -236,7 +237,7 @@ const USES: Record<Command, [options: string[], args: number]> = {
   ask: [["epic", "option", "loosens"], 1],
   withdraw: [["epic", "comment"], 1],
   sort: [["epic", "number", "comment", "instead"], 1],
-  settle: [["epic", "loosens", "keeps"], 1],
+  settle: [["epic", "loosens", "keeps", "comment"], 1],
   reopen: [["epic", "comment"], 1],
   wait: [["epic"], 1],
   merge: [["epic"], 1],

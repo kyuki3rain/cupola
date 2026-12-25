@@ -80,6 +80,12 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     assert.match((await cupola(repo, "answer", "1", "sure", "-e", "1")).stderr, /--yes or --no/);
     ok(await cupola(repo, "answer", "1", "--yes", "-e", "1"));
     ok(await cupola(epic, "settle", "--loosens"));
+    // What a person asked for by other words needs no yes of its own.
+    ok(await cupola(repo, "review", "1", "-r", "-c", "c instead"));
+    ok(await cupola(epic, "sort", "behavior", "-n", "1", "-c", "c"));
+    await rules(epic, "promise c\n");
+    ok(await cupola(epic, "settle", "--loosens", "-c", "c instead"));
+    assert.match(await git(repo, "log", "-p", "refs/cupola-origin/1-no-name"), /asked: c instead/);
     // What was agreed on before is not agreed on any more.
     assert.match((await cupola(repo, "merge", "1")).stderr, /not agreed on yet/);
     ok(await offered(epic).then(() => approve(repo)));

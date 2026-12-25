@@ -86,7 +86,10 @@ const loosen = { kind: "ask", question: 1, text: "loosen a", loosens: true } as 
 test("a promise is loosened only on a person's yes, and that yes is good once", () => {
   assert.match(refusal(stateOf(log(...AGREED)), settle(true), "v2") ?? "", /a person's consent/);
   const no = log(...AGREED, loosen, { kind: "answer", question: 1, text: "", agree: false });
-  assert.match(refusal(stateOf(no), settle(true), "v2") ?? "", /a person's consent/);
+  assert.match(refusal(stateOf(no), settle(true), "v2") ?? "", /said no/);
+  const byWords = { ...settle(true), asked: "make it so" };
+  assert.equal(refusal(stateOf(log(...AGREED)), byWords, "v2"), undefined, "asked for already");
+  assert.match(refusal(stateOf(no), byWords, "v2") ?? "", /said no/);
   const yes = log(...AGREED, loosen, { kind: "answer", question: 1, text: "", agree: true });
   assert.equal(refusal(stateOf(yes), settle(true), "v2"), undefined);
   const again = log(...yes, settle(true), { kind: "reopen", text: "" });

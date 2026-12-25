@@ -158,11 +158,18 @@ export async function reopenCommand(
 export async function settleCommand(
   ctx: Ctx,
   epicArg: string | undefined,
-  said: { loosens: boolean; keeps: boolean },
+  said: { loosens: boolean; keeps: boolean; asked?: string | undefined },
 ): Promise<void> {
   if (said.loosens && said.keeps)
     throw new Error(
       t("Give either --loosens or --keeps", "--loosens と --keeps はどちらか一つです"),
+    );
+  if (said.asked !== undefined && !said.loosens)
+    throw new Error(
+      t(
+        '-c "<the person\'s words>" goes with --loosens',
+        '-c "<人の言葉>" は --loosens と一緒に使います',
+      ),
     );
   let f = await syncedFacts(ctx, await resolveEpic(ctx, epicArg));
   if (f.merged)
@@ -172,8 +179,8 @@ export async function settleCommand(
     if (files.length > 0)
       throw new Error(
         t(
-          `Promises made before are rewritten: ${files.join(", ")}\nIf none is loosened, add --keeps; if one is, get a person's consent and add --loosens`,
-          `前に決めた約束を書き換えています: ${files.join(", ")}\n緩む約束が無ければ --keeps、あるなら人の了解をもらって --loosens を付けてください`,
+          `Promises made before are rewritten: ${files.join(", ")}\nIf none is loosened, add --keeps; if one is, get a person's consent and add --loosens (with -c "<their words>" if they asked for just that already)`,
+          `前に決めた約束を書き換えています: ${files.join(", ")}\n緩む約束が無ければ --keeps、あるなら人の了解をもらって --loosens を付けてください（もう頼まれていたことなら、-c "<その言葉>" も添えます）`,
         ),
       );
   }
@@ -181,6 +188,7 @@ export async function settleCommand(
     kind: "settle",
     version: f.head,
     loosens: said.loosens,
+    ...(said.asked === undefined ? {} : { asked: said.asked }),
   } as const;
   // What only the record can refuse comes first: checking the behavior takes a while.
   const why = refusal(f.state, act, f.head);

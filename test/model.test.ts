@@ -15,6 +15,7 @@ interface Picks {
   yes: boolean;
   goal: "UseCase" | "Behavior" | "Finish";
   weakens: boolean;
+  asked: boolean;
 }
 
 const suite = (name: string) =>
@@ -182,7 +183,9 @@ for (const trace of suite("stages"))
         ? "Proposed"
         : e.state.mayLoosen
           ? "Allowed"
-          : "NoLoosening",
+          : e.state.mayNotLoosen
+            ? "Refused"
+            : "NoLoosening",
       unsorted: e.state.unsorted.length > 0,
       ...(last ? { last } : {}),
     });
@@ -249,8 +252,13 @@ for (const trace of suite("stages"))
       },
       dropLoosening: () => does({ kind: "withdraw", question: loosening, text: "" }, nothing),
       reopen: () => does({ kind: "reopen", text: "" }, wrong),
-      fix: ({ ready, weakens }) => {
-        const act = { kind: "settle", version: e.head(), loosens: weakens } as const;
+      fix: ({ ready, weakens, asked }) => {
+        const act = {
+          kind: "settle",
+          version: e.head(),
+          loosens: weakens,
+          asked: asked ? "do it" : "",
+        } as const;
         // Whether the requirements hold together is asked last, by the command.
         const why = merged ? "This is not the behavior stage" : refusal(e.state, act, e.head());
         if (why?.includes("behavior stage")) return seen({ result: "WrongStage" });

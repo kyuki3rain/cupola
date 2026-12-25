@@ -18,7 +18,7 @@ A case (what a person wants) becomes an epic, the epic becomes behavior, and the
 - The requirements belong to one epic and say what people want. The behavior is one for the whole product, goes on after the epic, and says what the product does.
 - People do not approve documents. They decide by touching, and are asked only what touching does not show. The behavior stage passes without calling anyone when there is nothing to ask.
 - Everything people say is recorded as they said it. Nothing goes on until the AI has sorted it by the stage to redo from.
-- Loosening what was settled before always takes a person's consent. People decide when to merge.
+- Loosening what was settled before always takes a person's consent, and what they asked for themselves is not asked again. People decide when to merge.
 - **How to build, start and test the product is the project's own.** Cupola keeps the flow, people's words and the agreed behavior, and nothing else: the tests are ordinary tests of the product, and how to touch it is in a short note the AI writes with you (`.cupola/run.md`).
 
 ## Setting it up
@@ -71,7 +71,7 @@ For the AI, in the epic's worktree:
 | `cupola sort <none / use-case / behavior / finish> -n <count> -c "…"` | Sorts what people said. The count is how many were read; it stops if there are more by now |
 | `cupola ask "<question>" [--option "…"]… [--loosens]` | Asks people. `--loosens` is for whether a promise may be loosened |
 | `cupola withdraw <number> -c "<reason>"` | Withdraws a question no longer needed |
-| `cupola settle [--keeps / --loosens]` | Checks the behavior and settles it. If requirements settled before were rewritten, stops until told whether they got looser |
+| `cupola settle [--keeps / --loosens [-c "<their words>"]]` | Checks the behavior and settles it. If requirements settled before were rewritten, stops until told whether they got looser. `-c` gives the person's words that asked for just that; without them it takes a yes to `ask --loosens` |
 | `cupola reopen -c "<reason>"` | Goes back to change settled behavior |
 
 The epic can be left out inside its worktree. `3-todo-filter`, `epic/3-todo-filter` and the case number `3` all name it.

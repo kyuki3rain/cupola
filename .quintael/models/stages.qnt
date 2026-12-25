@@ -3,7 +3,7 @@ module stages {
   type Stage = UseCase | Behavior | Finish | Merged
   type Question = Unasked | Open | Answered
   // A proposal to loosen a settled promise. Proposed: waiting for a person's reply
-  type Loosening = NoLoosening | Proposed | Allowed
+  type Loosening = NoLoosening | Proposed | Allowed | Refused
   type Op = Start | AgreeUseCase | Say | SendBack | Sort | Ask | Withdraw | Answer | Loosen | Decide
     | DropLoosening | Reopen | Fix | AgreeFinish | Merge
   type Result = Quiet | Ok | NotReady | WrongStage | StillOpen | NothingAsked | NotAgreed | Unsorted
@@ -21,13 +21,15 @@ module stages {
   var questions: str -> Question
   var loosening: Loosening
   var unsorted: bool     // people said something that is not sorted yet
-  // Whether the last settling loosened a promise settled before, and whether a person had accepted that
-  var lastFix: { weakened: bool, consented: bool }
+  // Whether the last settling loosened a promise settled before, and whether a person had asked for that or accepted it
+  var lastFix: { weakened: bool, consented: bool, byWords: bool }
   var last: { op: Op, result: Result, from: Stage, had: bool } // the stage before the operation, and whether the finish was agreed on
 
   pure def rank(s: Stage): int =
     if (s == UseCase) 0 else if (s == Behavior) 1 else if (s == Finish) 2 else 3
   val waitsForPerson = or { QUESTIONS.exists(x => questions.get(x) == Open), loosening == Proposed }
+
+  def consents(asked: bool): bool = or { loosening == Allowed, and { asked, loosening != Refused } }
 
   action says(o: Op, r: Result): bool = last' = { op: o, result: r, from: stage, had: finishAgreed }
   action keepFixes = lastFix' = lastFix
@@ -48,7 +50,7 @@ module stages {
   action init = all {
     stage' = UseCase, useCaseAgreed' = false, fixed' = false, finishAgreed' = false,
     questions' = QUESTIONS.mapBy(_ => Unasked), loosening' = NoLoosening, unsorted' = false,
-    lastFix' = { weakened: false, consented: false },
+    lastFix' = { weakened: false, consented: false, byWords: false },
     last' = { op: Start, result: Quiet, from: UseCase, had: false },
   }
 
@@ -97,7 +99,7 @@ module stages {
     if (loosening != Proposed) nothing(Decide, NothingAsked)
     else all {
       stage' = stage, keepAgreements, keepFixes, questions' = questions,
-      loosening' = if (yes) Allowed else NoLoosening, unsorted' = unsorted, says(Decide, Ok),
+      loosening' = if (yes) Allowed else Refused, unsorted' = unsorted, says(Decide, Ok),
     }
   action merge =
     if (stage != Finish) nothing(Merge, WrongStage)
@@ -162,27 +164,29 @@ module stages {
       says(Reopen, Ok),
     }
   // ready: no gap in the requirements and the model, and the tests are all there.
-  // weakens: a promise settled before is looser now, whether an earlier epic settled it or an answer loosened it
-  action fix(ready: bool, weakens: bool): bool =
+  // weakens: a promise settled before is looser now, whether an earlier epic settled it or an answer loosened it.
+  // asked: that is just what a person asked for in words recorded before, so they are not asked again
+  action fix(ready: bool, weakens: bool, asked: bool): bool =
     if (stage != Behavior) nothing(Fix, WrongStage)
     else if (unsorted) nothing(Fix, Unsorted)
     else if (waitsForPerson) nothing(Fix, StillOpen)
     else if (not(ready)) nothing(Fix, NotReady)
-    else if (weakens and loosening != Allowed) nothing(Fix, NeedsConsent)
+    else if (weakens and not(consents(asked))) nothing(Fix, NeedsConsent)
     else all {
       stage' = Finish, useCaseAgreed' = useCaseAgreed, fixed' = true, finishAgreed' = false,
-      lastFix' = { weakened: weakens, consented: loosening == Allowed },
+      lastFix' = { weakened: weakens, consented: consents(asked), byWords: loosening != Allowed },
       questions' = questions, loosening' = NoLoosening, unsorted' = unsorted, says(Fix, Ok),
     }
 
   action step = {
     nondet yes = YES_NO.oneOf()
     nondet weakens = YES_NO.oneOf()
+    nondet asked = YES_NO.oneOf()
     nondet q = QUESTIONS.oneOf()
     nondet goal = PLACES.oneOf()
     any {
       agreeUseCase(yes), agreeFinish(yes), say, sendBack, answer(q), decide(yes), merge,
-      sort(goal, yes), ask(q), withdraw(q), loosen, dropLoosening, reopen, fix(yes, weakens),
+      sort(goal, yes), ask(q), withdraw(q), loosen, dropLoosening, reopen, fix(yes, weakens, asked),
     }
   }
 
@@ -222,8 +226,12 @@ module stages {
   observation reopened = last.op == Reopen and last.result == Ok
   observation looseningDropped = last.op == DropLoosening and last.result == Ok
   observation looseningAsked = last.op == Loosen and last.result == Ok and last.from == Finish
-  observation looseningRefused = last.op == Decide and last.result == Ok and loosening == NoLoosening
+  observation looseningRefused = last.op == Decide and last.result == Ok and loosening == Refused
   observation loosened = last.op == Fix and last.result == Ok and lastFix.weakened
+  observation loosenedAsAsked = last.op == Fix and last.result == Ok and lastFix.weakened
+    and lastFix.byWords
+  // The AI says a person asked for it, but they refused it when it was shown to them
+  observation refusalStands = last.op == Fix and last.result == NeedsConsent and loosening == Refused
   observation loosenedSilently = last.op == Fix and last.result == NeedsConsent
   observation holeFoundLate = last.op == Ask and last.result == Ok and last.from == Finish
   observation allAgreed = last.op == Merge and last.result == Ok
