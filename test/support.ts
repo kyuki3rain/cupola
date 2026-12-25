@@ -90,7 +90,8 @@ export async function commit(cwd: string, message: string) {
 /** Waits until people are asked, and leaves the epic so: the time given is up at once. */
 export async function offered(checkout: string) {
   const r = await cupola(checkout, "wait");
-  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /the time is up/);
   return r;
 }
 

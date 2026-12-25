@@ -19,12 +19,10 @@ import { dropPrototype } from "../prototype.ts";
 import { mustBeReady } from "../ready.ts";
 import { t } from "../say.ts";
 
-export const WAITING = 2;
-
 /**
  * Hands the epic to people and waits for them. What the AI has to act on is printed at once: words
  * to sort, or behavior to settle. Otherwise the newest version is made sure of, offered, and waited
- * on. Exits WAITING when the time is up, so the caller can simply wait again.
+ * on. When the time is up it says so, and the caller can simply wait again.
  */
 export async function waitCommand(ctx: Ctx, epicArg: string | undefined, limitMs: number) {
   const epic = await resolveEpic(ctx, epicArg);
@@ -122,9 +120,9 @@ const done = (text: string) => {
 const later = () => {
   console.log(
     t(
-      "Stopped: the time is up. To go on waiting, run cupola wait again",
-      "タイムアウトで止めました。まだ待つなら、もう一度 cupola wait を打ちます",
+      "Nobody has replied yet, and the time is up. Run cupola wait again",
+      "まだ返事がないまま、時間になりました。もう一度 cupola wait を打ちます",
     ),
   );
-  return WAITING;
+  return 0;
 };

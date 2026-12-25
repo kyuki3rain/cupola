@@ -84,7 +84,7 @@ test("the configuration sets the base branch apart from git's", () => {
   assert.equal(parseConfig("driver: stdio\nstart: node cli.js\n").mode, "local");
   const timed = parseConfig("driver: http\nstart: x\ntimeout: 90s\ntimeouts:\n  test: 30m\n");
   assert.equal(limitOf(timed, "test"), 30 * 60_000);
-  assert.equal(limitOf(timed, "wait"), 90_000);
+  assert.equal(limitOf(timed, "wait"), 8 * 60 * 60_000, "people may be away for hours");
   assert.equal(limitOf(timed, "try"), undefined, "a prototype stays up unless try has a limit");
   const short = parseConfig("driver: http\nstart: x\ntimeouts:\n  try: 1h\n");
   assert.equal(limitOf(short, "try"), 60 * 60_000);

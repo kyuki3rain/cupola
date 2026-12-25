@@ -31,11 +31,16 @@ export type Said =
 /** What the AI records of what it did. */
 export type Done =
   | { kind: "offer"; version: string }
-  /** What was done about the first `count` of the words not sorted yet: those the AI has read. */
-  | { kind: "sort"; to: "none" | Stage; text: string; count: number }
+  /**
+   * What was done about the first `count` of the words not sorted yet: those the AI has read.
+   * `instead`: it takes the place of what was still to be done at that stage.
+   */
+  | { kind: "sort"; to: "none" | Stage; text: string; count: number; instead?: boolean }
   | { kind: "ask"; question: number; text: string; options?: string[]; loosens?: boolean }
   | { kind: "withdraw"; question: number; text: string }
   | { kind: "reopen"; text: string }
+  /** The newest words were recorded by mistake: things stand as before them. */
+  | { kind: "unsay"; text: string }
   /** The behavior is fixed as it is at `version`; `pins` is what was pinned then. */
   | { kind: "settle"; version: string; pins: string; loosens: boolean }
   /** The documents were taken to the other branch, where the work goes on. */
@@ -68,6 +73,8 @@ export interface State {
   mayLoosen: boolean;
   /** People's words not sorted yet. */
   unsorted: (Said & Recorded)[];
+  /** How things stood before the newest words, while nothing was recorded after them. */
+  before?: State | undefined;
 }
 
 export const START: State = {
@@ -161,6 +168,13 @@ export function refusal(s: State, a: Act, head: string): string | undefined {
       return s.stage === "finish"
         ? undefined
         : t("This is not the finish stage", "仕上がりのステージではありません");
+    case "unsay":
+      return s.before
+        ? undefined
+        : t(
+            "There are no words to take back: only the newest can be, before anything else is recorded, and not those given on the pull request",
+            "取り下げられる言葉がありません。取り下げられるのは最後に記録した言葉だけで、そのあと何か記録したものと、PR で届いたものは取り下げられません",
+          );
     case "settle":
       if (s.stage !== "behavior")
         return t("This is not the behavior stage", "ふるまいのステージではありません");
@@ -231,7 +245,17 @@ const forgetLoosening = (s: State): State => ({
   ),
 });
 
-export function apply(before: State, e: Event): State {
+/** Words a person put on the host are theirs; those recorded here can have been put down wrongly. */
+const canTakeBack = (e: Event) =>
+  (e.kind === "comment" || e.kind === "request-changes") && !/^(review|comment)-/.test(e.ref);
+
+export function apply(state: State, e: Event): State {
+  if (e.kind === "unsay") return { ...(state.before ?? state), before: undefined };
+  const after = fold(state, e);
+  return { ...after, before: canTakeBack(e) ? { ...state, before: undefined } : undefined };
+}
+
+function fold(before: State, e: Event): State {
   const words = isSaid(e) && (e.kind !== "approve" || e.text.trim() !== "");
   const s = words ? { ...before, unsorted: [...before.unsorted, e] } : before;
   switch (e.kind) {
@@ -304,7 +328,7 @@ export function toDoAt(stage: Stage, events: Event[]): string[] {
   let state = START;
   let todo: string[] = [];
   for (const e of inOrder(events)) {
-    if (e.kind === "sort" && e.to === stage) todo.push(e.text);
+    if (e.kind === "sort" && e.to === stage) todo = [...(e.instead ? [] : todo), e.text];
     // A stage has done its part once it has a new version out, or the behavior is fixed.
     const out = e.kind === "settle" ? "behavior" : e.kind === "offer" ? state.stage : undefined;
     if (out === stage) todo = [];

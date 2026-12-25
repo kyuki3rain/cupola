@@ -23,6 +23,11 @@ ael.Requirement("keep_words") {
     statement = "A person can say something at any time until the merge, and the AI sorts it before going on."
     description = "Words that come with an agreement are treated the same, and they are kept even if the agreement is refused. If they cannot be answered without a change, the agreement is undone and made again on the changed version. If nothing has to change, as with an impression, the agreement stays."
 }
+ael.Requirement("take_back_words") {
+    title = "Words recorded by mistake are taken back"
+    statement = "Words recorded by mistake can be taken back while nothing was recorded after them, and the epic then stands as it did before them."
+    description = "Such as something said about a tool and recorded as a request for a change to the product. An agreement those words had undone holds again. Words a person gave on the host themselves are not taken back."
+}
 ael.Requirement("merge_agreed_version") {
     title = "The agreed version is merged"
     statement = "A person can merge when the version whose finish was agreed on is the newest and has the latest of the base branch in it."
@@ -107,6 +112,12 @@ impl.Bind(ref.requirement("keep_words")) {
         impl.file(".quintael/models/review.qnt", "wordsHoldMerge")
         impl.file(".quintael/models/review.qnt", "wordsNeedFix")
         impl.file(".quintael/models/review.qnt", "wordsNeedNoFix")
+    ]
+}
+impl.Bind(ref.requirement("take_back_words")) {
+    verified_by = [
+        impl.file(".quintael/models/review.qnt", "agreementRestored")
+        impl.file(".quintael/models/review.qnt", "tooLateToTakeBack")
     ]
 }
 impl.Bind(ref.requirement("merge_agreed_version")) {

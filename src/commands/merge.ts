@@ -27,6 +27,9 @@ export async function mergeCommand(ctx: Ctx, epicArg: string | undefined): Promi
   const why = mergeRefusal(f.state, f.head, await isBehind(ctx, f));
   if (why) throw new Error(`${epic.id}: ${why}`);
   const wt = await workplaceOf(ctx, f);
+  // Before the product's own tests, which may take minutes.
+  await show(ctx, f);
+  await ctx.host.mayMerge(f.branch);
   await mustBeReady(ctx, f);
   await show(ctx, f);
   // That took a while: what was said, and where the base went, in the meantime counts too.

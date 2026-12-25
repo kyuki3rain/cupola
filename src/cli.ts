@@ -14,6 +14,7 @@ import {
   settleCommand,
   sortCommand,
   statusCommand,
+  unsayCommand,
   withdrawCommand,
 } from "./commands/steps.ts";
 import { testCommand } from "./commands/test.ts";
@@ -44,8 +45,11 @@ For the AI (in the epic's worktree)
   epic <case number> <short name>      make the epic's branches and the prototype's worktree
   epic                                 make an epic of the scenarios written there
   test [epic]                          run the scenarios and the product's tests (red / green)
-  wait [epic]                          offer a version and wait for people (exit code 2 when the time is up)
+  wait [epic]                          offer a version and wait for people (run it again when the time is up)
   sort <none|use-case|behavior|finish> -n <count> -c "…"   sort what people said
+    [--instead]                          …in place of what was still to be done at that stage
+  review … --sort <stage> --do "…"     record words said in the conversation and sort them at once
+  unsay -c "<reason>"                  take the newest words back: they were recorded by mistake
   ask "<question>" [--option "…"]… [--loosens]   ask people, at the behavior stage
   withdraw <number> -c "<reason>"      withdraw a question no longer needed
   settle [--keeps | --loosens]         settle the behavior and go on to the implementation
@@ -68,8 +72,11 @@ AI が使うもの（エピックのワークツリーで）
   epic <ケース番号> <短い名前>            エピックのブランチとプロトタイプのワークツリーを作る
   epic                                 そこに書いたシナリオをエピックにする
   test [エピック]                        シナリオと製品のテストを流す（red / green）
-  wait [エピック]                        バージョンを出し、人を待つ（タイムアウトは終了コード 2）
+  wait [エピック]                        バージョンを出し、人を待つ（タイムアウトしたら、もう一度）
   sort <none|use-case|behavior|finish> -n <件数> -c "…"   人の言葉を振り分ける
+    [--instead]                          …そのステージで応えることの残りと置き換える
+  review … --sort <ステージ> --do "…"     会話で受けた言葉を、記録してすぐ振り分ける
+  unsay -c "<理由>"                      間違えて記録した、最後の言葉を取り下げる
   ask "<問い>" [--option "…"]… [--loosens]   ふるまいのステージで人に聞く
   withdraw <番号> -c "<理由>"             要らなくなった問いを取り下げる
   settle [--keeps | --loosens]          ふるまいを固定し、本実装へ進む
@@ -106,6 +113,9 @@ async function main(argv: string[]): Promise<number> {
       port: { type: "string" },
       epic: { type: "string", short: "e" },
       number: { type: "string", short: "n" },
+      sort: { type: "string" },
+      do: { type: "string" },
+      instead: { type: "boolean" },
       option: { type: "string", multiple: true },
       yes: { type: "boolean" },
       no: { type: "boolean" },
@@ -158,7 +168,12 @@ async function main(argv: string[]): Promise<number> {
         scenario: num(values.scenario, "--scenario"),
         approve: values.approve,
         requestChanges: values["request-changes"] ?? false,
+        sort: values.sort,
+        what: values.do,
       });
+      return 0;
+    case "unsay":
+      await unsayCommand(ctx, epicArg, values.comment);
       return 0;
     case "status":
       await statusCommand(ctx, epicArg);
@@ -192,7 +207,14 @@ async function main(argv: string[]): Promise<number> {
       );
       return 0;
     case "sort":
-      await sortCommand(ctx, values.epic, positionals[0], num(values.number, "-n"), values.comment);
+      await sortCommand(
+        ctx,
+        values.epic,
+        positionals[0],
+        num(values.number, "-n"),
+        values.comment,
+        values.instead ?? false,
+      );
       return 0;
     case "settle":
       await settleCommand(ctx, epicArg, {
@@ -220,19 +242,30 @@ const USES: Record<Command, [options: string[], args: number]> = {
   epic: [[], 2],
   test: [["epic"], 1],
   try: [["epic", "port"], 1],
-  review: [["epic", "comment", "scenario", "approve", "request-changes"], 1],
+  review: [["epic", "comment", "scenario", "approve", "request-changes", "sort", "do"], 1],
+  unsay: [["epic", "comment"], 1],
   status: [["epic"], 1],
   answer: [["epic", "comment", "yes", "no"], 2],
   ask: [["epic", "option", "loosens"], 1],
   withdraw: [["epic", "comment"], 1],
-  sort: [["epic", "number", "comment"], 1],
+  sort: [["epic", "number", "comment", "instead"], 1],
   settle: [["epic", "loosens", "keeps"], 1],
   reopen: [["epic", "comment"], 1],
   wait: [["epic"], 1],
   merge: [["epic"], 1],
 };
 /** Commands whose plain argument is the epic. */
-const NAMED = new Set(["test", "try", "review", "status", "settle", "reopen", "wait", "merge"]);
+const NAMED = new Set([
+  "test",
+  "try",
+  "review",
+  "status",
+  "unsay",
+  "settle",
+  "reopen",
+  "wait",
+  "merge",
+]);
 
 function mustUse(command: Command, values: Record<string, unknown>, args: number): void {
   const [options, most] = USES[command];
@@ -262,7 +295,12 @@ function plain(args: string[]): string[] {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] ?? "";
     const next = args[i + 1];
-    const name = { "-c": "--comment", "--comment": "--comment", "--option": "--option" }[arg];
+    const name = {
+      "-c": "--comment",
+      "--comment": "--comment",
+      "--option": "--option",
+      "--do": "--do",
+    }[arg];
     if (name && next !== undefined && /^-.*\s/s.test(next)) {
       out.push(`${name}=${next}`);
       i++;
@@ -289,6 +327,12 @@ function stopAfter(ms: number, expected: boolean): void {
   }, ms);
   timer.unref();
 }
+
+// Such as `cupola status | head`: whoever read the output has enough.
+process.stdout.on("error", (e: NodeJS.ErrnoException) => {
+  if (e.code !== "EPIPE") throw e;
+  process.exit(0);
+});
 
 main(process.argv.slice(2)).then(
   (code) => {

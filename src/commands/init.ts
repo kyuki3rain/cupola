@@ -18,8 +18,6 @@ start: npm run dev     ${note("how to start it; web and http are given PORT in t
 # try: npm run dev     ${note("what cupola try stands up; start when left out", "cupola try で立てるもの。省くと start")}
 # test: npm test       ${note("the product's own tests; exit code 0 is a pass", "製品自身のテスト。終了コード 0 で通ったとみる")}
 # base: main           ${note("the branch epics start from and merge into; origin's default when left out", "エピックが始まり、マージされるブランチ。省くと origin の既定ブランチ")}
-timeouts:
-  wait: 9m             ${note("how long one wait for people is; the AI then waits again", "人を待つ一回の長さ。過ぎたら AI が待ち直す")}
 `;
 };
 

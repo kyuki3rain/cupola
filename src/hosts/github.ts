@@ -106,6 +106,8 @@ function readReview(r: ReviewJson): Heard | undefined {
   return undefined;
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 /** GitHub mode: cases are Issues; reviews given on the pull request are taken in. */
 export async function githubHost(root: string): Promise<Host> {
   const slug = slugOf(await git(root, ["remote", "get-url", "origin"]));
@@ -269,6 +271,48 @@ export async function githubHost(root: string): Promise<Host> {
     },
     async merged(branch) {
       return Boolean((await pullOf(branch))?.merged_at);
+    },
+    async mayMerge(branch) {
+      let told = false;
+      for (let unknown = 0; ; ) {
+        const { number } = await mustPull(branch);
+        type Detail = { mergeable_state?: string; head: { sha: string } };
+        const pr = await api<Detail>(root, "GET", `${repo}/pulls/${number}`);
+        // GitHub works it out after a push, and says so until it has.
+        if (pr.mergeable_state === "unknown" && unknown++ < 10) {
+          await sleep(1000);
+          continue;
+        }
+        if (pr.mergeable_state !== "blocked") return;
+        type Runs = { check_runs: { name: string; status: string; conclusion: string | null }[] };
+        const at = `${repo}/commits/${pr.head.sha}`;
+        const { check_runs: runs } = await api<Runs>(root, "GET", `${at}/check-runs?per_page=100`);
+        const { state } = await api<{ state: string; statuses?: unknown[] }>(
+          root,
+          "GET",
+          `${at}/status`,
+        ).then((s) => (s.statuses?.length ? s : { state: "none" }));
+        const going = runs.filter((r) => r.status !== "completed").map((r) => r.name);
+        if (going.length === 0 && state !== "pending") {
+          const bad = runs.filter((r) => ["failure", "timed_out"].includes(r.conclusion ?? ""));
+          const names = bad.map((r) => r.name).join(", ");
+          throw new Error(
+            t(
+              `GitHub does not let PR ${number} be merged${names ? `: ${names} failed` : " (such as for a review or a check it requires)"}`,
+              `GitHub が PR ${number} のマージを止めています${names ? `: ${names} が通っていません` : "（必須のレビューや検査など）"}`,
+            ),
+          );
+        }
+        if (!told)
+          console.log(
+            t(
+              `Waiting for the checks on GitHub: ${going.join(", ")}`,
+              `GitHub の検査が終わるのを待っています: ${going.join(", ")}`,
+            ),
+          );
+        told = true;
+        await sleep(10_000);
+      }
     },
     async merge(branch, tip) {
       const pr = await mustPull(branch);

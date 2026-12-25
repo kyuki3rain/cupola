@@ -47,6 +47,7 @@ export function localHost(root: string, base: string): Host {
     hold: async () => {},
     retire: async () => {},
     merged: async () => false,
+    mayMerge: async () => {},
     async merge(branch, at, baseName, from) {
       await fetch(root);
       for (const [name, seen, now] of [

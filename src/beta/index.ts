@@ -2,10 +2,9 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Beta } from "../beta.ts";
-import { branchOf, type EpicRef, epicOfBranch, prototypeOf } from "../core/epic.ts";
-import { type Event, inOrder } from "../core/flow.ts";
-import { baseTipOf, type Ctx, resolveEpic } from "../epics.ts";
-import { currentBranch, fetch, tip } from "../git.ts";
+import { epicOfBranch } from "../core/epic.ts";
+import { type Ctx, resolveEpic } from "../epics.ts";
+import { currentBranch, fetch } from "../git.ts";
 import { readLog } from "../log.ts";
 import { t } from "../say.ts";
 import { measure, measuresText } from "./measure.ts";
@@ -42,22 +41,9 @@ async function feedback(ctx: Ctx, args: string[]): Promise<void> {
   // Trouble with Cupola may come up outside any epic.
   if (args.length === 0 && !epicOfBranch(await currentBranch(ctx.here))) return console.log(build);
   const epic = await resolveEpic(ctx, args[0]);
-  const events = await eventsOf(ctx, epic);
+  await fetch(ctx.root);
+  const events = await readLog(ctx.root, epic);
   if (events.length === 0)
     throw new Error(t(`${epic.id} has no record`, `${epic.id} の記録がありません`));
   console.log(`${build}\n\n${measuresText(measure(events))}`);
-}
-
-/** The record of an epic; once merged it is in the base, whatever became of its branches. */
-async function eventsOf(ctx: Ctx, epic: EpicRef): Promise<Event[]> {
-  await fetch(ctx.root);
-  const tips = [
-    await tip(ctx.root, prototypeOf(epic)),
-    await tip(ctx.root, branchOf(epic)),
-    await baseTipOf(ctx),
-  ];
-  const byRef = new Map<string, Event>();
-  for (const at of tips)
-    if (at) for (const e of await readLog(ctx.root, epic, at)) byRef.set(e.ref, e);
-  return inOrder([...byRef.values()]);
 }

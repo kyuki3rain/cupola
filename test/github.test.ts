@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -148,18 +148,37 @@ test("a review taken in twice is recorded once", async () => {
     at: "2026-12-20T01:00:00Z",
     ref: "review-1",
   };
-  await writeLog(repo, epicOf(1, "x"), "epic/1-x", [said]);
-  await writeLog(repo, epicOf(1, "x"), "epic/1-x", [{ ...said, at: "2026-12-20T02:00:00Z" }]);
-  const at = (await g("rev-parse", "HEAD")).stdout.trim();
-  const read = await readLog(repo, epicOf(1, "x"), at);
+  const start = (await g("rev-parse", "HEAD")).stdout.trim();
+  await writeLog(repo, epicOf(1, "x"), [said]);
+  await writeLog(repo, epicOf(1, "x"), [{ ...said, at: "2026-12-20T02:00:00Z" }]);
+  const read = await readLog(repo, epicOf(1, "x"));
   assert.equal(read.length, 1);
   assert.equal(read[0]?.ref, "review-1");
 
-  // A review given on the pull request after reviews were taken in is about the work before them.
-  const work = (await g("rev-parse", "HEAD~1")).stdout.trim();
-  assert.equal(await workAt(repo, epicOf(1, "x"), at), work);
-  await g("commit", "-q", "--allow-empty", "-m", "refactor: nothing to fix");
-  const empty = (await g("rev-parse", "HEAD")).stdout.trim();
+  // The record is on no branch, so it makes no version.
+  assert.equal((await g("rev-parse", "HEAD")).stdout.trim(), start);
+  assert.equal((await g("branch", "--format=%(refname:short)")).stdout.trim(), "epic/1-x");
+});
+
+test("only the brief changing makes no new version", async () => {
+  const repo = await mkdtemp(join(tmpdir(), "cupola-rec-"));
+  const g = async (...args: string[]) => (await run("git", args, { cwd: repo })).stdout.trim();
+  await g("init", "-q", "-b", "epic/1-x", ".");
+  await g("config", "user.name", "t");
+  await g("config", "user.email", "t@example.invalid");
+  const at = async (file: string, message: string) => {
+    await mkdir(join(repo, ".cupola/epics/1-x"), { recursive: true });
+    await writeFile(join(repo, ".cupola/epics/1-x", file), message);
+    await g("add", "-A");
+    await g("commit", "-q", "-m", message);
+    return g("rev-parse", "HEAD");
+  };
+  const work = await at("scenarios.md", "the scenarios");
+  assert.equal(await workAt(repo, epicOf(1, "x"), await at("brief.md", "a word on it")), work);
+  const changed = await at("scenarios.md", "one more requirement");
+  assert.equal(await workAt(repo, epicOf(1, "x"), changed), changed);
+  await g("commit", "-q", "--allow-empty", "-m", "nothing to fix");
+  const empty = await g("rev-parse", "HEAD");
   assert.equal(await workAt(repo, epicOf(1, "x"), empty), empty);
 });
 

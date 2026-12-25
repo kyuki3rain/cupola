@@ -1,6 +1,14 @@
 import { epicOfBranch, parseEpicId } from "../core/epic.ts";
 import { refusal, STAGES, type Stage } from "../core/flow.ts";
-import { type Ctx, factsOf, perform, resolveEpic, syncedFacts, workplaceOf } from "../epics.ts";
+import {
+  type Ctx,
+  factsOf,
+  perform,
+  resolveEpic,
+  show,
+  syncedFacts,
+  workplaceOf,
+} from "../epics.ts";
 import { currentBranch, fetch, git, publish } from "../git.ts";
 import { describeNow, howToReply } from "../now.ts";
 import { AEL, checkedOut, mustBeFresh, mustHold, pinsAt, rewritten } from "../ready.ts";
@@ -101,6 +109,7 @@ export async function sortCommand(
   to: string | undefined,
   count: number | undefined,
   what: string | undefined,
+  instead: boolean,
 ): Promise<void> {
   const usage = t(
     `cupola sort <none | ${STAGES.join(" | ")}> -n <how many you read> -c "<what you will do>"`,
@@ -111,8 +120,28 @@ export async function sortCommand(
   const text = mustSay(what, usage);
   const f = await syncedFacts(ctx, await resolveEpic(ctx, epicArg));
   const stage = to as "none" | Stage;
-  const after = await perform(ctx, f, { kind: "sort", to: stage, text, count });
+  const after = await perform(ctx, f, {
+    kind: "sort",
+    to: stage,
+    text,
+    count,
+    ...(instead ? { instead } : {}),
+  });
   console.log(await describeNow(ctx, after));
+}
+
+/** Takes back the newest words, recorded by mistake; the epic then stands as before them. */
+export async function unsayCommand(
+  ctx: Ctx,
+  epicArg: string | undefined,
+  why: string | undefined,
+): Promise<void> {
+  const text = mustSay(why, t('cupola unsay -c "<reason>"', 'cupola unsay -c "<理由>"'));
+  const f = await syncedFacts(ctx, await resolveEpic(ctx, epicArg));
+  const words = f.state.unsorted.at(-1)?.text;
+  const after = await perform(ctx, f, { kind: "unsay", text });
+  await show(ctx, after);
+  console.log(`${t("Taken back", "取り下げました")}: ${words}\n\n${await describeNow(ctx, after)}`);
 }
 
 export async function reopenCommand(

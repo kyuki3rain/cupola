@@ -14,7 +14,6 @@ import {
   epicFile,
   epicOfBranch,
   folderOf,
-  logDir,
   parseEpicId,
   prototypeOf,
   scenariosFile,
@@ -45,8 +44,9 @@ import {
   mainCheckout,
   mergeBase,
   moveBranch,
+  RECORDS,
+  RECORDS_AT_ORIGIN,
   rootOf,
-  sha,
   sharedTip,
   tip,
   userName,
@@ -55,7 +55,7 @@ import {
 import { githubHost } from "./hosts/github.ts";
 import type { Host } from "./hosts/host.ts";
 import { localHost } from "./hosts/local.ts";
-import { logFiles, readLog, writeLog } from "./log.ts";
+import { readLog, writeLog } from "./log.ts";
 import { t } from "./say.ts";
 
 export interface Ctx {
@@ -99,6 +99,8 @@ export async function resolveEpic(ctx: Ctx, arg: string | undefined): Promise<Ep
       "--format=%(refname:lstrip=-1)",
       `refs/heads/epic/${arg}-*`,
       `refs/remotes/origin/epic/${arg}-*`,
+      `${RECORDS}${arg}-*`,
+      `${RECORDS_AT_ORIGIN}${arg}-*`,
     ]);
     const ids = [...new Set(refs.split("\n").filter((x) => x !== ""))];
     if (ids.length === 1 && ids[0]) return parseEpicId(ids[0]) as EpicRef;
@@ -133,7 +135,7 @@ export interface Facts {
   /** The branch the work is on now, and where it stands. */
   branch: string;
   tip: string;
-  /** The newest version: the last commit of the work, leaving out the record. */
+  /** The newest version: the last commit of the work, leaving out those of the brief alone. */
   head: string;
 }
 
@@ -144,11 +146,7 @@ export async function factsOf(ctx: Ctx, epic: EpicRef): Promise<Facts> {
     prototype: await tip(ctx.root, prototypeOf(epic)),
     epic: await tip(ctx.root, branchOf(epic)),
   };
-  // Something said while the documents were being taken over may be on either branch.
-  const byRef = new Map<string, Event>();
-  for (const at of [tips.prototype, tips.epic])
-    if (at) for (const e of await readLog(ctx.root, epic, at)) byRef.set(e.ref, e);
-  const events = inOrder([...byRef.values()]);
+  const events = inOrder(await readLog(ctx.root, epic));
   const state = stateOf(events);
   const branch = state.place === "epic" ? branchOf(epic) : prototypeOf(epic);
   const at = tips[state.place];
@@ -171,15 +169,16 @@ export async function factsOf(ctx: Ctx, epic: EpicRef): Promise<Facts> {
 }
 
 /**
- * The last commit of the epic's own work at `rev`: the newest that is not only the record. A review
- * is of the work, so this is also the version a review given at `rev` is about.
+ * The last commit of the epic's own work at `rev`: the newest that is not only the brief, which tells
+ * of the product and changes nothing of it. A review is of the work, so this is also the version a
+ * review given at `rev` is about.
  */
 export async function workAt(root: string, epic: EpicRef, rev: string): Promise<string> {
   const log = await git(root, ["log", "--format=%x00%H", "--name-only", rev]);
-  const record = `${logDir(epic)}/`;
+  const brief = briefFile(epic);
   for (const entry of log.split("\0").slice(1)) {
     const [hash = "", ...files] = entry.split("\n").filter((x) => x !== "");
-    if (!files.every((file) => file.startsWith(record)) || files.length === 0) return hash;
+    if (!files.every((file) => file === brief) || files.length === 0) return hash;
   }
   return rev;
 }
@@ -191,16 +190,12 @@ function eventOf(events: Event[], act: Act, by: string, ref?: string): Event {
   return { ...act, by, at, ref: ref ?? `cli-${randomBytes(4).toString("hex")}` };
 }
 
-/**
- * Records events where the work is. That pushes the commits under them too, so work that has not
- * been offered yet must not be open to merge; nor must work whose agreement they take back.
- */
+/** Records events. Work whose agreement they take back must not stay open to merge. */
 async function record(ctx: Ctx, f: Facts, events: Event[]): Promise<void> {
-  const unseen = f.tip !== (await sha(ctx.root, `refs/remotes/origin/${f.branch}`));
   const after = events.reduce(apply, f.state);
   const takenBack = f.state.finish === f.head && mergeRefusal(after, f.head, false) !== undefined;
-  if (f.state.place === "epic" && (unseen || takenBack)) await ctx.host.hold(f.branch);
-  await writeLog(ctx.root, f.epic, f.branch, events);
+  if (f.state.place === "epic" && takenBack) await ctx.host.hold(f.branch);
+  await writeLog(ctx.root, f.epic, events);
 }
 
 /** Records one act, or says why it is not taken; then reads the epic again. */
@@ -316,8 +311,9 @@ async function carry(ctx: Ctx, f: Facts, to: Place): Promise<void> {
         `${branch} に、${ctx.base} に無いコミットがあるか、ブランチがありません。合意した文書を移せないので、直してください`,
       ),
     );
-  const from = (to === "epic" ? f.state.useCase : undefined) ?? f.tip;
-  const carried = eventOf(f.events, { kind: "carried", to }, await userName(ctx.root));
+  // What was agreed on, with what was put into the brief since.
+  const agreed = to === "epic" && f.head !== f.state.useCase ? f.state.useCase : undefined;
+  const from = agreed ?? f.tip;
   // How the product is started was found out in the prototype; later each keeps its own.
   const content = first ? await readAt(ctx, from, CONFIG) : undefined;
   const config = content === undefined ? undefined : { content };
@@ -329,9 +325,13 @@ async function carry(ctx: Ctx, f: Facts, to: Place): Promise<void> {
     to === "epic"
       ? t("cupola: the use cases agreed on", "cupola: 合意したユースケース")
       : t("cupola: back to the use cases", "cupola: ユースケースに戻る"),
-    [...logFiles(f.epic, [...f.events, carried]), ...(config ? [{ path: CONFIG, ...config }] : [])],
+    config ? [{ path: CONFIG, ...config }] : [],
   );
   if (!(await moveBranch(ctx.root, branch, onto, commit))) throw new Moved(branch);
+  // Its name is the same for whoever does this at once, or again after being cut off here.
+  const ref = `carried-${f.events.length}`;
+  const by = await userName(ctx.root);
+  await writeLog(ctx.root, f.epic, [eventOf(f.events, { kind: "carried", to }, by, ref)]);
   if (to === "epic") await ctx.host.retire(prototypeOf(f.epic), closedText(f.epic.id));
   else await ctx.host.hold(branchOf(f.epic));
 }

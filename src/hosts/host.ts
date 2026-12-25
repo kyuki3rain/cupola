@@ -46,6 +46,8 @@ export interface Host {
   retire(branch: string, status: string): Promise<void>;
   /** Whether the host says the branch was merged (git is asked separately). */
   merged(branch: string): Promise<boolean>;
+  /** Waits for the checks the host asks for before a merge; throws when it would not take one. */
+  mayMerge(branch: string): Promise<void>;
   /** Merges a branch into the base, both being still where they were seen. */
   merge(branch: string, tip: string, base: string, onto: string): Promise<void>;
 }

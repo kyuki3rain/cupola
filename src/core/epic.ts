@@ -41,8 +41,6 @@ export const folderOf = (e: EpicRef) => `${EPICS}/${e.id}`;
 export const epicFile = (e: EpicRef) => `${folderOf(e)}/epic.md`;
 export const briefFile = (e: EpicRef) => `${folderOf(e)}/brief.md`;
 export const scenariosFile = (e: EpicRef) => `${folderOf(e)}/scenarios.md`;
-/** The record of what people said and what was done about it, one file an event. */
-export const logDir = (e: EpicRef) => `${folderOf(e)}/log`;
 
 /** epic.md: the case it came from, word for word. */
 export function renderEpic(e: EpicRef, caseText: string): string {

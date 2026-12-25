@@ -193,13 +193,9 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     assert.equal(await readFile(join(epic, ".cupola/config.yaml"), "utf8"), CONFIG);
     assert.match(await readFile(join(epic, "hello.js"), "utf8"), /stranger/);
     assert.match(await readFile(join(epic, BEHAVIOR), "utf8"), /stranger/);
-    const log = await git(
-      repo,
-      "ls-tree",
-      "--name-only",
-      "origin/epic/1-no-name:.cupola/epics/1-no-name/log",
-    );
-    assert.ok(log.split("\n").length >= 10, "the whole record is with the work");
+    const record = await git(repo, "ls-remote", "origin", "refs/cupola/*");
+    assert.match(record, /refs\/cupola\/1-no-name$/);
+    assert.doesNotMatch(await git(epic, "log", "--format=%s"), /^cupola: (offer|approve|sort)/m);
   });
 
   test("a review on the pull request counts like one given here, once", async () => {
@@ -209,7 +205,7 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     await commit(prototype, "prototype");
     const early = await git(prototype, "rev-parse", "HEAD~1");
     await offered(prototype);
-    // On GitHub a review names the branch's newest commit, which may be one of the record.
+    // On GitHub a review names the branch's newest commit.
     const newest = await git(repo, "rev-parse", "origin/prototype/1-no-name");
     const ctx = await context(repo);
     const heard: Heard[] = [];
@@ -237,13 +233,7 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
 
   test("words that reach the prototype after the agreement are not lost", async () => {
     const { epic, prototype } = await agreed();
-    // What a review begun before the agreement and written after it leaves behind.
-    await write(
-      join(prototype, ".cupola/epics/1-no-name/log/late.yaml"),
-      "kind: comment\ntext: change the color too\nby: koro\nat: 2099-01-01T00:00:00.000Z\nref: cli-late\n",
-    );
-    await commit(prototype, "cupola: comment");
-    await git(prototype, "push", "-q", "origin", "HEAD");
+    ok(await cupola(prototype, "review", "-c", "change the color too"));
     assert.match((await cupola(epic, "wait")).stdout, /change the color too/);
     ok(await cupola(epic, "sort", "none", "-n", "1", "-c", "in the next case"));
     assert.doesNotMatch((await cupola(epic, "status")).stdout, /change the color too/);
@@ -260,7 +250,7 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     assert.match((await approve(repo)).stderr, /epic\/1-no-name has commits that are not in main/);
   });
 
-  test("words over work that is not on offer take the epic back from being mergeable", async () => {
+  test("words over an agreed finish take the epic back from being mergeable", async () => {
     const { repo, epic } = await built();
     const held: string[] = [];
     const ctx = await context(repo);
@@ -274,8 +264,8 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     };
     await reviewCommand(ctx, args);
     assert.deepEqual(held, [], "what people were shown stays as it is");
-    await git(epic, "pull", "-q", "--ff-only", "origin", "epic/1-no-name");
-    await git(epic, "commit", "-q", "--allow-empty", "-m", "halfway");
+    ok(await cupola(epic, "sort", "none", "-n", "1", "-c", "read"));
+    ok(await approve(repo));
     await reviewCommand(ctx, args);
     assert.deepEqual(held, ["epic/1-no-name"]);
   });

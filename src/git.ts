@@ -4,6 +4,13 @@ import { basename, dirname, join } from "node:path";
 import { must, run } from "./exec.ts";
 import { t } from "./say.ts";
 
+/**
+ * Where the records are: refs that are no branches, so that writing one starts no build, shows in no
+ * pull request and lands in no base.
+ */
+export const RECORDS = "refs/cupola/";
+export const RECORDS_AT_ORIGIN = "refs/cupola-origin/";
+
 const ZERO = "0000000000000000000000000000000000000000";
 
 export const git = (cwd: string, args: string[], input?: string) =>
@@ -32,6 +39,9 @@ export async function isAncestor(cwd: string, a: string, b: string): Promise<boo
   return (await run("git", ["merge-base", "--is-ancestor", a, b], { cwd })).code === 0;
 }
 
+/** Origin's branches, and its records, which are kept outside branches. */
+const FETCHED = ["+refs/heads/*:refs/remotes/origin/*", `+${RECORDS}*:${RECORDS_AT_ORIGIN}*`];
+
 /**
  * Brings origin's branches up to date; a repository without origin has nothing to fetch. Another
  * command here (a wait, while a person reviews) may be fetching too: whoever loses a ref tries again.
@@ -39,7 +49,7 @@ export async function isAncestor(cwd: string, a: string, b: string): Promise<boo
 export async function fetch(cwd: string): Promise<void> {
   if (!(await hasOrigin(cwd))) return;
   for (let attempt = 1; ; attempt++) {
-    const r = await run("git", ["fetch", "--quiet", "--prune", "origin"], { cwd });
+    const r = await run("git", ["fetch", "--quiet", "--prune", "origin", ...FETCHED], { cwd });
     if (r.code === 0) return;
     if (attempt === 5 || !/cannot lock ref/i.test(r.stderr))
       throw new Error(`git fetch: ${r.stderr.trim()}`);
@@ -192,6 +202,54 @@ async function advance(cwd: string, branch: string, from: string | undefined, co
   return moved.code === 0 || origin;
 }
 
+/** Where a record stands: origin's copy when there is one, else the one here. Fetch first. */
+export const recordTip = async (cwd: string, name: string) =>
+  (await sha(cwd, `${RECORDS_AT_ORIGIN}${name}`)) ?? (await sha(cwd, `${RECORDS}${name}`));
+
+/**
+ * Adds files to a record, retrying on top of whatever landed first. `build` is given the names there
+ * by now, and returns what to add.
+ */
+export async function addToRecord(
+  cwd: string,
+  name: string,
+  message: string,
+  build: (have: string[]) => FileChange[],
+): Promise<void> {
+  const origin = await hasOrigin(cwd);
+  for (let attempt = 1; attempt <= 8; attempt++) {
+    const parent = await recordTip(cwd, name);
+    const have = parent ? (await git(cwd, ["ls-tree", "--name-only", parent])).split("\n") : [];
+    const files = build(have);
+    if (files.length === 0) return;
+    const commit = await commitFiles(cwd, parent, files, message);
+    if (origin) {
+      const seen = await sha(cwd, `${RECORDS_AT_ORIGIN}${name}`);
+      const lease = `--force-with-lease=${RECORDS}${name}:${seen ?? ""}`;
+      const args = ["push", "--quiet", lease, "origin", `${commit}:${RECORDS}${name}`];
+      const pushed = await run("git", args, { cwd });
+      if (pushed.code === 0) {
+        // Another command here may have fetched it, or what came after it, already.
+        const now = seen ?? ZERO;
+        await run("git", ["update-ref", `${RECORDS_AT_ORIGIN}${name}`, commit, now], { cwd });
+        return;
+      }
+      if (!movedFirst(pushed.stderr)) throw new Error(`git push: ${pushed.stderr.trim()}`);
+    } else {
+      const moved = ["update-ref", `${RECORDS}${name}`, commit, parent ?? ZERO];
+      if ((await run("git", moved, { cwd })).code === 0) return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+    await fetch(cwd);
+  }
+  throw new Error(
+    t(
+      `Writes to the record of ${name} kept colliding. Wait a little and try again`,
+      `${name} の記録への書き込みが何度もぶつかりました。少し待ってからやり直してください`,
+    ),
+  );
+}
+
 export interface FileChange {
   path: string;
   content: string;
@@ -239,8 +297,12 @@ export async function commitOnto(
 }
 
 /** Builds a commit of `parent` plus the given files, through a scratch index. */
-const commitFiles = (cwd: string, parent: string, files: FileChange[], message: string) =>
-  carryPaths(cwd, parent, parent, [], message, files);
+const commitFiles = (
+  cwd: string,
+  parent: string | undefined,
+  files: FileChange[],
+  message: string,
+) => carryPaths(cwd, parent, parent, [], message, files);
 
 /**
  * Creates branches at `start`, all or none, only if none of them exists anywhere yet. Of two
@@ -275,8 +337,8 @@ export async function claimBranches(cwd: string, branches: string[], start: stri
  */
 export async function carryPaths(
   cwd: string,
-  onto: string,
-  from: string,
+  onto: string | undefined,
+  from: string | undefined,
   paths: string[],
   message: string,
   files: FileChange[] = [],
@@ -286,7 +348,7 @@ export async function carryPaths(
     const env = { GIT_INDEX_FILE: join(dir, "index") };
     const g = (args: string[], input?: string) =>
       must("git", args, input === undefined ? { cwd, env } : { cwd, env, input });
-    await g(["read-tree", onto]);
+    await g(["read-tree", onto ?? "--empty"]);
     for (const path of paths) {
       const old = await g(["ls-files", "-z", "--", path]);
       if (old !== "") await g(["update-index", "--force-remove", "-z", "--stdin"], old);
@@ -297,7 +359,8 @@ export async function carryPaths(
       const blob = await g(["hash-object", "-w", "--stdin"], f.content);
       await g(["update-index", "--add", "--cacheinfo", `100644,${blob},${f.path}`]);
     }
-    return await g(["commit-tree", await g(["write-tree"]), "-p", onto, "-F", "-"], message);
+    const parent = onto ? ["-p", onto] : [];
+    return await g(["commit-tree", await g(["write-tree"]), ...parent, "-F", "-"], message);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

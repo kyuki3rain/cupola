@@ -38,6 +38,7 @@ export const COMMANDS = [
   "test",
   "try",
   "review",
+  "unsay",
   "answer",
   "status",
   "wait",
@@ -51,6 +52,8 @@ export const COMMANDS = [
 export type Command = (typeof COMMANDS)[number];
 
 const DEFAULT_TIMEOUT = "10m";
+/** People may be away for hours, and stopping only means waiting again. */
+const PEOPLE = 8 * 3_600_000;
 const ENGLISH = "en";
 
 /** Milliseconds of a duration such as 90s, 10m or 1h. */
@@ -72,10 +75,11 @@ export const describeDuration = (ms: number): string =>
 
 /**
  * The time limit of one command. `try` has none unless it is given its own: a prototype stays up
- * for as long as people may want to look at it.
+ * for as long as people may want to look at it. `wait` waits for people, not for a command.
  */
 export const limitOf = (config: Config, command: Command): number | undefined =>
-  config.timeouts[command] ?? (command === "try" ? undefined : config.timeout);
+  config.timeouts[command] ??
+  (command === "try" ? undefined : command === "wait" ? PEOPLE : config.timeout);
 
 const oneOf = <T extends string>(v: unknown, xs: readonly T[], key: string): T => {
   if (typeof v === "string" && (xs as readonly string[]).includes(v)) return v as T;

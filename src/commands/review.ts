@@ -1,6 +1,7 @@
 import type { Said } from "../core/flow.ts";
 import { type Ctx, perform, resolveEpic, scenariosAt, syncedFacts } from "../epics.ts";
 import { t } from "../say.ts";
+import { sortCommand } from "./steps.ts";
 
 export interface ReviewArgs {
   epic: string | undefined;
@@ -9,6 +10,9 @@ export interface ReviewArgs {
   /** The version the person touched, as `cupola try` told it. */
   approve: string | undefined;
   requestChanges: boolean;
+  /** Words said in the conversation can be sorted at once: where to, and what will be done. */
+  sort?: string | undefined;
+  what?: string | undefined;
 }
 
 /**
@@ -38,6 +42,13 @@ export async function reviewCommand(ctx: Ctx, a: ReviewArgs): Promise<void> {
         `バージョンは cupola try が出す 7 桁以上の英数字です: ${a.approve}`,
       ),
     );
+  if ((a.sort === undefined) !== (a.what === undefined))
+    throw new Error(
+      t(
+        '--sort <stage> and --do "<what you will do>" go together',
+        '--sort <ステージ> と --do "<どうするか>" は一緒に使います',
+      ),
+    );
   const f = await syncedFacts(ctx, await resolveEpic(ctx, a.epic));
   if (!f.sealed)
     throw new Error(
@@ -65,4 +76,6 @@ export async function reviewCommand(ctx: Ctx, a: ReviewArgs): Promise<void> {
     answer: "",
   };
   console.log(`${f.epic.id}: ${done[said.kind]}`);
+  // Counted as one: with other words waiting it stops there, since those have to be read too.
+  if (a.sort !== undefined) await sortCommand(ctx, f.epic.id, a.sort, 1, a.what, false);
 }

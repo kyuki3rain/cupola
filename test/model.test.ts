@@ -134,12 +134,14 @@ for (const trace of suite("review"))
           const version = named === "Newest" ? e.head() : "v-old";
           const act = { kind: "approve", version, text: words ? "color" : "" } as const;
           const refused = refusal(e.state, act, e.head());
-          e.record(refused ? { ...act, refused } : act);
+          // One that is refused is recorded for its words alone.
+          if (!refused || words) e.record(refused ? { ...act, refused } : act);
           if (!refused) return "Ok";
           return /not the newest version/.test(refused) ? "Stale" : "NotShown";
         }),
       sendBack: () => unlessDone(say({ kind: "request-changes", text: "not this" })),
       say: () => unlessDone(say({ kind: "comment", text: "color" })),
+      unsay: () => unlessDone(() => (e.act({ kind: "unsay", text: "" }) ? "Ok" : "Quiet")),
       merge: () =>
         unlessDone(() => {
           const why = mergeRefusal(e.state, e.head(), behind);
