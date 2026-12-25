@@ -9,6 +9,8 @@ export interface Item {
   text: string;
   /** 人なら本人の言葉、AI なら理由。 */
   because: string;
+  /** 本人が理由も言っていれば、その言葉。AI の理由は `because`。 */
+  why?: string;
   /** `→` の後ろの、決定の id。 */
   to?: string;
   /** `→ id（決まり、決まり）` の、その決定が効く決まり。 */
@@ -58,7 +60,7 @@ const squash = (s: string) => s.normalize("NFKC").replace(/\s+/g, "");
 /** 引用と発言を比べる時の形。空白とかぎかっこの種類は問わない。 */
 export const plain = (s: string) => squash(s).replace(/『/g, "「").replace(/』/g, "」");
 
-/** `[人] 文。 「言葉」 → id` か `[AI] 文。 （理由: …） → id` */
+/** `[人] 文。 「言葉」 → id`、`[人] 文。 「言葉」 （理由: 「言葉」） → id`、`[AI] 文。 （理由: …） → id` */
 export function parseItem(line: string): Item | string {
   const m = /^\[(人|AI)\]\s*(.*)$/.exec(line);
   if (!m) return "[人] か [AI] で始めてください";
@@ -66,6 +68,10 @@ export function parseItem(line: string): Item | string {
   let rest = m[2]!.trim();
   const arrow = /\s*→\s*([^→「」]+)$/.exec(rest);
   if (arrow) rest = rest.slice(0, arrow.index).trim();
+  const why = by === "人" ? /\s*[（(]理由[:：]\s*「([^「」]+)」\s*[）)]$/.exec(rest) : null;
+  if (why) rest = rest.slice(0, why.index).trim();
+  else if (by === "人" && /」\s*[（(]理由[:：].*[）)]$/.test(rest))
+    return "[人] の理由も、本人の言葉を「」で書いてください（言っていなければ書かない。中のかぎかっこは『』）";
   const tail = by === "人" ? /\s*「([^「」]*)」$/.exec(rest) : /\s*[（(]理由[:：]\s*(.+)[）)]$/.exec(rest);
   if (!tail) return by === "人" ? "最後に本人の言葉を「」で書いてください（中のかぎかっこは『』）" : "最後に（理由: …）を書いてください";
   const text = rest.slice(0, tail.index).trim();
@@ -75,6 +81,7 @@ export function parseItem(line: string): Item | string {
     by,
     text,
     because: tail[1]!.trim(),
+    ...(why ? { why: why[1]!.trim() } : {}),
     ...(to ? { to: to[1]! } : {}),
     ...(to?.[2] ? { over: to[2].split(/[,、\s]+/).filter(Boolean) } : {}),
   };
@@ -212,7 +219,7 @@ export function parseHandover(text: string): Read<Handover> {
   for (const s of feature.scenarios) if (s.steps.length === 0) errors.push(`シナリオ「${s.name}」にステップがありません`);
   const said = found.get("合意")?.[0];
   const agreed = said === undefined ? undefined : /^「(.+)」\s*#([0-9a-f]{8})$/.exec(said);
-  if (said !== undefined && !agreed) errors.push("合意は cupola agree で書いてください");
+  if (said !== undefined && !agreed) errors.push("合意は「本人の言葉」 #<印> の形です。手で書かず、道具で書いてください");
   return {
     value: {
       requirements: items("要件"),

@@ -27,6 +27,10 @@ test("人の決定には引用、AI の決定には理由が要る", () => {
     because: "『無料』って出して",
     to: "free",
   });
+  const why = parseItem("[人] 甘さを減らす。 「もっと苦くして」 （理由: 「『甘い』のは嫌だから」） → less_sweet");
+  assert.deepEqual(why, { by: "人", text: "甘さを減らす。", because: "もっと苦くして", why: "『甘い』のは嫌だから", to: "less_sweet" });
+  assert.match(String(parseItem("[人] 甘さを減らす。 「もっと苦くして」 （理由: 甘いのは嫌らしい）")), /本人の言葉を「」で/);
+  assert.match(String(parseItem("[人] 甘さを減らす。 （理由: 「甘いのは嫌だから」）")), /最後に本人の言葉/);
   const over = parseItem("[AI] 赤にする。 （理由: 目立つ（多分）） → red（line, cart）");
   assert.deepEqual(typeof over === "object" && [over.because, over.to, over.over], ["目立つ（多分）", "red", ["line", "cart"]]);
 });
@@ -37,6 +41,7 @@ test("合意の印は、見えるものが変わった時だけ変わる", () =>
   const was = mark(text);
   assert.equal(mark(text.replace("（理由: 会員の特典は会員の間だけのもの）", "（理由: 別の理由）")), was);
   assert.equal(mark(text.replace(" → free_label", "")), was);
+  assert.equal(mark(text.replace(/ （理由: 「[^」]*」）/, "")), was, "本人の理由を足しても消しても、合意はそのまま");
   assert.equal(mark(text.replace("送料の行は出ない", "送料は0円と出る")), was, "@深掘り は入らない");
   assert.notEqual(mark(text.replace("5,000円の商品", "6,000円の商品")), was);
   assert.notEqual(mark(text.replace("緑で出す", "赤で出す")), was);

@@ -27,6 +27,7 @@ export interface Decision {
   statement: string;
   by?: "人" | "AI";
   words?: string;
+  rationale?: string;
   rules: string[];
 }
 export interface Model {
@@ -60,6 +61,7 @@ interface Match {
     key: Key;
     title: string;
     statement: string;
+    rationale?: string;
     description?: string;
     body: Record<string, Record<string, unknown>>;
     extra?: { by?: "人" | "AI"; words?: string };
@@ -97,7 +99,7 @@ export function readModel(dir: string): Model {
         covered: Boolean(b?.verified_by?.length || b?.unverified?.length),
       });
     else if (kind === "decision")
-      model.decisions.push({ id, title: e.title, statement: e.statement, ...e.extra, rules: refs("governs", "affects") });
+      model.decisions.push({ id, title: e.title, statement: e.statement, ...(e.rationale ? { rationale: e.rationale } : {}), ...e.extra, rules: refs("governs", "affects") });
     else if (kind === "operation" || kind === "component" || kind === "flow") {
       const rules = refs("satisfies", "preserves");
       if (rules.length)

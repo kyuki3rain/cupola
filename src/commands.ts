@@ -2,7 +2,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ael, readModel } from "./ael.ts";
-import { type Look, epicFile, look, reposOf, STAGES } from "./epic.ts";
+import { doubled, type Look, epicFile, look, reposOf, STAGES } from "./epic.ts";
 import { FEATURES, featuresIn } from "./features.ts";
 import { markOf, parseHandover, plain, titleOf, withAgreement } from "./formats.ts";
 import { git, gitOk, shell, Stop, tail } from "./run.ts";
@@ -262,6 +262,8 @@ export function weave(t: Tower, epic: string, say: Say): void {
   const bare = l.handover.scenarios.filter((s) => !s.tags.some((x) => rules.has(x)));
   if (bare.length)
     throw new Stop(`まだ何も写していません。先に、AEL に決まりを書き、これらのシナリオに決まりのタグ（@決まりの id）を付けてください: ${bare.map((s) => `「${s.name}」`).join("")}`);
+  const twice = doubled(l.handover, rules);
+  if (twice.length) throw new Stop(`まだ何も写していません。\n${twice.join("\n")}`);
   const governed = new Set<string>();
   for (const s of l.handover.scenarios) {
     const tags = s.tags.filter((x) => rules.has(x));
@@ -300,7 +302,7 @@ export function weave(t: Tower, epic: string, say: Say): void {
         `${now.trimEnd()}\n\ndecided.Decided(${kcl(i.to)}) {
     title = ${kcl(shorten(i.text))}
     statement = ${kcl(i.text)}
-    rationale = ${kcl(i.by === "人" ? "理由は聞いていない。" : i.because)}
+    rationale = ${kcl(i.by === "人" ? (i.why ?? "理由は聞いていない。") : i.because)}
     by = ${kcl(i.by)}${i.by === "人" ? `\n    words = ${kcl(i.because)}` : ""}
     governs = [${over.map((g) => `ref.${rules.get(g)!.kind}(${kcl(g)})`).join(", ")}]
 }\n`,

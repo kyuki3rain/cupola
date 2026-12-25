@@ -4,7 +4,7 @@ import ext.decided
 decided.Decided("member_any_amount") {
     title = "会員は金額を問わない"
     statement = "会員は、いくら買っても送料を無料にする。"
-    rationale = "会員になる得を分かりやすくする。"
+    rationale = "会員になる得をはっきりさせたいから"
     by = "人"
     words = "金額は関係なし"
     governs = [ref.requirement("shipping_fee")]

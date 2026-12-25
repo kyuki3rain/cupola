@@ -36,6 +36,8 @@ test("ケースからマージまで一周する", () => {
   put(tree, { [`${dir}/handover.feature`]: HANDOVER });
   todo(/「金額は関係なし」が、人の発言に見つかりません/);
   say("金額は関係なしで");
+  todo(/理由「会員の得を分かりやすくしたい」が、人の発言に見つかりません/);
+  say("会員の得を分かりやすくしたいから");
   todo(/合意を cupola agree/);
   assert.equal(cupola(tower, ["agree", "いいね"]).code, 2, "言っていない合意は書けない");
   say("うん、いいね。");
@@ -47,10 +49,19 @@ test("ケースからマージまで一周する", () => {
   put(join(tree, "web"), {
     ".ael/system.k": HEAD + component("app") + RULE + place("app", "cart", 'impl.symbol("cartFee", file = "cart.mjs")') + place("app", "confirm", 'impl.symbol("confirmFee", file = "confirm.mjs")'),
   });
+  edit(tree, `${dir}/handover.feature`, "→ member_sees_free", "→ member_any");
+  const twice = cupola(tower, ["weave"]);
+  assert.equal(twice.code, 2);
+  assert.match(twice.out, /決定 member_any を指す行が二つ以上あります/);
+  assert.ok(!existsSync(join(tree, ".cupola/features/shipping_fee.feature")), "写す前に止まる");
+  edit(tree, `${dir}/handover.feature`, "→ member_any\n\n", "→ member_sees_free\n\n");
   const woven = cupola(tower, ["weave"]).out;
   assert.match(woven, /シナリオ「会員は無料」 → shipping_fee\.feature/);
   assert.match(woven, /決定 member_any → web/);
-  assert.match(read(tree, "web/.ael/decisions.k"), /words = "金額は関係なし"/);
+  assert.match(read(tree, "web/.ael/decisions.k"), /rationale = "会員の得を分かりやすくしたい"\n +by = "人"\n +words = "金額は関係なし"/);
+  edit(tree, "web/.ael/decisions.k", 'rationale = "会員の得を分かりやすくしたい"', 'rationale = "理由は聞いていない。"');
+  todo(/決定 member_any の rationale が、引き継ぎテキストにある本人の理由/);
+  edit(tree, "web/.ael/decisions.k", '理由は聞いていない。"\n    by = "人"\n    words = "金額', '会員の得を分かりやすくしたい"\n    by = "人"\n    words = "金額');
   todo(/「深掘り:」に書いて/);
   edit(tree, `${dir}/handover.feature`, "  合意:", "  深掘り:\n  - 境目: 4,999円は500円\n\n  合意:");
   assert.match(ok(tree, ["where", "shipping_fee"]), /場所 web の app::confirm（confirm\.mjs:1-4）/);

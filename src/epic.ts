@@ -74,9 +74,12 @@ export function look(t: Tower, name: string): Look {
   ].filter((i) => i.by === "人");
   if (words.length === 0) tell.push("この端末には人の発言の記録が無いので、[人] の引用は確かめていません");
   else
-    for (const i of quoted)
+    for (const i of quoted) {
       if (!saidIn(words, i.because))
         wrong.push(`[人]「${i.text}」の引用「${i.because}」が、人の発言に見つかりません。本人の言葉でなければ [AI] にしてください`);
+      if (i.why && !saidIn(words, i.why))
+        wrong.push(`[人]「${i.text}」の理由「${i.why}」が、人の発言に見つかりません。本人が言っていなければ、理由は書かないでください`);
+    }
 
   // プロジェクトの設定は、エピックの中で足したものが先。
   const sides = projectsOf({ ...t, projects: tower.projects }, tree, epic.value, wrong).map((project): Side => {
@@ -292,10 +295,18 @@ const changedDecisions = (s: Side) =>
     return is && sameDecision(is, was) ? [] : [{ was, is }];
   });
 
+/** 一つの決定の id を、二行以上が指している所。AEL には一つしか残らない。 */
+export function doubled(h: Handover, rules: { has(id: string): boolean }): string[] {
+  const ids = [...h.requirements, ...h.looks, ...h.decisions].flatMap((i) => (i.to && i.to !== "なし" && !rules.has(i.to) ? [i.to] : []));
+  return [...new Set(ids.filter((id, n) => ids.indexOf(id) !== n))].map(
+    (id) => `決定 ${id} を指す行が二つ以上あります。一つの決定なら一行にまとめ、別の決定なら id を分けてください`,
+  );
+}
+
 function decisionGaps(h: Handover, t: Tower, sides: Side[], tell: string[]): string[] {
-  const gaps: string[] = [];
   const all = sides.flatMap((s) => s.now.decisions);
   const rules = new Set(sides.flatMap((s) => s.now.rules.map((r) => r.id)));
+  const gaps = doubled(h, rules);
   // 同じ id の決定は、どのプロジェクトでも同じ中身。
   const others = t.projects.filter((p) => !sides.some((s) => s.project.name === p.name));
   const shared = [
@@ -323,8 +334,10 @@ function decisionGaps(h: Handover, t: Tower, sides: Side[], tell: string[]): str
     const d = all.find((x) => x.id === i.to);
     if (!d) gaps.push(`決定 ${i.to} が AEL にありません（「${i.text}」）`);
     else if (d.by !== i.by) gaps.push(`決定 ${i.to} の by が「${d.by ?? "なし"}」ですが、引き継ぎテキストでは「${i.by}」です`);
-    else if (i.by === "人" && !mine.some((o) => o.to === i.to && plain(d.words ?? "") === plain(o.because)))
+    else if (i.by === "人" && plain(d.words ?? "") !== plain(i.because))
       gaps.push(`決定 ${i.to} の words が、引き継ぎテキストの引用「${i.because}」と違います`);
+    else if (i.why && plain(d.rationale ?? "") !== plain(i.why))
+      gaps.push(`決定 ${i.to} の rationale が、引き継ぎテキストにある本人の理由「${i.why}」と違います`);
   };
   for (const i of mine) check(i);
   const asked = new Set(mine.filter((i) => i.by === "人").map((i) => i.to));

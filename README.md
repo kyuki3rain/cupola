@@ -21,7 +21,7 @@
 要るもの: Node.js 22.18 以上、git、[AEL](https://ael.sh) 0.3.0（`curl -fsSL https://ael.sh | sh`。Quintael を入れたリポジトリなら、その中の AEL を使う）。
 
 ```sh
-npm install -g ./cupola-0.5.0-alpha.0.tgz
+npm install -g ./kyuki3rain-cupola-0.5.0-alpha.0.tgz
 cd <リポジトリ>
 cupola init
 ```
