@@ -43,7 +43,7 @@ Among the empty fields, ask one at a time, starting with the one most likely to 
 - One at a time. To make answering easy, you may add two or three choices that come to mind.
 - 3 at most. When the person says "none" or "skip it", leave that field empty and go on.
 - When they say "it is fine as it is", go straight to step 3.
-- When they plainly tell you to put it down ("just make it a case"), ask nothing: put it down at once, then show it.
+- When they want no questions now ("just put it down", "make it a case and go on"), ask nothing: put it down at once, then show it. What is missing is asked with the scope of the epic.
 - Do not ask how to build it. The epic decides that.
 
 ### 3. Show
@@ -78,4 +78,4 @@ In local mode it becomes `.cupola/cases/<number>.md` and goes to the end of the 
 
 ## Report
 
-One line: the number of the case, and the fields left empty.
+One line: the number of the case, and the fields left empty. Told to go on, go on with **cupola-epic**.

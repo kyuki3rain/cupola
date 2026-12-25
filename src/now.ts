@@ -66,6 +66,15 @@ export async function describeNow(ctx: Ctx, f: Facts, look = false): Promise<str
       t("Questions waiting for an answer:", "答えを待っている問い:"),
       ...openQuestions(state).map(describeQuestion),
     );
+  // Asked about beside the questions, or it would be asked only once those are answered.
+  if (openQuestions(state).length > 0 && (await awaitsCapture(ctx, epic)))
+    lines.push(
+      "",
+      t(
+        `Also waiting to be accepted and merged into ${ctx.base}: ${captureOf(epic)}, today's behavior written down`,
+        `これも、認められて ${ctx.base} にマージされるのを待っています: ${captureOf(epic)}（今の動きの書き起こし）`,
+      ),
+    );
   const todo = toDoAt(state.stage, f.events);
   if (todo.length > 0)
     lines.push(

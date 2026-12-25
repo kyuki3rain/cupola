@@ -18,7 +18,7 @@ The number of the case (optional; in GitHub mode, of the Issue). Without it, go 
 
 ### 1. Read the case
 
-Only the words of the case count. Read until you can say in one sentence why it is wanted. What the words do not have is outside this case; if it is too large, narrow it to the smallest form that satisfies them. Read the other cases not started yet too: one may already hold what you would leave out, or have to come first.
+Only the words of the case count. Read until you can say in one sentence why it is wanted. See what the product does today where they touch it. What the words do not have is outside this case; if it is too large, narrow it to the smallest form that satisfies them. Read the other cases not started yet too: one may already hold what you would leave out, or have to come first.
 
 ### 2. Confirm the scope
 
@@ -55,7 +55,7 @@ Exit code 3 means another session has it already: stop and report. Otherwise wor
 
 This list is what the epic decides. People read the scenarios, and correct only the requirements that catch their eye. So say of each requirement whose it is, in the `language`:
 
-- **the person**: they said it, or answered it. It changes only after asking them again.
+- **the person**: they said it, or answered it. It changes only after asking them again. What they only let pass when you showed the scope is not theirs but recommended.
 - **recommended**: your choice. It stands when nobody objects, and you may change it later, telling the person.
 - **must be answered**: a wrong guess would cost much: data is lost, money moves, or it is hard to change once released (the shape of an API or of stored data). Keep these few.
 

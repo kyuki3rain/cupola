@@ -30,15 +30,15 @@ How a product is stood up and touched is the project's own, in `.cupola/run.md`.
 
 1. Build it and go through every scenario yourself. Fix what is odd.
 2. Run the product's own tests too, but only to learn what breaks. If one fails because something the product does today would change, write that as a requirement, so that the person agrees knowing it.
-3. Bring `scenarios.md` up to the prototype, and commit.
+3. Bring `scenarios.md` up to the prototype, add corner cases you noticed to the brief ("To settle later"), and commit.
 4. Offer it:
 
 ```sh
 cupola wait      # does not return until there is a reply: run it in the background
 ```
 
-Once it says it is waiting for the agreement, stand the prototype up and tell the person: where to touch it, the scenarios to go through with the requirements beneath, first those that must be answered, and the line `cupola review … -a <version>` it printed. Add no commits while waiting.
+Once it says it is waiting for the agreement, stand the prototype up and tell the person: where to touch it, the scenarios to go through with the requirements beneath, first those that must be answered, and the line `cupola review … -a <version>` it printed (leave that out while they reply in the conversation). Add no commits while waiting.
 
-**When they reply in the conversation, record their exact words with `cupola review`**: "nice" is `-a <version>`; "just fix …" is `-r -c "…"`, praise with a change asked for too. If you cannot tell which it is, ask. If only something about a tool was recorded by mistake, take it back with `cupola unsay`.
+**When they reply in the conversation, record their exact words with `cupola review`**: "nice" is `-a <version>`, with `-c` only for words that say more than yes; "just fix …" is `-r -c "…"`, praise with a change asked for too. If you cannot tell which it is, ask. If only something about a tool was recorded by mistake, take it back with `cupola unsay`.
 
-When `wait` ends, follow the "Next" it prints. When you change something because of what they said, put it into `scenarios.md` as a requirement of **the person**, in place of what it overturns; drop those they took back. Do not take the agreement while something that must be answered is open: ask for it in the same reply.
+When `wait` ends, follow the "Next" it prints: words are sorted with **cupola-sort** first, and after the agreement comes **cupola-behavior**. When you change something because of what they said, put it into `scenarios.md` as a requirement of **the person**, in place of what it overturns; drop those they took back, and put the scope in the brief right if it changed. Do not take the agreement while something that must be answered is open: ask for it in the same reply.

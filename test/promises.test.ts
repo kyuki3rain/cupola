@@ -94,6 +94,9 @@ describe("the promises of the flow", { concurrency: 4 }, () => {
     await write(join(repo, "today.txt"), "hello world\n");
     await commit(repo, "capture");
     assert.match(await next(), /today's behavior \(capture\/1-no-name\)/);
+    ok(await cupola(epic, "ask", "Spaces?"));
+    assert.match(await next(), /Spaces\?[\s\S]*Also waiting[\s\S]*capture\/1-no-name/);
+    ok(await cupola(epic, "withdraw", "1", "-c", "settled"));
     assert.match((await offered(epic)).stdout, /Waiting for capture\/1-no-name to be accepted/);
     await git(repo, "switch", "-q", "main");
     await git(repo, "merge", "-q", "--no-ff", "--no-edit", "capture/1-no-name");
