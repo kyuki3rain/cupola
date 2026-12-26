@@ -52,17 +52,19 @@ function save(t: Tower, epic: string, p: Proof): void {
   writeFileSync(fileOf(t, epic), JSON.stringify(p));
 }
 
-/** このエピックで足したか変えた、シナリオとテストの組。 */
-function pairsOf(sides: Side[]): Pair[] {
+/** このエピックで足したか変えた、シナリオとテストの組。`all` は、テストのファイルのどこかを変えた組も入れる。 */
+function pairsOf(sides: Side[], all = false): Pair[] {
   return sides.flatMap((side) => {
     const bodies = bodiesOf(side.dir, side.now.scenarios);
     const files = new Set(changedFiles(side));
+    const olds = new Map([...files].map((f) => [f, run("git", ["show", `${side.fork}:./${f}`], side.dir).out]));
     return dutiesOf([side]).flatMap((duty) => {
       const was = side.before.scenarios.find((s) => s.id === duty.scenario.id);
       return duty.tests.flatMap((test) => {
         const old = was && textOf(was) === textOf(duty.scenario) && was.tests.some((t) => labelOf(t) === labelOf(test) && t.place === duty.place);
         const at = bodies(test);
-        if (old && !files.has(at?.file ?? test.file)) return [];
+        const file = at?.file ?? test.file;
+        if (old && (!files.has(file) || (!all && at && olds.get(file)!.includes(at.body)))) return [];
         const whole = join(side.dir, at?.file ?? test.file);
         const mark = digest(textOf(duty.scenario), at?.body ?? "");
         return [{ side, duty, test, mark, file: existsSync(whole) ? digest(readFileSync(whole, "utf8")) : "", key: `${side.project.name} ${duty.scenario.id} ${duty.place} ${labelOf(test)}`, ...(at ? { at } : {}) }];
@@ -79,7 +81,7 @@ export function proofGaps(t: Tower, epic: string, sides: Side[]): string[] {
   const gaps: string[] = [];
   const unread = pairs.filter((x) => p.read[x.key]?.mark !== x.mark);
   if (unread.length) gaps.push(`テストがシナリオの通りかを、書いた AI とは別の AI が読んでいません: ${unread.length} 組（cupola read）`);
-  for (const x of pairs) if (p.read[x.key]?.mark === x.mark && p.read[x.key]!.no) gaps.push(`${x.duty.scenario.id}（${x.duty.place}）のテスト ${labelOf(x.test)} が、シナリオと合っていません: ${p.read[x.key]!.no}`);
+  for (const x of pairsOf(sides, true)) if (p.read[x.key]?.mark === x.mark && p.read[x.key]!.no) gaps.push(`${x.duty.scenario.id}（${x.duty.place}）のテスト ${labelOf(x.test)} が、シナリオと合っていません: ${p.read[x.key]!.no}`);
   p.breaks.forEach((b, i) => {
     if (!b.caught && !b.let) gaps.push(`壊し方 ${i + 1}「${b.what}」（${b.place}）を、つないだテストが見逃しました。テストを直して cupola break --again。動きが変わらないか、約束していない動きだったなら cupola break --let ${i + 1} "<訳>"`);
   });
@@ -92,7 +94,12 @@ export function proofGaps(t: Tower, epic: string, sides: Side[]): string[] {
 
 export function askRead(t: Tower, l: Look, all: boolean, guide: string, say: Say): void {
   const p = load(t, l.name);
-  const pairs = pairsOf(l.sides).filter((x) => all || p.read[x.key]?.mark !== x.mark);
+  const now = new Set(pairsOf(l.sides).map((x) => x.key));
+  const pairs = pairsOf(l.sides, true).filter((x) => {
+    const r = p.read[x.key];
+    // 「違う」は、補助の関数だけを直した時も読み直す。
+    return all || (now.has(x.key) && r?.mark !== x.mark) || (r?.no !== undefined && r.file !== x.file);
+  });
   if (pairs.length === 0) return say("読んでいない組はありません（全部を出すなら --all）");
   pairs.sort((a, b) => a.duty.scenario.id.localeCompare(b.duty.scenario.id));
   p.asked = pairs.map(({ key, mark, file }) => ({ key, mark, file }));

@@ -57,13 +57,14 @@ test("人の決定は、文が同じでも AI の決定に書き換えられな�
 test("人の決定を、前の言葉のまま別の中身にも、無しにもできない", () => {
   const line = (head: string, text: string, quote: string) => `## ${head}\n\n- [人] ${text}。 「${quote}」 → member_any\n\n`;
   const move = (web: string) => edit(web, AEL, "会員は、いくら買っても送料を無料にする。", "会員は、3,000円から無料にする。");
-  assert.match(after(move, line("決めたこと", "会員は3,000円から", "金額は関係なし")), /前と同じ言葉「金額は関係なし」のまま変えています/);
+  assert.match(after(move, line("決めたこと", "会員は、3,000円から無料にする", "金額は関係なし")), /前と同じ言葉「金額は関係なし」のまま変えています/);
   assert.match(after((web) => edit(web, AEL, DECISIONS.slice(0, DECISIONS.indexOf("decided.Decided(\"line")), ""), line("なくなる決定", "金額の決まりをやめる", "金額は関係なし")), /のまま消しています/);
   const asked = (web: string) => {
     move(web);
     edit(web, AEL, 'words = "金額は関係なし"', 'words = "これでいい"');
   };
-  assert.match(after(asked, line("決めたこと", "会員は3,000円から", "これでいい")), /段 4\/5/, "新しい言葉があれば変えられる");
+  assert.match(after(asked, line("決めたこと", "会員は、3,000円から無料にする", "これでいい")), /段 4\/5/, "新しい言葉があれば変えられる");
+  assert.match(after(asked, line("決めたこと", "会員は、2,000円から無料にする", "これでいい")), /決定 member_any の文が、AEL（「会員は、3,000円から無料にする。」）と引き継ぎテキスト/);
 });
 
 test("対象でないプロジェクトの変更と、読めない AEL も見逃さない", () => {

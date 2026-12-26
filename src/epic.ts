@@ -339,6 +339,8 @@ function decisionGaps(h: Handover, t: Tower, sides: Side[], tell: string[]): str
     const d = all.find((x) => x.id === i.to);
     if (!d) gaps.push(`決定 ${i.to} が AEL にありません（「${i.text}」）`);
     else if (d.by !== i.by) gaps.push(`決定 ${i.to} の by が「${d.by ?? "なし"}」ですが、引き継ぎテキストでは「${i.by}」です`);
+    else if (plain(d.statement) !== plain(i.text))
+      gaps.push(`決定 ${i.to} の文が、AEL（「${d.statement}」）と引き継ぎテキスト（「${i.text}」）で違います。後から決めた方に合わせてください`);
     else if (i.by === "人" && plain(d.words ?? "") !== plain(i.because))
       gaps.push(`決定 ${i.to} の words が、引き継ぎテキストの引用「${i.because}」と違います`);
     else if (i.why && plain(d.rationale ?? "") !== plain(i.why))

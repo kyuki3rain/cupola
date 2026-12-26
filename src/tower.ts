@@ -10,7 +10,7 @@ export interface Project {
   base: string;
   /** ワークツリーを作った直後に一度だけ動かす。 */
   setup?: string;
-  /** シナリオを流す。CUPOLA_FEATURES、CUPOLA_PLACE、CUPOLA_REPORT を渡す。 */
+  /** テストを流し、報告を $CUPOLA_REPORT に書くコマンド。 */
   scenarios?: string;
   /** プロジェクト自身のテスト。 */
   test?: string;
@@ -110,7 +110,7 @@ export function whichEpic(t: Tower, told?: string): string {
   const at = open.find((e) => t.here === treeOf(t, e, "epic") || t.here === treeOf(t, e, "try"));
   if (at) return at;
   if (open.length === 1) return open[0]!;
-  throw new Stop(open.length ? `どのエピックか言ってください: ${open.join("、")}` : "進んでいるエピックがありません（全部のシナリオを流すなら cupola test --all）");
+  throw new Stop(open.length ? `どのエピックか言ってください: ${open.join("、")}` : "進んでいるエピックがありません（全部のテストを流すなら cupola test --all）");
 }
 
 export const branchOf = (epic: string) => `epic/${epic}`;
