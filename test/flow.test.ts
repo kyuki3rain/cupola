@@ -103,9 +103,6 @@ test("confirm is free for members", () => assert.ok(confirmFee(100, true) !== un
   assert.match(red.out, /✗ web の app::confirm: 「会員でない人は5,000円から無料」のテスト .*が落ちました[\s\S]*500 !== 0/);
   edit(app, "confirm.mjs", "> 5000", ">= 5000");
   ok(tower, ["test"]);
-  todo(/pin\/needs-update/);
-  pin(app);
-  ok(tower, ["test"]);
   todo(/段 5\/5[\s\S]*別の AI が読んでいません: 4 組/);
 
   // 別の AI が読む
@@ -125,7 +122,6 @@ test("confirm is free for members", () => assert.ok(confirmFee(100, true) !== un
   assert.match(read(app, "confirm.mjs"), /return 0;\n  if/);
   todo(/壊し方 1「会員から1円取る」（app::confirm）を、つないだテストが見逃しました/);
   edit(app, "fee.test.mjs", "assert.ok(confirmFee(100, true) !== undefined)", "assert.equal(confirmFee(100, true), 0)");
-  pin(app);
   assert.match(cupola(tower, ["break", "--again"]).out, /コミットし、cupola test を通して/);
   commit(app);
   ok(tower, ["test"]);
@@ -149,6 +145,14 @@ test("confirm is free for members", () => assert.ok(confirmFee(100, true) !== un
   edit(web, "cart.mjs", "return", "/* 書きかけ */ return");
   todo(/web の main に、コミットしていない変更があります.*cart\.mjs/);
   git(web, "checkout", "cart.mjs");
+
+  // ael.pins は置かなくてよい。置いたなら、ずれを見る
+  pin(app);
+  edit(app, "fee.test.mjs", "assert.equal(confirmFee(100, true), 0)", "assert.ok(true)");
+  todo(/drift\/verifier-modified/);
+  git(app, "checkout", "fee.test.mjs");
+  git(app, "clean", "-fdq", ".ael");
+  assert.match(ok(tower, ["check"]), /段 5\/5/);
 
   // 合意したシナリオを後から変えると、触る所に戻る
   edit(app, ".ael/scenarios.k", "100円買う", "200円買う");

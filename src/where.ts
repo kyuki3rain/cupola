@@ -113,16 +113,18 @@ export function where(tower: Tower, words: string[]): string[] {
   for (const id of ids) {
     const rule = seen.flatMap((s) => s.model.rules).find((r) => r.id === id)!;
     out.push(`決まり ${id}: ${rule.text.split("\n").slice(1).join(" ")}`);
-    for (const l of new Set(seen.flatMap((s) => s.model.scenarios).filter((s) => s.keeps.includes(id)).map((s) => `  シナリオ ${s.id}: ${s.title}`))) out.push(l);
+    for (const l of new Set(seen.flatMap((s) => s.model.scenarios).filter((s) => s.keeps.includes(id)).map((s) => `  シナリオ ${s.id === s.title ? s.id : `${s.id}: ${s.title}`}`))) out.push(l);
     const decisions = seen.flatMap((s) => s.model.decisions).filter((d) => d.rules.includes(id));
     for (const l of new Set(decisions.map((d) => `  決定 [${d.by ?? "?"}] ${d.id}: ${d.statement}${d.words ? ` 「${d.words}」` : ""}`))) out.push(l);
   }
   for (const w of words.filter((w) => !ids.includes(w)))
     for (const l of new Set(seen.flatMap((s) => s.model.rules).filter((r) => r.text.includes(w)).map((r) => `決まり ${r.id}: ${r.text.split("\n").slice(1).join(" ")}`))) out.push(l);
   for (const s of seen) {
-    const { found, lost } = codeOf(s.dir, s.model.places.filter((p) => p.rules.some((r) => ids.includes(r))).map((p) => p.id));
+    const here = s.model.places.filter((p) => p.rules.some((r) => ids.includes(r)));
+    const { found, lost } = codeOf(s.dir, here.map((p) => p.id));
     for (const l of found) out.push(`  場所 ${s.project.name} の ${l.place}（${l.file}:${l.from}-${l.to}）`);
     for (const l of lost) out.push(`  場所 ${s.project.name} の ${l} のコードが見つかりません`);
+    for (const p of here) if (p.anchors.length === 0) out.push(`  場所 ${s.project.name} の ${p.id}（コードにつながっていません）`);
     const order = (h: Hit) => (isDoc(h.file) ? 2 : isTest(h.file) ? 1 : 0);
     const { hits, likes } = looseOf(s.dir, s.model, s.model.rules.filter((r) => ids.includes(r.id)), more);
     hits.sort((a, b) => order(a) - order(b));

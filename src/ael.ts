@@ -183,7 +183,10 @@ export function readModelAt(dir: string, commit: string): Model {
   }
 }
 
-/** コミットする前の変更を、AEL は「人の確認待ち」と言う。それは間違いではないので数えない。 */
+/**
+ * コミットする前の変更を、AEL は「人の確認待ち」と言う。それは間違いではないので数えない。
+ * pin とのずれは、ael.pins を置いているプロジェクトでだけ見る。無ければ、AEL は最後のコミットと比べるので、書きかけの全部がずれになる。
+ */
 export function checkModel(dir: string): string[] {
   const r = ael(dir, "check", "--json", "--root", dir);
   let found: { severity: string; rule: string; message: string; loc?: { file: string; line?: number } }[];
@@ -192,8 +195,9 @@ export function checkModel(dir: string): string[] {
   } catch {
     return [`ael check が動きません: ${(r.out + r.err).trim()}`];
   }
+  const pinned = existsSync(join(dir, ".ael/ael.pins"));
   return found
-    .filter((d) => (d.severity === "error" || d.rule === "pin/needs-update") && d.rule !== "spec/readonly")
+    .filter((d) => (/^(pin|drift)\//.test(d.rule) ? pinned && (d.severity === "error" || d.rule === "pin/needs-update") : d.severity === "error" && d.rule !== "spec/readonly"))
     .map((d) => `${d.loc ? `${d.loc.file}:${d.loc.line ?? ""} ` : ""}${d.message}（${d.rule}）`);
 }
 

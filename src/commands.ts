@@ -14,6 +14,7 @@ import {
   homeOf,
   isOpen,
   isOurs,
+  notOurs,
   openEpics,
   placeOf,
   type Project,
@@ -38,6 +39,7 @@ projects:
     # 全部のテスト。結果を JUnit XML か go test -json で "$CUPOLA_REPORT" に書く
     # test: node --test --test-reporter=junit --test-reporter-destination="$CUPOLA_REPORT"
     # check: npx quintael check   # 決まりの検査。無ければ ael check
+    # by: bessemer             # 自分の進め方を持つ道具で変えるプロジェクト。Cupola は見て、テストを流すだけ
 `;
 // npx は使わない。入っていない時に、npm にある同じ名前の別のものが動く。
 const HOOK =
@@ -155,6 +157,10 @@ export function openEpic(t: Tower, number: string, short: string | undefined, na
   const epic = old ?? `${number}-${short}`;
   const wanted = old && short && old !== `${number}-${short}` ? [short, ...names] : names;
   const tree = treeOf(t, epic, "epic");
+  // 開けないと分かっているものは、枝とワークツリーを作る前に止める。
+  if (!old && !existsSync(join(caseDir(t.root), `${number}.md`))) throw new Stop(`ケース ${number} がありません`);
+  const driven = t.projects.find((p) => p.by && (wanted.includes(p.name) || t.projects.length === 1));
+  if (driven) throw new Stop(notOurs(driven));
   const fresh = !existsSync(tree);
   if (fresh) addTree(t, t.root, tree, hasBranch(t.root, branchOf(epic)) ? [branchOf(epic)] : ["-b", branchOf(epic), t.base]);
   const id = epic.split("-")[0]!;
@@ -325,7 +331,7 @@ ${l.epic.doesNot.map((i) => `- しない: ${i.text}`).join("\n")}
   say(guide("maker.md"));
 }
 const guide = (f: string) => readFileSync(join(PACKAGE, "skills/cupola", f), "utf8").trim();
-const sceneOf = (s: Scenario) => `${s.id}: ${s.title}${s.deep ? "（AI が足した）" : ""}\n${linesOf(s).map((x) => `  ${x}`).join("\n")}`;
+const sceneOf = (s: Scenario) => `${s.id === s.title ? "" : `${s.id}: `}${s.title}${s.deep ? "（AI が足した）" : ""}\n${linesOf(s).map((x) => `  ${x}`).join("\n")}`;
 
 /** 今のシナリオを、人が読める形で出す。言葉があれば、それを含むものだけ。 */
 export function scenarios(t: Tower, words: string[], say: Say): void {

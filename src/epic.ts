@@ -6,7 +6,7 @@ import { type Epic, type Handover, isTouched, type Item, markOf, type Move, move
 import { git, gitOk, run } from "./run.ts";
 import { proofGaps, proofTells } from "./proof.ts";
 import { dutiesOf, lastRun } from "./tests.ts";
-import { forkOf, homeOf, isOpen, isOurs, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
+import { forkOf, homeOf, isOpen, isOurs, notOurs, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
 import { isDoc, isImport, isTest, looseOf } from "./where.ts";
 import { saidIn, wordsOf } from "./words.ts";
 
@@ -121,7 +121,7 @@ export function look(t: Tower, name: string): Look {
     const woven = [
       ...scenarioGaps(sides, moves),
       ...ruleGaps(sides),
-      ...elsewhere(t, sides, moves),
+      ...elsewhere(t, sides, moves, tell),
       ...decisionGaps(h!, t, sides, tell),
     ];
     if (woven.length) return result("組み込む", woven);
@@ -184,6 +184,7 @@ function projectsOf(t: Tower, tree: string, epic: Epic, wrong: string[]): Projec
   return names.flatMap((n) => {
     const p = t.projects.find((x) => x.name === n);
     if (!p) wrong.push(`対象の ${n} は .cupola/config.yaml にありません`);
+    else if (p.by) wrong.push(notOurs(p));
     else if (!isOpen(t, tree, p)) wrong.push(`${n} のワークツリーがまだありません（cupola epic で同じエピックをもう一度開く）`);
     else return [p];
     return [];
@@ -278,7 +279,7 @@ function ruleGaps(sides: Side[]): string[] {
 }
 
 /** 変えた決まりを、対象の外のプロジェクトも使っていないか。 */
-function elsewhere(t: Tower, sides: Side[], moves: Move[]): string[] {
+function elsewhere(t: Tower, sides: Side[], moves: Move[], tell: string[]): string[] {
   const others = t.projects.filter((p) => !sides.some((s) => s.project.name === p.name));
   if (others.length === 0) return [];
   const changed = new Map(sides.flatMap((s) => changedRules(s).map((id) => [id, s.now.rules.find((r) => r.id === id)?.text])));
@@ -288,6 +289,11 @@ function elsewhere(t: Tower, sides: Side[], moves: Move[]): string[] {
       ...there.rules.filter((r) => changed.has(r.id) && changed.get(r.id) !== r.text).map((r) => `決まり ${r.id}`),
       ...there.scenarios.filter((s) => moves.some((m) => m.id === s.id && (!m.is || textOf(m.is) !== textOf(s)))).map((s) => `シナリオ ${s.id}`),
     ];
+    // ほかの道具が付けた名前は、たまたま同じこともあるので、知らせるだけ。
+    if (p.by) {
+      for (const x of both) tell.push(`変えた${x} と同じ名前が ${p.name}（${p.by}）にもあり、文が違います。同じ決まりなら、${p.name} の側を先に変えて ${p.base} に入れてください。名前が同じだけなら、そのままで構いません`);
+      return [];
+    }
     return both.map((x) => `変えた${x} を ${p.name} も使っています。epic.md の「- 対象:」に ${p.name} を足し、cupola epic でもう一度開いてください`);
   });
 }
@@ -313,7 +319,7 @@ function decisionGaps(h: Handover, t: Tower, sides: Side[], tell: string[]): str
   const rules = new Set(sides.flatMap((s) => s.now.rules.map((r) => r.id)));
   const gaps = doubled(h, rules);
   // 同じ id の決定は、どのプロジェクトでも同じ中身。
-  const others = t.projects.filter((p) => !sides.some((s) => s.project.name === p.name));
+  const others = t.projects.filter((p) => !p.by && !sides.some((s) => s.project.name === p.name));
   const shared = [
     ...sides.map((s) => ({ name: s.project.name, decisions: s.now.decisions })),
     ...others.map((p) => ({ name: p.name, decisions: readModel(homeOf(t, p)).decisions })),

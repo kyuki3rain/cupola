@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { bodiesOf, readModel } from "../src/ael.ts";
+import { looseEdits } from "../src/proof.ts";
 import { markOf, movesOf, parseEpic, parseHandover, parseItem, type Scenario, withAgreement } from "../src/formats.ts";
 import { ranFor, readReport, verdict } from "../src/tests.ts";
 import { cluesOf } from "../src/where.ts";
@@ -111,6 +112,23 @@ test("ファイルでつないだテストの中身は、その名前の所だ�
   for (const t of ["Deleting one entry", "test_deleting_one_entry"]) assert.equal(at("x.feature", t), "Scenario: Deleting one entry Given a Examples: | b |");
   assert.equal(at("x.rb", "test_other"), "def test_other b");
   assert.match(at("x.rb", "test_nai")!, /^class T/, "見つからなければ全体");
+});
+
+test("前からあるテストの補助を緩めると、知らせる", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cupola-loose-"));
+  const sh = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: dir, encoding: "utf8" });
+  const file = "def helper(x):\n    assert x == 1\n    return x\n\ndef test_a():\n    helper(1)\n";
+  const save = (text: string) => writeFileSync(join(dir, "test_x.py"), text);
+  save(file);
+  sh("init", "-q");
+  sh("add", "-A");
+  sh("commit", "-qm", "x");
+  const told = { scenarios: [{ id: "a", title: "a", given: [], when: [], then: [], keeps: [], only: [], deep: false, tests: [{ kind: "file" as const, file: "test_x.py", place: "x::y", title: "test_a" }] }], rules: [], places: [], decisions: [] };
+  const seen = (text: string) => (save(text), looseEdits([{ dir, fork: "HEAD", now: told, before: told }]));
+  assert.deepEqual(seen(`${file}\ndef test_b():\n    helper(2)\n`), [], "テストを足しただけ");
+  assert.deepEqual(seen(file.replace("helper(1)", "helper(2)")), [], "つないだテストの中は、読み直しに出る");
+  assert.deepEqual(seen(file.replace("    assert x == 1\n", "")), ["test_x.py"], "確かめる行を消した");
+  assert.deepEqual(seen(file.replace("(x):\n", "(x):\n    return x\n")), ["test_x.py"], "先に返るようにした");
 });
 
 test("5,000円 は、5000 にも 5_000 にも当たり、15000 には当たらない", () => {

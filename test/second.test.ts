@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { commit, component, DECISIONS, edit, HEAD, place, put, RULE, SCENARIOS, setUp } from "./kit.ts";
+import { commit, component, DECISIONS, edit, HEAD, place, put, read, RULE, SCENARIOS, setUp } from "./kit.ts";
 
 test("二周目: 人の決定、頼まれていないシナリオ、ほかのプロジェクトの同じ決まり", () => {
   const { tower, web, mail, cupola } = setUp();
@@ -46,6 +46,15 @@ test("二周目: 人の決定、頼まれていないシナリオ、ほかのプ
   todo(/・決まりを変えましたが、変えていないシナリオがあります.*「会員でない人は5,000円から無料」/);
   todo(/決定 member_any の中身が web と mail で違います/);
   todo(/変えた決まり shipping_fee を mail も使っています/);
+
+  // ほかの道具で変えるプロジェクトなら、止めずに知らせ、対象にもしない
+  const config = read(tower, ".cupola/config.yaml");
+  put(tower, { ".cupola/config.yaml": config.replace("path: ../mail", "path: ../mail, by: bessemer") });
+  const told = cupola(tower, ["check"]).out;
+  assert.match(told, /・変えた決まり shipping_fee と同じ名前が mail（bessemer）にもあり、文が違います/);
+  assert.doesNotMatch(told, /✗ .*mail/);
+  assert.match(cupola(tower, ["epic", "1", "mail"]).out, /mail は bessemer で変えるプロジェクトです/);
+  put(tower, { ".cupola/config.yaml": config });
 
   // 対象に足すと、二つの文が揃うまで通らない
   ok(tower, ["epic", "1", "mail"]);

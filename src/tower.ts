@@ -14,6 +14,8 @@ export interface Project {
   test?: string;
   /** 決まりの検査。無ければ ael check。 */
   check?: string;
+  /** このプロジェクトを変える、ほかの道具の名前（bessemer など）。Cupola は見て流すだけで、エピックの対象にしない。 */
+  by?: string;
 }
 export interface Tower {
   /** 元のチェックアウト。 */
@@ -50,6 +52,10 @@ export function openTower(cwd: string): Tower {
   if (projects.length === 0) throw new Stop(".cupola/config.yaml の projects が空です");
   return { root, here, store: join(common, "cupola"), base, projects };
 }
+
+/** エピックの対象にできない訳。 */
+export const notOurs = (p: Project) =>
+  `${p.name} は ${p.by} で変えるプロジェクトです（.cupola/config.yaml の by）。エピックの対象にせず、${p.name} の側で先に変えて ${p.base} に入れてください`;
 
 const inside = (root: string, path: string) => {
   const r = relative(root, path);

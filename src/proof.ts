@@ -237,11 +237,40 @@ export function letBreak(t: Tower, epic: string, number: number, why: string, sa
   save(t, epic, p);
   say(`壊し方 ${number} は、見逃してよいことにしました: ${why}`);
 }
+
+/** 前からあるテストのファイルで、つないだテストの外の行を変えたもの。補助の関数を緩めると、前からのテストが黙って甘くなる。 */
+export function looseEdits(sides: Pick<Side, "dir" | "fork" | "now" | "before">[]): string[] {
+  const depth = (l: string) => /^\s*/.exec(l)![0].length;
+  return sides.flatMap((side) => {
+    const bodies = bodiesOf(side.dir, side.now.scenarios);
+    const tests = side.before.scenarios.flatMap((s) => s.tests);
+    return changedFiles(side).filter((file) => {
+      if (!tests.some((t) => (bodies(t)?.file ?? t.file) === file)) return false;
+      const old = run("git", ["show", `${side.fork}:./${file}`], side.dir).out.split("\n");
+      const bound = tests.flatMap((t) => {
+        const first = bodies(t)?.file === file && bodies(t)!.body.split("\n")[0];
+        const from = first ? old.indexOf(first) : -1;
+        if (from < 0) return [];
+        const to = old.findIndex((l, i) => i > from && l.trim() !== "" && depth(l) <= depth(old[from]!));
+        return [{ from, to: to < 0 ? old.length : to }];
+      });
+      const out = (i: number) => !bound.some((b) => b.from <= i && i <= b.to);
+      return [...git(side.dir, "diff", "-U0", "--relative", side.fork, "--", file).matchAll(/^@@ -(\d+)(?:,(\d+))? /gm)].some(([, at, n]) => {
+        // 足しただけなら、字下げの中に入れた時だけ。外に足したのは新しいテスト。
+        if (n === "0") return out(Number(at)) && depth(old[Number(at)] ?? "") > 0;
+        return old.slice(Number(at) - 1, Number(at) - 1 + Number(n ?? 1)).some((l, i) => l.trim() !== "" && out(Number(at) - 1 + i));
+      });
+    });
+  });
+}
+
 /** 止めはしないが、知らせること。 */
 export function proofTells(t: Tower, epic: string, sides: Side[]): string[] {
   const p = load(t, epic);
-  const moved = [...new Set(pairsOf(sides).filter((x) => p.read[x.key]?.mark === x.mark && p.read[x.key]!.file !== x.file).map((x) => x.at?.file ?? x.test.file))];
+  const loose = looseEdits(sides);
+  const moved = [...new Set(pairsOf(sides).filter((x) => p.read[x.key]?.mark === x.mark && p.read[x.key]!.file !== x.file).map((x) => x.at?.file ?? x.test.file))].filter((f) => !loose.includes(f));
   return [
+    ...(loose.length ? [`つないだテストの外で、前からある行が変わっています（${loose.join("、")}）。いくつものテストが使う補助なら、緩めていないかを cupola read --all で読んでもらってください`] : []),
     ...(moved.length ? [`別の AI が読んだ後で、テストのファイルのほかの所が変わっています（${moved.join("、")}）。いくつものテストが使う補助を変えたなら、cupola read --all で全部を読み直してもらってください`] : []),
     ...p.breaks.filter((b) => b.let).map((b) => `見逃してよいとした壊し方: ${b.what}（${b.let}）`),
   ];
