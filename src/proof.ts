@@ -161,9 +161,9 @@ function tryBreak(p: Proof, sides: Side[], side: Side, pairs: Pair[], place: str
   const down = downIn(side, ran);
   // 自分のテストは通っても、渡すデータを受け取る側が落ちることがある。
   const far: string[] = [];
-  for (const [to, sent] of r.code === 0 ? r.sent : []) {
+  for (const [to, sent] of down.some(({ d }) => d.place === place) ? [] : r.sent) {
     const there = sides.find((s) => s.project.name === to);
-    const gaps = there ? compare(sent, filesIn(inboxOf(there.dir, side.project.name))) : [];
+    const gaps = there ? compare(sent, filesIn(inboxOf(there.dir, side.project.name))).filter((g) => g.is) : [];
     if (!there || gaps.length === 0) continue;
     const theirs = downIn(there, borrow(there.dir, side.project.name, gaps, () => runTests(there)).ran ?? []);
     down.push(...theirs);
@@ -178,8 +178,8 @@ function tryBreak(p: Proof, sides: Side[], side: Side, pairs: Pair[], place: str
   }
   const here = [...new Set(down.filter(({ d }) => d.place === place).map(({ d }) => d.scenario.id))];
   const there = [...new Set(down.filter(({ d }) => d.place !== place).map(({ d }) => `${d.scenario.id}（${d.place}）`))];
-  const others = ran.filter((x) => x.status === "failed").length;
-  say(here.length ? `✓ ${place} のテストが落ちました: ${some(here)}` : far.length ? `✓ ${place} のテストは通りますが、渡したデータで落ちました: ${far.join("、")}` : `✗ ${place} につないだテストは、どれも落ちません${others ? `（ほかで落ちたテスト: ${others} 件）` : ""}`);
+  const others = ran.filter((x) => x.status === "failed").map((x) => x.path.at(-1)!);
+  say(here.length ? `✓ ${place} のテストが落ちました: ${some(here)}` : far.length ? `✓ ${place} のテストは通りますが、渡したデータで落ちました: ${far.join("、")}` : `✗ ${place} につないだテストは、どれも落ちません${others.length ? `（ほかで落ちたテスト: ${some(others)}）` : ""}`);
   if (there.length) say(`  ほかの場所でも（その場所の分に数えます）: ${some(there)}`);
   return { caught: here.length + far.length > 0, hit };
 }
