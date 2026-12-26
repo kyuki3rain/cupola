@@ -256,7 +256,7 @@ function staleScenarios(sides: Side[], moves: Move[]): string[] {
   const changed = new Set(sides.flatMap((s) => changedRules(s)));
   const stale = new Map(sides.flatMap((s) => s.now.scenarios).filter((s) => !moves.some((m) => m.id === s.id) && s.keeps.some((x) => changed.has(x))).map((s) => [s.id, s.title]));
   return [
-    ...(stale.size ? [`決まりを変えましたが、変えていないシナリオがあります。今も正しいか読んでください: ${[...stale.values()].map((x) => `「${x}」`).join("")}`] : []),
+    ...(stale.size ? [`決まりを変えましたが、変えていないシナリオがあります。今も正しいか読んでください: ${[...stale.values()].slice(0, 5).map((x) => `「${x}」`).join("")}${stale.size > 5 ? ` ほか ${stale.size - 5}（cupola scenarios）` : ""}`] : []),
     ...moves.filter((m) => m.was && !isTouched(m)).map((m) => `AI が足したシナリオを${m.is ? "変えました" : "消しました"}: ${m.was!.title}`),
   ];
 }

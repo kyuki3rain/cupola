@@ -261,10 +261,10 @@ function mustHaveSaid(t: Tower, words: string, after?: string): Word {
 
 // ---- 組み込む
 
-/** 題名にする。長ければ、区切りの良い所まで。 */
+/** 題名にする。 */
 const shorten = (s: string) => {
   const one = s.split("。")[0]!;
-  return one.length <= 24 ? one : (one.split("、")[0] ?? one).slice(0, 24);
+  return one.length <= 32 ? one : `${one.slice(0, 31)}…`;
 };
 
 /** 引き継ぎテキストの、id の付いた決定を AEL へ写す。考える所は無いので機械でする。 */
@@ -335,6 +335,8 @@ ${l.epic.doesNot.map((i) => `- しない: ${i.text}`).join("\n")}
     for (const m of l.moves) if (!m.is && s.before.scenarios.some((x) => x.id === m.id)) say(`なくなる: ${m.id} ${m.was!.title}\n`);
     say("### 決まりと、前からある決定\n");
     for (const r of s.now.rules.filter((r) => used.has(r.id))) say(`- ${r.id}: ${r.text.split("\n").slice(1).join(" ")}`);
+    const still = new Set(s.now.places.filter((p) => mine.some((d) => d.place === p.id)).flatMap((p) => p.rules));
+    for (const r of s.now.rules.filter((r) => still.has(r.id) && !used.has(r.id))) say(`- 同じ場所の、変えない決まり ${r.id}: ${r.text.split("\n").slice(1).join(" ")}`);
     for (const d of s.now.decisions.filter((d) => d.rules.some((r) => used.has(r)) && !told.has(d.id))) say(`- 決定 [${d.by ?? "?"}] ${d.id}: ${d.statement}`);
     say("\n### 場所と、そこで確かめるシナリオ\n");
     for (const p of s.now.places.filter((p) => mine.some((d) => d.place === p.id))) {
