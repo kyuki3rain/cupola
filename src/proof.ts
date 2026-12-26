@@ -151,7 +151,7 @@ export function takeRead(t: Tower, epic: string, answer: string, say: Say): void
 // ---- 壊す
 
 /** 今の壊した中身でテストを流し、つないだテストが落ちたかを見る。 */
-function tryBreak(p: Proof, sides: Side[], side: Side, pairs: Pair[], place: string, say: Say): { caught: boolean; hit: string[] } {
+function tryBreak(sides: Side[], side: Side, pairs: Pair[], place: string, say: Say): { caught: boolean; hit: string[]; fell: Record<string, string> } {
   const r = runTests(side);
   const ran = r.ran ?? [];
   if (!ran.some((x) => x.status === "passed"))
@@ -171,19 +171,18 @@ function tryBreak(p: Proof, sides: Side[], side: Side, pairs: Pair[], place: str
     down.push(...theirs);
     if (theirs.length) far.push(`${to} の ${some([...new Set(theirs.map(({ d }) => d.scenario.id))])}`);
   }
-  const hit: string[] = [];
+  const fell: Record<string, string> = {};
   for (const { d, x } of down) {
     const pair = pairs.find((o) => o.side.project.name === d.side.project.name && o.duty.scenario.id === d.scenario.id && o.duty.place === d.place && labelOf(o.test) === labelOf(x));
     if (!pair) continue;
-    p.fell[pair.key] = pair.mark;
-    hit.push(pair.key);
+    fell[pair.key] = pair.mark;
   }
   const here = [...new Set(down.filter(({ d }) => d.place === place).map(({ d }) => d.scenario.id))];
   const there = [...new Set(down.filter(({ d }) => d.place !== place).map(({ d }) => `${d.scenario.id}（${d.place}）`))];
   const others = ran.filter((x) => x.status === "failed").map((x) => x.path.at(-1)!);
   say(here.length ? `✓ ${place} のテストが落ちました: ${some(here)}` : far.length ? `✓ ${place} のテストは通りますが、渡したデータで落ちました: ${far.join("、")}` : `✗ ${place} につないだテストは、どれも落ちません${others.length ? `（ほかで落ちたテスト: ${some(others)}）` : ""}`);
   if (there.length) say(`  ほかの場所でも（その場所の分に数えます）: ${some(there)}`);
-  return { caught: here.length + far.length > 0, hit };
+  return { caught: here.length + far.length > 0, hit: Object.keys(fell), fell };
 }
 
 /** テストの通ったコミットからの差分を、壊し方として試し、元に戻す。 */
@@ -199,9 +198,11 @@ export function breakIt(t: Tower, l: Look, place: string, what: string, say: Say
   if (wrong.length) throw new Stop(`壊すのは、もうある製品のコードだけです: ${wrong.join("、")}`);
   // git() は終わりの空行を落とすので、使わない。
   const patch = run("git", ["diff", "--relative"], side.dir).out;
-  const p = load(t, l.name);
   try {
-    const { caught, hit } = tryBreak(p, l.sides, side, pairs, place, say);
+    const { caught, hit, fell } = tryBreak(l.sides, side, pairs, place, say);
+    // テストを流している間に、読んだ答えが入ることがあるので、書く直前に読む。
+    const p = load(t, l.name);
+    Object.assign(p.fell, fell);
     const one = { project: side.project.name, place, what, patch, caught, hit };
     const old = p.breaks.findIndex((b) => b.place === place && (b.what === what || b.patch === patch));
     if (old < 0) p.breaks.push(one);
@@ -231,12 +232,12 @@ export function breakAgain(t: Tower, l: Look, say: Say): boolean {
   const stale = (key: string) => pairs.some((x) => x.key === key && p.fell[key] !== x.mark);
   let ok = true;
   let tried = 0;
-  for (const b of p.breaks) {
+  for (const [i, b] of p.breaks.entries()) {
     if (b.let || (b.caught && !b.hit.some(stale))) continue;
     const side = l.sides.find((s) => s.project.name === b.project);
     if (!side) continue;
     tried++;
-    say(`壊し方 ${p.breaks.indexOf(b) + 1}「${b.what}」（${b.place}）`);
+    say(`壊し方 ${i + 1}「${b.what}」（${b.place}）`);
     const file = join(dirname(fileOf(t, l.name)), "patch");
     writeFileSync(file, b.patch);
     if (run("git", ["apply", file], side.dir).code !== 0) {
@@ -245,12 +246,16 @@ export function breakAgain(t: Tower, l: Look, say: Say): boolean {
       continue;
     }
     try {
-      Object.assign(b, tryBreak(p, l.sides, side, pairs, b.place, say));
-      ok &&= b.caught;
+      const { caught, hit, fell } = tryBreak(l.sides, side, pairs, b.place, say);
+      const q = load(t, l.name);
+      Object.assign(q.breaks[i]!, { caught, hit });
+      Object.assign(q.fell, fell);
+      Object.assign(p.fell, fell);
+      save(t, l.name, q);
+      ok &&= caught;
     } finally {
       git(side.dir, "checkout", "--", ...changedSince(side.dir));
     }
-    save(t, l.name, p);
   }
   if (tried === 0) say("もう一度試す壊し方はありません");
   return ok;

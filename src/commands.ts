@@ -426,7 +426,7 @@ export function testAll(t: Tower, say: Say): boolean {
   };
   const ok = runAll(sides, reach, false, logOf(t, "all"), say);
   for (const s of sides) {
-    const bare = s.now.places.filter((p) => p.rules.length && !dutiesOf([s]).some((d) => d.place === p.id)).map((p) => p.id);
+    const bare = s.now.places.filter((p) => p.id.includes("::") && p.rules.length && !dutiesOf([s]).some((d) => d.place === p.id)).map((p) => p.id);
     if (bare.length) say(`・${s.project.name} の、決まりを使うのにシナリオの無い場所（何も確かめていません）: ${bare.join("、")}`);
   }
   return ok;
