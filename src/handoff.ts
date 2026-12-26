@@ -53,17 +53,25 @@ const parsed = (b: Buffer): Json | undefined => {
     return undefined;
   }
 };
+/** 違いを、同じ値の道が違うものごとに一行にまとめる。一つの原因で、全部のシナリオのデータが変わるため。 */
+export function sayGaps(gaps: Gap[]): string[] {
+  const same = Map.groupBy(gaps, (g) => (!g.was ? "+" : !g.is ? "-" : oddIn(g)?.map(([k]) => k).join("\0") || g.file));
+  return [...same.values()].map((all) => `${sayGap(all[0]!)}${all.length > 1 ? `（同じ所が違うもの、ほか ${all.length - 1} 件）` : ""}`);
+}
+/** JSON の、違う値の道と、前と今の値。JSON でなければ undefined。 */
+function oddIn({ was, is }: Gap): [string, string, string][] | undefined {
+  const [a, b] = [was && parsed(was), is && parsed(is)];
+  if (a === undefined || b === undefined) return undefined;
+  const [x, y] = [new Map(flat(a)), new Map(flat(b))];
+  return [...new Set([...x.keys(), ...y.keys()])].filter((k) => x.get(k) !== y.get(k)).map((k) => [k, x.get(k) ?? "無し", y.get(k) ?? "無し"]);
+}
 /** 何が違うかを一行で。JSON なら値の道で、ほかは最初に違う行で言う。 */
 export function sayGap(g: Gap): string {
   if (!g.was) return `${g.file}: 新しく渡しています`;
   if (!g.is) return `${g.file}: もう渡していません`;
-  const [a, b] = [parsed(g.was), parsed(g.is)];
-  if (a !== undefined && b !== undefined) {
-    const [was, is] = [new Map(flat(a)), new Map(flat(b))];
-    const odd = [...new Set([...was.keys(), ...is.keys()])].filter((k) => was.get(k) !== is.get(k));
-    if (odd.length) return `${g.file}: ${odd.slice(0, 4).map((k) => `${k} が ${was.get(k) ?? "無し"} から ${is.get(k) ?? "無し"} に`).join("、")}${odd.length > 4 ? ` ほか ${odd.length - 4}` : ""}`;
-    return `${g.file}: 値は同じで、書き方だけが違います`;
-  }
+  const odd = oddIn(g);
+  if (odd?.length === 0) return `${g.file}: 値は同じで、書き方だけが違います`;
+  if (odd) return `${g.file}: ${odd.slice(0, 4).map(([k, was, is]) => `${k} が ${was} から ${is} に`).join("、")}${odd.length > 4 ? ` ほか ${odd.length - 4}` : ""}`;
   const [x, y] = [g.was.toString().split("\n"), g.is.toString().split("\n")];
   const i = y.findIndex((l, n) => l !== x[n]);
   const n = i < 0 ? y.length : i;

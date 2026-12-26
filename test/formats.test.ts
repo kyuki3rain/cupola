@@ -90,6 +90,8 @@ test("つないだテストが、本当に流れて通ったかを報告から�
   assert.match(verdict(at("TestShow::test_one", "tests/test_a.py"), "", ran)!.why, /落ちました\n +E   assert 1 == 2/, "一つの引数でも落ちたら落ちた");
   assert.equal(verdict(at("test_two", "tests/test_b.py"), "", ran), undefined);
   assert.equal(verdict(at("test_two", "tests/test_a.py"), "", ran)?.kind, "none", "ほかのファイルの同じ名前とは取り違えない");
+  const twins = readReport('<testsuite><testcase name="late" classname="test"/></testsuite><testsuite><testcase name="late" classname="test"/></testsuite>');
+  assert.match(verdict(at("late", "x.test.ts"), "", twins)!.why, /同じ名前「late」のテストが二つ以上/, "ファイルが書かれていない報告では、同じ名前を見分けられない");
   const go = readReport(["TestList run", "TestList/web run", "TestList/web fail", "TestList/pick pass", "TestList fail", "TestSlow run"].map((l) => l.split(" ")).map(([Test, Action]) => JSON.stringify({ Package: "x/y", Test, Action })).join("\n"));
   assert.equal(verdict(at("TestList", "a_test.go"), "", go)?.kind, "failed");
   assert.equal(verdict(at("TestList::pick", "a_test.go"), "", go), undefined);

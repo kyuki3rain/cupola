@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { bodiesOf, labelOf, type Test, type Told } from "./ael.ts";
 import type { Side } from "./epic.ts";
-import { compare, filesIn, HANDOFFS, inboxOf, sayGap, type Sent, take } from "./handoff.ts";
+import { compare, filesIn, HANDOFFS, inboxOf, sayGaps, type Sent, take } from "./handoff.ts";
 import { git, run, shell, tail } from "./run.ts";
 import { forkOf, type Tower } from "./tower.ts";
 
@@ -94,6 +94,8 @@ export function readReport(text: string): Ran[] {
 
 /** 名前の後ろの、引数やパラメーターの印を外す。 */
 const bare = (s: string) => s.replace(/\[.*\]$|\s*\(.*\)$/, "");
+/** 報告に、どのファイルのテストかが書いてあるか（node:test には無い）。 */
+const isPlaced = (r: Ran, file: string) => r.home !== "" && (/\.(go|py)$/.test(file) || (/\.\w+$/.test(r.home) && r.home.includes("/")));
 /** そのファイルのテストか。報告に場所が無い道具では、分からないので通す。 */
 function isAt(r: Ran, file: string): boolean {
   if (r.home === "") return true;
@@ -151,6 +153,8 @@ function gist(message: string): string {
 export function verdict(v: Test, body: string, ran: Ran[]): { kind: "none" | "skipped" | "failed"; why: string } | undefined {
   const mine = ranFor(v, body, ran);
   if (mine.length === 0) return { kind: "none", why: "流れていません" };
+  const twin = mine.find((r) => !isPlaced(r, v.file) && mine.some((o) => o !== r && o.path.join("\0") === r.path.join("\0")));
+  if (twin) return { kind: "none", why: `どれか分かりません。同じ名前「${twin.path.join(" / ")}」のテストが二つ以上流れています。プロジェクトの中で重ならない名前にしてください` };
   const bad = mine.find((r) => r.status === "failed" && !mine.some((o) => o !== r && o.status === "failed" && o.path.length > r.path.length));
   if (bad) return { kind: "failed", why: `落ちました${gist(bad.message)}` };
   const skipped = mine.find((r) => r.status === "skipped");
@@ -212,7 +216,7 @@ export function runAll(sides: Runnable[], reach: Reach, takes: boolean, log: str
           // 落ちたテストは、書くはずのものを書いていないことがある。
           if (!side || gaps.length === 0 || results.get(project.name)!.code !== 0) continue;
           take(side.dir, project.name, gaps);
-          for (const g of gaps) say(`・${project.name} から ${to} へ渡すデータを写しました: ${sayGap(g)}`);
+          for (const g of sayGaps(gaps)) say(`・${project.name} から ${to} へ渡すデータを写しました: ${g}`);
           fresh.add(side);
         }
       if (fresh.size === 0) break;
@@ -229,7 +233,7 @@ export function runAll(sides: Runnable[], reach: Reach, takes: boolean, log: str
     }
     const r = results.get(name)!;
     appendFileSync(log, `\n# ${name}\n${r.out}\n`);
-    if (r.code !== 0) fail(`${name} のテストが失敗しました（${side.project.test}）\n${tail(r.out, 25)}`);
+    if (r.code !== 0) fail(`${name} のテストが失敗しました（${side.project.test}）\n${tail(r.out, 25)}${r.out.trim() ? "" : fallen(r.ran ?? [])}`);
     else say(`✓ ${name} のテスト${r.ran ? `（${r.ran.length} 件）` : ""}`);
     if (duties.length === 0) continue;
     if (!r.ran?.length) {
@@ -242,7 +246,8 @@ export function runAll(sides: Runnable[], reach: Reach, takes: boolean, log: str
       const none = here.filter((d) => d.tests.length === 0);
       const bad = here.flatMap((d) =>
         d.tests.flatMap((t) => {
-          const v = verdict(t, bodies(t)?.body ?? "", r.ran!);
+          const at = bodies(t);
+          const v = at ? verdict(t, at.body, r.ran!) : { why: "見つかりません（ファイルか名前が違います）" };
           return v ? [`「${d.scenario.title}」のテスト ${labelOf(t)} が${v.why}`] : [];
         }),
       );
@@ -255,6 +260,10 @@ export function runAll(sides: Runnable[], reach: Reach, takes: boolean, log: str
   return ok;
 }
 
+/** 出力が空の時に、落ちたテストの名前を言う。 */
+const fallen = (ran: Ran[]) =>
+  ran.filter((r) => r.status === "failed").slice(0, 5).map((r) => `\n    ${r.path.join(" / ")}${gist(r.message)}`).join("");
+
 /** 渡すデータの足りない所。受ける側の写しと違うもの、同じシナリオが両方にあるのに渡していないもの、誰も使っていないもの。 */
 function sentGaps(side: Runnable, r: Outcome | undefined, reach: Reach): string[] {
   const from = side.project.name;
@@ -265,7 +274,7 @@ function sentGaps(side: Runnable, r: Outcome | undefined, reach: Reach): string[
     const odd = compare(sent, filesIn(inboxOf(dir, from)));
     const used = run("git", ["grep", "-lF", "--untracked", HANDOFFS, "--", ".", `:(exclude)${HANDOFFS}`, ":(exclude,glob)**/*.md", ":(exclude).ael", ":(exclude).cupola"], dir).code === 0;
     return [
-      ...odd.map((g) => `${from} が ${to} へ渡すデータが、${to} のテストで使っている写し（${HANDOFFS}/${from}/）と違います。${sayGap(g)}${there ? "" : `。${to} もエピックの対象に足してください`}`),
+      ...sayGaps(odd).map((g) => `${from} が ${to} へ渡すデータが、${to} のテストで使っている写し（${HANDOFFS}/${from}/）と違います。${g}${there ? "" : `。形を変えるなら、${to} もエピックの対象に足してください`}`),
       ...(none.length ? [`${from} と ${to} の両方にあるシナリオなのに、${from} のテストが渡したデータを書いていません: ${none.map((s) => s.id).join("、")}（"$CUPOLA_SENT/${to}/<シナリオの id>.json" など）`] : []),
       ...(sent.size && !used ? [`${to} のどのテストも、${HANDOFFS}/${from}/ のデータを使っていません`] : []),
     ];

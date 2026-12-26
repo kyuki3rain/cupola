@@ -61,7 +61,12 @@ export function init(cwd: string, say: Say): void {
   say("入れました: .claude/skills/cupola/");
   const at = join(root, ".claude/settings.json");
   const settings = existsSync(at) ? JSON.parse(readFileSync(at, "utf8")) : {};
-  if (!JSON.stringify(settings.hooks ?? {}).includes("cupola hear")) {
+  const old = ((settings.hooks?.UserPromptSubmit ?? []) as { hooks?: { command?: string }[] }[]).flatMap((h) => h.hooks ?? []).filter((h) => /^npx .*cupola hear/.test(h.command ?? ""));
+  if (old.length) {
+    for (const h of old) h.command = HOOK;
+    writeFileSync(at, `${JSON.stringify(settings, null, 2)}\n`);
+    say("人の発言を記録するフックを、npx を使わないものに替えました: .claude/settings.json");
+  } else if (!JSON.stringify(settings.hooks ?? {}).includes("cupola hear")) {
     settings.hooks ??= {};
     settings.hooks.UserPromptSubmit = [
       ...(settings.hooks.UserPromptSubmit ?? []),

@@ -67,7 +67,7 @@ test("小さな変更は「いいね、入れて」の一言で終わり、渡�
   edit(web, "web.test.mjs", "assert.equal(o.fee, 0)", "assert.ok(!o.fee)");
   const odd = cupola(tower, ["test", "--all"]);
   assert.equal(odd.code, 1);
-  assert.match(odd.out, /web が mail へ渡すデータが、mail のテストで使っている写し（handoffs\/web\/）と違います。member_free\.json: fee が 0 から false に/);
+  assert.match(odd.out, /web が mail へ渡すデータが、mail のテストで使っている写し（handoffs\/web\/）と違います。\w+\.json: fee が 0 から false に（同じ所が違うもの、ほか 1 件）/);
   git(web, "checkout", ".");
 
   say("会員でない人の送料、400円にして");
