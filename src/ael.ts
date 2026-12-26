@@ -2,6 +2,7 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Scenario } from "./formats.ts";
 import { findUp } from "./tower.ts";
 import { git, gitOk, run, Stop } from "./run.ts";
 
@@ -11,7 +12,7 @@ export interface Rule {
   title: string;
   /** 決まりの文。題名、本文、補足。 */
   text: string;
-  /** シナリオのほかに確かめるもの、または確かめない理由があるか。 */
+  /** シナリオのほかに、決まりに直につないだテストか、確かめない理由があるか。 */
   covered: boolean;
 }
 export interface Place {
@@ -30,12 +31,27 @@ export interface Decision {
   rationale?: string;
   rules: string[];
 }
+/** シナリオを確かめるテスト。AEL の verified_by。 */
+export interface Test {
+  kind: "symbol" | "file" | "label";
+  /** シンボルかしるしの名前。ファイルなら無い。 */
+  name?: string;
+  file: string;
+  /** 確かめる場所。 */
+  places: string[];
+  /** ファイルでつないだ時の、テストの名前。 */
+  title?: string;
+}
+export interface Told extends Scenario {
+  tests: Test[];
+}
 export interface Model {
+  scenarios: Told[];
   rules: Rule[];
   places: Place[];
   decisions: Decision[];
 }
-export const EMPTY: Model = { rules: [], places: [], decisions: [] };
+export const EMPTY: Model = { rules: [], places: [], decisions: [], scenarios: [] };
 
 const ENV = { AEL_NO_DAEMON: "1", NO_COLOR: "1" };
 export function ael(dir: string, ...args: string[]) {
@@ -56,6 +72,14 @@ interface Key {
   kind: string;
   id: string;
 }
+interface Bind {
+  kind: Test["kind"];
+  name?: string;
+  file?: string;
+  path?: string;
+  tag?: string;
+  purpose?: string;
+}
 interface Match {
   entity: {
     key: Key;
@@ -64,13 +88,10 @@ interface Match {
     rationale?: string;
     description?: string;
     body: Record<string, Record<string, unknown>>;
-    extra?: { by?: "人" | "AI"; words?: string };
+    subtype?: string;
+    extra?: { by?: "人" | "AI"; words?: string; given?: string[]; when_?: string[]; then?: string[]; keeps?: Key[]; only?: Key[]; deep?: boolean };
   };
-  impl_binding?: {
-    code?: { kind: string; name?: string; file?: string; path?: string; tag?: string }[];
-    verified_by?: unknown[];
-    unverified?: unknown[];
-  };
+  impl_binding?: { code?: Bind[]; verified_by?: Bind[]; unverified?: unknown[] };
 }
 
 /** そのフォルダの .ael を読む。無ければ空。読めなければ例外。 */
@@ -87,7 +108,7 @@ export function readModel(dir: string): Model {
   // 書き方の間違いがあると、AEL は成功と言いながら、中身を空で返す。
   const { matches: all, compile_errors: broken = [] } = JSON.parse(r.out) as { matches: Match[]; compile_errors?: string[] };
   if (broken.length) throw new Stop(`.ael を読めません（${dir}）\n${broken.join("\n")}`);
-  const model: Model = { rules: [], places: [], decisions: [] };
+  const model: Model = { rules: [], places: [], decisions: [], scenarios: [] };
   for (const { entity: e, impl_binding: b } of all) {
     const body = Object.values(e.body)[0] ?? {};
     const refs = (...names: string[]) => names.flatMap((n) => ((body[n] as Key[] | undefined) ?? []).map((k) => k.id));
@@ -100,6 +121,18 @@ export function readModel(dir: string): Model {
         text: [e.title, e.statement, e.description ?? ""].join("\n").trim(),
         covered: Boolean(b?.verified_by?.length || b?.unverified?.length),
       });
+    else if (kind === "constraint" && e.subtype === "scenario")
+      model.scenarios.push({
+        id,
+        title: e.title,
+        given: e.extra?.given ?? [],
+        when: e.extra?.when_ ?? [],
+        then: e.extra?.then ?? [],
+        keeps: (e.extra?.keeps ?? []).map((k) => k.id),
+        only: (e.extra?.only ?? []).map((k) => k.id),
+        deep: e.extra?.deep ?? false,
+        tests: (b?.verified_by ?? []).map(testOf),
+      });
     else if (kind === "decision")
       model.decisions.push({ id, title: e.title, statement: e.statement, ...(e.rationale ? { rationale: e.rationale } : {}), ...e.extra, rules: refs("governs", "affects") });
     else if (kind === "operation" || kind === "component" || kind === "flow") {
@@ -109,7 +142,7 @@ export function readModel(dir: string): Model {
           id,
           title: e.title,
           rules,
-          anchors: (b?.code ?? []).map((c) => (c.name ? `${c.file ?? ""}#${c.name}` : (c.path ?? c.file ?? `@${c.tag}`))),
+          anchors: (b?.code ?? []).map(anchorOf),
         });
     }
   }
@@ -123,6 +156,16 @@ export function readModel(dir: string): Model {
     .filter((p) => p.rules.length > 0);
   return model;
 }
+
+/** purpose は、場所の id（いくつでも）と、ファイルでつないだ時の「← テストの名前」。 */
+function testOf(b: Bind): Test {
+  const [places = "", title] = (b.purpose ?? "").split("←");
+  const name = b.name ?? b.tag;
+  return { kind: b.kind, ...(name ? { name } : {}), file: b.file ?? b.path ?? "", places: places.split(/[,、\s]+/).filter(Boolean), ...(title ? { title: title.trim() } : {}) };
+}
+const anchorOf = (b: { kind: string; name?: string; file?: string; path?: string; tag?: string }) =>
+  b.kind === "symbol" ? (b.file ? `${b.file}#${b.name}` : b.name!) : b.kind === "label" ? `@ael-label ${b.tag}` : b.path!;
+export const labelOf = (t: Test) => (t.kind === "symbol" ? (t.file ? `${t.file}#${t.name}` : t.name!) : t.kind === "label" ? `@ael-label ${t.name}` : t.title ? `${t.file} の「${t.title}」` : t.file);
 
 /** 前のコミットの .ael を読む。 */
 export function readModelAt(dir: string, commit: string): Model {
@@ -174,14 +217,16 @@ export function codeOf(dir: string, ids: string[]): { found: Bound[]; lost: stri
     body?: string;
   }
   const y = JSON.parse(r.out) as Record<"resolved_anchors" | "unresolved_anchors" | "snippets", Anchor[] | undefined> & {
-    impl_bindings?: Record<string, { code?: { kind: string; path?: string }[] }>;
+    impl_bindings?: Record<string, { code?: Bind[] }>;
   };
   // ファイルごとのひも付けは、AEL がどちらの一覧にも出さない。AEL が読めない言語では、これだけが頼り。
   const files = ids.flatMap((id) =>
     keys.flatMap((k) => (k.endsWith(`.${id}`) ? (y.impl_bindings?.[k]?.code ?? []) : [])).flatMap((c) => (c.kind === "file" && c.path ? [{ id, path: c.path }] : [])),
   );
   const there = files.filter((f) => existsSync(join(dir, f.path)));
-  const mine = (all: Anchor[] | undefined) => (all ?? []).filter((a) => ids.includes(a.entity.id));
+  // 場所そのものにつないだテストは、場所のコードではない。
+  const codes = new Set(ids.flatMap((id) => keys.filter((k) => k.endsWith(`.${id}`)).flatMap((k) => (y.impl_bindings?.[k]?.code ?? []).map((c) => `${id} ${anchorOf(c)}`))));
+  const mine = (all: Anchor[] | undefined) => (all ?? []).filter((a) => codes.has(`${a.entity.id} ${a.anchor}`));
   return {
     found: [
       ...mine(y.resolved_anchors).map((a) => ({ place: a.entity.id, file: a.file, from: a.start_line, to: a.end_line })),
@@ -192,5 +237,21 @@ export function codeOf(dir: string, ids: string[]): { found: Bound[]; lost: stri
       ...files.filter((f) => !there.includes(f)).map((f) => `${f.id}（${f.path}）`),
     ],
     bodies: [...mine(y.snippets).map((a) => a.body ?? ""), ...there.map((f) => readFileSync(join(dir, f.path), "utf8"))],
+  };
+}
+
+/** テストの中身。シンボルとしるしは、AEL が見つけた範囲。見つからなければ無い。 */
+export function bodiesOf(dir: string, scenarios: Told[]): (t: Test) => { file: string; from: number; body: string } | undefined {
+  const at = new Map<string, { file: string; from: number; body: string }>();
+  if (scenarios.length) {
+    const r = ael(dir, "inspect", ...scenarios.map((s) => `constraint.${s.id}`), "--json", "--snippets", "--root", dir);
+    if (r.code === 0)
+      for (const a of (JSON.parse(r.out) as { snippets?: { anchor: string; file: string; start_line: number; body?: string }[] }).snippets ?? [])
+        at.set(a.anchor, { file: a.file, from: a.start_line, body: a.body ?? "" });
+  }
+  return (t) => {
+    if (t.kind !== "file") return at.get(labelOf(t));
+    const path = join(dir, t.file);
+    return existsSync(path) ? { file: t.file, from: 1, body: readFileSync(path, "utf8") } : undefined;
   };
 }

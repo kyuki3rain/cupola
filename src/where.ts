@@ -1,7 +1,7 @@
 /** 決まりや言葉が、どこにあるかを探す。推論はせず、値と名前で拾う。 */
 import { existsSync } from "node:fs";
 import { codeOf, EMPTY, type Model, readModel, type Rule } from "./ael.ts";
-import { featuresIn, type Kept } from "./features.ts";
+import { linesOf } from "./formats.ts";
 import { run } from "./run.ts";
 import { isOpen, openEpics, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
 
@@ -82,11 +82,11 @@ export function search(dir: string, clues: Clue[]): Hit[] {
 }
 
 /** 決まりに触れていそうなのに、どの場所にもひも付いていない所。 */
-export function looseOf(dir: string, model: Model, rules: Rule[], features: Kept[], more: Clue[] = []): { hits: Hit[]; likes: Like[] } {
+export function looseOf(dir: string, model: Model, rules: Rule[], more: Clue[] = []): { hits: Hit[]; likes: Like[] } {
   const placesOf = (id: string) => model.places.filter((p) => p.rules.includes(id)).map((p) => p.id);
   const { found } = codeOf(dir, [...new Set(rules.flatMap((r) => placesOf(r.id)))]);
   const loose = (hits: Hit[]) => hits.filter((h) => !found.some((l) => l.file === h.file && h.line >= l.from && h.line <= l.to));
-  const clues = rules.flatMap((r) => cluesOf(r.id, [r.text, ...features.filter((f) => f.tags.includes(r.id)).flatMap((f) => f.steps)]));
+  const clues = rules.flatMap((r) => cluesOf(r.id, [r.text, ...model.scenarios.filter((s) => s.keeps.includes(r.id)).flatMap(linesOf)]));
   const likes = rules.flatMap((r) => likesOf(dir, codeOf(dir, placesOf(r.id)).bodies, loose));
   return {
     hits: loose(search(dir, [...more, ...clues])),
@@ -103,7 +103,6 @@ export function where(tower: Tower, words: string[]): string[] {
     const dir = placeOf(t, t.here !== t.root && !isOpen(t, t.here, project) ? t.root : t.here, project);
     return { project, dir, model: existsSync(dir) ? readModel(dir) : EMPTY };
   });
-  const features = featuresIn(t.here);
   const ids = words.filter((w) => seen.some((s) => s.model.rules.some((r) => r.id === w)));
   const more = words.filter((w) => !ids.includes(w)).map(wordClue);
   const out: string[] = [];
@@ -114,7 +113,7 @@ export function where(tower: Tower, words: string[]): string[] {
   for (const id of ids) {
     const rule = seen.flatMap((s) => s.model.rules).find((r) => r.id === id)!;
     out.push(`決まり ${id}: ${rule.text.split("\n").slice(1).join(" ")}`);
-    for (const s of features.filter((f) => f.tags.includes(id))) out.push(`  シナリオ ${s.name}（${s.file}）`);
+    for (const l of new Set(seen.flatMap((s) => s.model.scenarios).filter((s) => s.keeps.includes(id)).map((s) => `  シナリオ ${s.id}: ${s.title}`))) out.push(l);
     const decisions = seen.flatMap((s) => s.model.decisions).filter((d) => d.rules.includes(id));
     for (const l of new Set(decisions.map((d) => `  決定 [${d.by ?? "?"}] ${d.id}: ${d.statement}${d.words ? ` 「${d.words}」` : ""}`))) out.push(l);
   }
@@ -125,7 +124,7 @@ export function where(tower: Tower, words: string[]): string[] {
     for (const l of found) out.push(`  場所 ${s.project.name} の ${l.place}（${l.file}:${l.from}-${l.to}）`);
     for (const l of lost) out.push(`  場所 ${s.project.name} の ${l} のコードが見つかりません`);
     const order = (h: Hit) => (isDoc(h.file) ? 2 : isTest(h.file) ? 1 : 0);
-    const { hits, likes } = looseOf(s.dir, s.model, s.model.rules.filter((r) => ids.includes(r.id)), features, more);
+    const { hits, likes } = looseOf(s.dir, s.model, s.model.rules.filter((r) => ids.includes(r.id)), more);
     hits.sort((a, b) => order(a) - order(b));
     if (likes.length) out.push(`${s.project.name}: 場所と似たことをしていそうな所`);
     for (const l of likes) out.push(`  ${l.file}:${l.from}-${l.to}（${l.names.slice(0, 6).join("、")}）`);

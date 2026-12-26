@@ -24,19 +24,18 @@ export const commit = (dir: string, message = "wip") => {
   git(dir, "commit", "-qm", message);
 };
 
-/** `前提 会員|会員でない人 が N円 買う` の形だけを知っている、とても小さなシナリオの流し役。 */
-const RUNNER = `import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-const [, , ...cmd] = process.argv;
-const elements = readdirSync(process.env.CUPOLA_FEATURES).flatMap((f) =>
-  readFileSync(process.env.CUPOLA_FEATURES + "/" + f, "utf8").split(/シナリオ: /).slice(1).map((b) => {
-    const [name, ...rest] = b.split("\\n");
-    const m = /前提 (会員|会員でない人)が([\\d,]+)円買う[\\s\\S]*ならば 送料は([\\d,]+)円/.exec(rest.join("\\n"));
-    const n = (s) => s.replace(/,/g, "");
-    const got = spawnSync(cmd[0], [...cmd.slice(1), process.env.CUPOLA_PLACE, n(m[2]), m[1] === "会員" ? "1" : "0"], { encoding: "utf8" }).stdout.trim();
-    return { type: "scenario", name: name.trim(), steps: [{ result: { status: "passed" } }, { result: { status: got === n(m[3]) ? "passed" : "failed", error_message: "送料が " + got } }] };
-  }));
-writeFileSync(process.env.CUPOLA_REPORT, JSON.stringify([{ elements }]));
+/** pytest の代わりに、test_ で始まる関数を流して JUnit XML を書く。 */
+const PYTEST = `import os, test_mail
+cases, bad = "", 0
+for name in [n for n in dir(test_mail) if n.startswith("test_")]:
+    try:
+        getattr(test_mail, name)()
+        cases += f'<testcase classname="test_mail" name="{name}"/>'
+    except AssertionError as e:
+        bad += 1
+        cases += f'<testcase classname="test_mail" name="{name}"><failure message="{e}"/></testcase>'
+open(os.environ["CUPOLA_REPORT"], "w").write(f"<testsuites><testsuite name='m'>{cases}</testsuite></testsuites>")
+raise SystemExit(1 if bad else 0)
 `;
 
 export function setUp() {
@@ -49,26 +48,27 @@ export function setUp() {
     git(at(n), "config", "user.email", "t@example.com");
   }
   put(at("web"), {
-    "run.mjs": RUNNER,
     "cart.mjs": `export function cartFee(total) {\n  return total >= 5000 ? 0 : 500;\n}\n`,
     "confirm.mjs": `export function confirmFee(total) {\n  if (total > 5000) return 0;\n  return 500;\n}\n`,
-    "place.mjs": `import { cartFee } from "./cart.mjs";\nimport { confirmFee } from "./confirm.mjs";\nconst [, , place, total, member] = process.argv;\nconst fee = { "app::cart": cartFee, "app::confirm": confirmFee }[place];\nconsole.log(fee(Number(total), member === "1"));\n`,
   });
   put(at("mail"), {
-    "run.mjs": RUNNER,
-    "mail.py": `import sys\n\n\ndef shipping_line(total, member):\n    return 0 if total >= 5000 else 500\n\n\nif __name__ == "__main__":\n    print(shipping_line(int(sys.argv[2]), sys.argv[3] == "1"))\n`,
+    "run_tests.py": PYTEST,
+    "test_mail.py": "from mail import shipping_line\n\n\ndef test_guest():\n    assert shipping_line(5000, False) == 0\n",
+    "mail.py": `\n\n\ndef shipping_line(total, member):\n    return 0 if total >= 5000 else 500\n`,
   });
   commit(at("web"));
   commit(at("mail"));
+  // 中で node --test を流すので、外の node --test の印を外す。
+  const { NODE_TEST_CONTEXT: _, ...env } = process.env;
   const cupola = (dir: string, args: string[], input?: string) => {
-    const r = spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: "utf8", ...(input === undefined ? {} : { input }) });
+    const r = spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: "utf8", env, ...(input === undefined ? {} : { input }) });
     return { code: r.status, out: r.stdout + r.stderr };
   };
   put(at("tower"), {
     ".cupola/config.yaml": `base: main
 projects:
-  web: { path: ../web, scenarios: node run.mjs node place.mjs }
-  mail: { path: ../mail, scenarios: node run.mjs python3 mail.py }
+  web: { path: ../web, test: 'node --test --test-reporter=junit --test-reporter-destination="$CUPOLA_REPORT"' }
+  mail: { path: ../mail, test: python3 run_tests.py }
 `,
   });
   cupola(at("tower"), ["init"]);
@@ -76,26 +76,26 @@ projects:
   return { top, tower: at("tower"), web: at("web"), mail: at("mail"), cupola };
 }
 
-export const HANDOVER = `# language: ja
-機能: 会員の送料を無料にする
+export const HANDOVER = `# 会員の送料を無料にする
 
-  要件:
-  - [人] 会員が、買い物の途中で、送料がかからないと分かる。 「会員なら送料タダにしたい」 → member_sees_free
+## 要件
 
-  決めたこと:
-  - [人] 会員は、いくら買っても無料にする。 「金額は関係なし」 （理由: 「会員の得を分かりやすくしたい」） → member_any
-  - [AI] 5,000円ちょうどは無料に含める。 （理由: カートが今そうなっている） → line_included
+- [人] 会員が、買い物の途中で、送料がかからないと分かる。 「会員なら送料タダにしたい」 → member_sees_free
 
-  @shipping_fee
-  シナリオ: 会員は無料
-    前提 会員が100円買う
-    ならば 送料は0円
+## 決めたこと
 
-  @shipping_fee
-  シナリオ: 会員でない人は5,000円から無料
-    前提 会員でない人が5,000円買う
-    ならば 送料は0円
+- [人] 会員は、いくら買っても無料にする。 「金額は関係なし」 （理由: 「会員の得を分かりやすくしたい」） → member_any
+- [AI] 5,000円ちょうどは無料に含める。 （理由: カートが今そうなっている） → line_included
 `;
+const scene = (id: string, title: string, given: string, more: string) =>
+  `scenario.Scenario("${id}") {\n    title = "${title}"\n    given = ["${given}"]\n    then = ["送料は0円"]\n${more}}\n`;
+/** `more` は keeps など。 */
+export const SCENARIOS = (more = `    keeps = [ref.requirement("shipping_fee")]\n`) =>
+  `import ael.ref\nimport ext.scenario\n\n${scene("member_free", "会員は無料", "会員が100円買う", more)}${scene("guest_from_5000", "会員でない人は5,000円から無料", "会員でない人が5,000円買う", more)}`;
+/** シナリオと、場所ごとのテスト。 */
+export const BINDS = (binds: Record<string, string[]>) =>
+  `import ael.impl\nimport ael.ref\n\n${Object.entries(binds).map(([id, tests]) => `impl.Bind(ref.constraint("${id}")) { verified_by = [${tests.join(", ")}] }`).join("\n")}\n`;
+
 export const RULE = `ael.Requirement("shipping_fee") {
     title = "送料"
     statement = "会員は送料が無料。会員でない人は、5,000円以上で無料、それより下は500円かかる。"
@@ -127,5 +127,3 @@ impl.Bind(ref.component("${c}").operation("${id}")) { code = [${code}] }
 export const HEAD = "import ael\nimport ael.impl\nimport ael.ref\nimport ext.decided\n\n";
 export const component = (c: string) =>
   `ael.Component("${c}") { title = "${c}", statement = "全体。" }\nimpl.Bind(ref.component("${c}")) { owns = [impl.glob("**")] }\n`;
-
-export const SCENARIOS = `# language: ja\n機能: 送料\n\n${HANDOVER.slice(HANDOVER.indexOf("  @shipping_fee"))}`;

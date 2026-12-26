@@ -1,12 +1,12 @@
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ael, readModel } from "./ael.ts";
+import { ael, labelOf, readModel } from "./ael.ts";
 import { doubled, type Look, epicFile, look, reposOf, STAGES } from "./epic.ts";
-import { FEATURES, featuresIn } from "./features.ts";
-import { markOf, parseHandover, plain, titleOf, withAgreement } from "./formats.ts";
+import { linesOf, markOf, parseHandover, type Scenario, isTouched, titleOf, withAgreement, withoutAgreement } from "./formats.ts";
 import { git, gitOk, shell, Stop, tail } from "./run.ts";
-import { remember, runAll, turnsOf } from "./scenarios.ts";
+import { askRead } from "./proof.ts";
+import { dutiesOf, remember, runAll } from "./tests.ts";
 import {
   addTree,
   branchOf,
@@ -35,11 +35,9 @@ projects:
     path: .                    # ほかのリポジトリなら、ここからの道（例: ../shop-web）
     # base: main               # このプロジェクトだけベースブランチが違う時
     # setup: npm ci            # ワークツリーを作った後に一度動かす
-    # test: npm test           # プロジェクト自身のテスト
+    # 全部のテスト。結果を JUnit XML か go test -json で "$CUPOLA_REPORT" に書く
+    # test: node --test --test-reporter=junit --test-reporter-destination="$CUPOLA_REPORT"
     # check: npx quintael check   # 決まりの検査。無ければ ael check
-    # シナリオを流すコマンド。CUPOLA_FEATURES のシナリオを CUPOLA_PLACE の場所に流し、
-    # Cucumber の JSON を CUPOLA_REPORT に書く
-    # scenarios: node_modules/.bin/cucumber-js "$CUPOLA_FEATURES" --format json:"$CUPOLA_REPORT"
 `;
 // npx は使わない。入っていない時に、npm にある同じ名前の別のものが動く。
 const HOOK =
@@ -77,10 +75,10 @@ export function init(cwd: string, say: Say): void {
 /** 共通フォーマットの説明に、見本を付けたもの。 */
 function formats(): string {
   const at = (f: string) => readFileSync(join(PACKAGE, "shared", f), "utf8");
-  const samples = ["case.md", "epic.md", "handover.feature", "decision.k"].map(
+  const samples = ["case.md", "epic.md", "handover.md", "scenarios.k", "tests.k", "decision.k"].map(
     (f) => `## 見本: ${f}\n\n\`\`\`\`\n${at(`samples/${f}`).trim()}\n\`\`\`\`\n`,
   );
-  return `${at("README.md").replace(/\]\((samples\/|decided|formats)[^)]*\)/g, "]").replace(/\[([^\]]+)\](?!\()/g, (all, x) => (/\.(md|feature|k|ts)$/.test(x) ? x : all))}\n${samples.join("\n")}`;
+  return `${at("README.md").replace(/\]\((samples\/|decided|scenario|formats)[^)]*\)/g, "]").replace(/\[([^\]]+)\](?!\()/g, (all, x) => (/\.(md|k|ts)$/.test(x) ? x : all))}\n${samples.join("\n")}`;
 }
 
 // ---- ケースとエピック
@@ -143,11 +141,8 @@ impl.Bind(ref.component("${p.name.replace(/-/g, "_")}")) { owns = [impl.glob("**
 `,
     );
   }
-  const type = join(at, ".ael/ext/decided.k");
-  if (!existsSync(type)) {
-    mkdirSync(dirname(type), { recursive: true });
-    copyFileSync(join(PACKAGE, "shared/decided.k"), type);
-  }
+  mkdirSync(join(at, ".ael/ext"), { recursive: true });
+  for (const f of ["decided.k", "scenario.k"]) if (!existsSync(join(at, ".ael/ext", f))) copyFileSync(join(PACKAGE, "shared", f), join(at, ".ael/ext", f));
 }
 
 export function openEpic(t: Tower, number: string, short: string | undefined, names: string[], say: Say): void {
@@ -205,7 +200,8 @@ export function tryOut(t: Tower, epic: string, say: Say): void {
   for (const s of l.sides) openProject(t, epic, s.project, "try", fresh, say);
   say("プロトタイプの置き場所（捨てるので、コミットしない）:");
   for (const s of l.sides) say(`  ${s.project.name}: ${placeOf(t, tree, s.project)}`);
-  say(`合意を書く場所: ${epicFile(l.tree, epic, "handover.feature")}`);
+  say(`合意を書く場所: ${epicFile(l.tree, epic, "handover.md")}`);
+  for (const s of l.sides) say(`シナリオを書く場所: ${join(s.dir, ".ael/scenarios.k")}`);
 }
 
 function throwAway(t: Tower, epic: string, kind: "epic" | "try"): void {
@@ -219,12 +215,14 @@ function throwAway(t: Tower, epic: string, kind: "epic" | "try"): void {
 export function agree(t: Tower, epic: string, words: string, say: Say): void {
   const times = timesOf(t, epic);
   mustHaveSaid(t, words, times.agreed ?? times.opened);
-  const file = epicFile(treeOf(t, epic, "epic"), epic, "handover.feature");
+  const file = epicFile(treeOf(t, epic, "epic"), epic, "handover.md");
   if (!existsSync(file)) throw new Stop(`先に、触って決まったことを書いてください: ${file}`);
   const text = readFileSync(file, "utf8");
-  const h = parseHandover(text.replace(/^\s*合意[:：].*$/m, ""));
+  const h = parseHandover(withoutAgreement(text));
   if (h.errors.length) throw new Stop(h.errors.join("\n"));
-  writeFileSync(file, withAgreement(text, words, markOf(h.value)));
+  const { moves } = look(t, epic);
+  if (!moves.some(isTouched)) throw new Stop("触ったシナリオがありません。.ael/scenarios.k に書いてください");
+  writeFileSync(file, withAgreement(text, words, markOf(h.value, moves)));
   setTimes(t, epic, { ...(times.opened ? { opened: times.opened } : {}), agreed: new Date().toISOString() });
   say(`合意を書きました: 「${words}」`);
 }
@@ -245,46 +243,15 @@ const shorten = (s: string) => {
   return one.length <= 24 ? one : (one.split("、")[0] ?? one).slice(0, 24);
 };
 
-/** 引き継ぎテキストの、タグの付いたシナリオを features へ、id の付いた決定を AEL へ写す。考える所は無いので機械でする。 */
+/** 引き継ぎテキストの、id の付いた決定を AEL へ写す。考える所は無いので機械でする。 */
 export function weave(t: Tower, epic: string, say: Say): void {
   const l = look(t, epic);
   if (!l.handover?.agreement) throw new Stop("先に、触って合意してください");
-  const dir = join(l.tree, FEATURES);
-  mkdirSync(dir, { recursive: true });
-  const text = readFileSync(epicFile(l.tree, epic, "handover.feature"), "utf8").split("\n");
   const rules = new Map(l.sides.flatMap((s) => s.now.rules.map((r) => [r.id, r])));
-  const same = (name: string) => featuresIn(l.tree).find((s) => plain(s.name) === plain(name));
-  const replace = (at: { file: string; lines: [number, number] }, block: string[]) => {
-    const lines = readFileSync(join(dir, at.file), "utf8").split("\n");
-    lines.splice(at.lines[0] - 1, at.lines[1] - at.lines[0] + 1, ...block);
-    writeFileSync(join(dir, at.file), `${lines.join("\n").trimEnd()}\n`);
-  };
-  const bare = l.handover.scenarios.filter((s) => !s.tags.some((x) => rules.has(x)));
-  if (bare.length)
-    throw new Stop(`まだ何も写していません。先に、AEL に決まりを書き、これらのシナリオに決まりのタグ（@決まりの id）を付けてください: ${bare.map((s) => `「${s.name}」`).join("")}`);
   const twice = doubled(l.handover, rules);
   if (twice.length) throw new Stop(`まだ何も写していません。\n${twice.join("\n")}`);
-  const governed = new Set<string>();
-  for (const s of l.handover.scenarios) {
-    const tags = s.tags.filter((x) => rules.has(x));
-    for (const x of tags) governed.add(x);
-    const kept = same(s.name);
-    const block = [...text.slice(s.lines[0] - 1, s.lines[1]).join("\n").trimEnd().split("\n"), ""];
-    if (kept) replace(kept, block);
-    else {
-      const file = featuresIn(l.tree).find((f) => f.tags.includes(tags[0]!))?.file ?? `${tags[0]}.feature`;
-      const now = existsSync(join(dir, file)) ? readFileSync(join(dir, file), "utf8").trimEnd() : `# language: ja\n機能: ${rules.get(tags[0]!)!.title}`;
-      writeFileSync(join(dir, file), `${now}\n\n${block.join("\n")}`);
-      say(`写しました: シナリオ「${s.name}」 → ${file}`);
-    }
-  }
-  for (const name of l.handover.goneScenarios) {
-    const kept = same(name);
-    if (kept) {
-      replace(kept, []);
-      say(`消しました: シナリオ「${name}」`);
-    }
-  }
+  const governed = new Set(l.moves.flatMap((m) => m.is?.keeps ?? []));
+  if (governed.size === 0) throw new Stop("まだ何も写していません。先に、AEL に決まりを書き、シナリオの keeps に守る決まりを書いてください");
   const kcl = (s: string) => JSON.stringify(s).replace(/\$/g, "$$$$");
   for (const i of [...l.handover.decisions, ...l.handover.looks, ...l.handover.requirements]) {
     if (!i.to || i.to === "なし" || rules.has(i.to)) continue;
@@ -319,8 +286,8 @@ export function build(t: Tower, epic: string, say: Say): void {
   const l = look(t, epic);
   if (STAGES.indexOf(l.stage) < STAGES.indexOf("作り直す")) throw new Stop(report(l).join("\n"));
   throwAway(t, epic, "try");
-  const h = epicFile(l.tree, epic, "handover.feature");
-  const used = new Set(l.handover?.scenarios.flatMap((s) => l.features.find((f) => f.name === s.name)?.tags ?? []) ?? []);
+  const h = epicFile(l.tree, epic, "handover.md");
+  const moved = new Set(l.moves.map((m) => m.id));
   say(`# ${l.epic.title} を作る
 
 プロトタイプは捨てました。ここに書いてあることだけを見て、今のコードから作ってください。
@@ -333,24 +300,46 @@ ${l.epic.does.map((i) => `- する: ${i.text}`).join("\n")}
 ${l.epic.doesNot.map((i) => `- しない: ${i.text}`).join("\n")}
 `);
   const told = new Set(l.handover ? [...l.handover.requirements, ...l.handover.looks, ...l.handover.decisions].map((i) => i.to) : []);
-  if (l.handover) say(`## 合意したこと（${h}）\n\n${readFileSync(h, "utf8").trim()}\n`);
+  if (l.handover) say(`## 合意したこと（${h}）\n\n${readFileSync(h, "utf8").replace(/^# .*\n/, "").replace(/^## /gm, "### ").trim()}\n`);
   for (const s of l.sides) {
-    say(`## ${s.project.name} の決まりと、前からある決定\n`);
+    const duties = dutiesOf([s]);
+    const mine = duties.filter((d) => moved.has(d.scenario.id));
+    const used = new Set(mine.flatMap((d) => d.scenario.keeps));
+    say(`## ${s.project.name}\n\n### シナリオ（${join(s.dir, ".ael")}）\n`);
+    for (const x of new Set(mine.map((d) => d.scenario))) say(`${sceneOf(x)}\n`);
+    for (const m of l.moves) if (!m.is && s.before.scenarios.some((x) => x.id === m.id)) say(`なくなる: ${m.id} ${m.was!.title}\n`);
+    say("### 決まりと、前からある決定\n");
     for (const r of s.now.rules.filter((r) => used.has(r.id))) say(`- ${r.id}: ${r.text.split("\n").slice(1).join(" ")}`);
     for (const d of s.now.decisions.filter((d) => d.rules.some((r) => used.has(r)) && !told.has(d.id))) say(`- 決定 [${d.by ?? "?"}] ${d.id}: ${d.statement}`);
-    say(`\nこの決まりを使う場所。場所ごとに、そこの決まりのシナリオを cupola test が流す:\n`);
-    for (const turn of turnsOf(l.tower, [s], l.features).filter((x) => x.scenarios.some((c) => c.tags.some((g) => used.has(g))))) {
-      const p = s.now.places.find((p) => p.id === turn.place)!;
+    say("\n### 場所と、そこで確かめるシナリオ\n");
+    for (const p of s.now.places.filter((p) => mine.some((d) => d.place === p.id))) {
+      const here = duties.filter((d) => d.place === p.id);
       say(`- ${p.id}「${p.title}」${p.anchors.join("、") || "（まだコードが無い。作ったら impl.Bind で code をつなぐ）"}`);
-      say(`  ${p.rules.join("、")}（シナリオ ${turn.scenarios.length} 件）`);
+      say(`  テストが要る: ${here.filter((d) => d.tests.length === 0).map((d) => d.scenario.id).join("、") || "なし"}`);
+      const old = here.filter((d) => d.tests.length && moved.has(d.scenario.id));
+      if (old.length) say(`  文が変わったので、つないであるテストも直す: ${old.map((d) => `${d.scenario.id}（${d.tests.map(labelOf).join("、")}）`).join("、")}`);
     }
     say(`\n- 今ある部品を探す: cupola where <言葉>\n- 直す前にファイルの決まりを見る: ael contract <ファイル>`);
-    say(`- シナリオを流すコマンド: ${s.project.scenarios ?? "まだ無い。仕組みを作り、.cupola/config.yaml の scenarios に書く"}`);
-    if (s.project.test) say(`- テスト: ${s.project.test}`);
-    say("");
+    say(`- テスト: ${s.project.test ?? "まだコマンドが無い。.cupola/config.yaml の test に書く"}\n`);
   }
-  say(readFileSync(join(PACKAGE, "skills/cupola/maker.md"), "utf8").trim());
+  say(guide("maker.md"));
 }
+const guide = (f: string) => readFileSync(join(PACKAGE, "skills/cupola", f), "utf8").trim();
+const sceneOf = (s: Scenario) => `${s.id}: ${s.title}${s.deep ? "（AI が足した）" : ""}\n${linesOf(s).map((x) => `  ${x}`).join("\n")}`;
+
+/** 今のシナリオを、人が読める形で出す。言葉があれば、それを含むものだけ。 */
+export function scenarios(t: Tower, words: string[], say: Say): void {
+  const all = new Map(t.projects.flatMap((p) => (existsSync(placeOf(t, t.here, p)) ? readModel(placeOf(t, t.here, p)).scenarios : [])).map((s) => [s.id, sceneOf(s)]));
+  const hit = [...all.values()].filter((x) => words.every((w) => x.includes(w)));
+  for (const x of hit) say(`${x}\n`);
+  if (hit.length === 0) say("シナリオはありません");
+}
+
+export const read = (t: Tower, epic: string, say: Say) => {
+  const l = look(t, epic);
+  if (l.stage !== "仕上げる") throw new Stop(report(l).join("\n"));
+  askRead(t, l, guide("reader.md"), say);
+};
 
 // ---- 確かめる
 
@@ -381,7 +370,7 @@ export function status(t: Tower, say: Say): void {
 export function test(t: Tower, epic: string, say: Say): boolean {
   const l = look(t, epic);
   if (STAGES.indexOf(l.stage) < STAGES.indexOf("作り直す")) throw new Stop(report(l).join("\n"));
-  const ok = runAll(l.tower, l.tree, l.sides, logOf(t, epic), say);
+  const ok = runAll(l.sides, logOf(t, epic), say);
   remember(l.tower, epic, l.sides, ok);
   const times = timesOf(t, epic);
   if (ok && !times.passed) setTimes(t, epic, { ...times, passed: new Date().toISOString() });
@@ -395,7 +384,7 @@ export function testAll(t: Tower, say: Say): boolean {
     const dir = placeOf(t, t.here, project);
     return { project, dir, now: readModel(dir) };
   });
-  return runAll(t, t.here, sides, logOf(t, "all"), say);
+  return runAll(sides, logOf(t, "all"), say);
 }
 
 // ---- 届ける

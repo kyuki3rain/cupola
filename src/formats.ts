@@ -1,7 +1,5 @@
 /** Cupola と Bessemer の共通フォーマット（shared/README.md）を読む。ほかのファイルには頼らない。 */
 import { createHash } from "node:crypto";
-import { AstBuilder, GherkinClassicTokenMatcher, Parser } from "@cucumber/gherkin";
-import { IdGenerator, type Scenario as GherkinScenario } from "@cucumber/messages";
 
 /** 誰が決めたかの付いた一行。 */
 export interface Item {
@@ -24,30 +22,28 @@ export interface Epic {
   does: Item[];
   doesNot: Item[];
 }
+/** 前提、もし、ならばの一場面。AEL の `scenario.Scenario` から読む。 */
 export interface Scenario {
-  name: string;
-  tags: string[];
-  steps: string[];
-  /** 一回に流れるステップの数（背景を含む）。 */
-  count: number;
-  /** ファイルの中の行（1 から、両端を含む）。タグの行から次のシナリオの手前まで。 */
-  lines: [number, number];
-}
-export interface Feature {
-  name: string;
-  description: string;
-  scenarios: Scenario[];
+  id: string;
+  title: string;
+  given: string[];
+  when: string[];
+  then: string[];
+  /** 守る決まりの id。 */
+  keeps: string[];
+  /** 一部の場所だけに当てはまる時の、その場所の id。 */
+  only: string[];
+  /** AI が足して、人が触っていない。 */
+  deep: boolean;
 }
 export interface Handover {
   requirements: Item[];
   looks: Item[];
   decisions: Item[];
   goneDecisions: Item[];
-  goneScenarios: string[];
   corners: string[];
   later: { done: boolean; text: string }[];
   agreement?: { words: string; mark: string };
-  scenarios: Scenario[];
 }
 /** 読めた中身と、読めなかった所。 */
 export interface Read<T> {
@@ -55,7 +51,6 @@ export interface Read<T> {
   errors: string[];
 }
 
-export const DEEP = "深掘り";
 const squash = (s: string) => s.normalize("NFKC").replace(/\s+/g, "");
 /** 引用と発言を比べる時の形。空白とかぎかっこの種類は問わない。 */
 export const plain = (s: string) => squash(s).replace(/『/g, "「").replace(/』/g, "」");
@@ -87,19 +82,18 @@ export function parseItem(line: string): Item | string {
   };
 }
 
-/** 見出しごとの箇条書き。`heading` は見出しなら名前を返す。 */
-function sections(text: string, heading: (line: string) => [string, string] | undefined) {
+/** `## 見出し` ごとの箇条書き。 */
+function sections(text: string) {
   const found = new Map<string, string[]>();
   const stray: string[] = [];
   let now: string[] | undefined;
   for (const raw of text.split("\n")) {
     const line = raw.trim();
     if (line === "") continue;
-    const h = heading(line);
-    if (h) {
-      now = found.get(h[0]) ?? [];
-      found.set(h[0], now);
-      if (h[1]) now.push(h[1]);
+    if (line.startsWith("## ")) {
+      const name = line.slice(3).trim();
+      now = found.get(name) ?? [];
+      found.set(name, now);
     } else if (now && line.startsWith("- ")) now.push(line.slice(2).trim());
     else stray.push(line);
   }
@@ -118,7 +112,7 @@ export function parseEpic(text: string): Read<Epic> {
   const model = field("モデル");
   if (model !== "かかる" && model !== "かからない")
     errors.push("「- モデル: かかる」か「- モデル: かからない」が要ります");
-  const { found } = sections(text, (l) => (l.startsWith("## ") ? [l.slice(3).trim(), ""] : undefined));
+  const { found } = sections(text);
   const items = (name: string) => readItems(name, found.get(name) ?? [], errors);
   const does = items("すること");
   if (does.length === 0) errors.push("「## すること」に一つ以上要ります");
@@ -144,80 +138,16 @@ function readItems(name: string, lines: string[], errors: string[]): Item[] {
   });
 }
 
-/** Gherkin を読む。文法の間違いは例外になる。 */
-export function parseFeature(text: string): Feature {
-  const parser = new Parser(new AstBuilder(IdGenerator.incrementing()), new GherkinClassicTokenMatcher());
-  const { feature, comments } = parser.parse(text);
-  if (!feature) return { name: "", description: "", scenarios: [] };
-  const all: [GherkinScenario, string[]][] = [];
-  const starts: number[] = [];
-  const see = (s: GherkinScenario | undefined, tags: string[]) => {
-    if (!s) return;
-    all.push([s, tags]);
-    starts.push(Math.min(s.location.line, ...s.tags.map((t) => t.location.line)));
-  };
-  for (const c of feature.children) {
-    if (c.background) starts.push(c.background.location.line);
-    see(c.scenario, []);
-    if (c.rule) {
-      starts.push(Math.min(c.rule.location.line, ...c.rule.tags.map((t) => t.location.line)));
-      for (const d of c.rule.children) see(d.scenario, c.rule.tags.map((t) => t.name.slice(1)));
-    }
-  }
-  const last = text.split("\n").length;
-  const background = feature.children.reduce((n, c) => n + (c.background?.steps.length ?? 0), 0);
-  const above = [...feature.tags.map((t) => t.name.slice(1))];
-  return {
-    name: feature.name,
-    description: feature.description,
-    scenarios: all.map(([s, tags]) => {
-      const start = Math.min(s.location.line, ...s.tags.map((t) => t.location.line));
-      const next = Math.min(last + 1, ...starts.filter((l) => l > start));
-      // すぐ上のコメントは、次のシナリオのもの。
-      let end = next - 1;
-      while (comments.some((c) => c.location.line === end)) end--;
-      return {
-        name: s.name,
-        tags: [...above, ...tags, ...s.tags.map((t) => t.name.slice(1))],
-        steps: [
-          ...s.steps.flatMap((p) => [
-            `${p.keyword.trim()} ${p.text}`,
-            ...(p.docString ? [p.docString.content] : []),
-            ...(p.dataTable?.rows.map((r) => r.cells.map((x) => x.value).join("|")) ?? []),
-          ]),
-          ...s.examples.flatMap((e) =>
-            [e.tableHeader, ...e.tableBody].map((r) => `例 ${r?.cells.map((x) => x.value).join("|")}`),
-          ),
-        ],
-        count: background + s.steps.length,
-        lines: [start, end],
-      };
-    }),
-  };
-}
-
-const HEADINGS = ["要件", "見せ方", "決めたこと", "なくなる決定", "なくなるシナリオ", "深掘り", "後で直すこと", "合意"];
+const HEADINGS = ["要件", "見せ方", "決めたこと", "なくなる決定", "深掘り", "後で直すこと", "合意"];
 
 export function parseHandover(text: string): Read<Handover> {
   const errors: string[] = [];
-  let feature: Feature = { name: "", description: "", scenarios: [] };
-  if (!/^#\s*language:\s*ja\s*$/m.test(text)) errors.push("先頭に「# language: ja」が要ります");
-  try {
-    feature = parseFeature(text);
-  } catch (e) {
-    errors.push(`Gherkin として読めません: ${e instanceof Error ? e.message.split("\n").slice(0, 3).join(" ") : e}`);
-  }
-  const { found, stray } = sections(feature.description, (l) => {
-    const m = /^([^\s:：「」\-]+)[:：]\s*(.*)$/.exec(l);
-    return m && HEADINGS.includes(m[1]!) ? [m[1]!, m[2]!] : undefined;
-  });
-  for (const l of stray) errors.push(`どの見出しの項目でもない行があります: ${l}`);
+  if (!titleOf(text)) errors.push("1行目に「# 題名」が要ります");
+  const { found, stray } = sections(text);
+  for (const name of found.keys()) if (!HEADINGS.includes(name)) errors.push(`知らない見出しがあります: ## ${name}（使えるのは ${HEADINGS.join("、")}）`);
+  const said = stray.find((l) => l.startsWith("「"));
+  for (const l of stray) if (l !== said && !l.startsWith("# ")) errors.push(`「- 」で始まらない行があります: ${l}`);
   const items = (name: string) => readItems(name, found.get(name) ?? [], errors);
-  const names = feature.scenarios.map((s) => s.name);
-  for (const n of new Set(names.filter((n, i) => names.indexOf(n) !== i)))
-    errors.push(`同じ名前のシナリオが二つあります: ${n}`);
-  for (const s of feature.scenarios) if (s.steps.length === 0) errors.push(`シナリオ「${s.name}」にステップがありません`);
-  const said = found.get("合意")?.[0];
   const agreed = said === undefined ? undefined : /^「(.+)」\s*#([0-9a-f]{8})$/.exec(said);
   if (said !== undefined && !agreed) errors.push("合意は「本人の言葉」 #<印> の形です。手で書かず、道具で書いてください");
   return {
@@ -226,7 +156,6 @@ export function parseHandover(text: string): Read<Handover> {
       looks: items("見せ方"),
       decisions: items("決めたこと"),
       goneDecisions: items("なくなる決定"),
-      goneScenarios: found.get("なくなるシナリオ") ?? [],
       corners: found.get("深掘り") ?? [],
       later: (found.get("後で直すこと") ?? []).map((l) => {
         const m = /^\[([ x])\]\s*(.*)$/.exec(l);
@@ -234,31 +163,47 @@ export function parseHandover(text: string): Read<Handover> {
         return { done: m?.[1] === "x", text: m?.[2] ?? l };
       }),
       ...(agreed ? { agreement: { words: agreed[1]!, mark: agreed[2]! } } : {}),
-      scenarios: feature.scenarios,
     },
     errors,
   };
 }
 
-export const sameSteps = (a: Scenario, b: Scenario) => squash(a.steps.join("\n")) === squash(b.steps.join("\n"));
+/** 人に見せる形。 */
+export const linesOf = (s: Scenario) => [
+  ...s.given.map((x, i) => `${i ? "かつ" : "前提"} ${x}`),
+  ...s.when.map((x, i) => `${i ? "かつ" : "もし"} ${x}`),
+  ...s.then.map((x, i) => `${i ? "かつ" : "ならば"} ${x}`),
+];
+export const textOf = (s: Scenario) => [s.title, ...linesOf(s)].map(squash).join("\n");
 
-/** 触って合意した中身の印。引用や理由、`→` は、直しても見えるものが変わらないので入れない。 */
-export function markOf(h: Handover): string {
+export interface Move {
+  id: string;
+  was?: Scenario;
+  is?: Scenario;
+}
+/** 前と今で、文の違うシナリオ。守る決まりや場所の付け替えは数えない。 */
+export function movesOf(was: Scenario[], now: Scenario[]): Move[] {
+  return [...new Set([...was, ...now].map((s) => s.id))].sort().flatMap((id) => {
+    const a = was.find((s) => s.id === id);
+    const b = now.find((s) => s.id === id);
+    return a && b && textOf(a) === textOf(b) && a.deep === b.deep ? [] : [{ id, ...(a ? { was: a } : {}), ...(b ? { is: b } : {}) }];
+  });
+}
+/** 人に触ってもらう変更か。AI だけが足したシナリオを、AI が直したり消したりするのは違う。 */
+export const isTouched = (m: Move) => (m.is ? !m.is.deep : false) || (m.was ? !m.was.deep : false);
+
+/** 触って合意した中身の印。引用や理由、`→`、守る決まりは、直しても見えるものが変わらないので入れない。 */
+export function markOf(h: Handover, moves: Move[]): string {
   const lines = [
     ...h.requirements.map((i) => i.text),
     ...h.looks.map((i) => i.text),
-    ...h.scenarios.filter((s) => !s.tags.includes(DEEP)).flatMap((s) => [s.name, ...s.steps]),
+    ...moves.filter(isTouched).map((m) => (m.is && !m.is.deep ? textOf(m.is) : `- ${m.id}`)),
   ];
   return createHash("sha256").update(lines.map(squash).join("\n")).digest("hex").slice(0, 8);
 }
 
 /** 合意の行を書く。前の合意は置き換える。 */
 export function withAgreement(text: string, words: string, mark: string): string {
-  const line = `  合意: 「${words.replace(/「/g, "『").replace(/」/g, "』")}」 #${mark}`;
-  const lines = text.split("\n").filter((l) => !/^\s*合意[:：]/.test(l));
-  const first = lines.findIndex((l) => /^\s*(@|シナリオ|背景|ルール|テンプレ)/.test(l));
-  const at = first < 0 ? lines.length : first;
-  const head = lines.slice(0, at);
-  while (head.at(-1)?.trim() === "") head.pop();
-  return [...head, "", line, "", ...lines.slice(at)].join("\n");
+  return `${withoutAgreement(text)}\n\n## 合意\n\n「${words.replace(/「/g, "『").replace(/」/g, "』")}」 #${mark}\n`;
 }
+export const withoutAgreement = (text: string) => text.replace(/^## 合意[ \t]*\n(\s*「.*\n?)?/m, "").trimEnd();

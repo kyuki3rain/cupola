@@ -4,33 +4,31 @@
 
 ## 製品
 
-- 同じ決まりを複数の場所で使うなら、まず一つの部品にできないかを考える。言語やリポジトリが違ってできなければ、別々に書き、全部の場所で同じシナリオを通す。
-- 決まりの文とシナリオ（`.ael/` と `.cupola/features/`）を変えない。合わないと思ったら、止めて理由を返す。変えてよいのは、`impl.Bind` の `code` と、新しい場所の `Operation` だけ。
+- 同じ決まりを複数の場所で使うなら、まず一つの部品にできないかを考える。言語やリポジトリが違ってできなければ、別々に書き、全部の場所で同じシナリオを確かめる。
+- 決まりとシナリオの文を変えない。合わないと思ったら、止めて理由を返す。`.ael/` で変えてよいのは、`impl.Bind` の `code` と `verified_by`、新しい場所の `Operation` だけ。
 - 部品に切り出したら、使う場所の `code` に部品も足す。
 - シナリオに無い機能を足さない。関係の無い行（整形、改行コード、名前）を変えない。
 - 検査を弱めて通さない（lint の ignore、テストの skip、並列数やタイムアウトの変更）。今あるテストが落ちたら、引き継ぎテキストに「今のテスト…を変える」とあるものだけを直し、ほかは製品を直す。
 
-## シナリオを流す仕組み
+## テスト
 
-無ければ、その言語の Cucumber（cucumber-js、pytest-bdd、godog、cucumber-rs など）で作り、`.cupola/config.yaml` の `scenarios` にコマンドを書く。普段のテストと混ざらない場所に置く。
+シナリオは文書で、流さない。**このプロジェクトのいつもの書き方で、普通のテストを書く。** 新しいテストの仕組みを足さない。
 
-- `CUPOLA_FEATURES` のフォルダにあるシナリオを流す。
-- `CUPOLA_PLACE`（`component::operation`）の場所を動かす。**場所ごとに、本物の入口（画面、コマンド、API）を呼び分ける。知らない場所なら落とす。**
-- 結果を Cucumber の JSON で `CUPOLA_REPORT` に書く。落ちたら終了コードも 0 以外にする。
-- ステップの定義は、言葉を操作に訳し、見えたものを比べるだけ。決まりの計算を書かない。書くと、製品が間違っていても通る。
-- 「出ない」「できない」のステップは、出ている時に落ちることを一度確かめる。
+1. 「テストが要る」と出た、場所とシナリオの組ごとに、まず今あるテストを探す。もう確かめているものがあれば、書かずにつなぐ。
+2. 無ければ書く。前提を作り、**その場所の本物の入口**（画面、コマンド、API）を動かし、ならばの文を一つ残らず比べる。場所ごとに入口だけが違うなら、一つのテストを場所の分だけ回してよい（場所ごとに名前の付いたサブテストにする）。
+3. 期待する値は、シナリオの文から取る。製品の関数や、決まりの計算で作らない。「出ない」「できない」は、出ている時に落ちる比べ方にする。
+4. `.ael/tests.k` でシナリオとつなぐ（下の例）。名前は `ael scan --anchors --path <テストのファイル>` で出る。シンボルで指せないテストは `impl.file("<ファイル>", "<場所> ← <テストの名前>")`。JavaScript のテストの名前に英数字が無いと、シンボルにならない。
 
-例:
+```kcl
+import ael.impl
+import ael.ref
 
-```yaml
-setup: npm ci
-scenarios: node_modules/.bin/cucumber-js "$CUPOLA_FEATURES" --import scenarios/steps.ts --format json:"$CUPOLA_REPORT"
+impl.Bind(ref.constraint("<シナリオの id>")) {
+    verified_by = [impl.symbol("<テスト>", "<ファイル>", "<場所の id>")]
+}
 ```
 
-- `npx` で呼ばない。入っていない時に、同じ名前の別のパッケージを取ってくる。
-- cucumber-js 以外でも同じ形。Ruby は `bundle exec cucumber --publish-quiet "$CUPOLA_FEATURES" --require scenarios --format json --out "$CUPOLA_REPORT"`。pytest-bdd は `scenarios(os.environ["CUPOLA_FEATURES"])` と `--cucumberjson="$CUPOLA_REPORT"`。godog は `Paths` と `Format: "cucumber:<ファイル>"`。
-- behave は、シナリオと同じフォルダの `steps/` を探すので、フォルダを写してから流す。
-- 決まりのタグが pytest の知らない印と警告されたら、`pytest_bdd_apply_tag` で受ける。
+`.cupola/config.yaml` の `test` は、全部のテストを流し、結果を JUnit XML か `go test -json` で `"$CUPOLA_REPORT"` に書くコマンドにする。まだそうなっていなければ直す。例: `pytest --junitxml="$CUPOLA_REPORT"`、`go test -json ./... > "$CUPOLA_REPORT"`、`node --test --test-reporter=junit --test-reporter-destination="$CUPOLA_REPORT"`。`npx` で呼ばない（入っていない時に、同じ名前の別のパッケージを取ってくる）。
 
 ## 終わりに
 

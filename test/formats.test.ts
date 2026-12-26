@@ -1,20 +1,41 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { markOf, parseEpic, parseFeature, parseHandover, parseItem, withAgreement } from "../src/formats.ts";
-import { failures } from "../src/scenarios.ts";
+import { readModel } from "../src/ael.ts";
+import { markOf, movesOf, parseEpic, parseHandover, parseItem, type Scenario, withAgreement } from "../src/formats.ts";
+import { ranFor, readReport, verdict } from "../src/tests.ts";
 import { cluesOf } from "../src/where.ts";
 import { spoken } from "../src/words.ts";
 
 const sample = (f: string) => readFileSync(new URL(`../shared/samples/${f}`, import.meta.url), "utf8");
 
+/** 見本の .ael を、本物の AEL で読む。 */
+const model = () => {
+  const dir = mkdtempSync(join(tmpdir(), "cupola-sample-"));
+  spawnSync("git", ["init", "-q"], { cwd: dir });
+  spawnSync("ael", ["init"], { cwd: dir });
+  mkdirSync(join(dir, ".ael/ext"));
+  for (const f of ["decided.k", "scenario.k"]) copyFileSync(new URL(`../shared/${f}`, import.meta.url), join(dir, ".ael/ext", f));
+  for (const f of ["scenarios.k", "tests.k", "decision.k"]) copyFileSync(new URL(`../shared/samples/${f}`, import.meta.url), join(dir, ".ael", f));
+  const op = (id: string) => `ael.Operation(ref.component("web"), "${id}") { title = "${id}", statement = "送料を出す。", satisfies = [ref.requirement("shipping_fee")] }\n`;
+  writeFileSync(join(dir, ".ael/system.k"), `import ael\nimport ael.ref\n\nael.Requirement("shipping_fee") { title = "送料", statement = "会員は無料。" }\nael.Component("web") { title = "web", statement = "全体。" }\n${op("cart")}${op("mail")}`);
+  return readModel(dir);
+};
+
 test("見本はどれも読める", () => {
   assert.deepEqual(parseEpic(sample("epic.md")).errors, []);
-  const h = parseHandover(sample("handover.feature"));
+  const h = parseHandover(sample("handover.md"));
   assert.deepEqual(h.errors, []);
   assert.equal(h.value.looks[0]?.to, "free_label");
   assert.equal(h.value.corners.length, 3);
-  assert.equal(h.value.scenarios.length, 3);
+  const m = model();
+  assert.deepEqual(m.scenarios.map((s) => [s.id, s.deep, s.only]), [["empty_cart", true, ["web::cart"]], ["guest_free_from_5000", false, []], ["member_free", false, []]]);
+  assert.deepEqual(m.scenarios.find((s) => s.id === "empty_cart")!.tests, [{ kind: "file", file: "tests/features/cart.feature", places: ["web::cart"], title: "Empty cart shows no shipping line" }]);
+  assert.equal(m.decisions.length, 2);
+  assert.equal(h.value.agreement?.mark, markOf(h.value, movesOf([], m.scenarios)), "見本の印も、計算した値");
 });
 
 test("人の決定には引用、AI の決定には理由が要る", () => {
@@ -35,32 +56,48 @@ test("人の決定には引用、AI の決定には理由が要る", () => {
   assert.deepEqual(typeof over === "object" && [over.because, over.to, over.over], ["目立つ（多分）", "red", ["line", "cart"]]);
 });
 
+const scene = (id: string, then: string, more: Partial<Scenario> = {}): Scenario => ({ id, title: id, given: ["会員が買う"], when: [], then: [then], keeps: [], only: [], deep: false, ...more });
 test("合意の印は、見えるものが変わった時だけ変わる", () => {
-  const text = sample("handover.feature");
-  const mark = (t: string) => markOf(parseHandover(t).value);
-  const was = mark(text);
-  assert.equal(parseHandover(text).value.agreement?.mark, was, "見本の印も、計算した値");
-  assert.equal(mark(text.replace("（理由: 会員の特典は会員の間だけのもの）", "（理由: 別の理由）")), was);
-  assert.equal(mark(text.replace(" → free_label", "")), was);
-  assert.equal(mark(text.replace(/ （理由: 「[^」]*」）/, "")), was, "本人の理由を足しても消しても、合意はそのまま");
-  assert.equal(mark(text.replace("送料の行は出ない", "送料は0円と出る")), was, "@深掘り は入らない");
-  assert.notEqual(mark(text.replace("5,000円の商品", "6,000円の商品")), was);
-  assert.notEqual(mark(text.replace("緑で出す", "赤で出す")), was);
-  const again = parseHandover(withAgreement(text, "「これ」でいい", was));
+  const text = sample("handover.md");
+  const was = [scene("old", "500円")];
+  const now = [scene("old", "500円"), scene("free", "0円"), scene("empty", "出ない", { deep: true })];
+  const mark = (t: string, to = now) => markOf(parseHandover(t).value, movesOf(was, to));
+  const same = mark(text);
+  assert.equal(mark(text.replace("（理由: 会員の特典は会員の間だけのもの）", "（理由: 別の理由）")), same);
+  assert.equal(mark(text.replace(" → free_label", "")), same);
+  assert.equal(mark(text.replace(/ （理由: 「[^」]*」）/, "")), same, "本人の理由を足しても消しても、合意はそのまま");
+  assert.notEqual(mark(text.replace("緑で出す", "赤で出す")), same);
+  assert.equal(mark(text, now.map((s) => ({ ...s, keeps: ["fee"], only: ["web::cart"] }))), same, "決まりにつないでも変わらない");
+  assert.equal(mark(text, [...now.slice(0, 2), scene("empty", "0円と出る", { deep: true })]), same, "AI が足したものは入らない");
+  assert.notEqual(mark(text, [now[0]!, scene("free", "100円")]), same);
+  assert.notEqual(mark(text, now.slice(1)), same, "前からある人のシナリオを消したら変わる");
+  assert.notEqual(mark(text, [scene("old", "500円", { deep: true }), ...now.slice(1)]), same, "人のシナリオを AI のものにしても変わる");
+  const again = parseHandover(withAgreement(withAgreement(text, "x", "00000000"), "「これ」でいい", same));
   assert.deepEqual(again.errors, []);
-  assert.deepEqual(again.value.agreement, { words: "『これ』でいい", mark: was });
+  assert.deepEqual(again.value.agreement, { words: "『これ』でいい", mark: same });
 });
 
-test("シナリオの行は、タグから次の手前まで", () => {
-  const f = parseFeature("# language: ja\n@a\n機能: x\n\n  @b\n  シナリオ: 一\n    前提 p\n\n  # 二の話\n  @c\n  シナリオ: 二\n    前提 q\n");
-  assert.deepEqual(f.scenarios.map((s) => [s.tags, s.lines]), [[["a", "b"], [5, 8]], [["a", "c"], [10, 13]]]);
-});
-
-test("流れていないシナリオと、定義の無いステップは落ちたと数える", () => {
-  const passed = { result: { status: "passed" } };
-  const report = [{ elements: [{ name: "一", steps: [passed] }, { name: "二", steps: [passed, { result: { status: "undefined" } }] }, { name: "三 -- @1.1 例", steps: [passed] }, { name: "五", steps: [] }, { name: "六", steps: [passed] }] }];
-  const bad = failures(report, ["一", "二", "三", "四", "五", "六"].map((name) => ({ name, count: name === "六" ? 2 : 1 })));
-  assert.deepEqual(bad, ["二: undefined", "四: 流れていません", "五: 1 ステップのうち 0 しか流れていません（ステップの定義が無い？）", "六: 2 ステップのうち 1 しか流れていません（ステップの定義が無い？）"]);
+test("つないだテストが、本当に流れて通ったかを報告から読む", () => {
+  const xml = `<?xml version="1.0"?><testsuites><testsuite name="G"><testcase name="free &amp; 5,000円" classname="test"/><testcase name="late" classname="test"><skipped/></testcase></testsuite>
+<testcase classname="tests.test_a.TestShow" name="test_one[1]"/><testcase classname="tests.test_a.TestShow" name="test_one[a&gt;b]"><failure message="m">E   assert 1 == 2</failure></testcase>
+<testcase classname="tests.test_b" name="test_two"/></testsuites>`;
+  const ran = readReport(xml);
+  const at = (name: string, file: string) => ({ kind: "symbol" as const, name, file, places: ["a::b"] });
+  assert.equal(verdict(at("g::free_5_000", "x.test.ts"), "", ran), undefined, "AEL は、JavaScript のテストの名前から英数字だけを残す");
+  assert.equal(verdict(at("G::late", "x.test.ts"), "", ran)?.kind, "skipped", "飛ばしたテストは通ったと数えない");
+  assert.match(verdict(at("TestShow::test_one", "tests/test_a.py"), "", ran)!.why, /落ちました\n +E   assert 1 == 2/, "一つの引数でも落ちたら落ちた");
+  assert.equal(verdict(at("test_two", "tests/test_b.py"), "", ran), undefined);
+  assert.equal(verdict(at("test_two", "tests/test_a.py"), "", ran)?.kind, "none", "ほかのファイルの同じ名前とは取り違えない");
+  const go = readReport(["TestList run", "TestList/web run", "TestList/web fail", "TestList/pick pass", "TestList fail", "TestSlow run"].map((l) => l.split(" ")).map(([Test, Action]) => JSON.stringify({ Package: "x/y", Test, Action })).join("\n"));
+  assert.equal(verdict(at("TestList", "a_test.go"), "", go)?.kind, "failed");
+  assert.equal(verdict(at("TestList::pick", "a_test.go"), "", go), undefined);
+  assert.equal(verdict(at("TestSlow", "a_test.go"), "", go)?.kind, "failed", "終わりが書かれていないのは、途中で落ちた");
+  assert.equal(verdict(at("TestNone", "a_test.go"), "", go)?.kind, "none");
+  const file = (title?: string) => ({ kind: "file" as const, file: "tests/features/x.feature", places: ["a::b"], ...(title ? { title } : {}) });
+  const bdd = readReport('<testsuite><testcase classname="tests.test_features" name="test_deleting_one_entry"/><testcase classname="tests.test_features" name="test_other"><failure/></testcase></testsuite>');
+  assert.equal(verdict(file("Deleting one entry"), "", bdd), undefined);
+  assert.equal(verdict(file("Deleting"), "", bdd)?.kind, "none");
+  assert.deepEqual(ranFor(file(), "Scenario: Deleting one entry\n", bdd).length, 1);
 });
 
 test("5,000円 は、5000 にも 5_000 にも当たり、15000 には当たらない", () => {

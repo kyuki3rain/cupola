@@ -1,21 +1,11 @@
 /** エピックがどの段にいて、何が足りないかを、ファイルと git から毎回計算する。どこにも覚えない。 */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkModel, codeOf, type Decision, EMPTY, type Model, readModel, readModelAt } from "./ael.ts";
-import { featuresAt, featuresIn, type Kept } from "./features.ts";
-import {
-  DEEP,
-  type Epic,
-  type Handover,
-  type Item,
-  markOf,
-  parseEpic,
-  parseHandover,
-  plain,
-  sameSteps,
-} from "./formats.ts";
+import { checkModel, codeOf, labelOf, type Decision, EMPTY, type Model, readModel, readModelAt } from "./ael.ts";
+import { type Epic, type Handover, isTouched, type Item, markOf, type Move, movesOf, parseEpic, parseHandover, plain, textOf } from "./formats.ts";
 import { git, gitOk, run } from "./run.ts";
-import { lastRun } from "./scenarios.ts";
+import { letOnes, proofGaps } from "./proof.ts";
+import { dutiesOf, lastRun } from "./tests.ts";
 import { forkOf, homeOf, isOpen, isOurs, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
 import { isDoc, isImport, isTest, looseOf } from "./where.ts";
 import { saidIn, wordsOf } from "./words.ts";
@@ -39,7 +29,8 @@ export interface Look {
   epic: Epic;
   handover?: Handover;
   sides: Side[];
-  features: Kept[];
+  /** このエピックで足した、変えた、消したシナリオ。 */
+  moves: Move[];
   stage: Stage;
   /** 先へ進む前に直すこと。 */
   todo: string[];
@@ -59,10 +50,10 @@ export function look(t: Tower, name: string): Look {
   const tell: string[] = [];
 
   const epic = parseEpic(readFileSync(epicFile(tree, name, "epic.md"), "utf8"));
-  const file = epicFile(tree, name, "handover.feature");
+  const file = epicFile(tree, name, "handover.md");
   const handover = existsSync(file) ? parseHandover(readFileSync(file, "utf8")) : undefined;
   const h = handover?.value;
-  const wrong = [...epic.errors.map((e) => `epic.md: ${e}`), ...(handover?.errors ?? []).map((e) => `handover.feature: ${e}`)];
+  const wrong = [...epic.errors.map((e) => `epic.md: ${e}`), ...(handover?.errors ?? []).map((e) => `handover.md: ${e}`)];
   if (!existsSync(join(tree, `.cupola/cases/${epic.value.case}.md`)))
     wrong.push(`ケース ${epic.value.case} がありません（.cupola/cases/${epic.value.case}.md）`);
 
@@ -105,7 +96,7 @@ export function look(t: Tower, name: string): Look {
     if (changedFiles({ dir, fork: forkOf(dir, p.base) }).some((f) => f.startsWith(".ael/")))
       wrong.push(`対象でない ${p.name} の .ael が変わっています。epic.md の「- 対象:」に ${p.name} を足すか、元に戻してください`);
   }
-  const features = featuresIn(tree);
+  const moves = movesOf(sides.flatMap((s) => s.before.scenarios), sides.flatMap((s) => s.now.scenarios));
   const result = (stage: Stage, more: string[]): Look => ({
     name,
     tree,
@@ -113,7 +104,7 @@ export function look(t: Tower, name: string): Look {
     epic: epic.value,
     ...(h ? { handover: h } : {}),
     sides,
-    features,
+    moves,
     stage,
     todo: [...todo, ...more],
     tell,
@@ -121,25 +112,23 @@ export function look(t: Tower, name: string): Look {
   });
   if (wrong.length) return result(h?.agreement ? "組み込む" : "触る", wrong);
 
-  const oldFeatures = featuresAt(tree, forkOf(tree, t.base));
   if (epic.value.model) {
-    tell.push(...staleScenarios(sides, features, oldFeatures));
-    const open = agreementGaps(h);
+    tell.push(...staleScenarios(sides, moves));
+    const open = agreementGaps(h, moves);
     if (open.length) return result("触る", open);
     if (words.length && !saidIn(words, h!.agreement!.words))
       return result("触る", [`合意の引用「${h!.agreement!.words}」が、人の発言に見つかりません`]);
     const woven = [
-      ...scenarioGaps(h!, features, oldFeatures, sides, t.projects),
-      ...ruleGaps(sides, features),
-      ...elsewhere(t, sides),
+      ...scenarioGaps(sides, moves),
+      ...ruleGaps(sides),
+      ...elsewhere(t, sides, moves),
       ...decisionGaps(h!, t, sides, tell),
     ];
     if (woven.length) return result("組み込む", woven);
     if (h!.corners.length === 0)
-      return result("深掘りする", ["触らなかった場面（空、重なり、失敗など）を「深掘り:」に書いてください"]);
+      return result("深掘りする", ["触らなかった場面（空、重なり、失敗など）を「深掘り」に書いてください"]);
   } else {
-    const moved = sides.some((s) => changedRules(s).length || changedDecisions(s).length);
-    if (moved || changedScenarios(features, oldFeatures).length)
+    if (moves.length || sides.some((s) => changedRules(s).length || changedDecisions(s).length))
       return result("組み込む", ["決まりかシナリオが変わっています。epic.md を「モデル: かかる」にして、合意から通してください"]);
     for (const s of sides) for (const l of touchedPlaces(s)) tell.push(l);
   }
@@ -147,16 +136,16 @@ export function look(t: Tower, name: string): Look {
   if (sides.every((s) => !codeChanged(s))) return result("作り直す", ["まだ実装の変更がありません（cupola build）"]);
   const built = sides.flatMap((s) => [
     ...anchorGaps(s),
-    ...(s.now.places.length && !s.project.scenarios && features.length
-      ? [`${s.project.name} にシナリオを流すコマンドがありません（.cupola/config.yaml の scenarios）`]
-      : []),
+    ...testGaps(s),
     ...(existsSync(join(s.dir, ".ael")) ? checkSide(s) : []),
   ]);
   const ran = lastRun(tower, name, sides);
-  if (ran !== "通った") built.push(ran === "落ちた" ? "シナリオかテストが落ちています（cupola test）" : "今の中身で cupola test を通してください");
+  if (ran !== "通った") built.push(ran === "落ちた" ? "テストが落ちているか、流れていません（cupola test）" : "今の中身で cupola test を通してください");
   if (built.length) return result("作り直す", built);
-  for (const s of sides) tell.push(...sizes(s), ...strays(s, features));
+  for (const s of sides) tell.push(...sizes(s), ...strays(s));
+  tell.push(...letOnes(t, name));
   return result("仕上げる", [
+    ...proofGaps(t, name, sides),
     ...(h?.later ?? []).filter((l) => !l.done).map((l) => `後で直すこと: ${l.text}`),
     ...mergeGaps(t, reposOf(t, tree, sides)),
   ]);
@@ -201,54 +190,53 @@ function projectsOf(t: Tower, tree: string, epic: Epic, wrong: string[]): Projec
   });
 }
 
-function agreementGaps(h?: Handover): string[] {
-  if (!h) return ["プロトタイプを触ってもらい、合意したことを handover.feature に書いてください"];
-  if (h.requirements.length === 0) return ["要件: がありません"];
-  if (h.scenarios.length === 0) return ["シナリオがありません"];
+function agreementGaps(h: Handover | undefined, moves: Move[]): string[] {
+  if (!h) return ["プロトタイプを触ってもらい、合意したことを handover.md と .ael/scenarios.k に書いてください"];
+  if (h.requirements.length === 0) return ["「## 要件」がありません"];
+  if (!moves.some(isTouched)) return ["人が触って確かめるシナリオがありません（.ael/scenarios.k）"];
   if (!h.agreement) return ["人に触ってもらい、合意を cupola agree で書いてください"];
-  if (h.agreement.mark !== markOf(h))
+  if (h.agreement.mark !== markOf(h, moves))
     return ["合意の後で、要件、見せ方、シナリオのどれかが変わっています。変わった所をもう一度触ってもらってください"];
   return [];
 }
 
-const find = <T extends { name: string }>(all: T[], name: string) => all.find((s) => plain(s.name) === plain(name));
-
-function changedScenarios(now: Kept[], old: Kept[]) {
-  return [
-    ...now.flatMap((s) => {
-      const was = find(old, s.name);
-      return !was ? [{ name: s.name, how: "足した" }] : sameSteps(s, was) ? [] : [{ name: s.name, how: "変えた" }];
-    }),
-    ...old.filter((s) => !find(now, s.name)).map((s) => ({ name: s.name, how: "消した" })),
-  ];
+/** 決まりとつながっているか。同じ決まりを使うプロジェクトの全部に、同じ文であるか。 */
+function scenarioGaps(sides: Side[], moves: Move[]): string[] {
+  const gaps: string[] = [];
+  for (const { id, is } of moves) {
+    if (!is) continue;
+    const has = sides.filter((s) => s.now.scenarios.some((x) => x.id === id));
+    const of = (s: Side) => s.now.scenarios.find((x) => x.id === id)!;
+    const odd = has.find((s) => textOf(of(s)) !== textOf(of(has[0]!)));
+    if (odd) gaps.push(`シナリオ ${id} の文が ${has[0]!.project.name} と ${odd.project.name} で違います`);
+    for (const s of has) {
+      if (of(s).keeps.length === 0) gaps.push(`シナリオ ${id}（${s.project.name}）に、守る決まり（keeps）がありません`);
+      else if (dutiesOf([s]).every((d) => d.scenario.id !== id)) gaps.push(`シナリオ ${id} を確かめる場所が ${s.project.name} にありません。その決まりを使う場所（Operation の satisfies か preserves）を書いてください`);
+    }
+    const keeps = new Set(has.flatMap((s) => (of(s).only.length ? [] : of(s).keeps)));
+    for (const s of sides)
+      if (!has.includes(s) && s.now.places.some((p) => p.rules.some((r) => keeps.has(r))))
+        gaps.push(`シナリオ ${id} の決まりを ${s.project.name} も使っていますが、そこにシナリオがありません。同じ文で置くか、一部の場所だけの話なら only を書いてください`);
+  }
+  return gaps;
 }
 
-function scenarioGaps(h: Handover, now: Kept[], old: Kept[], sides: Side[], projects: Project[]): string[] {
-  const gaps: string[] = [];
-  const rules = new Set(sides.flatMap((s) => s.now.rules.map((r) => r.id)));
-  const names = now.map((s) => plain(s.name));
-  for (const s of now) if (names.indexOf(plain(s.name)) !== names.lastIndexOf(plain(s.name)))
-    gaps.push(`features に同じ名前のシナリオが二つあります: ${s.name}`);
-  for (const s of h.scenarios) {
-    const kept = find(now, s.name);
-    if (!kept) gaps.push(`シナリオ「${s.name}」がまだ .cupola/features/ にありません`);
-    else if (!sameSteps(s, kept))
-      gaps.push(`シナリオ「${s.name}」が、合意した中身と違います。合意の通りに直すか、触る所からやり直してください`);
-    else if (!kept.tags.some((x) => rules.has(x)))
-      gaps.push(`シナリオ「${s.name}」に、守っている決まりのタグ（@決まりの id）がありません`);
-  }
-  const known = new Set([...rules, ...projects.map((p) => p.name), ...sides.flatMap((s) => s.now.places.map((p) => p.id)), DEEP]);
-  for (const c of changedScenarios(now, old)) {
-    const told = c.how === "消した" ? h.goneScenarios.some((n) => plain(n) === plain(c.name)) : find(h.scenarios, c.name);
-    if (!told)
-      gaps.push(
-        `シナリオ「${c.name}」を${c.how}ことが、引き継ぎテキストにありません。頼まれた変更なら${c.how === "消した" ? "「なくなるシナリオ:」に" : ""}書き、違えば戻してください`,
-      );
-    for (const x of find(now, c.name)?.tags ?? [])
-      if (!known.has(x)) gaps.push(`シナリオ「${c.name}」のタグ @${x} に当たる決まりがありません`);
-  }
-  for (const n of h.goneScenarios) if (find(now, n)) gaps.push(`なくなるはずのシナリオ「${n}」がまだ残っています`);
-  return gaps;
+/** 確かめるテストの無いシナリオと、知らない場所を名前にしたつなぎ。 */
+function testGaps(s: Side): string[] {
+  const duties = dutiesOf([s]);
+  const none = Map.groupBy(duties.filter((d) => d.tests.length === 0), (d) => d.place);
+  const places = new Set(s.now.places.map((p) => p.id));
+  return [
+    ...(duties.length && !s.project.test ? [`${s.project.name} にテストのコマンドがありません（.cupola/config.yaml の test）`] : []),
+    ...[...none].map(([place, ds]) => `場所 ${place} に、テストの無いシナリオがあります: ${ds.map((d) => d.scenario.id).join("、")}（impl.Bind の verified_by）`),
+    ...s.now.scenarios.flatMap((x) =>
+      x.tests.flatMap((t) =>
+        t.places.length === 0
+          ? [`シナリオ ${x.id} のテスト ${labelOf(t)} に、どの場所を確かめるかがありません（3つ目に場所の id）`]
+          : t.places.filter((p) => !places.has(p)).map((p) => `シナリオ ${x.id} のテスト ${labelOf(t)} の場所 ${p} がありません。場所は ${[...places].join("、")}`),
+      ),
+    ),
+  ];
 }
 
 const changedRules = (s: Side) =>
@@ -258,14 +246,16 @@ const changedRules = (s: Side) =>
   ].map((r) => r.id);
 
 /** 決まりを変えたのに、変えていないシナリオ。今も正しいかは、読まないと分からない。 */
-function staleScenarios(sides: Side[], now: Kept[], old: Kept[]): string[] {
-  const moved = new Set(changedScenarios(now, old).map((c) => c.name));
+function staleScenarios(sides: Side[], moves: Move[]): string[] {
   const changed = new Set(sides.flatMap((s) => changedRules(s)));
-  const stale = now.filter((s) => !moved.has(s.name) && s.tags.some((x) => changed.has(x)));
-  return stale.length ? [`決まりを変えましたが、変えていないシナリオがあります。今も正しいか読んでください: ${stale.map((s) => `「${s.name}」`).join("")}`] : [];
+  const stale = new Map(sides.flatMap((s) => s.now.scenarios).filter((s) => !moves.some((m) => m.id === s.id) && s.keeps.some((x) => changed.has(x))).map((s) => [s.id, s.title]));
+  return [
+    ...(stale.size ? [`決まりを変えましたが、変えていないシナリオがあります。今も正しいか読んでください: ${[...stale.values()].map((x) => `「${x}」`).join("")}`] : []),
+    ...moves.filter((m) => m.was && !isTouched(m)).map((m) => `AI が足したシナリオを${m.is ? "変えました" : "消しました"}: ${m.was!.title}`),
+  ];
 }
 
-function ruleGaps(sides: Side[], features: Kept[]): string[] {
+function ruleGaps(sides: Side[]): string[] {
   const gaps: string[] = [];
   const seen = new Map<string, [string, string]>();
   for (const s of sides) {
@@ -278,23 +268,26 @@ function ruleGaps(sides: Side[], features: Kept[]): string[] {
       if (!changed.has(r.id)) continue;
       if (!s.now.places.some((p) => p.rules.includes(r.id)))
         gaps.push(`決まり ${r.id} を使う場所が ${s.project.name} にありません（Operation の satisfies か preserves）`);
-      if (!r.covered && !features.some((f) => f.tags.includes(r.id)))
-        gaps.push(`決まり ${r.id} を確かめるものがありません。シナリオに @${r.id} を付けるか、AEL の verified_by か Gap を書いてください`);
+      if (!r.covered && !s.now.scenarios.some((f) => f.keeps.includes(r.id)))
+        gaps.push(`決まり ${r.id} を確かめるものがありません。シナリオの keeps に書くか、AEL の verified_by か Gap を書いてください`);
     }
   }
   return gaps;
 }
 
 /** 変えた決まりを、対象の外のプロジェクトも使っていないか。 */
-function elsewhere(t: Tower, sides: Side[]): string[] {
+function elsewhere(t: Tower, sides: Side[], moves: Move[]): string[] {
   const others = t.projects.filter((p) => !sides.some((s) => s.project.name === p.name));
   if (others.length === 0) return [];
   const changed = new Map(sides.flatMap((s) => changedRules(s).map((id) => [id, s.now.rules.find((r) => r.id === id)?.text])));
-  return others.flatMap((p) =>
-    readModel(homeOf(t, p))
-      .rules.filter((r) => changed.has(r.id) && changed.get(r.id) !== r.text)
-      .map((r) => `変えた決まり ${r.id} を ${p.name} も使っています。epic.md の「- 対象:」に ${p.name} を足し、cupola epic でもう一度開いてください`),
-  );
+  return others.flatMap((p) => {
+    const there = readModel(homeOf(t, p));
+    const both = [
+      ...there.rules.filter((r) => changed.has(r.id) && changed.get(r.id) !== r.text).map((r) => `決まり ${r.id}`),
+      ...there.scenarios.filter((s) => moves.some((m) => m.id === s.id && (!m.is || textOf(m.is) !== textOf(s)))).map((s) => `シナリオ ${s.id}`),
+    ];
+    return both.map((x) => `変えた${x} を ${p.name} も使っています。epic.md の「- 対象:」に ${p.name} を足し、cupola epic でもう一度開いてください`);
+  });
 }
 
 const sameDecision = (a: Decision, b: Decision) =>
@@ -359,7 +352,7 @@ function decisionGaps(h: Handover, t: Tower, sides: Side[], tell: string[]): str
         tell.push(is ? `AI の決定を変えました: ${what} → 「${is.statement}」` : `AI の決定をやめました: ${what}`);
       else if (is ? !asked.has(was.id) : !gone.has(was.id))
         gaps.push(
-          `人の決定 ${what}（「${was.words}」）を${is ? "変えて" : "消して"}います。本人に聞き、${is ? `答えを [人] … → ${was.id}` : `「なくなる決定:」に [人] … → ${was.id}`} と書いてください`,
+          `人の決定 ${what}（「${was.words}」）を${is ? "変えて" : "消して"}います。本人に聞き、${is ? `答えを [人] … → ${was.id}` : `「なくなる決定」に [人] … → ${was.id}`} と書いてください`,
         );
       else if (plain(was.words ?? "") === plain((is ? is.words : gone.get(was.id)) ?? "") && plain(was.statement) !== plain(is?.statement ?? ""))
         gaps.push(`人の決定 ${what}を、前と同じ言葉「${was.words}」のまま${is ? "変えて" : "消して"}います。本人に聞き直し、その答えを引用してください`);
@@ -422,9 +415,9 @@ function movedLines(s: Side): Set<string> {
 }
 
 /** この変更で足した行のうち、決まりに触れていそうなのに、どの場所にも入っていないもの。 */
-function strays(s: Side, features: Kept[]): string[] {
+function strays(s: Side): string[] {
   const added = movedLines(s);
-  const { hits, likes } = looseOf(s.dir, s.now, s.now.rules, features);
+  const { hits, likes } = looseOf(s.dir, s.now, s.now.rules);
   const loose = [
     ...hits.filter((h) => added.has(`${h.file}:${h.line}`) && !isTest(h.file) && !isDoc(h.file) && !isImport(h)).map((h) => `${h.file}:${h.line}（${h.clue}）`),
     ...likes.filter((l) => l.lines.filter((n) => added.has(`${l.file}:${n}`)).length * 2 > l.lines.length).map((l) => `${l.file}:${l.from}-${l.to}（${l.names.slice(0, 4).join("、")}）`),

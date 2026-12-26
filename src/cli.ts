@@ -4,6 +4,7 @@ import * as run from "./commands.ts";
 import { report } from "./commands.ts";
 import { look } from "./epic.ts";
 import { Stop } from "./run.ts";
+import { breakAgain, breakIt, letBreak, takeRead } from "./proof.ts";
 import { openTower, whichEpic } from "./tower.ts";
 import { where } from "./where.ts";
 import { hear, spoken, wordsOf } from "./words.ts";
@@ -20,10 +21,16 @@ const HELP = `cupola — 人のアバウトな要求を、今あるシステム�
   try [エピック]                       捨てるための置き場所を作る
   agree [エピック] "<人の言葉>"         触って合意したことに、合意の印を付ける
   check [エピック]                     今の段で足りない所。あれば終了コード 1
-  weave [エピック]                     タグの付いたシナリオと、id の付いた決定を写す
+  weave [エピック]                     id の付いた決定を AEL に写す
+  scenarios [言葉]…                   今のシナリオを、前提、もし、ならばの形で出す
   build [エピック]                     プロトタイプを捨て、作る AI に渡す物を出す
-  test [エピック]                      決まりを使う全部の場所にシナリオを流し、テストを流す
-  test --all                          エピックと関係なく、今の全部を流す（CI で使う）
+  test [エピック]                      テストを流し、シナリオにつないだテストが場所ごとに通ったかを見る
+  test --all                          エピックと関係なく、今の全部で見る（CI で使う）
+  read [エピック]                      シナリオとテストの組を、別の AI が読むために出す
+  read [エピック] --answer < 答え       読んだ結果を書く
+  break <場所> "<壊した所>"             製品のコードを壊した後に打つ。テストが落ちるかを見て、元に戻す
+  break --again                       見逃した壊し方を、直したテストでもう一度試す
+  break --let <番号> "<訳>"            見逃してよい壊し方だったことにする
   merge [エピック] "<人の言葉>"         ベースブランチにマージして片付ける
 
   hear "<言葉>" [--by 名前]            フックで拾えない人の言葉を記録する
@@ -95,6 +102,25 @@ function main(): number {
     case "weave":
       run.weave(t, whichEpic(t, args[0]), say);
       return 0;
+    case "scenarios":
+      run.scenarios(t, args, say);
+      return 0;
+    case "read": {
+      const answer = args.indexOf("--answer");
+      if (answer >= 0) args.splice(answer, 1);
+      const epic = whichEpic(t, args[0]);
+      if (answer >= 0) takeRead(t, epic, stdin(), say);
+      else run.read(t, epic, say);
+      return 0;
+    }
+    case "break": {
+      const epic = whichEpic(t);
+      if (args[0] === "--again") breakAgain(t, look(t, epic), say);
+      else if (args[0] === "--let") letBreak(t, epic, Number(args[1]), args[2] ?? "", say);
+      else if (args.length === 2) breakIt(t, look(t, epic), args[0]!, args[1]!, say);
+      else throw new Stop('cupola break <場所> "<壊した所>"');
+      return 0;
+    }
     case "build":
       run.build(t, whichEpic(t, args[0]), say);
       return 0;
