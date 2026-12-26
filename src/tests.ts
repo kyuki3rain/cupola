@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { bodiesOf, labelOf, type Test, type Told } from "./ael.ts";
 import type { Side } from "./epic.ts";
-import { compare, filesIn, HANDOFFS, inboxOf, sayGaps, type Sent, take } from "./handoff.ts";
+import { borrow, compare, filesIn, HANDOFFS, inboxOf, sayGaps, type Sent, take } from "./handoff.ts";
 import { git, run, shell, tail } from "./run.ts";
 import { forkOf, type Tower } from "./tower.ts";
 
@@ -188,7 +188,7 @@ export function runTests(side: Pick<Runnable, "project" | "dir">): Outcome {
 }
 
 /** 渡すデータの相手。`side` が無ければ、エピックの対象の外にいる。 */
-export type Reach = (name: string) => { dir: string; now: Runnable["now"]; side?: Runnable };
+export type Reach = (name: string) => { dir: string; now: Runnable["now"]; sends: string[]; side?: Runnable } | undefined;
 
 /**
  * 全部のプロジェクトでテストを流し、場所ごとに、シナリオにつないだテストが通ったかを言う。
@@ -211,7 +211,7 @@ export function runAll(sides: Runnable[], reach: Reach, takes: boolean, log: str
       const fresh = new Set<Runnable>();
       for (const { project } of sides)
         for (const [to, sent] of results.get(project.name)?.sent ?? []) {
-          const { side } = reach(to);
+          const { side } = reach(to)!;
           const gaps = side ? compare(sent, filesIn(inboxOf(side.dir, project.name))) : [];
           // 落ちたテストは、書くはずのものを書いていないことがある。
           if (!side || gaps.length === 0 || results.get(project.name)!.code !== 0) continue;
@@ -223,7 +223,6 @@ export function runAll(sides: Runnable[], reach: Reach, takes: boolean, log: str
       fresh.forEach(go);
     }
   }
-  for (const side of sides) for (const x of sentGaps(side, results.get(side.project.name), reach)) fail(x);
   for (const side of sides) {
     const name = side.project.name;
     const duties = dutiesOf([side]);
@@ -256,6 +255,8 @@ export function runAll(sides: Runnable[], reach: Reach, takes: boolean, log: str
       if (none.length + bad.length === 0) say(`✓ ${name} の ${place}: シナリオ ${here.length} 件`);
     }
   }
+  for (const side of sides) for (const x of sentGaps(side, results.get(side.project.name), reach)) fail(x);
+  if (takes && ok) for (const side of sides) for (const x of unusedData(side, reach)) fail(x);
   if (!ok) say(`出力の全部: ${log}`);
   return ok;
 }
@@ -267,8 +268,12 @@ const fallen = (ran: Ran[]) =>
 /** 渡すデータの足りない所。受ける側の写しと違うもの、同じシナリオが両方にあるのに渡していないもの、誰も使っていないもの。 */
 function sentGaps(side: Runnable, r: Outcome | undefined, reach: Reach): string[] {
   const from = side.project.name;
-  return [...(r?.sent ?? [])].flatMap(([to, sent]) => {
-    const { dir, now, side: there } = reach(to);
+  const inbox = join(side.dir, HANDOFFS);
+  const silent = existsSync(inbox) ? readdirSync(inbox).filter((f) => !reach(f)?.sends.includes(from)) : [];
+  return [
+    ...silent.map((f) => `${from} に ${f} から渡されたデータ（${HANDOFFS}/${f}/）がありますが、.cupola/config.yaml の ${f} に sends: [${from}] が無いので、比べていません`),
+    ...[...(r?.sent ?? [])].flatMap(([to, sent]) => {
+    const { dir, now, side: there } = reach(to)!;
     const shared = side.now.scenarios.filter((s) => now.scenarios.some((x) => x.id === s.id));
     const none = shared.filter((s) => ![...sent.keys()].some((f) => f.startsWith(`${s.id}.`)));
     const odd = compare(sent, filesIn(inboxOf(dir, from)));
@@ -278,6 +283,23 @@ function sentGaps(side: Runnable, r: Outcome | undefined, reach: Reach): string[
       ...(none.length ? [`${from} と ${to} の両方にあるシナリオなのに、${from} のテストが渡したデータを書いていません: ${none.map((s) => s.id).join("、")}（"$CUPOLA_SENT/${to}/<シナリオの id>.json" など）`] : []),
       ...(sent.size && !used ? [`${to} のどのテストも、${HANDOFFS}/${from}/ のデータを使っていません`] : []),
     ];
+  }),
+  ];
+}
+
+/** 写しを隠して受ける側を流し、それでも通るテストを探す。手で作ったデータで確かめている。 */
+function unusedData(side: Runnable, reach: Reach): string[] {
+  const inbox = join(side.dir, HANDOFFS);
+  if (!existsSync(inbox) || !side.project.test) return [];
+  const bodies = bodiesOf(side.dir, side.now.scenarios);
+  return readdirSync(inbox).flatMap((from) => {
+    const data = filesIn(inboxOf(side.dir, from));
+    const theirs = reach(from)?.now.scenarios ?? [];
+    const duties = dutiesOf([side]).filter((d) => theirs.some((s) => s.id === d.scenario.id) && [...data.keys()].some((f) => f.startsWith(`${d.scenario.id}.`)));
+    if (duties.length === 0) return [];
+    const ran = borrow(side.dir, from, [...data].map(([file, was]) => ({ file, was })), () => runTests(side)).ran ?? [];
+    const idle = duties.filter((d) => d.tests.every((t) => verdict(t, bodies(t)?.body ?? "", ran) === undefined)).map((d) => d.scenario.id);
+    return idle.length ? [`${side.project.name} のテストが、${HANDOFFS}/${from}/ のデータが無くても通ります。手で作ったデータではなく、このデータを入力にしてください: ${[...new Set(idle)].join("、")}`] : [];
   });
 }
 

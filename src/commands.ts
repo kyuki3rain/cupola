@@ -131,7 +131,10 @@ function openProject(t: Tower, epic: string, p: Project, kind: "epic" | "try", f
     const r = shell(p.setup, at);
     if (r.code !== 0) throw new Stop(`${p.name} の setup が失敗しました（${at}）\n${tail(r.out, 20)}`);
   }
-  if (kind === "try") return;
+}
+
+/** シナリオと決まりを書けるようにする。見た目だけの直しには要らないので、エピックを開いた時には置かない。 */
+function equip(p: Project, at: string): void {
   if (!existsSync(join(at, ".ael"))) {
     const r = ael(at, "init", "--root", at);
     if (r.code !== 0) throw new Stop(`${p.name} で ael init が失敗しました\n${r.out}${r.err}`);
@@ -151,6 +154,14 @@ impl.Bind(ref.component("${p.name.replace(/-/g, "_")}")) { owns = [impl.glob("**
   }
   mkdirSync(join(at, ".ael/ext"), { recursive: true });
   for (const f of ["decided.k", "scenario.k"]) if (!existsSync(join(at, ".ael/ext", f))) copyFileSync(join(PACKAGE, "shared", f), join(at, ".ael/ext", f));
+}
+
+/** エピックの今の姿。モデルにかかるなら、.ael の準備もする。 */
+export function see(t: Tower, epic: string): Look {
+  const l = look(t, epic);
+  if (!l.epic.model || l.sides.every((s) => existsSync(join(s.dir, ".ael/ext/scenario.k")) && existsSync(join(s.dir, ".ael/ext/decided.k")))) return l;
+  for (const s of l.sides) equip(s.project, s.dir);
+  return look(t, epic);
 }
 
 export function openEpic(t: Tower, number: string, short: string | undefined, names: string[], say: Say): void {
@@ -206,7 +217,7 @@ export function openEpic(t: Tower, number: string, short: string | undefined, na
 
 export function tryOut(t: Tower, epic: string, say: Say): void {
   const tree = treeOf(t, epic, "try");
-  const l = look(t, epic);
+  const l = see(t, epic);
   const fresh = !existsSync(tree);
   if (fresh) addTree(t, t.root, tree, ["--detach", branchOf(epic)]);
   for (const s of l.sides) openProject(t, epic, s.project, "try", fresh, say);
@@ -232,7 +243,7 @@ export function agree(t: Tower, epic: string, words: string, say: Say): void {
   const text = readFileSync(file, "utf8");
   const h = parseHandover(withoutAgreement(text));
   if (h.errors.length) throw new Stop(h.errors.join("\n"));
-  const { moves } = look(t, epic);
+  const { moves } = see(t, epic);
   if (!moves.some(isTouched)) throw new Stop("触ったシナリオがありません。.ael/scenarios.k に書いてください");
   writeFileSync(file, withAgreement(text, words, markOf(h.value, moves)));
   setTimes(t, epic, { ...(times.opened ? { opened: times.opened } : {}), agreed: new Date().toISOString() });
@@ -258,7 +269,7 @@ const shorten = (s: string) => {
 
 /** 引き継ぎテキストの、id の付いた決定を AEL へ写す。考える所は無いので機械でする。 */
 export function weave(t: Tower, epic: string, say: Say): void {
-  const l = look(t, epic);
+  const l = see(t, epic);
   if (!l.handover || (l.epic.prototype && !l.handover.agreement)) throw new Stop(l.epic.prototype ? "先に、触って合意してください" : "先に handover.md を書いてください");
   const rules = new Map(l.sides.flatMap((s) => s.now.rules.map((r) => [r.id, r])));
   const twice = doubled(l.handover, rules);
@@ -297,6 +308,7 @@ export function weave(t: Tower, epic: string, say: Say): void {
 
 export function build(t: Tower, epic: string, say: Say): void {
   const l = look(t, epic);
+  if (!l.epic.model) throw new Stop("モデル: かからない の時は、エピックのワークツリーで直接直します（build.md の「仕上げる」へ）");
   if (STAGES.indexOf(l.stage) < STAGES.indexOf("作り直す")) throw new Stop(report(l).join("\n"));
   throwAway(t, epic, "try");
   const h = epicFile(l.tree, epic, "handover.md");
@@ -385,9 +397,9 @@ export function test(t: Tower, epic: string, say: Say): boolean {
   if (STAGES.indexOf(l.stage) < STAGES.indexOf("作り直す")) throw new Stop(report(l).join("\n"));
   const reach: Reach = (name) => {
     const side = l.sides.find((s) => s.project.name === name);
-    if (side) return { dir: side.dir, now: side.now, side };
-    const dir = homeOf(t, t.projects.find((p) => p.name === name)!);
-    return { dir, now: readModel(dir) };
+    if (side) return { dir: side.dir, now: side.now, sends: side.project.sends ?? [], side };
+    const p = t.projects.find((p) => p.name === name);
+    return p && { dir: homeOf(t, p), now: readModel(homeOf(t, p)), sends: p.sends ?? [] };
   };
   const ok = runAll(l.sides, reach, true, logOf(t, epic), say);
   remember(l.tower, epic, l.sides, ok);
@@ -406,8 +418,16 @@ export function testAll(t: Tower, say: Say): boolean {
     const dir = placeOf(t, t.here, project);
     return { project, dir, now: readModel(dir) };
   });
-  const reach: Reach = (name) => sides.find((s) => s.project.name === name)!;
-  return runAll(sides, reach, false, logOf(t, "all"), say);
+  const reach: Reach = (name) => {
+    const s = sides.find((s) => s.project.name === name);
+    return s && { ...s, sends: s.project.sends ?? [] };
+  };
+  const ok = runAll(sides, reach, false, logOf(t, "all"), say);
+  for (const s of sides) {
+    const bare = s.now.places.filter((p) => p.rules.length && !dutiesOf([s]).some((d) => d.place === p.id)).map((p) => p.id);
+    if (bare.length) say(`・${s.project.name} の、決まりを使うのにシナリオの無い場所（何も確かめていません）: ${bare.join("、")}`);
+  }
+  return ok;
 }
 
 // ---- 届ける

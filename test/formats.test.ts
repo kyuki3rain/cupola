@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { bodiesOf, readModel } from "../src/ael.ts";
+import { bodiesOf, readModel, partOf } from "../src/ael.ts";
 import { compare, sayGap } from "../src/handoff.ts";
 import { looseEdits } from "../src/proof.ts";
 import { markOf, movesOf, parseEpic, parseHandover, parseItem, type Scenario, withAgreement } from "../src/formats.ts";
@@ -105,6 +105,18 @@ test("つないだテストが、本当に流れて通ったかを報告から�
   assert.equal(verdict(file("Deleting one entry"), "", bdd), undefined);
   assert.equal(verdict(file("Deleting"), "", bdd)?.kind, "none");
   assert.deepEqual(ranFor(file(), "Scenario: Deleting one entry\n", bdd).length, 1);
+});
+
+test("表を回して作るテストは、ほかのシナリオの行を変えても、変わったことにならない", () => {
+  const file = (free: string, more = "") => `const cases = {\n  member_free: { price: ${free} },\n  guest_pays: { price: 100 },\n};\ntest("late_order", () => {\n  late();\n});\n${more}for (const [id, c] of Object.entries(cases)) test(id, () => check(c));\n`;
+  const ids = ["member_free", "guest_pays", "late_order", "new_one"];
+  const of = (text: string, id: string) => partOf(text, `${id} cart`, ids)!;
+  assert.equal(of(file("3000"), "guest_pays").body, of(file("2000"), "guest_pays").body);
+  assert.equal(of(file("3000"), "guest_pays").body, of(file("3000", 'test("new_one", () => {\n  one();\n});\n'), "guest_pays").body);
+  assert.notEqual(of(file("3000"), "member_free").body, of(file("2000"), "member_free").body);
+  assert.equal(of(file("3000"), "guest_pays").rest, of(file("2000", 'test("new_one", () => {\n  one();\n});\n'), "guest_pays").rest);
+  assert.notEqual(of(file("3000"), "guest_pays").rest, of(file("3000").replace("check(c)", "true"), "guest_pays").rest, "回す所が変われば、分かる");
+  assert.equal(of(file("3000"), "guest_pays").from, 3);
 });
 
 test("ファイルでつないだテストの中身は、その名前の所だけ", () => {

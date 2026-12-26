@@ -255,8 +255,49 @@ function blockOf(lines: string[], title: string): [number, number] | undefined {
   return [from, next < 0 ? lines.length : next];
 }
 
+const hasWord = (l: string, id: string) => new RegExp(`(^|[^A-Za-z0-9_])(test_)?${id}([^A-Za-z0-9_]|$)`).test(l);
+/** そのシナリオの行か。表から作るテストを、シナリオごとに見分けるため。 */
+export const isAbout = (l: string, ids: string[]) => ids.some((id) => hasWord(l, id));
+/** テストの中身。`rest` は、表を回して作るテストの、表の外にある回す所と補助。 */
+export interface Body {
+  from: number;
+  body: string;
+  rest?: string;
+}
+/**
+ * ファイルの中で、その名前のテストに効く所。名前がそのまま書いてあれば、そのテストだけ。
+ * 表を回して作るテストは名前が書いてないので、そのシナリオの行と、どのシナリオの行でもない残り。
+ */
+export function partOf(text: string, title: string, ids: string[]): Body | undefined {
+  const all = text.split("\n");
+  const block = blockOf(all, title);
+  if (block) return { from: block[0] + 1, body: all.slice(...block).join("\n") };
+  const mine = ids.filter((id) => hasWord(title, id));
+  const from = all.findIndex((l) => isAbout(l, mine));
+  if (from < 0) return undefined;
+  const depth = (l: string) => /^\s*/.exec(l)![0].length;
+  const own: string[] = [];
+  const rest: string[] = [];
+  for (let i = 0; i < all.length; i++) {
+    const l = all[i]!;
+    if (l.trim() === "") continue;
+    if (isAbout(l, mine)) own.push(l);
+    if (!isAbout(l, ids)) {
+      rest.push(l);
+      continue;
+    }
+    const end = all.findIndex((x, n) => n > i && x.trim() !== "" && depth(x) <= depth(l));
+    if (end < 0) break;
+    // 閉じ括弧だけの行までが、そのテスト。
+    const last = end > i + 1 && /^\s*[)\]};,]+\s*$/.test(all[end]!) ? end : end - 1;
+    if (isAbout(l, mine)) own.push(...all.slice(i + 1, last + 1));
+    i = last;
+  }
+  return { from: from + 1, body: own.join("\n"), rest: rest.join("\n") };
+}
+
 /** テストの中身。シンボルとしるしは、AEL が見つけた範囲。見つからなければ無い。 */
-export function bodiesOf(dir: string, scenarios: Told[]): (t: Test) => { file: string; from: number; body: string } | undefined {
+export function bodiesOf(dir: string, scenarios: Told[], ids = scenarios.map((s) => s.id)): (t: Test) => ({ file: string } & Body) | undefined {
   const at = new Map<string, { file: string; from: number; body: string }>();
   if (scenarios.length) {
     const r = ael(dir, "inspect", ...scenarios.map((s) => `constraint.${s.id}`), "--json", "--snippets", "--root", dir);
@@ -268,8 +309,7 @@ export function bodiesOf(dir: string, scenarios: Told[]): (t: Test) => { file: s
     if (t.kind !== "file") return at.get(bindOf(t));
     const path = join(dir, t.file);
     if (!existsSync(path)) return undefined;
-    const all = readFileSync(path, "utf8").split("\n");
-    const [from, to] = (t.title && blockOf(all, t.title)) || [0, all.length];
-    return { file: t.file, from: from + 1, body: all.slice(from, to).join("\n") };
+    const text = readFileSync(path, "utf8");
+    return { file: t.file, ...((t.title && partOf(text, t.title, ids)) || { from: 1, body: text }) };
   };
 }

@@ -1,6 +1,7 @@
 /** 決まりや言葉が、どこにあるかを探す。推論はせず、値と名前で拾う。 */
 import { existsSync } from "node:fs";
 import { codeOf, EMPTY, type Model, readModel, type Rule } from "./ael.ts";
+import { HANDOFFS } from "./handoff.ts";
 import { linesOf } from "./formats.ts";
 import { run } from "./run.ts";
 import { isOpen, openEpics, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
@@ -63,7 +64,7 @@ function likesOf(dir: string, bodies: string[], loose: (hits: Hit[]) => Hit[]): 
   return kept.slice(0, 5);
 }
 
-const SKIP = [".cupola", ".ael", ".claude", ".agents", ".quintael", "*.lock", "*-lock.*", "go.sum"];
+const SKIP = [".cupola", ".ael", ".claude", ".agents", ".quintael", HANDOFFS, "*.lock", "*-lock.*", "go.sum"];
 /** git grep なので、git が見ているファイル（と、まだ足していないファイル）だけを探す。 */
 export function search(dir: string, clues: Clue[]): Hit[] {
   if (clues.length === 0) return [];

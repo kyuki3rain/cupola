@@ -31,9 +31,9 @@ for name in [n for n in dir(test_mail) if n.startswith("test_")]:
     try:
         getattr(test_mail, name)()
         cases += f'<testcase classname="test_mail" name="{name}"/>'
-    except AssertionError as e:
+    except Exception as e:
         bad += 1
-        cases += f'<testcase classname="test_mail" name="{name}"><failure message="{e}"/></testcase>'
+        cases += f'<testcase classname="test_mail" name="{name}"><failure message="failed"/></testcase>'
 open(os.environ["CUPOLA_REPORT"], "w").write(f"<testsuites><testsuite name='m'>{cases}</testsuite></testsuites>")
 raise SystemExit(1 if bad else 0)
 `;

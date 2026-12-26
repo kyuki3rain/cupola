@@ -56,8 +56,20 @@ const parsed = (b: Buffer): Json | undefined => {
 /** 違いを、同じ値の道が違うものごとに一行にまとめる。一つの原因で、全部のシナリオのデータが変わるため。 */
 export function sayGaps(gaps: Gap[]): string[] {
   const same = Map.groupBy(gaps, (g) => (!g.was ? "+" : !g.is ? "-" : oddIn(g)?.map(([k]) => k).join("\0") || g.file));
-  return [...same.values()].map((all) => `${sayGap(all[0]!)}${all.length > 1 ? `（同じ所が違うもの、ほか ${all.length - 1} 件）` : ""}`);
+  return [...same].map(([k, all]) => (k === "+" ? `新しく渡すもの ${all.map((g) => g.file).join("、")}` : k === "-" ? `もう渡さないもの ${all.map((g) => g.file).join("、")}` : `${sayGap(all[0]!)}${all.length > 1 ? `（同じ所が違うもの、ほか ${all.length - 1} 件）` : ""}`));
 }
+/** 受ける側の写しを変えて何かをし、元に戻す。 */
+export function borrow<T>(dir: string, from: string, gaps: Gap[], act: () => T): T {
+  take(dir, from, gaps);
+  try {
+    return act();
+  } finally {
+    take(dir, from, gaps.map(({ file, was, is }) => ({ file, ...(is ? { was: is } : {}), ...(was ? { is: was } : {}) })));
+  }
+}
+/** そのシナリオの写しのファイル。 */
+export const dataOf = (dir: string, id: string): string[] =>
+  existsSync(join(dir, HANDOFFS)) ? readdirSync(join(dir, HANDOFFS)).flatMap((from) => [...filesIn(inboxOf(dir, from)).keys()].filter((f) => f.startsWith(`${id}.`)).map((f) => join(HANDOFFS, from, f))) : [];
 /** JSON の、違う値の道と、前と今の値。JSON でなければ undefined。 */
 function oddIn({ was, is }: Gap): [string, string, string][] | undefined {
   const [a, b] = [was && parsed(was), is && parsed(is)];

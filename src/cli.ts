@@ -95,7 +95,7 @@ function main(): number {
       run.agree(t, ...epicAndWords(t), say);
       return 0;
     case "check": {
-      const l = look(t, whichEpic(t, args[0]));
+      const l = run.see(t, whichEpic(t, args[0]));
       for (const line of report(l)) say(line);
       return l.todo.length ? 1 : 0;
     }

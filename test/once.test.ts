@@ -39,7 +39,7 @@ test("小さな変更は「いいね、入れて」の一言で終わり、渡�
   });
   put(mail, {
     ".gitignore": "__pycache__/\n",
-    "mail.py": `def line(order):\n    return "無料" if order["fee"] == 0 else f"{order['fee']}円"\n`,
+    "mail.py": `def line(order):\n    order["total"]\n    return "無料" if order["fee"] == 0 else f"{order['fee']}円"\n`,
     "test_mail.py": MAIL,
     ".ael/system.k": HEAD + component("mail") + RULE + DECISIONS + place("mail", "line", 'impl.symbol("line", file = "mail.py")'),
     ".ael/scenarios.k": SCENARIOS(),
@@ -100,8 +100,17 @@ test("小さな変更は「いいね、入れて」の一言で終わり、渡�
   edit(post, "mail.py", "def line", "# 送料の一行\ndef line");
   assert.match(cupola(tower, ["test"]).out, /両方にあるシナリオなのに、web のテストが渡したデータを書いていません: guest_pays_400/);
   edit(app, "web.test.mjs", "const o = placeOrder(100, false);", 'const o = placeOrder(100, false); send("guest_pays_400", o);');
-  assert.match(ok(["test"]), /・web から mail へ渡すデータを写しました: guest_pays_400\.json: 新しく渡しています[\s\S]*✓ mail の mail::line: シナリオ 3 件/);
+  assert.match(ok(["test"]), /・web から mail へ渡すデータを写しました: 新しく渡すもの guest_pays_400\.json[\s\S]*✓ mail の mail::line: シナリオ 3 件/);
   assert.match(read(post, "handoffs/web/guest_pays_400.json"), /"fee":400/);
+  // 受ける側が手で作ったデータで確かめていれば、写しを隠しても通るので分かる
+  edit(post, "test_mail.py", 'line(sent("guest_pays_400"))', 'line({"total": 100, "fee": 400})');
+  assert.match(cupola(tower, ["test"]).out, /handoffs\/web\/ のデータが無くても通ります。.*: guest_pays_400$/m);
+  edit(post, "test_mail.py", 'line({"total": 100, "fee": 400})', 'line(sent("guest_pays_400"))');
+  // 送ると書くのをやめたら、黙って比べなくなるのではなく、言う
+  edit(tower, ".cupola/config.yaml", ", sends: [mail]", "");
+  assert.match(cupola(tower, ["test", "--all"]).out, /mail に web から渡されたデータ（handoffs\/web\/）がありますが/);
+  git(tower, "checkout", ".cupola/config.yaml");
+  ok(["test"]);
 
   commit(app);
   commit(post);
@@ -110,6 +119,9 @@ test("小さな変更は「いいね、入れて」の一言で終わり、渡�
   ok(["read", "--answer"], pairs.map((_, i) => `${i + 1} 合う`).join("\n"));
   edit(app, "order.mjs", "400 }", "500 }");
   ok(["break", "app::order", "400円を500円に戻す"]);
+  edit(app, "order.mjs", "({ total,", "({");
+  assert.match(ok(["break", "app::order", "注文から合計を落とす"]), /app::order のテストは通りますが、渡したデータで落ちました: mail の /);
+  assert.equal(git(post, "status", "--porcelain"), "");
   edit(post, "mail.py", "{order['fee']}円", "0円");
   ok(["break", "mail::line", "金額を出さない"]);
   assert.match(ok(["check"]), /段 5\/5[\s\S]*「いいね、入れて」/);

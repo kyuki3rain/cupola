@@ -114,7 +114,7 @@ export function look(t: Tower, name: string): Look {
   if (wrong.length) return result(h?.agreement ? "組み込む" : first, wrong);
 
   if (epic.value.model) {
-    tell.push(...staleScenarios(sides, moves));
+    tell.push(...staleScenarios(sides, moves), ...staleRules(sides, moves));
     const open = agreementGaps(h, moves, epic.value.prototype);
     if (open.length) return result(first, open);
     if (epic.value.prototype && words.length && !saidIn(words, h!.agreement!.words))
@@ -134,7 +134,7 @@ export function look(t: Tower, name: string): Look {
     for (const s of sides) for (const l of touchedPlaces(s)) tell.push(l);
   }
 
-  if (sides.every((s) => !codeChanged(s))) return result("作り直す", ["まだ実装の変更がありません（cupola build）"]);
+  if (sides.every((s) => !codeChanged(s))) return result("作り直す", [epic.value.model ? "まだ実装の変更がありません（cupola build）" : "まだ変更がありません。このワークツリーで直接直してください"]);
   const built = sides.flatMap((s) => [
     ...anchorGaps(s),
     ...testGaps(s),
@@ -261,6 +261,14 @@ function staleScenarios(sides: Side[], moves: Move[]): string[] {
   ];
 }
 
+/** シナリオの文を変えたのに、守る決まりの文が前のままのもの。決まりだけが古い値で残りやすい。 */
+function staleRules(sides: Side[], moves: Move[]): string[] {
+  const kept = moves.filter((m) => m.was && (!m.is || textOf(m.is) !== textOf(m.was))).flatMap((m) => m.was!.keeps);
+  const changed = new Set(sides.flatMap(changedRules));
+  const old = [...new Set(kept)].filter((k) => !changed.has(k) && sides.some((s) => s.now.rules.some((r) => r.id === k)));
+  return old.length ? [`前からあるシナリオを変えましたが、守る決まりの文は前のままです（${old.join("、")}）。値や条件が食い違っていないか見てください`] : [];
+}
+
 function ruleGaps(sides: Side[]): string[] {
   const gaps: string[] = [];
   const seen = new Map<string, [string, string]>();
@@ -301,6 +309,8 @@ function elsewhere(t: Tower, sides: Side[], moves: Move[], tell: string[]): stri
   });
 }
 
+/** どのプロジェクトにも同じ決定があるので、一度だけ言う。 */
+const once = (list: string[], line: string) => list.includes(line) || list.push(line);
 const sameDecision = (a: Decision, b: Decision) =>
   a.by === b.by && plain(a.statement) === plain(b.statement) && plain(a.words ?? "") === plain(b.words ?? "");
 const changedDecisions = (s: Side) =>
@@ -362,7 +372,7 @@ function decisionGaps(h: Handover, t: Tower, sides: Side[], tell: string[]): str
     for (const { was, is } of changedDecisions(s)) {
       const what = `${was.id}「${was.statement}」`;
       if (was.by !== "人")
-        tell.push(is ? `AI の決定を変えました: ${what} → 「${is.statement}」` : `AI の決定をやめました: ${what}`);
+        once(tell, is ? `AI の決定を変えました: ${what} → 「${is.statement}」` : `AI の決定をやめました: ${what}`);
       else if (is ? !asked.has(was.id) : !gone.has(was.id))
         gaps.push(
           `人の決定 ${what}（「${was.words}」）を${is ? "変えて" : "消して"}います。本人に聞き、${is ? `答えを [人] … → ${was.id}` : `「なくなる決定」に [人] … → ${was.id}`} と書いてください`,
@@ -442,10 +452,13 @@ function strays(s: Side): string[] {
 
 function touchedPlaces(s: Side): string[] {
   const moved = [...movedLines(s)].map((m) => m.split(":") as [string, string]);
-  const places = codeOf(s.dir, s.now.places.map((p) => p.id))
-    .found.filter((l) => moved.some(([f, n]) => f === l.file && Number(n) >= l.from && Number(n) <= l.to))
+  // 決まりの値は、場所の関数の外（ファイルの頭の定数など）にあることも多いので、同じファイルなら言う。
+  const places = codeOf(s.dir, s.now.places.filter((p) => p.rules.length).map((p) => p.id))
+    .found.filter((l) => moved.some(([f]) => f === l.file))
     .map((l) => l.place);
+  const rules = new Set(s.now.places.filter((p) => places.includes(p.id)).flatMap((p) => p.rules));
+  const said = s.now.decisions.filter((d) => d.by === "人" && d.rules.some((r) => rules.has(r))).map((d) => `「${d.words}」`);
   return places.length
-    ? [`${s.project.name} の、決まりを使う場所を直しています（${[...new Set(places)].join("、")}）。決まりが変わるなら「モデル: かかる」です`]
+    ? [`${s.project.name} の、決まりを使う場所のファイルを直しています（${[...new Set(places)].join("、")}）${said.length ? `。人の決定 ${said.slice(0, 6).join("")} が変わっていないか見てください` : ""}。決まりが変わるなら「モデル: かかる」です`]
     : [];
 }
