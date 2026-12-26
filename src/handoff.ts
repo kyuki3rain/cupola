@@ -77,6 +77,8 @@ function oddIn({ was, is }: Gap): [string, string, string][] | undefined {
   const [x, y] = [new Map(flat(a)), new Map(flat(b))];
   return [...new Set([...x.keys(), ...y.keys()])].filter((k) => x.get(k) !== y.get(k)).map((k) => [k, x.get(k) ?? "無し", y.get(k) ?? "無し"]);
 }
+/** 前からある値はそのままで、項目が増えただけか。 */
+export const isMore = (was: Buffer, is: Buffer) => oddIn({ file: "", was, is })?.every(([, old]) => old === "無し") ?? false;
 /** 何が違うかを一行で。JSON なら値の道で、ほかは最初に違う行で言う。 */
 export function sayGap(g: Gap): string {
   if (!g.was) return `${g.file}: 新しく渡しています`;

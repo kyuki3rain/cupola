@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bodiesOf, codeOf, isAbout, labelOf, partOf, type Test } from "./ael.ts";
-import { compare, dataOf, borrow, filesIn, inboxOf } from "./handoff.ts";
+import { borrow, compare, dataOf, filesIn, inboxOf, isMore } from "./handoff.ts";
 import { changedFiles, type Look, type Side } from "./epic.ts";
 import { linesOf, textOf } from "./formats.ts";
 import { git, gitOk, run, Stop } from "./run.ts";
@@ -63,6 +63,8 @@ function pairsOf(sides: Side[], all = false): Pair[] {
     const ids = [...new Set([...side.now.scenarios, ...side.before.scenarios].map((s) => s.id))];
     const bodies = bodiesOf(side.dir, side.now.scenarios, ids);
     const files = new Set(changedFiles(side));
+    // 渡すデータに項目が増えただけなら、前からのシナリオは見直さない。
+    const moved = (f: string) => files.has(f) && !isMore(Buffer.from(run("git", ["show", `${side.fork}:./${f}`], side.dir).out), readFileSync(join(side.dir, f)));
     const olds = new Map([...files].map((f) => [f, run("git", ["show", `${side.fork}:./${f}`], side.dir).out]));
     return dutiesOf([side]).flatMap((duty) => {
       const was = side.before.scenarios.find((s) => s.id === duty.scenario.id);
@@ -75,7 +77,7 @@ function pairsOf(sides: Side[], all = false): Pair[] {
         const loop = at?.rest !== undefined && files.has(file) && !looped.has(`${file} ${duty.place}`) && past?.rest !== at.rest;
         if (loop) looped.add(`${file} ${duty.place}`);
         const same = () => !loop && at && (at.rest === undefined ? olds.get(file)!.includes(at.body) : past?.body === at.body);
-        if (old && !data.some((f) => files.has(f)) && (!files.has(file) || (!all && same()))) return [];
+        if (old && !data.some(moved) && (!files.has(file) || (!all && same()))) return [];
         const whole = join(side.dir, at?.file ?? test.file);
         const mark = digest(textOf(duty.scenario), at?.body ?? "", ...(loop ? [at!.rest!] : []), ...data.map((f) => readFileSync(join(side.dir, f), "utf8")));
         return [{ side, duty, test, mark, file: existsSync(whole) ? digest(readFileSync(whole, "utf8")) : "", data, key: `${side.project.name} ${duty.scenario.id} ${duty.place} ${labelOf(test)}`, ...(at ? { at } : {}) }];

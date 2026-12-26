@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { bodiesOf, readModel, partOf } from "../src/ael.ts";
-import { compare, sayGap } from "../src/handoff.ts";
+import { compare, isMore, sayGap } from "../src/handoff.ts";
 import { looseEdits } from "../src/proof.ts";
 import { markOf, movesOf, parseEpic, parseHandover, parseItem, type Scenario, withAgreement } from "../src/formats.ts";
 import { ranFor, readReport, verdict } from "../src/tests.ts";
@@ -105,6 +105,11 @@ test("つないだテストが、本当に流れて通ったかを報告から�
   assert.equal(verdict(file("Deleting one entry"), "", bdd), undefined);
   assert.equal(verdict(file("Deleting"), "", bdd)?.kind, "none");
   assert.deepEqual(ranFor(file(), "Scenario: Deleting one entry\n", bdd).length, 1);
+});
+
+test("渡すデータに項目が増えただけなら、前からある値は同じ", () => {
+  const more = (a: string, b: string) => isMore(Buffer.from(a), Buffer.from(b));
+  assert.deepEqual([more('{"a":1}', '{"a":1,"b":0}'), more('{"a":1}', '{"a":2,"b":0}'), more('{"a":1}', "{}"), more("a,1", "a,1,2")], [true, false, false, false]);
 });
 
 test("表を回して作るテストは、ほかのシナリオの行を変えても、変わったことにならない", () => {

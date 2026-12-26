@@ -41,4 +41,4 @@ impl.Bind(ref.constraint("<シナリオの id>")) {
 
 `cupola test`、`cupola check` の順に通し（`.ael/ael.pins` のあるプロジェクトなら、先に `ael pin`）、エピックの枝（`epic/…`）にコミットする。変わったファイルと、迷って決めたことを返す。
 
-`ael check` を直に打つと、コミットの前は `spec/readonly` のエラーが出る。コミットすれば消えるので、気にしない。シナリオ越しにつないだ決まりに「verifier が無い」という警告（`lint/unverified-invariant`）も、気にしない。壊して試すのと、テストを読んで確かめるのは、別の人がする。
+`ael check` を直に打つと、コミットの前は `spec/readonly` のエラーが出る。コミットすれば消えるので、気にしない。シナリオ越しにつないだ決まりに「verifier が無い」という警告（`lint/unverified-invariant`）、`ael.pins` が無いという警告、コミット前の `drift/…` も、気にしない。見るのは `cupola check` の方。壊して試すのと、テストを読んで確かめるのは、別の人がする。
