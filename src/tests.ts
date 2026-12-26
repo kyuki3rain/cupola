@@ -8,8 +8,9 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { bodiesOf, labelOf, type Test, type Told } from "./ael.ts";
 import type { Side } from "./epic.ts";
+import { compare, filesIn, HANDOFFS, inboxOf, sayGap, type Sent, take } from "./handoff.ts";
 import { git, run, shell, tail } from "./run.ts";
-import type { Tower } from "./tower.ts";
+import { forkOf, type Tower } from "./tower.ts";
 
 type Runnable = Pick<Side, "project" | "dir" | "now">;
 
@@ -163,21 +164,33 @@ export interface Outcome {
   out: string;
   /** 報告が無ければ undefined。 */
   ran?: Ran[];
+  /** ほかのプロジェクトへ渡したデータ。 */
+  sent: Map<string, Sent>;
 }
 /** プロジェクトのテストを流し、CUPOLA_REPORT に出た報告を読む。同じフォルダにいくつ書いてもよい。 */
 export function runTests(side: Pick<Runnable, "project" | "dir">): Outcome {
   const tmp = mkdtempSync(join(tmpdir(), "cupola-run-"));
   try {
-    const r = shell(side.project.test!, side.dir, { CUPOLA_REPORT: join(tmp, "report") });
-    const files = readdirSync(tmp, { recursive: true, encoding: "utf8", withFileTypes: true }).filter((f) => f.isFile());
-    return { ...r, ...(files.length ? { ran: files.flatMap((f) => readReport(readFileSync(join(f.parentPath, f.name), "utf8"))) } : {}) };
+    const box = (to = "") => join(tmp, "sent", to);
+    const to = side.project.sends ?? [];
+    for (const t of to) mkdirSync(box(t), { recursive: true });
+    mkdirSync(join(tmp, "out"));
+    const r = shell(side.project.test!, side.dir, { CUPOLA_REPORT: join(tmp, "out/report"), ...(to.length ? { CUPOLA_SENT: box() } : {}) });
+    const files = readdirSync(join(tmp, "out"), { recursive: true, encoding: "utf8", withFileTypes: true }).filter((f) => f.isFile());
+    return { ...r, sent: new Map(to.map((t) => [t, filesIn(box(t))])), ...(files.length ? { ran: files.flatMap((f) => readReport(readFileSync(join(f.parentPath, f.name), "utf8"))) } : {}) };
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 }
 
-/** 全部のプロジェクトでテストを流し、場所ごとに、シナリオにつないだテストが通ったかを言う。 */
-export function runAll(sides: Runnable[], log: string, say: (line: string) => void): boolean {
+/** 渡すデータの相手。`side` が無ければ、エピックの対象の外にいる。 */
+export type Reach = (name: string) => { dir: string; now: Runnable["now"]; side?: Runnable };
+
+/**
+ * 全部のプロジェクトでテストを流し、場所ごとに、シナリオにつないだテストが通ったかを言う。
+ * 渡すデータが変わっていれば、`takes` の時は受ける側の写しを新しくして流し直し、そうでなければ落とす。
+ */
+export function runAll(sides: Runnable[], reach: Reach, takes: boolean, log: string, say: (line: string) => void): boolean {
   mkdirSync(dirname(log), { recursive: true });
   writeFileSync(log, "");
   let ok = true;
@@ -185,6 +198,28 @@ export function runAll(sides: Runnable[], log: string, say: (line: string) => vo
     ok = false;
     say(`✗ ${line}`);
   };
+  const results = new Map<string, Outcome>();
+  const go = (side: Runnable) => side.project.test && results.set(side.project.name, runTests(side));
+  sides.forEach(go);
+  if (takes) {
+    // 受け取って流し直すと、その先へ渡すものも変わることがある。
+    for (let n = 0; n < sides.length; n++) {
+      const fresh = new Set<Runnable>();
+      for (const { project } of sides)
+        for (const [to, sent] of results.get(project.name)?.sent ?? []) {
+          const { side } = reach(to);
+          const gaps = side ? compare(sent, filesIn(inboxOf(side.dir, project.name))) : [];
+          // 落ちたテストは、書くはずのものを書いていないことがある。
+          if (!side || gaps.length === 0 || results.get(project.name)!.code !== 0) continue;
+          take(side.dir, project.name, gaps);
+          for (const g of gaps) say(`・${project.name} から ${to} へ渡すデータを写しました: ${sayGap(g)}`);
+          fresh.add(side);
+        }
+      if (fresh.size === 0) break;
+      fresh.forEach(go);
+    }
+  }
+  for (const side of sides) for (const x of sentGaps(side, results.get(side.project.name), reach)) fail(x);
   for (const side of sides) {
     const name = side.project.name;
     const duties = dutiesOf([side]);
@@ -192,7 +227,7 @@ export function runAll(sides: Runnable[], log: string, say: (line: string) => vo
       if (duties.length) fail(`${name}: テストのコマンドがありません（.cupola/config.yaml の test）`);
       continue;
     }
-    const r = runTests(side);
+    const r = results.get(name)!;
     appendFileSync(log, `\n# ${name}\n${r.out}\n`);
     if (r.code !== 0) fail(`${name} のテストが失敗しました（${side.project.test}）\n${tail(r.out, 25)}`);
     else say(`✓ ${name} のテスト${r.ran ? `（${r.ran.length} 件）` : ""}`);
@@ -220,6 +255,23 @@ export function runAll(sides: Runnable[], log: string, say: (line: string) => vo
   return ok;
 }
 
+/** 渡すデータの足りない所。受ける側の写しと違うもの、同じシナリオが両方にあるのに渡していないもの、誰も使っていないもの。 */
+function sentGaps(side: Runnable, r: Outcome | undefined, reach: Reach): string[] {
+  const from = side.project.name;
+  return [...(r?.sent ?? [])].flatMap(([to, sent]) => {
+    const { dir, now, side: there } = reach(to);
+    const shared = side.now.scenarios.filter((s) => now.scenarios.some((x) => x.id === s.id));
+    const none = shared.filter((s) => ![...sent.keys()].some((f) => f.startsWith(`${s.id}.`)));
+    const odd = compare(sent, filesIn(inboxOf(dir, from)));
+    const used = run("git", ["grep", "-lF", "--untracked", HANDOFFS, "--", ".", `:(exclude)${HANDOFFS}`, ":(exclude,glob)**/*.md", ":(exclude).ael", ":(exclude).cupola"], dir).code === 0;
+    return [
+      ...odd.map((g) => `${from} が ${to} へ渡すデータが、${to} のテストで使っている写し（${HANDOFFS}/${from}/）と違います。${sayGap(g)}${there ? "" : `。${to} もエピックの対象に足してください`}`),
+      ...(none.length ? [`${from} と ${to} の両方にあるシナリオなのに、${from} のテストが渡したデータを書いていません: ${none.map((s) => s.id).join("、")}（"$CUPOLA_SENT/${to}/<シナリオの id>.json" など）`] : []),
+      ...(sent.size && !used ? [`${to} のどのテストも、${HANDOFFS}/${from}/ のデータを使っていません`] : []),
+    ];
+  });
+}
+
 // ---- 覚えておく
 
 /** 流した中身の印。エピックの文書だけの直しでは変わらない。`committed` は、コミットした中身だけで計算する。 */
@@ -235,6 +287,24 @@ export function stateOf(tower: Tower, sides: Pick<Runnable, "dir">[], committed 
     rmSync(tmp, { recursive: true, force: true });
   }
   return hash.digest("hex");
+}
+
+/**
+ * エピックで変えた行だけの印。人が見てから中身が変わったかを、これで見分ける。
+ * ベースブランチを取り込んでも、このエピックの変更が同じなら変わらない。
+ */
+export function changeOf(tower: Tower, sides: Pick<Runnable, "dir" | "project">[]): string {
+  const lines = [{ dir: tower.here, base: tower.base }, ...sides.map((s) => ({ dir: s.dir, base: s.project.base }))].map(({ dir, base }) => {
+    const tmp = mkdtempSync(join(tmpdir(), "cupola-index-"));
+    const env = { GIT_INDEX_FILE: join(tmp, "index") };
+    const top = git(dir, "rev-parse", "--show-toplevel");
+    run("git", ["read-tree", "HEAD"], top, env);
+    run("git", ["add", "-A"], top, env);
+    const diff = run("git", ["diff", "--cached", "--binary", "--no-color", "--no-ext-diff", forkOf(dir, base), "--", ".", ":(exclude).cupola/epics", ":(exclude).cupola/cases"], top, env).out;
+    rmSync(tmp, { recursive: true, force: true });
+    return diff.split("\n").filter((l) => !/^(index |@@ | )/.test(l)).join("\n");
+  });
+  return digest(...new Set(lines));
 }
 
 const fileOf = (t: Tower, epic: string) => join(t.store, "runs", `${epic}.json`);

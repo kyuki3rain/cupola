@@ -6,7 +6,7 @@ import { doubled, type Look, epicFile, look, reposOf, STAGES } from "./epic.ts";
 import { linesOf, markOf, parseHandover, type Scenario, isTouched, titleOf, withAgreement, withoutAgreement } from "./formats.ts";
 import { git, gitOk, shell, Stop, tail } from "./run.ts";
 import { askRead } from "./proof.ts";
-import { dutiesOf, remember, runAll } from "./tests.ts";
+import { changeOf, digest, dutiesOf, type Reach, remember, runAll } from "./tests.ts";
 import {
   addTree,
   branchOf,
@@ -22,7 +22,7 @@ import {
   TREES,
   treeOf,
 } from "./tower.ts";
-import { saidIn, setTimes, timesOf, wordsOf } from "./words.ts";
+import { isGo, saidIn, setTimes, timesOf, type Word, wordsOf } from "./words.ts";
 
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
 type Say = (line: string) => void;
@@ -39,6 +39,7 @@ projects:
     # 全部のテスト。結果を JUnit XML か go test -json で "$CUPOLA_REPORT" に書く
     # test: node --test --test-reporter=junit --test-reporter-destination="$CUPOLA_REPORT"
     # check: npx quintael check   # 決まりの検査。無ければ ael check
+    # sends: [mailer]          # テストで出したデータを渡す先のプロジェクト。両方のテストで同じデータを使う
     # by: bessemer             # 自分の進め方を持つ道具で変えるプロジェクト。Cupola は見て、テストを流すだけ
 `;
 // npx は使わない。入っていない時に、npm にある同じ名前の別のものが動く。
@@ -234,9 +235,10 @@ export function agree(t: Tower, epic: string, words: string, say: Say): void {
 }
 
 /** `after` より後の発言だけを数える。前の合意やマージの言葉は、使い回せない。 */
-function mustHaveSaid(t: Tower, words: string, after?: string): void {
+function mustHaveSaid(t: Tower, words: string, after?: string): Word {
   const all = wordsOf(t);
-  if (saidIn(all, words, after)) return;
+  const hit = saidIn(all, words, after);
+  if (hit) return hit;
   if (saidIn(all, words)) throw new Stop(`「${words}」は、今の中身を見る前の言葉です。今のものを触ってもらってから、もう一度聞いてください`);
   throw new Stop(`「${words}」が、人の発言に見つかりません。本人の言葉をそのまま引用してください（最近の発言は cupola words）`);
 }
@@ -252,7 +254,7 @@ const shorten = (s: string) => {
 /** 引き継ぎテキストの、id の付いた決定を AEL へ写す。考える所は無いので機械でする。 */
 export function weave(t: Tower, epic: string, say: Say): void {
   const l = look(t, epic);
-  if (!l.handover?.agreement) throw new Stop("先に、触って合意してください");
+  if (!l.handover || (l.epic.prototype && !l.handover.agreement)) throw new Stop(l.epic.prototype ? "先に、触って合意してください" : "先に handover.md を書いてください");
   const rules = new Map(l.sides.flatMap((s) => s.now.rules.map((r) => [r.id, r])));
   const twice = doubled(l.handover, rules);
   if (twice.length) throw new Stop(`まだ何も写していません。\n${twice.join("\n")}`);
@@ -296,7 +298,7 @@ export function build(t: Tower, epic: string, say: Say): void {
   const moved = new Set(l.moves.map((m) => m.id));
   say(`# ${l.epic.title} を作る
 
-プロトタイプは捨てました。ここに書いてあることだけを見て、今のコードから作ってください。
+${l.epic.prototype ? "プロトタイプは捨てました。" : ""}ここに書いてあることだけを見て、今のコードから作ってください。
 
 ## 場所
 ${l.sides.map((s) => `- ${s.project.name}: ${s.dir}`).join("\n")}
@@ -306,7 +308,7 @@ ${l.epic.does.map((i) => `- する: ${i.text}`).join("\n")}
 ${l.epic.doesNot.map((i) => `- しない: ${i.text}`).join("\n")}
 `);
   const told = new Set(l.handover ? [...l.handover.requirements, ...l.handover.looks, ...l.handover.decisions].map((i) => i.to) : []);
-  if (l.handover) say(`## 合意したこと（${h}）\n\n${readFileSync(h, "utf8").replace(/^# .*\n/, "").replace(/^## /gm, "### ").trim()}\n`);
+  if (l.handover) say(`## ${l.epic.prototype ? "合意したこと" : "作るもの"}（${h}）\n\n${readFileSync(h, "utf8").replace(/^# .*\n/, "").replace(/^## /gm, "### ").trim()}\n`);
   for (const s of l.sides) {
     const duties = dutiesOf([s]);
     const mine = duties.filter((d) => moved.has(d.scenario.id));
@@ -352,7 +354,7 @@ export const read = (t: Tower, epic: string, all: boolean, say: Say) => {
 export function report(l: Look): string[] {
   const step = STAGES.indexOf(l.stage) + 1;
   return [
-    `${l.name}「${l.epic.title}」 段 ${step}/5: ${l.stage}${l.todo.length ? "" : "（直す所はありません。人に触ってもらい、よければ cupola merge）"}`,
+    `${l.name}「${l.epic.title}」 段 ${step}/5: ${l.stage}${l.todo.length ? "" : "（直す所はありません。人に触ってもらい、「いいね、入れて」のようにマージまで言われたら、その言葉で cupola merge）"}`,
     ...l.todo.map((x) => `✗ ${x}`),
     ...l.tell.map((x) => `・${x}`),
   ];
@@ -376,12 +378,21 @@ export function status(t: Tower, say: Say): void {
 export function test(t: Tower, epic: string, say: Say): boolean {
   const l = look(t, epic);
   if (STAGES.indexOf(l.stage) < STAGES.indexOf("作り直す")) throw new Stop(report(l).join("\n"));
-  const ok = runAll(l.sides, logOf(t, epic), say);
+  const reach: Reach = (name) => {
+    const side = l.sides.find((s) => s.project.name === name);
+    if (side) return { dir: side.dir, now: side.now, side };
+    const dir = homeOf(t, t.projects.find((p) => p.name === name)!);
+    return { dir, now: readModel(dir) };
+  };
+  const ok = runAll(l.sides, reach, true, logOf(t, epic), say);
   remember(l.tower, epic, l.sides, ok);
   const times = timesOf(t, epic);
-  if (ok && !times.passed) setTimes(t, epic, { ...times, passed: new Date().toISOString() });
+  const of = shownOf(l);
+  if (ok && times.shown?.of !== of) setTimes(t, epic, { ...times, shown: { of, at: new Date().toISOString() } });
   return ok;
 }
+/** 人に見せる中身の印。コードと .ael の変更と、引き継ぎテキストの要件と見せ方。 */
+const shownOf = (l: Look) => digest(changeOf(l.tower, l.sides), l.handover ? markOf(l.handover, l.moves) : "");
 const logOf = (t: Tower, name: string) => join(t.store, "runs", `${name}.log`);
 
 /** エピックと関係なく、今いるチェックアウトの全部のプロジェクトで流す。CI で使う。 */
@@ -390,22 +401,33 @@ export function testAll(t: Tower, say: Say): boolean {
     const dir = placeOf(t, t.here, project);
     return { project, dir, now: readModel(dir) };
   });
-  return runAll(sides, logOf(t, "all"), say);
+  const reach: Reach = (name) => sides.find((s) => s.project.name === name)!;
+  return runAll(sides, reach, false, logOf(t, "all"), say);
 }
 
 // ---- 届ける
 
 export function merge(t: Tower, epic: string, words: string, say: Say): void {
-  const times = timesOf(t, epic);
-  mustHaveSaid(t, words, times.passed ?? times.agreed ?? times.opened);
-  const l = look(t, epic);
+  let l = look(t, epic);
   if (l.stage !== "仕上げる" || l.todo.length) throw new Stop(report(l).join("\n"));
+  const times = timesOf(t, epic);
+  if (times.shown?.of !== shownOf(l)) throw new Stop("cupola test が通った後で、引き継ぎテキストの要件か見せ方が変わっています。cupola test を通し、もう一度触ってもらってください");
+  const said = mustHaveSaid(t, words, times.shown.at);
+  if (!isGo(said.text)) throw new Stop(`「${said.text}」は、マージしてよいとまでは言っていません。「マージして」か「入れて」と言われるまで待ってください`);
+  if (!l.epic.prototype && l.handover) {
+    // 触るのもマージも一度で済ませる時は、この言葉が合意になる。
+    const file = epicFile(l.tree, epic, "handover.md");
+    writeFileSync(file, withAgreement(readFileSync(file, "utf8"), words, markOf(l.handover, l.moves)));
+    git(l.tree, "add", file);
+    if (!gitOk(l.tree, "diff", "--cached", "--quiet")) git(l.tree, "commit", "-qm", `合意: 「${words}」`);
+    l = look(t, epic);
+  }
   const branch = branchOf(epic);
   const repos = reposOf(t, l.tree, l.sides);
   const agreed = l.handover?.agreement?.words;
   for (const { home, base } of repos) {
     if (gitOk(home, "merge-base", "--is-ancestor", branch, base)) continue;
-    git(home, "merge", "--no-ff", "-q", "-m", `${l.epic.title}\n\nケース: ${l.epic.case}${agreed ? `\n触った時: 「${agreed}」` : ""}\nマージ: 「${words}」`, branch);
+    git(home, "merge", "--no-ff", "-q", "-m", `${l.epic.title}\n\nケース: ${l.epic.case}${agreed && agreed !== words ? `\n触った時: 「${agreed}」` : ""}\nマージ: 「${words}」`, branch);
     say(`マージしました: ${home} の ${base}`);
   }
   throwAway(t, epic, "try");

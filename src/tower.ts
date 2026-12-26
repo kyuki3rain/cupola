@@ -14,6 +14,8 @@ export interface Project {
   test?: string;
   /** 決まりの検査。無ければ ael check。 */
   check?: string;
+  /** テストで出したデータを渡す先のプロジェクト。 */
+  sends?: string[];
   /** このプロジェクトを変える、ほかの道具の名前（bessemer など）。Cupola は見て流すだけで、エピックの対象にしない。 */
   by?: string;
 }
@@ -49,6 +51,9 @@ export function openTower(cwd: string): Tower {
     if (!/^[\w-]+$/.test(name)) throw new Stop(`プロジェクトの名前は英数字とハイフンにしてください: ${name}`);
     return { base, ...p, name, path: p?.path ?? "." };
   });
+  for (const p of projects)
+    for (const to of p.sends ?? [])
+      if (to === p.name || !projects.some((x) => x.name === to)) throw new Stop(`${p.name} の sends の「${to}」は、ほかのプロジェクトの名前ではありません（.cupola/config.yaml）`);
   if (projects.length === 0) throw new Stop(".cupola/config.yaml の projects が空です");
   return { root, here, store: join(common, "cupola"), base, projects };
 }

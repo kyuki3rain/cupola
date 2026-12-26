@@ -43,12 +43,23 @@ export function wordsOf(t: Tower): Word[] {
 export const saidIn = (words: Word[], quote: string, after = "") =>
   words.findLast((w) => w.at > after && plain(w.text).includes(plain(quote)));
 
+/**
+ * マージしてよいと言っているか。「いいね」だけでは足りない。
+ * 「件数も入れて」のような頼みと、「まだ入れないで」「マージしていいの？」は違う。
+ */
+export function isGo(text: string): boolean {
+  const s = text.normalize("NFKC").toLowerCase();
+  const no = /(入れ|マージし|取り込ま|反映し)(ない|ず|るのは?(待|まだ|後|あと))|まだ[^。、!！]*(入れ|マージ)|マージ(は|も)?[^。、!！]*(待って|まだ|あとで|後で|前に)|(don't|do not|not yet)[^.]*merge/;
+  const yes = /マージ(して|しちゃ|しと|しよ|お願|で(いい|ok|お願)|ok|よろしく|どうぞ|頼)|(^|[、。!！,.\s]|いいね|よし|うん|ok|これで|このまま|そのまま|もう|(メイン|main|master|本番)に?)入れ(て(?!ない|(も)?(い|良|よ)い[?？])|ちゃ|と(いて|こ))|\b(merge (it|this)|ship it|go ahead and merge)\b/;
+  return yes.test(s) && !no.test(s);
+}
+
 /** 合意やマージの言葉が、前のものの使い回しでないかを見るための時刻。 */
 export interface Times {
   opened?: string;
   agreed?: string;
-  /** 合意の後で、最初に cupola test が通った時。 */
-  passed?: string;
+  /** 今の中身で、最初に cupola test が通った時。人に見せられるのは、ここから。 */
+  shown?: { of: string; at: string };
 }
 const timesFile = (t: Tower, epic: string) => join(t.store, "epics", `${epic}.json`);
 export const timesOf = (t: Tower, epic: string): Times =>

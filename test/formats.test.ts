@@ -5,11 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { bodiesOf, readModel } from "../src/ael.ts";
+import { compare, sayGap } from "../src/handoff.ts";
 import { looseEdits } from "../src/proof.ts";
 import { markOf, movesOf, parseEpic, parseHandover, parseItem, type Scenario, withAgreement } from "../src/formats.ts";
 import { ranFor, readReport, verdict } from "../src/tests.ts";
 import { cluesOf } from "../src/where.ts";
-import { spoken } from "../src/words.ts";
+import { isGo, spoken } from "../src/words.ts";
 
 const sample = (f: string) => readFileSync(new URL(`../shared/samples/${f}`, import.meta.url), "utf8");
 
@@ -129,6 +130,19 @@ test("前からあるテストの補助を緩めると、知らせる", () => {
   assert.deepEqual(seen(file.replace("helper(1)", "helper(2)")), [], "つないだテストの中は、読み直しに出る");
   assert.deepEqual(seen(file.replace("    assert x == 1\n", "")), ["test_x.py"], "確かめる行を消した");
   assert.deepEqual(seen(file.replace("(x):\n", "(x):\n    return x\n")), ["test_x.py"], "先に返るようにした");
+});
+
+test("マージしてよいと言っている言葉だけを見分ける", () => {
+  for (const s of ["マージして", "OK、マージして！", "いいね、入れて", "いいね入れて", "うん、いいね。もう入れちゃって", "ちゃんと揃ってるね。マージして", "これで入れといて", "mainに入れて", "マージでお願い", "ship it"]) assert.ok(isGo(s), s);
+  for (const s of ["いいね", "いいね、これで", "いいね、あと件数も入れて", "カートに合計を入れて", "まだ入れないで", "いいね。マージはまだ待って", "マージしないで", "もうマージした？", "入れていい？", "沖縄も無料に入れてほしい"]) assert.ok(!isGo(s), s);
+});
+
+test("渡すデータの違いを、値の道で言う", () => {
+  const b = (v: unknown) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v));
+  const [g] = compare(new Map([["a.json", b({ gift: true, lines: [{ qty: 1 }] })]]), new Map([["a.json", b({ gift: 300, lines: [{ qty: 1 }] })]]));
+  assert.equal(sayGap(g!), "a.json: gift が 300 から true に");
+  assert.equal(sayGap({ file: "x.csv", was: b("a,b\n1,2\n"), is: b("a,b\n1,3\n") }), "x.csv: 2行目「1,2」→「1,3」");
+  assert.equal(compare(new Map([["a", b("x")]]), new Map([["a", b("x")]])).length, 0);
 });
 
 test("5,000円 は、5000 にも 5_000 にも当たり、15000 には当たらない", () => {

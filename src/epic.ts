@@ -110,13 +110,14 @@ export function look(t: Tower, name: string): Look {
     tell,
     heard: words.length > 0,
   });
-  if (wrong.length) return result(h?.agreement ? "組み込む" : "触る", wrong);
+  const first: Stage = epic.value.prototype ? "触る" : "組み込む";
+  if (wrong.length) return result(h?.agreement ? "組み込む" : first, wrong);
 
   if (epic.value.model) {
     tell.push(...staleScenarios(sides, moves));
-    const open = agreementGaps(h, moves);
-    if (open.length) return result("触る", open);
-    if (words.length && !saidIn(words, h!.agreement!.words))
+    const open = agreementGaps(h, moves, epic.value.prototype);
+    if (open.length) return result(first, open);
+    if (epic.value.prototype && words.length && !saidIn(words, h!.agreement!.words))
       return result("触る", [`合意の引用「${h!.agreement!.words}」が、人の発言に見つかりません`]);
     const woven = [
       ...scenarioGaps(sides, moves),
@@ -191,10 +192,12 @@ function projectsOf(t: Tower, tree: string, epic: Epic, wrong: string[]): Projec
   });
 }
 
-function agreementGaps(h: Handover | undefined, moves: Move[]): string[] {
-  if (!h) return ["プロトタイプを触ってもらい、合意したことを handover.md と .ael/scenarios.k に書いてください"];
+function agreementGaps(h: Handover | undefined, moves: Move[], prototype: boolean): string[] {
+  if (!h) return [`${prototype ? "プロトタイプを触ってもらい、合意したこと" : "作るもの"}を handover.md と .ael/scenarios.k に書いてください`];
   if (h.requirements.length === 0) return ["「## 要件」がありません"];
   if (!moves.some(isTouched)) return ["人が触って確かめるシナリオがありません（.ael/scenarios.k）"];
+  // プロトタイプを作らない時の合意は、出来上がりを触った後の「いいね、入れて」で、マージと一緒に書く。
+  if (!prototype) return [];
   if (!h.agreement) return ["人に触ってもらい、合意を cupola agree で書いてください"];
   if (h.agreement.mark !== markOf(h, moves))
     return ["合意の後で、要件、見せ方、シナリオのどれかが変わっています。変わった所をもう一度触ってもらってください"];

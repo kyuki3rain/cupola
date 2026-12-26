@@ -19,6 +19,8 @@ export interface Epic {
   case: number;
   projects: string[];
   model: boolean;
+  /** 捨てるプロトタイプを先に触ってもらうか。作らなければ、出来上がりを一度だけ触ってもらう。 */
+  prototype: boolean;
   does: Item[];
   doesNot: Item[];
 }
@@ -112,6 +114,8 @@ export function parseEpic(text: string): Read<Epic> {
   const model = field("モデル");
   if (model !== "かかる" && model !== "かからない")
     errors.push("「- モデル: かかる」か「- モデル: かからない」が要ります");
+  const touch = field("プロトタイプ");
+  if (touch !== undefined && touch !== "作る" && touch !== "作らない") errors.push("「- プロトタイプ:」は「作る」か「作らない」です");
   const { found } = sections(text);
   const items = (name: string) => readItems(name, found.get(name) ?? [], errors);
   const does = items("すること");
@@ -122,6 +126,7 @@ export function parseEpic(text: string): Read<Epic> {
       case: number,
       projects: (field("対象") ?? "").split(/[,、\s]+/).filter(Boolean),
       model: model !== "かからない",
+      prototype: touch !== "作らない",
       does,
       doesNot: items("しないこと"),
     },
