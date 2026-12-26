@@ -11,8 +11,6 @@ export interface Project {
   /** ワークツリーを作った直後に一度だけ動かす。 */
   setup?: string;
   /** テストを流し、報告を $CUPOLA_REPORT に書くコマンド。 */
-  scenarios?: string;
-  /** プロジェクト自身のテスト。 */
   test?: string;
   /** 決まりの検査。無ければ ael check。 */
   check?: string;
