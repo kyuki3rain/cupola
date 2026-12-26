@@ -38,8 +38,8 @@ export interface Test {
   name?: string;
   file: string;
   /** 確かめる場所。 */
-  places: string[];
-  /** ファイルでつないだ時の、テストの名前。 */
+  place: string;
+  /** テストの名前。ファイルの中の一つや、場所ごとのサブテストを指す時に書く。 */
   title?: string;
 }
 export interface Told extends Scenario {
@@ -157,15 +157,16 @@ export function readModel(dir: string): Model {
   return model;
 }
 
-/** purpose は、場所の id（いくつでも）と、ファイルでつないだ時の「← テストの名前」。 */
+/** purpose は「場所の id」か「場所の id ← テストの名前」。 */
 function testOf(b: Bind): Test {
-  const [places = "", title] = (b.purpose ?? "").split("←");
+  const [place = "", title] = (b.purpose ?? "").split("←");
   const name = b.name ?? b.tag;
-  return { kind: b.kind, ...(name ? { name } : {}), file: b.file ?? b.path ?? "", places: places.split(/[,、\s]+/).filter(Boolean), ...(title ? { title: title.trim() } : {}) };
+  return { kind: b.kind, ...(name ? { name } : {}), file: b.file ?? b.path ?? "", place: place.trim(), ...(title ? { title: title.trim() } : {}) };
 }
 const anchorOf = (b: { kind: string; name?: string; file?: string; path?: string; tag?: string }) =>
   b.kind === "symbol" ? (b.file ? `${b.file}#${b.name}` : b.name!) : b.kind === "label" ? `@ael-label ${b.tag}` : b.path!;
-export const labelOf = (t: Test) => (t.kind === "symbol" ? (t.file ? `${t.file}#${t.name}` : t.name!) : t.kind === "label" ? `@ael-label ${t.name}` : t.title ? `${t.file} の「${t.title}」` : t.file);
+const bindOf = (t: Test) => anchorOf({ kind: t.kind, name: t.name!, tag: t.name!, file: t.file, path: t.file });
+export const labelOf = (t: Test) => `${bindOf(t)}${t.title ? ` の「${t.title}」` : ""}`;
 
 /** 前のコミットの .ael を読む。 */
 export function readModelAt(dir: string, commit: string): Model {
@@ -240,6 +241,16 @@ export function codeOf(dir: string, ids: string[]): { found: Bound[]; lost: stri
   };
 }
 
+const word = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "").replace(/^test/, "");
+/** ファイルの中で、その名前のテストが書いてある所。名前の行から、同じか浅い字下げの行の手前まで。 */
+function blockOf(lines: string[], title: string): [number, number] | undefined {
+  const depth = (l: string) => /^\s*/.exec(l)![0].length;
+  const from = lines.findIndex((l) => word(l).endsWith(word(title)) || (/["'`]/.test(l) && word(l).includes(word(title))));
+  if (from < 0) return undefined;
+  const next = lines.findIndex((l, i) => i > from && l.trim() !== "" && depth(l) <= depth(lines[from]!));
+  return [from, next < 0 ? lines.length : next];
+}
+
 /** テストの中身。シンボルとしるしは、AEL が見つけた範囲。見つからなければ無い。 */
 export function bodiesOf(dir: string, scenarios: Told[]): (t: Test) => { file: string; from: number; body: string } | undefined {
   const at = new Map<string, { file: string; from: number; body: string }>();
@@ -250,8 +261,11 @@ export function bodiesOf(dir: string, scenarios: Told[]): (t: Test) => { file: s
         at.set(a.anchor, { file: a.file, from: a.start_line, body: a.body ?? "" });
   }
   return (t) => {
-    if (t.kind !== "file") return at.get(labelOf(t));
+    if (t.kind !== "file") return at.get(bindOf(t));
     const path = join(dir, t.file);
-    return existsSync(path) ? { file: t.file, from: 1, body: readFileSync(path, "utf8") } : undefined;
+    if (!existsSync(path)) return undefined;
+    const all = readFileSync(path, "utf8").split("\n");
+    const [from, to] = (t.title && blockOf(all, t.title)) || [0, all.length];
+    return { file: t.file, from: from + 1, body: all.slice(from, to).join("\n") };
   };
 }

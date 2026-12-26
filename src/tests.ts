@@ -26,7 +26,7 @@ export const dutiesOf = (sides: Runnable[]): Duty[] =>
     side.now.places.flatMap((p) =>
       side.now.scenarios
         .filter((s) => (s.only.length ? s.only.includes(p.id) || s.only.some((o) => p.id.startsWith(`${o}::`)) : s.keeps.some((k) => p.rules.includes(k))))
-        .map((scenario) => ({ side, place: p.id, scenario, tests: scenario.tests.filter((t) => t.places.includes(p.id)) })),
+        .map((scenario) => ({ side, place: p.id, scenario, tests: scenario.tests.filter((t) => t.place === p.id) })),
     ),
   );
 
@@ -103,8 +103,20 @@ function isAt(r: Ran, file: string): boolean {
   return /\.\w+$/.test(r.home) && r.home.includes("/") ? r.home.endsWith(file) || file.endsWith(r.home.replace(/^\.?\//, "")) : true;
 }
 
+/** 報告のテストを、その名前で指しているか。`親/子`、引数の印（`[serve]`）、頭の test_ の有り無しは、どれでもよい。 */
+function isNamed(r: Ran, title: string): boolean {
+  const want = letters(title).replace(/^test/, "");
+  const last = r.path.at(-1)!;
+  const args = /\[(.*)\]$/.exec(last)?.[1] ?? "";
+  const names = [...r.path.map((_, i) => r.path.slice(i).join("/")), bare(last), args, ...args.split("-")];
+  return names.some((n) => letters(n).replace(/^test/, "") === want);
+}
 /** つないだテストに当たる、流れたテスト。 */
 export function ranFor(v: Test, body: string, ran: Ran[]): Ran[] {
+  const mine = anyFor(v, body, ran);
+  return v.title ? mine.filter((r) => isNamed(r, v.title!)) : mine;
+}
+function anyFor(v: Test, body: string, ran: Ran[]): Ran[] {
   const js = /^\.[cm]?[jt]sx?$/.test(extname(v.file));
   const same = (a: string, b: string) => letters(a) === letters(b) || (js && ascii(a) !== "" && ascii(a) === ascii(b));
   const here = ran.filter((r) => isAt(r, v.file));
@@ -122,7 +134,7 @@ export function ranFor(v: Test, body: string, ran: Ran[]): Ran[] {
   }
   // ファイルやしるしでつないだものは、名前が中身に出てくるテスト。
   const name = (r: Ran) => letters(bare(r.path.at(-1)!)).replace(/^test/, "");
-  if (v.title) return here.filter((r) => name(r) === letters(v.title!).replace(/^test/, ""));
+  if (v.title) return here;
   const all = letters(body);
   return here.filter((r) => name(r) !== "" && all.includes(name(r)));
 }

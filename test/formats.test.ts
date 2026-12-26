@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readModel } from "../src/ael.ts";
+import { bodiesOf, readModel } from "../src/ael.ts";
 import { markOf, movesOf, parseEpic, parseHandover, parseItem, type Scenario, withAgreement } from "../src/formats.ts";
 import { ranFor, readReport, verdict } from "../src/tests.ts";
 import { cluesOf } from "../src/where.ts";
@@ -33,7 +33,7 @@ test("見本はどれも読める", () => {
   assert.equal(h.value.corners.length, 3);
   const m = model();
   assert.deepEqual(m.scenarios.map((s) => [s.id, s.deep, s.only]), [["empty_cart", true, ["web::cart"]], ["guest_free_from_5000", false, []], ["member_free", false, []]]);
-  assert.deepEqual(m.scenarios.find((s) => s.id === "empty_cart")!.tests, [{ kind: "file", file: "tests/features/cart.feature", places: ["web::cart"], title: "Empty cart shows no shipping line" }]);
+  assert.deepEqual(m.scenarios.find((s) => s.id === "empty_cart")!.tests, [{ kind: "file", file: "tests/features/cart.feature", place: "web::cart", title: "Empty cart shows no shipping line" }]);
   assert.equal(m.decisions.length, 2);
   assert.equal(h.value.agreement?.mark, markOf(h.value, movesOf([], m.scenarios)), "見本の印も、計算した値");
 });
@@ -82,7 +82,7 @@ test("つないだテストが、本当に流れて通ったかを報告から�
 <testcase classname="tests.test_a.TestShow" name="test_one[1]"/><testcase classname="tests.test_a.TestShow" name="test_one[a&gt;b]"><failure message="m">E   assert 1 == 2</failure></testcase>
 <testcase classname="tests.test_b" name="test_two"/></testsuites>`;
   const ran = readReport(xml);
-  const at = (name: string, file: string) => ({ kind: "symbol" as const, name, file, places: ["a::b"] });
+  const at = (name: string, file: string) => ({ kind: "symbol" as const, name, file, place: "a::b" });
   assert.equal(verdict(at("g::free_5_000", "x.test.ts"), "", ran), undefined, "AEL は、JavaScript のテストの名前から英数字だけを残す");
   assert.equal(verdict(at("G::late", "x.test.ts"), "", ran)?.kind, "skipped", "飛ばしたテストは通ったと数えない");
   assert.match(verdict(at("TestShow::test_one", "tests/test_a.py"), "", ran)!.why, /落ちました\n +E   assert 1 == 2/, "一つの引数でも落ちたら落ちた");
@@ -91,13 +91,26 @@ test("つないだテストが、本当に流れて通ったかを報告から�
   const go = readReport(["TestList run", "TestList/web run", "TestList/web fail", "TestList/pick pass", "TestList fail", "TestSlow run"].map((l) => l.split(" ")).map(([Test, Action]) => JSON.stringify({ Package: "x/y", Test, Action })).join("\n"));
   assert.equal(verdict(at("TestList", "a_test.go"), "", go)?.kind, "failed");
   assert.equal(verdict(at("TestList::pick", "a_test.go"), "", go), undefined);
+  const sub = (title: string) => verdict({ ...at("TestList", "a_test.go"), title }, "", go)?.kind;
+  assert.deepEqual([sub("web"), sub("pick"), sub("TestList/pick"), sub("serve")], ["failed", undefined, undefined, "none"], "場所ごとのサブテストは、それだけを見る。無ければ分かる");
+  assert.equal(verdict({ ...at("TestShow::test_one", "tests/test_a.py"), title: "1" }, "", ran), undefined, "pytest の引数の印でも指せる");
   assert.equal(verdict(at("TestSlow", "a_test.go"), "", go)?.kind, "failed", "終わりが書かれていないのは、途中で落ちた");
   assert.equal(verdict(at("TestNone", "a_test.go"), "", go)?.kind, "none");
-  const file = (title?: string) => ({ kind: "file" as const, file: "tests/features/x.feature", places: ["a::b"], ...(title ? { title } : {}) });
+  const file = (title?: string) => ({ kind: "file" as const, file: "tests/features/x.feature", place: "a::b", ...(title ? { title } : {}) });
   const bdd = readReport('<testsuite><testcase classname="tests.test_features" name="test_deleting_one_entry"/><testcase classname="tests.test_features" name="test_other"><failure/></testcase></testsuite>');
   assert.equal(verdict(file("Deleting one entry"), "", bdd), undefined);
   assert.equal(verdict(file("Deleting"), "", bdd)?.kind, "none");
   assert.deepEqual(ranFor(file(), "Scenario: Deleting one entry\n", bdd).length, 1);
+});
+
+test("ファイルでつないだテストの中身は、その名前の所だけ", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cupola-body-"));
+  writeFileSync(join(dir, "x.feature"), "Feature: x\n\n    Scenario: Deleting one entry\n        Given a\n\n        Examples:\n          | b |\n\n    @tag\n    Scenario: Other\n        Given c\n");
+  writeFileSync(join(dir, "x.rb"), "class T\n  def test_free\n    a\n  end\n  def test_other\n    b\n  end\nend\n");
+  const at = (file: string, title: string) => bodiesOf(dir, [])({ kind: "file", file, place: "a::b", title })?.body.split("\n").map((l) => l.trim()).filter(Boolean).join(" ");
+  for (const t of ["Deleting one entry", "test_deleting_one_entry"]) assert.equal(at("x.feature", t), "Scenario: Deleting one entry Given a Examples: | b |");
+  assert.equal(at("x.rb", "test_other"), "def test_other b");
+  assert.match(at("x.rb", "test_nai")!, /^class T/, "見つからなければ全体");
 });
 
 test("5,000円 は、5000 にも 5_000 にも当たり、15000 には当たらない", () => {

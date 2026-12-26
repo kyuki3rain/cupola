@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { checkModel, codeOf, labelOf, type Decision, EMPTY, type Model, readModel, readModelAt } from "./ael.ts";
 import { type Epic, type Handover, isTouched, type Item, markOf, type Move, movesOf, parseEpic, parseHandover, plain, textOf } from "./formats.ts";
 import { git, gitOk, run } from "./run.ts";
-import { letOnes, proofGaps } from "./proof.ts";
+import { proofGaps, proofTells } from "./proof.ts";
 import { dutiesOf, lastRun } from "./tests.ts";
 import { forkOf, homeOf, isOpen, isOurs, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
 import { isDoc, isImport, isTest, looseOf } from "./where.ts";
@@ -143,7 +143,7 @@ export function look(t: Tower, name: string): Look {
   if (ran !== "通った") built.push(ran === "落ちた" ? "テストが落ちているか、流れていません（cupola test）" : "今の中身で cupola test を通してください");
   if (built.length) return result("作り直す", built);
   for (const s of sides) tell.push(...sizes(s), ...strays(s));
-  tell.push(...letOnes(t, name));
+  tell.push(...proofTells(t, name, sides));
   return result("仕上げる", [
     ...proofGaps(t, name, sides),
     ...(h?.later ?? []).filter((l) => !l.done).map((l) => `後で直すこと: ${l.text}`),
@@ -229,13 +229,15 @@ function testGaps(s: Side): string[] {
   return [
     ...(duties.length && !s.project.test ? [`${s.project.name} にテストのコマンドがありません（.cupola/config.yaml の test）`] : []),
     ...[...none].map(([place, ds]) => `場所 ${place} に、テストの無いシナリオがあります: ${ds.map((d) => d.scenario.id).join("、")}（impl.Bind の verified_by）`),
-    ...s.now.scenarios.flatMap((x) =>
-      x.tests.flatMap((t) =>
-        t.places.length === 0
-          ? [`シナリオ ${x.id} のテスト ${labelOf(t)} に、どの場所を確かめるかがありません（3つ目に場所の id）`]
-          : t.places.filter((p) => !places.has(p)).map((p) => `シナリオ ${x.id} のテスト ${labelOf(t)} の場所 ${p} がありません。場所は ${[...places].join("、")}`),
+    ...s.now.scenarios.flatMap((x) => [
+      ...x.tests.filter((t) => !places.has(t.place)).map((t) => `シナリオ ${x.id} のテスト ${labelOf(t)} の場所「${t.place}」がありません。3つ目に書けるのは ${[...places].join("、")}`),
+      // 一つのテストが場所を回す形では、ある場所だけ抜けても、テストは通る。
+      ...new Set(
+        x.tests
+          .filter((t) => !t.title && x.tests.some((o) => o.place !== t.place && labelOf(o) === labelOf(t)))
+          .map((t) => `シナリオ ${x.id} で、同じテスト ${labelOf(t)} をいくつもの場所につないでいます。場所ごとに名前の付いたサブテストにし、「<場所> ← <サブテストの名前>」と書いてください。一度に両方の場所を通るテストなら、← の後にそのテストの名前`),
       ),
-    ),
+    ]),
   ];
 }
 

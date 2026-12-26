@@ -335,10 +335,10 @@ export function scenarios(t: Tower, words: string[], say: Say): void {
   if (hit.length === 0) say("シナリオはありません");
 }
 
-export const read = (t: Tower, epic: string, say: Say) => {
+export const read = (t: Tower, epic: string, all: boolean, say: Say) => {
   const l = look(t, epic);
   if (l.stage !== "仕上げる") throw new Stop(report(l).join("\n"));
-  askRead(t, l, guide("reader.md"), say);
+  askRead(t, l, all, guide("reader.md"), say);
 };
 
 // ---- 確かめる

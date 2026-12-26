@@ -26,10 +26,10 @@ const HELP = `cupola — 人のアバウトな要求を、今あるシステム�
   build [エピック]                     プロトタイプを捨て、作る AI に渡す物を出す
   test [エピック]                      テストを流し、シナリオにつないだテストが場所ごとに通ったかを見る
   test --all                          エピックと関係なく、今の全部で見る（CI で使う）
-  read [エピック]                      シナリオとテストの組を、別の AI が読むために出す
+  read [エピック] [--all]              シナリオとテストの組を、別の AI が読むために出す。まだの分か、全部
   read [エピック] --answer < 答え       読んだ結果を書く
-  break <場所> "<壊した所>"             製品のコードを壊した後に打つ。テストが落ちるかを見て、元に戻す
-  break --again                       見逃した壊し方を、直したテストでもう一度試す
+  break <場所> "<壊した所>"             製品のコードを壊した後に打つ。テストが落ちるかを見て、元に戻す。見逃したら終了コード 1
+  break --again                       見逃した壊し方と、直したテストで落ちた壊し方を、もう一度試す
   break --let <番号> "<訳>"            見逃してよい壊し方だったことにする
   merge [エピック] "<人の言葉>"         ベースブランチにマージして片付ける
 
@@ -108,16 +108,18 @@ function main(): number {
     case "read": {
       const answer = args.indexOf("--answer");
       if (answer >= 0) args.splice(answer, 1);
+      const all = args.indexOf("--all");
+      if (all >= 0) args.splice(all, 1);
       const epic = whichEpic(t, args[0]);
       if (answer >= 0) takeRead(t, epic, stdin(), say);
-      else run.read(t, epic, say);
+      else run.read(t, epic, all >= 0, say);
       return 0;
     }
     case "break": {
       const epic = whichEpic(t);
-      if (args[0] === "--again") breakAgain(t, look(t, epic), say);
-      else if (args[0] === "--let") letBreak(t, epic, Number(args[1]), args[2] ?? "", say);
-      else if (args.length === 2) breakIt(t, look(t, epic), args[0]!, args[1]!, say);
+      if (args[0] === "--again") return breakAgain(t, look(t, epic), say) ? 0 : 1;
+      if (args[0] === "--let") letBreak(t, epic, Number(args[1]), args[2] ?? "", say);
+      else if (args.length === 2) return breakIt(t, look(t, epic), args[0]!, args[1]!, say) ? 0 : 1;
       else throw new Stop('cupola break <場所> "<壊した所>"');
       return 0;
     }

@@ -91,6 +91,9 @@ test("confirm is free for members", () => assert.ok(confirmFee(100, true) !== un
   put(app, { ".ael/tests.k": BINDS(binds) });
   todo(/場所 app::confirm に、テストの無いシナリオがあります: guest_from_5000/);
 
+  put(app, { ".ael/tests.k": BINDS({ ...binds, member_free: [at("cart_is_free_for_members", "app::cart"), at("cart_is_free_for_members", "app::confirm")] }) });
+  todo(/同じテスト .*cart_is_free_for_members をいくつもの場所につないでいます/);
+
   // 確認画面は > で、5,000円ちょうどが違う
   edit(app, "fee.test.mjs", 'test("confirm is', 'test("confirm is free for guests from 5,000", () => assert.equal(confirmFee(5000, false), 0));\ntest("confirm is');
   put(app, { ".ael/tests.k": BINDS({ ...binds, guest_from_5000: [...binds.guest_from_5000, at("confirm_is_free_for_guests_from_5_000", "app::confirm")] }) });
@@ -116,7 +119,9 @@ test("confirm is free for members", () => assert.ok(confirmFee(100, true) !== un
   // わざと壊す。甘いテストは見逃し、直すと落ちる
   const bad = () => edit(app, "confirm.mjs", "if (member) return 0;", "if (member) return 1;");
   bad();
-  assert.match(ok(tower, ["break", "app::confirm", "会員から1円取る"]), /✗ app::confirm につないだテストは、どれも落ちません[\s\S]*元に戻しました/);
+  const missed = cupola(tower, ["break", "app::confirm", "会員から1円取る"]);
+  assert.equal(missed.code, 1);
+  assert.match(missed.out, /✗ app::confirm につないだテストは、どれも落ちません[\s\S]*元に戻しました/);
   assert.match(read(app, "confirm.mjs"), /return 0;\n  if/);
   todo(/壊し方 1「会員から1円取る」（app::confirm）を、つないだテストが見逃しました/);
   edit(app, "fee.test.mjs", "assert.ok(confirmFee(100, true) !== undefined)", "assert.equal(confirmFee(100, true), 0)");
@@ -127,9 +132,16 @@ test("confirm is free for members", () => assert.ok(confirmFee(100, true) !== un
   assert.match(ok(tower, ["read"]), /\n1\. app::confirm[^\n]*\s*$/, "直した組だけを読み直す");
   ok(tower, ["read", "--answer"], "1. 合う");
   assert.match(ok(tower, ["break", "--again"]), /✓ app::confirm のテストが落ちました: member_free/);
-  todo(/落ちるのを見ていない場所: app::cart/);
+  todo(/落ちるのを見ていない組: app::cart（guest_from_5000、member_free）、app::confirm（guest_from_5000）/);
   edit(app, "cart.mjs", "total >= 5000", "total > 5000");
   assert.match(ok(tower, ["break", "app::cart", "ちょうどを外す"]), /✓ app::cart のテストが落ちました: guest_from_5000/);
+  const crack = (place: string, file: string, from: string, to: string) => {
+    edit(app, file, from, to);
+    return ok(tower, ["break", place, `${file} の ${from}`]);
+  };
+  crack("app::cart", "cart.mjs", "if (member) return 0;", "");
+  crack("app::confirm", "confirm.mjs", ">= 5000", "> 5000");
+  assert.match(ok(tower, ["break", "--again"]), /もう一度試す壊し方はありません/);
   edit(app, "cart.mjs", "export function", "export funtion");
   assert.match(cupola(tower, ["break", "app::cart", "文法の間違い"]).out, /通ったテストが一つもありません/);
   assert.equal(git(app, "status", "--porcelain"), "", "動かない壊し方も元に戻す");

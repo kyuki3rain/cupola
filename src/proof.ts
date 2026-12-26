@@ -2,14 +2,13 @@
  * テストがシナリオの通りかを、二つのやり方で見る。書いた AI とは別の AI が読む（read）。わざと壊して落ちるのを見る（break）。
  * 結果は .git/cupola/proof/ に置く。シナリオの文かテストの中身が変わったら、やり直し。
  */
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bodiesOf, codeOf, labelOf, type Test } from "./ael.ts";
 import { changedFiles, type Look, type Side } from "./epic.ts";
 import { linesOf, textOf } from "./formats.ts";
 import { git, gitOk, run, Stop } from "./run.ts";
-import { type Duty, dutiesOf, lastRun, runTests, verdict } from "./tests.ts";
+import { digest, type Duty, dutiesOf, lastRun, runTests, verdict } from "./tests.ts";
 import type { Tower } from "./tower.ts";
 
 type Say = (line: string) => void;
@@ -21,6 +20,8 @@ interface Pair {
   key: string;
   /** シナリオの文とテストの中身の印。 */
   mark: string;
+  /** テストのファイル全体の印。補助の関数が変わったのに気づくため。 */
+  file: string;
   at?: { file: string; from: number; body: string };
 }
 interface Break {
@@ -29,17 +30,19 @@ interface Break {
   what: string;
   patch: string;
   caught: boolean;
+  /** 落ちた組。テストを直したら、もう一度試す。 */
+  hit: string[];
   /** 見逃してよいとした理由。 */
   let?: string;
 }
 interface Proof {
   /** 読んだ結果。`no` は、合っていないと言われた訳。 */
-  read: Record<string, { mark: string; no?: string }>;
+  read: Record<string, { mark: string; no?: string; file: string }>;
   /** 落ちるのを見た、その時の印。 */
   fell: Record<string, string>;
   breaks: Break[];
   /** 最後に出した一覧。答えの番号はこれを指す。 */
-  asked: { key: string; mark: string }[];
+  asked: { key: string; mark: string; file: string }[];
 }
 const fileOf = (t: Tower, epic: string) => join(t.store, "proof", `${epic}.json`);
 const load = (t: Tower, epic: string): Proof =>
@@ -57,11 +60,12 @@ function pairsOf(sides: Side[]): Pair[] {
     return dutiesOf([side]).flatMap((duty) => {
       const was = side.before.scenarios.find((s) => s.id === duty.scenario.id);
       return duty.tests.flatMap((test) => {
-        const old = was && textOf(was) === textOf(duty.scenario) && was.tests.some((t) => labelOf(t) === labelOf(test) && t.places.includes(duty.place));
+        const old = was && textOf(was) === textOf(duty.scenario) && was.tests.some((t) => labelOf(t) === labelOf(test) && t.place === duty.place);
         const at = bodies(test);
         if (old && !files.has(at?.file ?? test.file)) return [];
-        const mark = createHash("sha256").update(`${textOf(duty.scenario)}\0${at?.body ?? ""}`).digest("hex").slice(0, 16);
-        return [{ side, duty, test, mark, key: `${side.project.name} ${duty.scenario.id} ${duty.place} ${labelOf(test)}`, ...(at ? { at } : {}) }];
+        const whole = join(side.dir, at?.file ?? test.file);
+        const mark = digest(textOf(duty.scenario), at?.body ?? "");
+        return [{ side, duty, test, mark, file: existsSync(whole) ? digest(readFileSync(whole, "utf8")) : "", key: `${side.project.name} ${duty.scenario.id} ${duty.place} ${labelOf(test)}`, ...(at ? { at } : {}) }];
       });
     });
   });
@@ -77,23 +81,21 @@ export function proofGaps(t: Tower, epic: string, sides: Side[]): string[] {
   if (unread.length) gaps.push(`テストがシナリオの通りかを、書いた AI とは別の AI が読んでいません: ${unread.length} 組（cupola read）`);
   for (const x of pairs) if (p.read[x.key]?.mark === x.mark && p.read[x.key]!.no) gaps.push(`${x.duty.scenario.id}（${x.duty.place}）のテスト ${labelOf(x.test)} が、シナリオと合っていません: ${p.read[x.key]!.no}`);
   p.breaks.forEach((b, i) => {
-    if (!b.caught && !b.let) gaps.push(`壊し方 ${i + 1}「${b.what}」（${b.place}）を、つないだテストが見逃しました。テストを直して cupola break --again、製品の動きが変わらない壊し方だったなら cupola break --let ${i + 1} "<訳>"`);
+    if (!b.caught && !b.let) gaps.push(`壊し方 ${i + 1}「${b.what}」（${b.place}）を、つないだテストが見逃しました。テストを直して cupola break --again。動きが変わらないか、約束していない動きだったなら cupola break --let ${i + 1} "<訳>"`);
   });
-  const fell = (x: Pair) => p.fell[x.key] === x.mark;
-  const scenarios = [...new Set(pairs.map((x) => x.duty.scenario.id))].filter((id) => !pairs.some((x) => x.duty.scenario.id === id && fell(x)));
-  const places = [...new Set(pairs.map((x) => x.duty.place))].filter((id) => !pairs.some((x) => x.duty.place === id && fell(x)));
-  if (places.length) gaps.push(`わざと壊して、テストが落ちるのを見ていない場所: ${some(places)}（cupola break）`);
-  if (scenarios.length) gaps.push(`一度も落ちるのを見ていないシナリオ: ${some(scenarios)}（cupola break）`);
+  const never = pairs.filter((x) => p.fell[x.key] !== x.mark);
+  if (never.length) gaps.push(`わざと壊して、テストが落ちるのを見ていない組: ${[...Map.groupBy(never, (x) => x.duty.place)].map(([place, xs]) => `${place}（${[...new Set(xs.map((x) => x.duty.scenario.id))].join("、")}）`).join("、")}（cupola break）`);
   return gaps;
 }
 
 // ---- 読む
 
-export function askRead(t: Tower, l: Look, guide: string, say: Say): void {
+export function askRead(t: Tower, l: Look, all: boolean, guide: string, say: Say): void {
   const p = load(t, l.name);
-  const pairs = pairsOf(l.sides).filter((x) => p.read[x.key]?.mark !== x.mark);
-  if (pairs.length === 0) return say("読んでいない組はありません");
-  p.asked = pairs.map(({ key, mark }) => ({ key, mark }));
+  const pairs = pairsOf(l.sides).filter((x) => all || p.read[x.key]?.mark !== x.mark);
+  if (pairs.length === 0) return say("読んでいない組はありません（全部を出すなら --all）");
+  pairs.sort((a, b) => a.duty.scenario.id.localeCompare(b.duty.scenario.id));
+  p.asked = pairs.map(({ key, mark, file }) => ({ key, mark, file }));
   save(t, l.name, p);
   say(guide.trim());
   for (const s of l.sides) say(`\n${s.project.name}: ${s.dir}`);
@@ -118,7 +120,7 @@ export function takeRead(t: Tower, epic: string, answer: string, say: Say): void
     if (!asked) throw new Stop(`「番号 合う」か「番号 違う 訳」で書いてください: ${line}`);
     if (m[2] === "違う" && !m[3]) throw new Stop(`何が違うかを書いてください: ${line}`);
     if (m[2] === "違う") no++;
-    p.read[asked.key] = { mark: asked.mark, ...(m[2] === "違う" ? { no: m[3]! } : {}) };
+    p.read[asked.key] = { mark: asked.mark, file: asked.file, ...(m[2] === "違う" ? { no: m[3]! } : {}) };
   }
   save(t, epic, p);
   const rest = p.asked.filter((a) => p.read[a.key]?.mark !== a.mark).length;
@@ -128,27 +130,30 @@ export function takeRead(t: Tower, epic: string, answer: string, say: Say): void
 // ---- 壊す
 
 /** 今の壊した中身でテストを流し、つないだテストが落ちたかを見る。 */
-function tryBreak(p: Proof, side: Side, pairs: Pair[], place: string, say: Say): boolean {
+function tryBreak(p: Proof, side: Side, pairs: Pair[], place: string, say: Say): { caught: boolean; hit: string[] } {
   const r = runTests(side);
   const ran = r.ran ?? [];
   if (!ran.some((x) => x.status === "passed"))
     throw new Stop(`通ったテストが一つもありません。動かなくなる壊し方（文法の間違いなど）では、何も分かりません\n${r.out.split("\n").slice(-12).join("\n")}`);
   const bodies = bodiesOf(side.dir, side.now.scenarios);
   const down = dutiesOf([side]).flatMap((d) => d.tests.filter((x) => verdict(x, bodies(x)?.body ?? "", ran)?.kind === "failed").map((x) => ({ d, x })));
+  const hit: string[] = [];
   for (const { d, x } of down) {
     const pair = pairs.find((o) => o.side === side && o.duty.scenario.id === d.scenario.id && o.duty.place === d.place && labelOf(o.test) === labelOf(x));
-    if (pair) p.fell[pair.key] = pair.mark;
+    if (!pair) continue;
+    p.fell[pair.key] = pair.mark;
+    hit.push(pair.key);
   }
   const here = [...new Set(down.filter(({ d }) => d.place === place).map(({ d }) => d.scenario.id))];
   const there = [...new Set(down.filter(({ d }) => d.place !== place).map(({ d }) => `${d.scenario.id}（${d.place}）`))];
   const others = ran.filter((x) => x.status === "failed").length;
   say(here.length ? `✓ ${place} のテストが落ちました: ${some(here)}` : `✗ ${place} につないだテストは、どれも落ちません${others ? `（ほかで落ちたテスト: ${others} 件）` : ""}`);
-  if (there.length) say(`  ほかの場所でも: ${some(there)}`);
-  return here.length > 0;
+  if (there.length) say(`  ほかの場所でも（その場所の分に数えます）: ${some(there)}`);
+  return { caught: here.length > 0, hit };
 }
 
 /** テストの通ったコミットからの差分を、壊し方として試し、元に戻す。 */
-export function breakIt(t: Tower, l: Look, place: string, what: string, say: Say): void {
+export function breakIt(t: Tower, l: Look, place: string, what: string, say: Say): boolean {
   const side = l.sides.find((s) => s.now.places.some((p) => p.id === place));
   if (!side) throw new Stop(`場所 ${place} がありません。場所の id は ${l.sides.flatMap((s) => s.now.places.map((p) => p.id)).join("、")}`);
   const files = changedSince(side.dir);
@@ -158,19 +163,24 @@ export function breakIt(t: Tower, l: Look, place: string, what: string, say: Say
   const tests = new Set(side.now.scenarios.flatMap((s) => s.tests.map((x) => x.file)));
   const wrong = files.filter((f) => /^\.(ael|cupola)\//.test(f) || tests.has(f) || !gitOk(side.dir, "ls-files", "--error-unmatch", f));
   if (wrong.length) throw new Stop(`壊すのは、もうある製品のコードだけです: ${wrong.join("、")}`);
-  const patch = `${git(side.dir, "diff", "--relative")}\n`;
+  // git() は終わりの空行を落とすので、使わない。
+  const patch = run("git", ["diff", "--relative"], side.dir).out;
   const p = load(t, l.name);
   try {
-    const caught = tryBreak(p, side, pairs, place, say);
-    p.breaks.push({ project: side.project.name, place, what, patch, caught });
+    const { caught, hit } = tryBreak(p, side, pairs, place, say);
+    const one = { project: side.project.name, place, what, patch, caught, hit };
+    const old = p.breaks.findIndex((b) => b.place === place && (b.what === what || b.patch === patch));
+    if (old < 0) p.breaks.push(one);
+    else p.breaks[old] = one;
     save(t, l.name, p);
-    if (!caught) say(`  壊し方 ${p.breaks.length} として覚えました`);
+    if (!caught) say(`  壊し方 ${p.breaks.indexOf(one) + 1} として覚えました`);
     const code = codeOf(side.dir, [place]).found.map((f) => f.file);
     if (code.length && !files.some((f) => code.includes(f))) say(`  壊したファイルは、${place} につないだコードの外です（${files.join("、")}）。部品なら、場所の code に足してください`);
+    return caught;
   } finally {
     git(side.dir, "checkout", "--", ...files);
+    say("  壊した所は元に戻しました");
   }
-  say("  壊した所は元に戻しました");
 }
 const changedSince = (dir: string) => git(dir, "status", "--porcelain", "--no-renames", "--", ".").split("\n").filter(Boolean).map((l) => l.slice(3)).map((f) => strip(dir, f));
 /** git status は、リポジトリの根からの道で言う。 */
@@ -179,30 +189,37 @@ const strip = (dir: string, f: string) => {
   return f.startsWith(prefix) ? f.slice(prefix.length) : f;
 };
 
-/** 見逃した壊し方を、直したテストでもう一度試す。 */
-export function breakAgain(t: Tower, l: Look, say: Say): void {
+/** 見逃した壊し方と、直したテストが前に落ちた壊し方を、もう一度試す。 */
+export function breakAgain(t: Tower, l: Look, say: Say): boolean {
   if (l.sides.some((x) => changedSince(x.dir).length) || lastRun(l.tower, l.name, l.sides, true) !== "通った") throw new Stop("直した中身をコミットし、cupola test を通してからにしてください");
   const p = load(t, l.name);
   const pairs = pairsOf(l.sides);
-  const open = p.breaks.filter((b) => !b.caught && !b.let);
-  if (open.length === 0) return say("見逃した壊し方はありません");
-  for (const b of open) {
-    const side = l.sides.find((s) => s.project.name === b.project)!;
-    say(`壊し方 ${p.breaks.indexOf(b) + 1}「${b.what}」`);
+  const stale = (key: string) => pairs.some((x) => x.key === key && p.fell[key] !== x.mark);
+  let ok = true;
+  let tried = 0;
+  for (const b of p.breaks) {
+    if (b.let || (b.caught && !b.hit.some(stale))) continue;
+    const side = l.sides.find((s) => s.project.name === b.project);
+    if (!side) continue;
+    tried++;
+    say(`壊し方 ${p.breaks.indexOf(b) + 1}「${b.what}」（${b.place}）`);
     const file = join(dirname(fileOf(t, l.name)), "patch");
     writeFileSync(file, b.patch);
-    const r = run("git", ["apply", file], side.dir);
-    if (r.code !== 0) {
-      say(`✗ 今のコードには当てられません。同じ壊し方を手でして cupola break し、これは --let にしてください`);
+    if (run("git", ["apply", file], side.dir).code !== 0) {
+      ok = false;
+      say(`✗ 今のコードには当てられません。同じように壊して、同じ場所と同じ説明で cupola break を打てば、置き換わります`);
       continue;
     }
     try {
-      b.caught = tryBreak(p, side, pairs, b.place, say);
+      Object.assign(b, tryBreak(p, side, pairs, b.place, say));
+      ok &&= b.caught;
     } finally {
       git(side.dir, "checkout", "--", ...changedSince(side.dir));
     }
     save(t, l.name, p);
   }
+  if (tried === 0) say("もう一度試す壊し方はありません");
+  return ok;
 }
 
 export function letBreak(t: Tower, epic: string, number: number, why: string, say: Say): void {
@@ -213,5 +230,12 @@ export function letBreak(t: Tower, epic: string, number: number, why: string, sa
   save(t, epic, p);
   say(`壊し方 ${number} は、見逃してよいことにしました: ${why}`);
 }
-/** 人に一行で知らせる、見逃してよいとした壊し方。 */
-export const letOnes = (t: Tower, epic: string) => load(t, epic).breaks.filter((b) => b.let).map((b) => `見逃してよいとした壊し方: ${b.what}（${b.let}）`);
+/** 止めはしないが、知らせること。 */
+export function proofTells(t: Tower, epic: string, sides: Side[]): string[] {
+  const p = load(t, epic);
+  const moved = [...new Set(pairsOf(sides).filter((x) => p.read[x.key]?.mark === x.mark && p.read[x.key]!.file !== x.file).map((x) => x.at?.file ?? x.test.file))];
+  return [
+    ...(moved.length ? [`別の AI が読んだ後で、テストのファイルのほかの所が変わっています（${moved.join("、")}）。いくつものテストが使う補助を変えたなら、cupola read --all で全部を読み直してもらってください`] : []),
+    ...p.breaks.filter((b) => b.let).map((b) => `見逃してよいとした壊し方: ${b.what}（${b.let}）`),
+  ];
+}
