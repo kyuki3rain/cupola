@@ -21,10 +21,15 @@
 要るもの: Node.js 22.18 以上、git、[AEL](https://ael.sh) 0.3.0（`curl -fsSL https://ael.sh | sh`。Quintael を入れたリポジトリなら、その中の AEL を使う）。
 
 ```sh
-npm install -g ./kyuki3rain-cupola-0.5.0-alpha.0.tgz
+git clone -b rebuild-0.5 https://github.com/kyuki3rain/cupola.git cupola-0.5
+cd cupola-0.5
+npm ci               # ビルドもここで済む
+npm link             # どこでも cupola と打てるようにする
 cd <リポジトリ>
 cupola init
 ```
+
+新しくする時は、`cupola-0.5` で `git pull && npm ci` を打つ。スキルも変わっていれば、使うリポジトリで `cupola init` をもう一度打つ（設定はそのまま残る）。外す時は `npm rm -g @kyuki3rain/cupola`。
 
 `init` が置くもの: `.cupola/config.yaml`（見るプロジェクトの一覧）、スキル（`.claude/skills/cupola/`）、人の発言を記録するフック（`.claude/settings.json`）。`config.yaml` に、プロジェクトとテストのコマンド（報告を `$CUPOLA_REPORT` に書くもの）を書いてコミットし、Claude Code を開き直して「〜したい」と言えば始まる。
 
@@ -50,10 +55,9 @@ cupola init
 ## 開発
 
 ```sh
-npm install
+npm ci
 npm test            # AEL が PATH に要る
 npm run typecheck
-npm pack            # 配る形にする
 ```
 
 | ファイル | 中身 |
