@@ -197,7 +197,7 @@ test("検査待ちの間に起きたことで、頼まれていないものを�
   git(other, "push", "-qf", "origin", `${was}:epic/38-full`);
   // PR が閉じられた
   change((x) => (x["me/web"].items[0].state = "closed"));
-  refuses(["merge"], /PR が閉じられたので、何も入れていません/);
+  refuses(["merge"], /PR が閉じられたので、入れていません/);
   refuses(["merge", "やっぱり入れて"], /今の中身を見る前の言葉|もう一度聞いて/);
   assert.equal(merged(), 0);
   // 落ちた検査は、待っても済まない
@@ -214,6 +214,22 @@ test("検査待ちの間に起きたことで、頼まれていないものを�
   assert.match(ok(["merge"]), /tower\/pull\/39 → main\n片付けました[\s\S]*ケースを閉じました/);
   assert.ok(!existsSync(tree) && existsSync(join(tower, ".cupola/epics/38-full/epic.md")));
   refuses(["epic", "38", "full", "web"], /もうマージ済みです/);
+
+  // 列に並べて、後で入れるサービス
+  ok(["case"], "# 二つ目\n");
+  const id = String(hub()["me/tower"].items.at(-1).number);
+  make(id, "queue");
+  change((x) => (x["me/web"].queue = true));
+  say("これもマージして");
+  refuses(["merge", "これもマージして"], /頼みましたが、まだ main に入っていません/);
+  assert.match(ok(["status"]), /「これもマージして」と言われています[\s\S]*前に打った時: 頼みましたが[\s\S]*もう入ったリポジトリ: .*tower/);
+  assert.equal(hub()["me/web"].items.length, 3);
+  change((x) => delete x["me/web"].queue);
+  const head = git(web, "rev-parse", `epic/${id}-queue`).trim();
+  spawnSync(here("./fake/gh"), ["api", "--method", "PUT", "repos/me/web/pulls/3/merge", "--input", "-"], { input: JSON.stringify({ sha: head, merge_method: "merge", commit_title: "x", commit_message: "" }), env: process.env });
+  assert.match(ok(["merge"]), /片付けました/);
+  assert.equal(hub()["me/web"].items.length, 3, "入った後に、空の PR を作らない");
+  assert.equal(git(web, "rev-parse", "main"), git(web, "rev-parse", "origin/main"));
 });
 
 test("手元だけの時も、ベースブランチの外には入れず、途中からやり直せる", () => {
@@ -223,16 +239,27 @@ test("手元だけの時も、ベースブランチの外には入れず、途�
   assert.match(ok(["status"]), /ケース 1「字を大きく」 まだ始めていません/, "断られた後に、作りかけが残らない");
   const { tree } = make("1", "big");
   say("入れて");
-  // コミットされていないファイルとぶつかって、web だけ入らない
   put(web, { "big.css": "人の書きかけ\n" });
+  assert.match(cupola(["merge", "入れて"]).out, /git に入れていない同じ名前のファイルがあります.*big\.css/, "片方だけ入る前に気づく");
+  assert.equal(read(web, "big.css"), "人の書きかけ\n");
+  spawnSync("rm", [join(web, "big.css")]);
+  // web だけ、フックに断られた
+  const hook = join(web, ".git/hooks/pre-merge-commit");
+  writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   assert.match(cupola(["merge", "入れて"]).out, /マージしました: .*tower → main[\s\S]*web の main にマージできません/);
-  assert.match(ok(["status"]), /「入れて」と言われています/);
+  assert.match(ok(["status"]), /「入れて」と言われています[\s\S]*もう入ったリポジトリ: .*tower/);
+  spawnSync("rm", [hook]);
   git(web, "switch", "-qc", "wip");
   assert.match(cupola(["merge"]).out, /main ではなく wip にいます/);
   assert.ok(existsSync(tree));
-  spawnSync("rm", [join(web, "big.css")]);
   git(web, "switch", "-q", "main");
-  assert.match(ok(["merge"]), /web → main\n片付けました/);
+  // 残りの main が進んでも、取り込んで確かめれば、同じ言葉で続けられる
+  put(web, { "other.txt": "1\n" });
+  commit(web);
+  assert.match(cupola(["merge"]).out, /main が先へ進んでいます/);
+  git(join(tree, "web"), "merge", "-q", "--no-edit", "main");
+  ok(["test"]);
+  assert.match(ok(["merge", "入れて"]), /web → main\n片付けました/);
   assert.match(git(web, "show", "main:big.css"), /20px/);
 });
 
@@ -246,5 +273,5 @@ test("約束と違う答えと、断られた訳を、そのまま言う", () =>
   refuses(() => commandCases(`node ${SAMPLE} /nonexistent.json`, ".").read("9"), /9 がありません/);
   assert.equal(commandPulls(says("null"), ".", ".").read({ branch: "b", base: "main" }), undefined);
   assert.deepEqual(["https://github.com/a/b.git", "git@github.com:a/b", "ssh://git@github.com/a/b.c/"].map(slugOf), ["a/b", "a/b", "a/b.c"]);
-  assert.deepEqual(["https://github.com/a/b.git", "git@github-me:a/b", "git@ghe.corp.example:a/b.git", "https://me@ghe.corp.example/a/b"].map(hostOf), [undefined, undefined, "ghe.corp.example", "ghe.corp.example"]);
+  assert.deepEqual(["https://github.com/a/b.git", "git@no-such-alias:a/b", "/srv/a/b.git", "git@ghe.corp.example:a/b.git", "https://me@ghe.corp.example/a/b"].map(hostOf), [undefined, "no-such-alias", "", "ghe.corp.example", "ghe.corp.example"]);
 });

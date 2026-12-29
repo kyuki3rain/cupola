@@ -2,11 +2,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkModel, codeOf, labelOf, type Decision, EMPTY, type Model, readModel, readModelAt } from "./ael.ts";
+import { isIn } from "./desks.ts";
 import { type Epic, type Handover, isTouched, type Item, markOf, type Move, movesOf, parseEpic, parseHandover, plain, textOf } from "./formats.ts";
 import { git, gitOk, run, Stop } from "./run.ts";
 import { proofGaps, proofTells } from "./proof.ts";
 import { dutiesOf, lastRun } from "./tests.ts";
-import { forkOf, homeOf, isOpen, isOurs, notOurs, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
+import { branchOf, forkOf, homeOf, isOpen, isOurs, notOurs, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
 import { isDoc, isImport, isTest, looseOf } from "./where.ts";
 import { saidIn, wordsOf } from "./words.ts";
 
@@ -150,7 +151,7 @@ export function look(t: Tower, name: string): Look {
   return result("仕上げる", [
     ...proofGaps(t, name, sides),
     ...(h?.later ?? []).filter((l) => !l.done).map((l) => `後で直すこと: ${l.text}`),
-    ...mergeGaps(t, reposOf(t, tree, sides)),
+    ...mergeGaps(name, reposOf(t, tree, sides)),
   ]);
 }
 
@@ -167,18 +168,24 @@ export const reposOf = (t: Tower, tree: string, sides: Side[]): Repo[] => [
   ...sides.filter((s) => !isOurs(t, s.project)).map((s) => ({ home: homeOf(t, s.project), at: s.dir, base: s.project.base, pulls: s.project.pulls ?? t.pulls })),
 ];
 
-/** マージできない訳。人に聞く前に分かるように、仕上げの段で見る。 */
-export function mergeGaps(t: Tower, repos: Repo[]): string[] {
+/** マージできない訳。人に聞く前に分かるように、仕上げの段で見る。もう入ったリポジトリは見ない。 */
+function mergeGaps(name: string, repos: Repo[]): string[] {
   const dirty = (dir: string, ...more: string[]) => git(dir, "status", "--porcelain", ...more).split("\n").filter(Boolean).map((l) => l.slice(3));
-  return repos.flatMap(({ home, at, base }) => {
+  return repos.flatMap((r) => {
+    const { home, at, base } = r;
     const mine = dirty(at);
+    const gaps = mine.length ? [`エピックにコミットしていない変更があります（${at}）: ${mine.join("、")}`] : [];
+    if (isIn(r, branchOf(name))) return gaps;
     const theirs = dirty(home, "--untracked-files=no");
+    const loose = new Set(git(home, "ls-files", "--others", "--full-name").split("\n"));
+    const hit = git(home, "diff", "--name-only", "--no-renames", "--diff-filter=A", `${base}...${branchOf(name)}`).split("\n").filter((f) => f && loose.has(f));
     const on = git(home, "branch", "--show-current");
     return [
-      ...(mine.length ? [`エピックにコミットしていない変更があります（${at}）: ${mine.join("、")}`] : []),
+      ...gaps,
       ...(gitOk(at, "merge-base", "--is-ancestor", base, "HEAD") ? [] : [`${base} が先へ進んでいます。${at} に ${base} をマージし、cupola test を通してください`]),
       ...(on === base ? [] : [`${home} が ${base} ではなく ${on || "枝の無い所"} にいます`]),
       ...(theirs.length ? [`${home} の ${base} に、コミットしていない変更があります。人のものなら、どうするかを聞いてください: ${theirs.join("、")}`] : []),
+      ...(hit.length ? [`${home} に、git に入れていない同じ名前のファイルがあります。人のものなら、どうするかを聞いてください: ${hit.join("、")}`] : []),
     ];
   });
 }

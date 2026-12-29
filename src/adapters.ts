@@ -45,7 +45,7 @@ export interface Pull {
 export interface Pulls {
   /** その枝を、そのベースブランチに入れる頼み。無ければ undefined。 */
   read(ask: { branch: string; base: string }): Pull | undefined;
-  /** 作る。もう開いていれば、題名と本文を新しくする。`head` は、今送った先頭。 */
+  /** 作る。もう開いていれば、題名と本文を新しくする。その `head` でもう入っていれば、それを返す。`head` は、今送った先頭。 */
   open(ask: { branch: string; base: string; head: string; title: string; body: string }): Pull;
   /** 先頭が `head` のままなら、ベースブランチに入れる。変わっていれば断る。 */
   merge(ask: { branch: string; base: string; head: string; message: string }): void;
@@ -122,10 +122,11 @@ export function commandPulls(command: string, cwd: string, repo: string): Pulls 
 
 /** https、ssh、`host:owner/name` のどれからでも、owner/name を取る。 */
 export const slugOf = (url: string) => /[:/]([^/:]+\/[^/]+?)(?:\.git)?\/?$/.exec(url.trim())?.[1];
-/** 社内の GitHub なら、その住所。github.com と、ssh の設定で付けた短い名前なら無い。 */
+/** 社内の GitHub なら、その住所。github.com なら undefined、手元のフォルダなら空。ssh の設定で付けた短い名前は、元の名前に戻す。 */
 export function hostOf(url: string): string | undefined {
-  const host = /^(?:\w+:\/\/)?(?:[^@/]+@)?([^:/]+)/.exec(url.trim())?.[1]?.toLowerCase() ?? "";
-  return !host.includes(".") || /(^|\.)github\.com$/.test(host) ? undefined : host;
+  let host = /^(?:\w+:\/\/)?(?:[^@/]+@)?([^:/]+)/.exec(url.trim())?.[1]?.toLowerCase() ?? "";
+  if (/^[\w-]+$/.test(host)) host = /^hostname (.+)$/m.exec(spawnSync("ssh", ["-G", "--", host], { encoding: "utf8" }).stdout ?? "")?.[1]?.toLowerCase() ?? host;
+  return /(^|\.)github\.com$/.test(host) ? undefined : host;
 }
 /** 番号の付いた断り。 */
 class Said extends Refused {
@@ -136,7 +137,7 @@ function github(cwd: string) {
   const origin = originOf(cwd);
   const slug = slugOf(origin);
   const host = hostOf(origin);
-  if (!slug) throw new Refused(`${cwd} の origin から、GitHub のリポジトリが分かりません`);
+  if (!slug || host === "") throw new Refused(`${cwd} の origin から、GitHub のリポジトリが分かりません`);
   const api = <T>(method: string, path: string, body?: Json): T => {
     const args = ["api", "--method", method, `repos/${slug}${path}`, ...(host ? ["--hostname", host] : []), ...(body ? ["--input", "-"] : [])];
     const r = spawnSync("gh", args, { cwd, encoding: "utf8", input: body ? JSON.stringify(body) : "", maxBuffer: 1 << 28 });
@@ -216,6 +217,7 @@ interface PullJson {
   mergeable_state?: string;
   updated_at?: string;
   head: { sha: string };
+  base: { sha: string };
 }
 /** 道具が書く所。この外に人が書いたものは残す。 */
 const PART = /<!-- cupola -->[\s\S]*<!-- \/cupola -->/;
@@ -223,21 +225,33 @@ export function githubPulls(cwd: string): Pulls {
   const { slug, api } = github(cwd);
   const find = (branch: string, base: string): PullJson | undefined => {
     const some = api<PullJson[]>("GET", `/pulls?state=all&base=${encodeURIComponent(base)}&head=${encodeURIComponent(`${slug.split("/")[0]}:${branch}`)}`);
-    const one = some.find((p) => p.state === "open") ?? some.find((p) => p.merged_at) ?? some[0];
+    // 新しい順に返る。
+    const one = some.find((p) => p.state === "open") ?? some[0];
     return one && api<PullJson>("GET", `/pulls/${one.number}`);
+  };
+  /** 流れを読む権限が無いトークンもある。その時は、見えている検査だけで決める。 */
+  const flowsAt = (at: string): { name: string; status: string }[] => {
+    try {
+      return api<{ workflow_runs: { name: string; status: string }[] }>("GET", `/actions/runs?head_sha=${at}&per_page=100`).workflow_runs;
+    } catch (e) {
+      if (e instanceof Said && (e.status === 403 || e.status === 404)) return [];
+      throw e;
+    }
   };
   const blockedBy = (p: PullJson): Pick<Pull, "blocked" | "wait"> => {
     const at = p.head.sha;
     const runs = api<{ check_runs: { name: string; status: string; conclusion: string | null }[] }>("GET", `/commits/${at}/check-runs?per_page=100`).check_runs;
     const old = api<{ statuses: { context: string; state: string }[] }>("GET", `/commits/${at}/status`).statuses;
     // 前の仕事を待つ仕事は、始まるまで check run に出ない。流れ全体で見る。
-    const flows = api<{ workflow_runs: { name: string; status: string }[] }>("GET", `/actions/runs?head_sha=${at}&per_page=100`).workflow_runs;
+    const flows = flowsAt(at);
     const fell = [...runs.filter((r) => ["failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"].includes(r.conclusion ?? "")).map((r) => r.name), ...old.filter((s) => ["failure", "error"].includes(s.state)).map((s) => s.context)];
     if (fell.length) return { blocked: `検査が通っていません: ${fell.join("、")}` };
     const going = [...runs.filter((r) => r.status !== "completed").map((r) => r.name), ...old.filter((s) => s.state === "pending").map((s) => s.context), ...flows.filter((f) => f.status !== "completed").map((f) => f.name)];
     if (going.length) return { blocked: `検査が終わっていません: ${[...new Set(going)].join("、")}`, wait: true };
-    // 送った直後は、検査がまだ並んでいない。
-    const checks = () => spawnSync("git", ["ls-tree", "--name-only", at, ".github/workflows/"], { cwd, encoding: "utf8" }).stdout.trim() !== "";
+    // 送った直後は、検査がまだ並んでいない。Actions の設定があるか、ベースブランチで何か流れていれば、少し待つ。
+    const checks = () =>
+      spawnSync("git", ["ls-tree", "--name-only", at, ".github/workflows/"], { cwd, encoding: "utf8" }).stdout.trim() !== "" ||
+      (runs.length + old.length === 0 && api<{ total_count: number }>("GET", `/commits/${p.base.sha}/check-runs?per_page=1`).total_count + api<{ statuses: unknown[] }>("GET", `/commits/${p.base.sha}/status`).statuses.length > 0);
     if (flows.length === 0 && Date.now() - Date.parse(p.updated_at ?? "") < 60_000 && checks()) return { blocked: "検査が始まるのを待っています", wait: true };
     if (p.draft) return { blocked: "下書きのままです" };
     if (p.mergeable_state === "dirty") return { blocked: "ベースブランチとぶつかっています" };
@@ -263,6 +277,8 @@ export function githubPulls(cwd: string): Pulls {
     open: ({ branch, base, head, title, body }) => {
       const part = `<!-- cupola -->\n${body.trim()}\n<!-- /cupola -->`;
       const p = find(branch, base);
+      // 見ている間に入ったなら、もう一つ作らない。
+      if (p?.merged_at && p.head.sha === head) return told(p);
       if (p?.state !== "open") return told(api<PullJson>("POST", "/pulls", { title, head: branch, base, body: part }), head);
       const was = (p.body ?? "").replaceAll("\r\n", "\n");
       const now = PART.test(was) ? was.replace(PART, () => part) : `${part}\n\n${was}`.trim();
@@ -279,7 +295,7 @@ export function githubPulls(cwd: string): Pulls {
           return void api("PUT", `/pulls/${p.number}/merge`, { sha: head, merge_method: how, ...(how === "rebase" ? {} : { commit_title: `${title} (#${p.number})`, commit_message: rest.join("\n").trim() }) });
         } catch (e) {
           // ブランチの決まりで、そのやり方だけが禁じられていることがある。
-          if (!(e instanceof Said && e.status === 405) || n === ways.length - 1) throw e;
+          if (!(e instanceof Said && e.status === 405 && /merge commit|squash|rebase|linear/i.test(e.message)) || n === ways.length - 1) throw e;
         }
     },
   };

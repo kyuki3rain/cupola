@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { type Case, type Cases, isCaseId, type Pull, Refused, titleIn } from "./adapters.ts";
 import { ael, labelOf, readModel } from "./ael.ts";
 import { caseDir, casesOf, type Desk, deskOf, hasLanded, isIn, isWithin, LOCAL, localCases, solvedAt } from "./desks.ts";
-import { doubled, type Look, epicFile, look, mergeGaps, type Repo, reposOf, STAGES } from "./epic.ts";
+import { doubled, type Look, epicFile, look, type Repo, reposOf, STAGES } from "./epic.ts";
 import { linesOf, markOf, parseHandover, type Scenario, isTouched, titleOf, withAgreement, withoutAgreement } from "./formats.ts";
 import { git, gitOk, run, shell, Stop, tail } from "./run.ts";
 import { askRead } from "./proof.ts";
@@ -12,6 +12,7 @@ import { changeOf, digest, dutiesOf, type Reach, remember, runAll } from "./test
 import {
   addTree,
   branchOf,
+  forkOf,
   hasBranch,
   homeOf,
   isOpen,
@@ -236,7 +237,7 @@ export function openEpic(t: Tower, number: string, short: string | undefined, na
   } else if (targets.some((n) => !written.includes(n)) && t.projects.length > 1)
     writeFileSync(doc, before.replace(/^- 対象[:：].*$/m, `- 対象: ${targets.join(", ")}`));
   for (const p of projects) openProject(t, epic, p, "epic", fresh, say);
-  if (!timesOf(t, epic).opened) setTimes(t, epic, { opened: new Date().toISOString() });
+  if (!before || !timesOf(t, epic).opened) setTimes(t, epic, { opened: new Date().toISOString() });
   say(`エピック ${epic}: ${tree}`);
   for (const p of projects) say(`  ${p.name}: ${placeOf(t, tree, p)}`);
 }
@@ -473,32 +474,25 @@ export function testAll(t: Tower, say: Say): boolean {
 // ---- 届ける
 
 const tipOf = (r: Repo, epic: string) => git(r.home, "rev-parse", branchOf(epic));
-const same = (heads: string[] | undefined, now: string[]) => heads !== undefined && now.every((h) => heads.includes(h));
+const tipsOf = (t: Tower, epic: string, l: Look) => reposOf(t, l.tree, l.sides).map((r) => tipOf(r, epic));
 
-/**
- * 今どこまで来たかと、次にすること。手元の git だけで見る。
- * 一部のリポジトリだけ入った後は、入った側の差が消えて段を計算できないので、直す所が無かった時の先頭と比べる。
- */
+/** 今どこまで来たかと、次にすること。手元の git だけで見る。 */
 function progress(t: Tower, epic: string, l: Look): { lines: string[]; ok: boolean } {
   const head = `${epic}「${l.epic.title}」`;
-  const repos = reposOf(t, l.tree, l.sides);
-  const left = repos.filter((r) => !isIn(r, branchOf(epic)));
-  if (left.length === 0 && hasLanded(t, epic)) return { lines: [`${head} マージ済みです。cupola merge で片付きます（言葉は要りません）`], ok: true };
-  noteReady(t, epic, l);
-  const { go, ready } = timesOf(t, epic);
-  const tips = left.map((r) => tipOf(r, epic));
-  if (go && same(go.heads, tips) && !stopped(t, go.at)) return { lines: [`${head} 「${go.words}」と言われています。中身を変えずに、もう一度 cupola merge（言葉は要りません）`], ok: true };
-  if (left.length && left.length < repos.length && same(ready, tips))
-    return { lines: [`${head} 一部のリポジトリだけ入っています。残り（${left.map((r) => r.home).join("、")}）を入れてよいと人に言われたら、その言葉で cupola merge`], ok: true };
-  return { lines: report(l), ok: l.todo.length === 0 };
+  const repos = reposOf(t, l.tree, l.sides).map((r) => ({ ...r, in: isIn(r, branchOf(epic)), had: tipOf(r, epic) !== forkOf(r.at, r.base) }));
+  if (hasLanded(t, epic) && repos.every((r) => r.in)) return { lines: [`${head} マージ済みです。cupola merge で片付きます（言葉は要りません）`], ok: true };
+  const some = repos.filter((r) => r.in && r.had).map((r) => `・もう入ったリポジトリ: ${r.home}`);
+  const go = goOn(t, epic, l);
+  if (!go) return { lines: [...report(l), ...some], ok: l.todo.length === 0 };
+  return { lines: [`${head} 「${go.words}」と言われています。中身を変えずに、もう一度 cupola merge（言葉は要りません）`, ...(go.stuck ?? []).map((x) => `・前に打った時: ${x}`), ...some], ok: true };
 }
-/** 直す所が無い時の、枝の先頭を覚える。 */
-function noteReady(t: Tower, epic: string, l: Look): void {
-  const times = timesOf(t, epic);
-  if (l.stage !== "仕上げる" || l.todo.length || times.shown?.of !== shownOf(l)) return;
-  setTimes(t, epic, { ...times, ready: reposOf(t, l.tree, l.sides).map((r) => tipOf(r, epic)) });
+/** 直す所が無く、人に見せた中身のままか。 */
+const isSeen = (t: Tower, epic: string, l: Look) => l.stage === "仕上げる" && l.todo.length === 0 && timesOf(t, epic).shown?.of === shownOf(l);
+/** 前に言われた「入れて」が、まだ使えるか。その後で中身が変わるか、止める言葉があれば使えない。 */
+function goOn(t: Tower, epic: string, l: Look) {
+  const { go } = timesOf(t, epic);
+  return go && isSeen(t, epic, l) && go.heads.join() === tipsOf(t, epic, l).join() && !stopped(t, go.at) ? go : undefined;
 }
-/** その時より後に、入れるのを止める言葉があったか。 */
 const stopped = (t: Tower, after: string) => wordsOf(t).some((w) => w.at > after && isNo(w.text));
 
 /** `cupola check` の中身。 */
@@ -540,7 +534,8 @@ function keepWork(t: Tower, epic: string, l: Look): void {
   for (const at of places) {
     const dirty = git(at, "status", "--porcelain");
     if (dirty) throw new Stop(`エピックにコミットしていない変更があります（${at}）\n${dirty}`);
-    if (!gitOk(at, "merge-base", "--is-ancestor", "HEAD", branchOf(epic))) throw new Stop(`${branchOf(epic)} に無いコミットがあります（${at}）。枝に入れてから、もう一度打ってください`);
+    const on = git(at, "branch", "--show-current");
+    if (on !== branchOf(epic)) throw new Stop(`${at} が ${branchOf(epic)} ではなく ${on || "枝の無い所"} にいます。枝に戻し、足したコミットがあれば枝に入れてください`);
   }
 }
 /** 枝の中身が、ベースブランチに入ったか。相手の側で人が足したコミットと一緒に入った時も分かる。 */
@@ -557,13 +552,14 @@ function isLanded(r: Place, epic: string): boolean {
 function reposLeft(t: Tower, epic: string, l: Look): Place[] {
   keepWork(t, epic, l);
   const repos = reposOf(t, l.tree, l.sides).map((r) => ({ ...r, desk: deskOf(t, r) }));
-  for (const r of repos) r.desk.sync();
-  return repos.filter((r) => !isLanded(r, epic));
+  for (const r of repos) r.desk.fetch();
+  const left = repos.filter((r) => !isLanded(r, epic));
+  for (const r of left) r.desk.sync();
+  return left;
 }
 
 export function openPulls(t: Tower, epic: string, say: Say): void {
   const l = look(t, epic);
-  noteReady(t, epic, l);
   const open = openAll(l, reposLeft(t, epic, l));
   for (const { pull } of open) if (pull.url) say(`${pull.url}${pull.blocked ? `（${pull.blocked}）` : ""}`);
   if (!open.some((r) => r.pull.url)) throw new Stop(open.length ? "PR を使わない設定です（.cupola/config.yaml の pulls）" : "ベースブランチに入れるものがありません");
@@ -572,37 +568,38 @@ export function openPulls(t: Tower, epic: string, say: Say): void {
 /** 終わったら true。検査待ちなどで、まだ入れられない時は false。 */
 export function merge(t: Tower, epic: string, words: string | undefined, say: Say): boolean {
   let l = look(t, epic);
-  noteReady(t, epic, l);
   const left = reposLeft(t, epic, l);
   if (left.length || !hasLanded(t, epic)) {
     const branch = branchOf(epic);
-    const tips = () => left.map((r) => tipOf(r, epic));
-    let { go } = timesOf(t, epic);
-    if (go && (words ?? go.words) === go.words && same(go.heads, tips()) && !stopped(t, go.at)) {
+    l = look(t, epic);
+    let go = goOn(t, epic, l);
+    if (go && (words ?? go.words) === go.words) {
       const shut = left.find((r) => r.desk.read({ branch, base: r.base })?.state === "closed");
       if (shut) {
         const { go: _, ...rest } = timesOf(t, epic);
         setTimes(t, epic, { ...rest, stopped: new Date().toISOString() });
-        throw new Stop(`待っている間に PR が閉じられたので、何も入れていません（${shut.home}）。入れてよいかを、もう一度人に聞いてください`);
+        throw new Stop(`待っている間に PR が閉じられたので、入れていません（${shut.home}）。入れてよいかを、もう一度人に聞いてください`);
       }
-      const gaps = mergeGaps(t, left);
-      if (gaps.length) throw new Stop(gaps.join("\n"));
     } else {
-      if (!words) throw new Stop('マージしてよいという、人の言葉が要ります: cupola merge "<人の言葉>"');
-      l = agreeToMerge(t, epic, words, left);
-      go = { words, at: new Date().toISOString(), heads: tips() };
-      setTimes(t, epic, { ...timesOf(t, epic), go, ready: go.heads });
+      l = agreeToMerge(t, epic, words, l, left);
+      go = { words: words!, at: new Date().toISOString(), heads: tipsOf(t, epic, l) };
     }
+    const waits = (stuck: string[]) => {
+      setTimes(t, epic, { ...timesOf(t, epic), go: { ...go!, stuck } });
+      for (const x of stuck) say(`✗ ${x}`);
+      return false;
+    };
+    setTimes(t, epic, { ...timesOf(t, epic), go });
     const open = openAll(l, left);
     for (const { pull } of open) if (pull.url) say(`PR: ${pull.url}`);
     // 片方だけ入ると食い違うので、全部入れられるまで待つ。
     const stuck = open.filter((r) => r.pull.blocked);
     if (stuck.length) {
-      for (const { pull, home } of stuck) say(`✗ まだ入れられません（${pull.url ?? home}）: ${pull.blocked}`);
+      waits(stuck.map(({ pull, home }) => `まだ入れられません（${pull.url ?? home}）: ${pull.blocked}`));
       say(
         stuck.every((r) => r.pull.wait)
           ? "待てば済みます。入れられるようになったら、もう一度 cupola merge（言葉は要りません）"
-          : "訳を片付けてください。中身を変えずに済んだら、もう一度 cupola merge（言葉は要りません）。中身を変えたら、cupola test を通し、もう一度触ってもらってください",
+          : "訳を片付けてください。中身を変えずに済んだら、もう一度 cupola merge（言葉は要りません）。中身を変えたら、cupola test を通し、もう一度触ってもらってください。承知の上で入れるなら、人が PR の画面で入れれば、cupola merge で片付きます",
       );
       return false;
     }
@@ -610,15 +607,20 @@ export function merge(t: Tower, epic: string, words: string | undefined, say: Sa
     const message = `${l.epic.title}\n\nケース: ${l.epic.caseUrl ?? l.epic.case}${agreed && agreed !== go.words ? `\n触った時: 「${agreed}」` : ""}\nマージ: 「${go.words}」`;
     // 断られることのある、手元の外から先に。
     for (const r of [...open].sort((a, b) => Number(a.pulls === LOCAL) - Number(b.pulls === LOCAL))) {
-      r.desk.merge({ branch, base: r.base, head: tipOf(r, epic), message });
-      if (!isLanded(r, epic)) {
-        say(`✗ 頼みましたが、まだ ${r.base} に入っていません（${r.pull.url ?? r.home}）。入ったら、もう一度 cupola merge（言葉は要りません）`);
-        return false;
-      }
+      if (r.pull.state !== "merged") r.desk.merge({ branch, base: r.base, head: tipOf(r, epic), message });
+      r.desk.fetch();
+      if (!isLanded(r, epic)) return waits([`頼みましたが、まだ ${r.base} に入っていません（${r.pull.url ?? r.home}）。入ったら、もう一度 cupola merge（言葉は要りません）`]);
       say(`マージしました: ${r.pull.url ?? r.home} → ${r.base}`);
     }
   }
   const repos = reposOf(t, l.tree, l.sides);
+  for (const r of repos)
+    try {
+      deskOf(t, r).sync();
+    } catch (e) {
+      if (!(e instanceof Refused)) throw e;
+      say(`・入りましたが、手元の ${r.base} はそのままです。${e.message}`);
+    }
   throwAway(t, epic, "try");
   throwAway(t, epic, "epic");
   for (const { home } of repos) if (hasBranch(home, branchOf(epic))) git(home, "branch", "-D", branchOf(epic));
@@ -628,18 +630,11 @@ export function merge(t: Tower, epic: string, words: string | undefined, say: Sa
 }
 
 /** 人の言葉でマージしてよいかを確かめ、要れば合意として残す。 */
-function agreeToMerge(t: Tower, epic: string, words: string, left: Place[]): Look {
-  const l = look(t, epic);
+function agreeToMerge(t: Tower, epic: string, words: string | undefined, l: Look, left: Place[]): Look {
+  if (l.stage !== "仕上げる" || l.todo.length) throw new Stop(report(l).join("\n"));
+  if (!isSeen(t, epic, l)) throw new Stop("cupola test が通った後で、引き継ぎテキストの要件か見せ方が変わっています。cupola test を通し、もう一度触ってもらってください");
+  if (!words) throw new Stop('マージしてよいという、人の言葉が要ります: cupola merge "<人の言葉>"');
   const times = timesOf(t, epic);
-  // 一部のリポジトリだけ入った後は、段を計算できない。直す所が無かった時から変わっていなければよい。
-  const rest = left.length < reposOf(t, l.tree, l.sides).length && same(times.ready, left.map((r) => tipOf(r, epic)));
-  if (rest) {
-    const gaps = mergeGaps(t, left);
-    if (gaps.length) throw new Stop(gaps.join("\n"));
-  } else {
-    if (l.stage !== "仕上げる" || l.todo.length) throw new Stop(report(l).join("\n"));
-    if (times.shown?.of !== shownOf(l)) throw new Stop("cupola test が通った後で、引き継ぎテキストの要件か見せ方が変わっています。cupola test を通し、もう一度触ってもらってください");
-  }
   const said = mustHaveSaid(t, words, [times.shown?.at, times.stopped].filter((x) => x !== undefined).sort().at(-1));
   if (!isGo(said.text)) throw new Stop(`「${said.text}」は、マージしてよいとまでは言っていません。「マージして」か「入れて」と言われるまで待ってください`);
   if (stopped(t, said.at)) throw new Stop(`「${said.text}」の後で、入れるのを止める言葉がありました。もう一度聞いてください`);

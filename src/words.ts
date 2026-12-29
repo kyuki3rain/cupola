@@ -46,16 +46,30 @@ export const saidIn = (words: Word[], quote: string, after = "") =>
 /**
  * マージしてよいと言っているか。「いいね」だけでは足りない。
  * 「件数も入れて」のような頼みと、「まだ入れないで」「マージしていいの？」は違う。
+ * 迷う言い方は、数えない。もう一度聞けば済む。
  */
 export function isGo(text: string): boolean {
-  const s = text.normalize("NFKC").toLowerCase();
-  return YES.test(s) && !isNo(s);
+  const s = flat(text).replace(ASKED, "$1");
+  return !DENIED.test(s) && !WONDERED.test(s) && GO.test(s);
 }
-const YES = /マージ(して|しちゃ|しと|しよ|お願|で(いい|ok|お願)|ok|よろしく|どうぞ|頼)|(^|[、。!！,.\s]|いいね|よし|うん|ok|やっぱり?|じゃあ?|これで|このまま|そのまま|もう|(メイン|main|master|本番)に?)入れ(て(?!ない|(も)?(い|良|よ)い[?？])|ちゃ|と(いて|こ))|\b(merge (it|this)|ship it|go ahead and merge)\b/;
-/** 入れるのを止める言葉か。 */
+const flat = (text: string) => text.normalize("NFKC").toLowerCase().replaceAll("’", "'");
+/** 頼み方が問いの形なだけ。「マージしてもらえますか？」 */
+const ASKED = /(て)(もらえ|くれ|いただけ|頂け)(ます|る|ない|ません)?(か)?(な)?[?？]?(?=$|[。、!！\s])/g;
+const DENIED = /(マージ|入れ|取り込)[^。、,!！\n]*(ない|なく|な(?=$|[。、!！\s])|ず(?=$|[に。、!！\s])|だめ|ダメ|駄目|いけな|禁止|やめ|止め|待[っつち]|まだ|あとで|後で|前に|不要)|まだ[^。、,!！\n]*(入れ|マージ|取り込)(?!て(?=$|[。、!！\s]))|(don't|do not|not yet|never)[^.]*merge/;
+const WONDERED = /(マージ|入れ|取り込)[^。、,!！\n]*([?？]|かな|っけ|(です|ます|した|の)か)|\b(should|did|have|is|was|can) (i|we|you|it)\b[^.]*\?/;
+const END = String.raw`(?=$|[。、.,!！~〜ー\s]|ね|よ|ください|下さい|お?願い|ok|いい|良い|よい|大丈夫|しまって|おいて)`;
+const GO = new RegExp(
+  [
+    String.raw`マージ(を|は)?(し(て|ちゃって|といて|とこう?|よう?|ましょう?)|お?願い|でお?願い|で(ok|いい|よろしく)|ok|よろしく|どうぞ|頼む?|頼みます)?${END}`,
+    // 「件数も入れて」と分けるため、入れるものを言っていない時だけ。
+    String.raw`(^|[、。!！,.\s]|いいね|よし|うん|はい|ok|やっぱり?|じゃあ?|これで|それで|このまま|そのまま|もう|(メイン|main|master|本番)\s*[にへ]?\s*)(入れ|取り込ん)(て|ちゃって|で|といて|どいて|とこう?|ちゃおう?)${END}`,
+    String.raw`\b(merge (it|this|now)|ship it|go ahead and merge|please merge)\b`,
+  ].join("|"),
+);
+/** 入れるのを止める言葉か。検査を待つ間などに言われたら、もう一度聞く。広めに取る。 */
 export function isNo(text: string): boolean {
-  const s = text.normalize("NFKC").toLowerCase();
-  return /(入れ|マージし|取り込ま|反映し)(ない|ず|るのは?(待|まだ|後|あと))|まだ[^。、!！]*(入れ|マージ)|マージ(は|も)?[^。、!！]*(待って|まだ|あとで|後で|前に)|(don't|do not|not yet)[^.]*merge/.test(s);
+  const s = flat(text);
+  return DENIED.test(s) || /やめ|待って|待った|止め|とめて|ストップ|中止|保留|取り消|キャンセル|\b(stop|hold on|hold off|wait|cancel)\b/.test(s);
 }
 
 /** 合意やマージの言葉が、前のものの使い回しでないかを見るための時刻。 */
@@ -64,10 +78,8 @@ export interface Times {
   agreed?: string;
   /** 今の中身で、最初に cupola test が通った時。人に見せられるのは、ここから。 */
   shown?: { of: string; at: string };
-  /** 直す所が無くなった時の、枝の先頭。片方のリポジトリだけ入った後は、差が消えて計算し直せないので使う。 */
-  ready?: string[];
-  /** マージしてよいと言われた言葉。検査待ちの後で、聞き直さずに続きをする。 */
-  go?: { words: string; at: string; heads: string[] };
+  /** マージしてよいと言われた言葉と、その時の全部のリポジトリの先頭。検査待ちの後で、聞き直さずに続きをする。`stuck` は、前に入れられなかった訳。 */
+  go?: { words: string; at: string; heads: string[]; stuck?: string[] };
   /** 入れるのを止められた時。これより前の言葉では、もう入れない。 */
   stopped?: string;
 }

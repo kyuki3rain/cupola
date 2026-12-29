@@ -10,7 +10,7 @@ import { looseEdits } from "../src/proof.ts";
 import { markOf, movesOf, parseEpic, parseHandover, parseItem, type Scenario, withAgreement } from "../src/formats.ts";
 import { ranFor, readReport, verdict } from "../src/tests.ts";
 import { cluesOf } from "../src/where.ts";
-import { isGo, spoken } from "../src/words.ts";
+import { isGo, isNo, spoken } from "../src/words.ts";
 
 const sample = (f: string) => readFileSync(new URL(`../shared/samples/${f}`, import.meta.url), "utf8");
 
@@ -152,8 +152,10 @@ test("前からあるテストの補助を緩めると、知らせる", () => {
 });
 
 test("マージしてよいと言っている言葉だけを見分ける", () => {
-  for (const s of ["マージして", "OK、マージして！", "いいね、入れて", "いいね入れて", "うん、いいね。もう入れちゃって", "ちゃんと揃ってるね。マージして", "これで入れといて", "mainに入れて", "マージでお願い", "ship it"]) assert.ok(isGo(s), s);
-  for (const s of ["いいね", "いいね、これで", "いいね、あと件数も入れて", "カートに合計を入れて", "まだ入れないで", "いいね。マージはまだ待って", "マージしないで", "もうマージした？", "入れていい？", "沖縄も無料に入れてほしい"]) assert.ok(!isGo(s), s);
+  for (const s of ["マージして", "OK、マージして！", "いいね、入れて", "いいね入れて", "うん、いいね。もう入れちゃって", "ちゃんと揃ってるね。マージして", "これで入れといて", "mainに入れて", "マージでお願い", "ship it", "はい入れて", "main に入れて", "いいね、マージ", "マージしていいよ", "マージしてもらえますか？", "いいね、入れてください", "うん、取り込んで", "やっぱり入れて", "入れて大丈夫です"]) assert.ok(isGo(s), s);
+  for (const s of ["いいね", "いいね、これで", "いいね、あと件数も入れて", "カートに合計を入れて", "まだ入れないで", "いいね。マージはまだ待って", "マージしないで", "もうマージした？", "入れていい？", "沖縄も無料に入れてほしい", "マージしていいの？", "もう入れてくれた？", "マージしちゃダメ", "いいね、入れてくれた説明が分かりやすい", "マージして大丈夫？", "マージしてほしくない", "マージしてはいけない", "うん、入れてある画像を差し替えて", "入れてと言うまで待って", "マージするな", "マージしなくていい", "don’t merge this yet", "余白がないので入れて"]) assert.ok(!isGo(s), s);
+  for (const s of ["やっぱりやめて", "ちょっと待って", "マージはやめて", "マージするな", "ストップ", "保留で", "マージ止めて", "入れなくていい", "入れちゃダメ", "マージ禁止", "まだ入れないで", "Don’t merge"]) assert.ok(isNo(s), s);
+  for (const s of ["マージして", "いいね、入れて", "お待たせ、入れて", "色も見たよ"]) assert.ok(!isNo(s), s);
 });
 
 test("渡すデータの違いを、値の道で言う", () => {

@@ -67,7 +67,9 @@ export function solvedAt(t: Tower): Set<string> {
 export interface Desk extends Pulls {
   /** 入ったかを比べる相手。手元だけで進めるなら手元の、そうでなければ origin のベースブランチ。 */
   onto: string;
-  /** 手元のベースブランチを、相手に合わせる。 */
+  /** 相手のベースブランチを見に行く。手元のベースブランチは動かさない。 */
+  fetch(): void;
+  /** 手元のベースブランチも、相手に合わせる。 */
   sync(): void;
 }
 
@@ -83,25 +85,25 @@ export function deskOf(t: Tower, repo: Repo): Desk {
     if (r.code !== 0) throw new Refused(`${what}（${home}）\n${(r.err || r.out).trim()}`);
   };
   // 枝を送るのと、入った後で手元に取ってくるのは git なので、どの置き場所でも同じ。
+  const fetch = () => must("origin から取ってこられません", "fetch", "origin", `+refs/heads/${base}:${onto}`);
   const sync = () => {
-    must("origin から取ってこられません", "fetch", "origin", `+refs/heads/${base}:${onto}`);
+    fetch();
     const ahead = git(home, "log", "--format=  %h %s", `${onto}..refs/heads/${base}`);
     if (ahead) throw new Refused(`手元の ${base} に、origin へ送っていないコミットがあります（${home}）。PR に混ざるので、先に送るか、別の枝に移してください\n${ahead}`);
+    if (git(home, "rev-parse", base) === git(home, "rev-parse", onto)) return;
     if (git(home, "branch", "--show-current") === base) must(`手元の ${base} を新しくできません`, "merge", "--ff-only", onto);
-    else must(`手元の ${base} を新しくできません`, "branch", "-f", base, onto);
+    else must(`手元の ${base} を新しくできません`, "branch", "-f", "--no-track", base, onto);
   };
   return {
     onto,
+    fetch,
     sync,
     read: there.read,
     open: (ask) => {
-      must(`枝を送れません。origin の ${ask.branch} に手元に無いコミットがあるなら、取り込み、cupola test を通し、もう一度触ってもらってください`, "push", "origin", `${ask.head}:refs/heads/${ask.branch}`);
+      must(`枝を送れません。origin の ${ask.branch} に手元に無いコミットがあるなら、取り込み、cupola test を通し、もう一度触ってもらってください。前に送った自分のコミットを書き直しただけなら、git push --force-with-lease で送り直してください`, "push", "origin", `${ask.head}:refs/heads/${ask.branch}`);
       return there.open(ask);
     },
-    merge: (ask) => {
-      there.merge(ask);
-      sync();
-    },
+    merge: there.merge,
   };
 }
 
@@ -111,6 +113,7 @@ function localPulls(home: string, base: string): Desk {
   const read = ({ branch }: { branch: string }) => ({ state: isWithin(home, onto, branch) ? ("merged" as const) : ("open" as const), head: git(home, "rev-parse", branch) });
   return {
     onto,
+    fetch: () => {},
     sync: () => {},
     read,
     open: read,

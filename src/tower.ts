@@ -132,5 +132,11 @@ export function whichEpic(t: Tower, told?: string): string {
 
 export const branchOf = (epic: string) => `epic/${epic}`;
 export const hasBranch = (repo: string, name: string) => gitOk(repo, "rev-parse", "-q", "--verify", `refs/heads/${name}`);
-/** 比べる相手。ベースブランチと分かれた所。 */
-export const forkOf = (repo: string, base: string) => git(repo, "merge-base", base, "HEAD");
+/** 比べる相手。ベースブランチと分かれた所。もう入った枝なら、入る前に分かれた所。入った後も、同じ変更に見える。 */
+export function forkOf(repo: string, base: string): string {
+  const at = git(repo, "merge-base", base, "HEAD");
+  // ベースブランチの本筋に無ければ、マージで入ったもの。本筋で最初にそれを含むコミットの、一つ前と比べる。
+  const after = new Set(git(repo, "rev-list", "--ancestry-path", `${at}..${base}`).split("\n"));
+  const via = git(repo, "rev-list", "--first-parent", `${at}..${base}`).split("\n").findLast((c) => c && after.has(c));
+  return via && git(repo, "rev-parse", `${via}^1`) !== at ? git(repo, "merge-base", `${via}^1`, at) : at;
+}
