@@ -60,6 +60,8 @@ export interface Times {
   agreed?: string;
   /** 今の中身で、最初に cupola test が通った時。人に見せられるのは、ここから。 */
   shown?: { of: string; at: string };
+  /** マージしてよいと言われた言葉と、その時の枝の先頭。検査待ちの後で、聞き直さずに続きをする。 */
+  go?: { words: string; heads: string[] };
 }
 const timesFile = (t: Tower, epic: string) => join(t.store, "epics", `${epic}.json`);
 export const timesOf = (t: Tower, epic: string): Times =>

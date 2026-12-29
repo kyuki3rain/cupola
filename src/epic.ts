@@ -54,7 +54,7 @@ export function look(t: Tower, name: string): Look {
   const handover = existsSync(file) ? parseHandover(readFileSync(file, "utf8")) : undefined;
   const h = handover?.value;
   const wrong = [...epic.errors.map((e) => `epic.md: ${e}`), ...(handover?.errors ?? []).map((e) => `handover.md: ${e}`)];
-  if (!existsSync(join(tree, `.cupola/cases/${epic.value.case}.md`)))
+  if (epic.value.case && !epic.value.caseUrl && !existsSync(join(tree, `.cupola/cases/${epic.value.case}.md`)))
     wrong.push(`ケース ${epic.value.case} がありません（.cupola/cases/${epic.value.case}.md）`);
 
   // 人の決定は、本人の発言に遡れる時だけ。
@@ -157,10 +157,12 @@ export interface Repo {
   home: string;
   at: string;
   base: string;
+  /** PR の置き場所。 */
+  pulls: string;
 }
 export const reposOf = (t: Tower, tree: string, sides: Side[]): Repo[] => [
-  { home: t.root, at: tree, base: t.base },
-  ...sides.filter((s) => !isOurs(t, s.project)).map((s) => ({ home: homeOf(t, s.project), at: s.dir, base: s.project.base })),
+  { home: t.root, at: tree, base: t.base, pulls: t.pulls },
+  ...sides.filter((s) => !isOurs(t, s.project)).map((s) => ({ home: homeOf(t, s.project), at: s.dir, base: s.project.base, pulls: s.project.pulls ?? t.pulls })),
 ];
 
 /** マージできない訳。人に聞く前に分かるように、仕上げの段で見る。 */

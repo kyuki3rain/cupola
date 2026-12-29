@@ -1,0 +1,74 @@
+#!/usr/bin/env node
+// 試験用の gh。`gh api` だけを、JSON のファイル（$FAKE_GITHUB）と、手元の bare リポジトリで真似る。
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const args = process.argv.slice(2);
+const method = args[args.indexOf("--method") + 1];
+const [path, query = ""] = args.find((a) => a.startsWith("repos/")).split("?");
+const [, owner, name, ...rest] = path.split("/");
+const q = new URLSearchParams(query);
+const body = args.includes("--input") ? JSON.parse(readFileSync(0, "utf8")) : {};
+const all = JSON.parse(readFileSync(process.env.FAKE_GITHUB, "utf8"));
+const db = all[`${owner}/${name}`];
+const url = (kind, n) => `https://github.com/${owner}/${name}/${kind}/${n}`;
+const fail = (message, status) => {
+  console.log(JSON.stringify({ message }));
+  console.error(`gh: ${message} (HTTP ${status})`);
+  process.exit(1);
+};
+const reply = (x) => {
+  writeFileSync(process.env.FAKE_GITHUB, JSON.stringify(all));
+  if (x !== undefined) console.log(JSON.stringify(x));
+  process.exit(0);
+};
+if (!db) fail("Not Found", 404);
+const git = (...a) => execFileSync("git", ["-C", db.bare, ...a], { encoding: "utf8" }).trim();
+const tip = (b) => { try { return git("rev-parse", `refs/heads/${b}`); } catch { return undefined; } };
+db.items ??= [];
+const next = () => Math.max(db.last ?? 0, ...db.items.map((i) => i.number)) + 1;
+const page = (list) => list.slice((Number(q.get("page") ?? 1) - 1) * Number(q.get("per_page") ?? 30), Number(q.get("page") ?? 1) * Number(q.get("per_page") ?? 30));
+const find = (n, pull) => db.items.find((i) => i.number === Number(n) && Boolean(i.pull_request) === pull);
+const pull = (p) => (p && p.state === "open" ? { ...p, updated_at: new Date().toISOString(), head: { sha: tip(p.branch) } } : p);
+const [kind, n, sub] = rest;
+if (kind === undefined) reply({ allow_merge_commit: !db.squash, allow_squash_merge: true });
+if (kind === "issues" && !n) {
+  if (method === "GET") reply(page(db.items.filter((i) => i.state === q.get("state"))));
+  const i = { number: next(), title: body.title, body: body.body, state: "open", comments: [] };
+  db.items.push({ ...i, html_url: url("issues", i.number) });
+  reply(db.items.at(-1));
+}
+if (kind === "issues") {
+  const i = db.items.find((x) => x.number === Number(n)) ?? fail("Not Found", 404);
+  if (sub === "comments" && method === "GET") reply(page(i.comments ?? []));
+  if (sub === "comments") { (i.comments ??= []).push({ user: { login: "me" }, created_at: "2026-01-01T00:00:00Z", body: body.body }); reply({}); }
+  if (method === "PATCH") Object.assign(i, body);
+  reply(i);
+}
+if (kind === "pulls" && !n) {
+  if (method === "GET") reply(page(db.items.filter((i) => i.pull_request && `${owner}:${i.branch}` === q.get("head"))).map(pull));
+  if (!tip(body.head)) fail("Validation Failed", 422);
+  const p = { number: next(), title: body.title, body: body.body, state: "open", merged_at: null, mergeable_state: "clean", pull_request: {}, branch: body.head, base: body.base };
+  db.items.push({ ...p, html_url: url("pull", p.number) });
+  reply(pull(db.items.at(-1)));
+}
+if (kind === "pulls") {
+  const p = find(n, true) ?? fail("Not Found", 404);
+  if (method === "PATCH") Object.assign(p, body);
+  if (sub === "merge") {
+    if (body.sha !== tip(p.branch)) fail("Head branch was modified", 409);
+    if (body.merge_method === "merge" && db.squash) fail("Merge commits are not allowed on this repository.", 405);
+    const at = mkdtempSync(join(tmpdir(), "fake-merge-"));
+    const g = (...a) => execFileSync("git", ["-C", at, "-c", "user.name=gh", "-c", "user.email=gh@example.com", ...a], { encoding: "utf8" });
+    execFileSync("git", ["clone", "-q", "-b", p.base, db.bare, at]);
+    if (body.merge_method === "squash") { g("merge", "-q", "--squash", `origin/${p.branch}`); g("commit", "-qm", body.commit_title); }
+    else g("merge", "-q", "--no-ff", "-m", `${body.commit_title}\n\n${body.commit_message}`, `origin/${p.branch}`);
+    g("push", "-q", "origin", p.base);
+    Object.assign(p, { state: "closed", merged_at: "2026-01-01T00:00:00Z", head: { sha: body.sha } });
+  }
+  reply(pull(p));
+}
+if (kind === "commits" && sub === "check-runs") reply({ check_runs: db.checks ?? [] });
+if (kind === "commits" && sub === "status") reply({ statuses: [] });
+fail(`fake gh: ${method} ${path}`, 404);

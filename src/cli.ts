@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 import * as run from "./commands.ts";
-import { report } from "./commands.ts";
+import { Refused } from "./adapters.ts";
 import { look } from "./epic.ts";
 import { Stop } from "./run.ts";
 import { breakAgain, breakIt, letBreak, takeRead } from "./proof.ts";
-import { openTower, whichEpic } from "./tower.ts";
+import { openEpics, openTower, whichEpic } from "./tower.ts";
 import { where } from "./where.ts";
 import { hear, spoken, wordsOf } from "./words.ts";
 
@@ -17,6 +17,8 @@ const HELP = `cupola — 人のアバウトな要求を、今あるシステム�
   words                               人の最近の発言
 
   case < case.md                      ケースを置く
+  case <番号>                          ケースを読む
+  case move <番号>                     手元に残ったケースを、設定した置き場所へ移す
   epic <番号> <短い名前> [対象…]       エピックを開く。もう一度打つと対象を足せる
   try [エピック]                       捨てるための置き場所を作る
   agree [エピック] "<人の言葉>"         触って合意したことに、合意の印を付ける
@@ -31,7 +33,8 @@ const HELP = `cupola — 人のアバウトな要求を、今あるシステム�
   break <場所> "<壊した所>"             製品のコードを壊した後に打つ。テストが落ちるかを見て、元に戻す。見逃したら終了コード 1
   break --again                       見逃した壊し方と、直したテストで落ちた壊し方を、もう一度試す
   break --let <番号> "<訳>"            見逃してよい壊し方だったことにする
-  merge [エピック] "<人の言葉>"         ベースブランチにマージして片付ける
+  pr [エピック]                        枝を送って PR を作る。もうあれば新しくする
+  merge [エピック] "<人の言葉>"         ベースブランチにマージして片付ける。検査待ちの後と、もう入っている時は、言葉は要らない
 
   hear "<言葉>" [--by 名前]            フックで拾えない人の言葉を記録する
 `;
@@ -45,6 +48,12 @@ const stdin = () => readFileSync(0, "utf8");
 function epicAndWords(t: ReturnType<typeof openTower>): [string, string] {
   if (args.length === 0 || args.length > 2) throw new Stop(`cupola ${command} [エピック] "<人の言葉>"`);
   return [whichEpic(t, args.length === 2 ? args[0] : undefined), args.at(-1)!];
+}
+/** `[エピック] ["<言葉>"]` の形。一つだけなら、エピックの名前でなければ言葉。 */
+function epicAndMaybeWords(t: ReturnType<typeof openTower>): [string, string | undefined] {
+  if (args.length === 2) return epicAndWords(t);
+  const one = args[0];
+  return one !== undefined && openEpics(t).some((e) => e === one || e.startsWith(`${one}-`)) ? [whichEpic(t, one), undefined] : [whichEpic(t), one];
 }
 
 function main(): number {
@@ -83,7 +92,9 @@ function main(): number {
       return 0;
     }
     case "case":
-      run.addCase(t, stdin(), say);
+      if (args[0] === "move" && args[1]) run.moveCase(t, args[1], say);
+      else if (args[0]) run.showCase(t, args[0], say);
+      else run.addCase(t, stdin(), say);
       return 0;
     case "epic":
       run.openEpic(t, args[0] ?? "", args[1], args.slice(2), say);
@@ -94,11 +105,8 @@ function main(): number {
     case "agree":
       run.agree(t, ...epicAndWords(t), say);
       return 0;
-    case "check": {
-      const l = run.see(t, whichEpic(t, args[0]));
-      for (const line of report(l)) say(line);
-      return l.todo.length ? 1 : 0;
-    }
+    case "check":
+      return run.check(t, whichEpic(t, args[0]), say) ? 0 : 1;
     case "weave":
       run.weave(t, whichEpic(t, args[0]), say);
       return 0;
@@ -130,7 +138,9 @@ function main(): number {
       if (args[0] === "--all") return run.testAll(t, say) ? 0 : 1;
       return run.test(t, whichEpic(t, args[0]), say) ? 0 : 1;
     case "merge":
-      run.merge(t, ...epicAndWords(t), say);
+      return run.merge(t, ...epicAndMaybeWords(t), say) ? 0 : 1;
+    case "pr":
+      run.openPulls(t, whichEpic(t, args[0]), say);
       return 0;
     default:
       throw new Stop(`知らないコマンドです: ${command}\n\n${HELP}`);
@@ -140,7 +150,7 @@ function main(): number {
 try {
   process.exitCode = main();
 } catch (e) {
-  if (!(e instanceof Stop)) throw e;
+  if (!(e instanceof Stop || e instanceof Refused)) throw e;
   console.error(e.message);
   process.exitCode = 2;
 }

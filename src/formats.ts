@@ -16,7 +16,11 @@ export interface Item {
 }
 export interface Epic {
   title: string;
-  case: number;
+  case: string;
+  /** ケースの住所。手元のファイルなら無い。 */
+  caseUrl?: string;
+  /** これを入れたら、ケースが解決するか。 */
+  solves: boolean;
   projects: string[];
   model: boolean;
   /** 捨てるプロトタイプを先に触ってもらうか。作らなければ、出来上がりを一度だけ触ってもらう。 */
@@ -109,8 +113,10 @@ export function parseEpic(text: string): Read<Epic> {
   const title = titleOf(text);
   if (!title) errors.push("1行目に「# 題名」が要ります");
   const field = (name: string) => new RegExp(`^- ${name}[:：]\\s*(.*)$`, "m").exec(text)?.[1]?.trim();
-  const number = Number(field("ケース"));
-  if (!Number.isInteger(number) || number < 1) errors.push("「- ケース: <番号>」が要ります");
+  const at = /^([A-Za-z0-9][A-Za-z0-9-]*)(?:\s+(\S+))?$/.exec(field("ケース") ?? "");
+  if (!at) errors.push("「- ケース: <番号>」が要ります（手元のファイルでなければ、後ろに住所）");
+  const met = field("解決");
+  if (met !== undefined && met !== "まだ") errors.push("「- 解決:」は、このエピックを入れてもケースが解決しない時に「まだ」と書きます。解決するなら、行ごと消してください");
   const model = field("モデル");
   if (model !== "かかる" && model !== "かからない")
     errors.push("「- モデル: かかる」か「- モデル: かからない」が要ります");
@@ -123,7 +129,9 @@ export function parseEpic(text: string): Read<Epic> {
   return {
     value: {
       title,
-      case: number,
+      case: at?.[1] ?? "",
+      ...(at?.[2] ? { caseUrl: at[2] } : {}),
+      solves: met !== "まだ",
       projects: (field("対象") ?? "").split(/[,、\s]+/).filter(Boolean),
       model: model !== "かからない",
       prototype: touch !== "作らない",

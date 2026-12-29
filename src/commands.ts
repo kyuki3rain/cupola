@@ -1,8 +1,10 @@
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { type Case, type Cases, isCaseId, type Pull, Refused, titleIn } from "./adapters.ts";
 import { ael, labelOf, readModel } from "./ael.ts";
-import { doubled, type Look, epicFile, look, reposOf, STAGES } from "./epic.ts";
+import { caseDir, casesOf, type Desk, deskOf, hasLanded, isWithin, LOCAL, localCases } from "./desks.ts";
+import { doubled, type Look, epicFile, look, type Repo, reposOf, STAGES } from "./epic.ts";
 import { linesOf, markOf, parseHandover, type Scenario, isTouched, titleOf, withAgreement, withoutAgreement } from "./formats.ts";
 import { git, gitOk, shell, Stop, tail } from "./run.ts";
 import { askRead } from "./proof.ts";
@@ -31,6 +33,8 @@ type Say = (line: string) => void;
 
 const CONFIG = `# Cupola 0.5
 base: main
+# cases: github                # ケースの置き場所。書かなければ local（.cupola/cases/ のファイル）
+# pulls: github                # PR の置き場所。書かなければ local（PR を作らず、手元でマージする）
 projects:
   app:
     path: .                    # ほかのリポジトリなら、ここからの道（例: ../shop-web）
@@ -40,6 +44,7 @@ projects:
     # test: node --test --test-reporter=junit --test-reporter-destination="$CUPOLA_REPORT"
     # check: npx quintael check   # 決まりの検査。無ければ ael check
     # sends: [mailer]          # テストで出したデータを渡す先のプロジェクト。両方のテストで同じデータを使う
+    # pulls: local             # このプロジェクトだけ PR の置き場所が違う時
     # by: bessemer             # 自分の進め方を持つ道具で変えるプロジェクト。Cupola は見て、テストを流すだけ
 `;
 // npx は使わない。入っていない時に、npm にある同じ名前の別のものが動く。
@@ -86,27 +91,45 @@ function formats(): string {
   const samples = ["case.md", "epic.md", "handover.md", "scenarios.k", "tests.k", "decision.k"].map(
     (f) => `## 見本: ${f}\n\n\`\`\`\`\n${at(`samples/${f}`).trim()}\n\`\`\`\`\n`,
   );
-  return `${at("README.md").replace(/\]\((samples\/|decided|scenario|formats)[^)]*\)/g, "]").replace(/\[([^\]]+)\](?!\()/g, (all, x) => (/\.(md|k|ts)$/.test(x) ? x : all))}\n${samples.join("\n")}`;
+  return `${at("README.md").replace(/\]\((samples\/|decided|scenario|formats|adapters)[^)]*\)/g, "]").replace(/\[([^\]]+)\](?!\()/g, (all, x) => (/\.(md|k|ts)$/.test(x) ? x : all))}\n${samples.join("\n")}`;
 }
 
 // ---- ケースとエピック
 
-const caseDir = (tree: string) => join(tree, ".cupola/cases");
-const numbersIn = (dir: string) =>
-  existsSync(dir) ? readdirSync(dir).flatMap((f) => (/^\d+\.md$/.test(f) ? [Number.parseInt(f)] : [])) : [];
-
-/** 進んでいるエピックが持って行ったものも含めた、ケースの番号。 */
-function allCases(t: Tower): number[] {
-  const named = git(t.root, "branch", "--format=%(refname:short)", "--list", "epic/*").match(/(?<=^epic\/)\d+/gm) ?? [];
-  return [...numbersIn(caseDir(t.root)), ...openEpics(t).flatMap((e) => numbersIn(caseDir(treeOf(t, e, "epic")))), ...named.map(Number)];
+export function addCase(t: Tower, text: string, say: Say): void {
+  if (!titleIn(text)) throw new Stop("ケースの1行目は「# 題名」にしてください");
+  const c = casesOf(t).add(text);
+  say(`ケース ${c.id} を置きました: ${c.url ?? `.cupola/cases/${c.id}.md`}`);
 }
 
-export function addCase(t: Tower, text: string, say: Say): void {
-  if (!titleOf(text)) throw new Stop("ケースの1行目は「# 題名」にしてください");
-  const number = Math.max(0, ...allCases(t)) + 1;
-  mkdirSync(caseDir(t.root), { recursive: true });
-  writeFileSync(join(caseDir(t.root), `${number}.md`), `${text.trim()}\n`);
-  say(`ケース ${number} を置きました: .cupola/cases/${number}.md`);
+export function showCase(t: Tower, id: string, say: Say): void {
+  const c = casesOf(t).read(id);
+  say(`${c.text.trim()}\n`);
+  for (const m of c.comments ?? []) say(`--- ${m.by} ${m.at.slice(0, 10)}\n${m.text.trim()}\n`);
+  say(`（${c.url ?? `.cupola/cases/${id}.md`}${c.open ? "" : "、閉じています"}）`);
+}
+
+/** 手元のケースを、設定した置き場所へ移す。番号は移した先のものになり、進んでいるエピックの行も書き直す。 */
+export function moveCase(t: Tower, id: string, say: Say): void {
+  if (t.cases === LOCAL) throw new Stop("移す先がありません。.cupola/config.yaml の cases に置き場所を書いてください");
+  const { text } = localCases(t).read(id);
+  const to = casesOf(t).add(text);
+  say(`ケース ${id} を ${to.id} に移しました: ${to.url}`);
+  for (const tree of [t.root, ...openEpics(t).map((e) => treeOf(t, e, "epic"))]) {
+    for (const e of tree === t.root ? [] : openEpics(t).filter((e) => treeOf(t, e, "epic") === tree)) {
+      const file = epicFile(tree, e, "epic.md");
+      const now = readFileSync(file, "utf8");
+      const next = now.replace(new RegExp(`^- ケース[:：]\\s*${id}\\s*$`, "m"), `- ケース: ${to.id} ${to.url}`);
+      if (next === now) continue;
+      writeFileSync(file, next);
+      say(`エピック ${e} のケースを書き直しました（名前はそのまま）`);
+    }
+    const at = join(caseDir(tree), `${id}.md`);
+    if (!existsSync(at)) continue;
+    const kept = gitOk(tree, "ls-files", "--error-unmatch", at);
+    rmSync(at);
+    if (kept) say(`消したファイルをコミットしてください: ${at}`);
+  }
 }
 
 /** プロジェクトを、そのワークツリーで使えるようにする。もうあれば何もしない。`fresh` は、監視塔のワークツリーを今作ったか。 */
@@ -168,23 +191,23 @@ export function openEpic(t: Tower, number: string, short: string | undefined, na
   const known = [...new Set([...openEpics(t), ...(git(t.root, "branch", "--format=%(refname:short)", "--list", "epic/*").match(/(?<=^epic\/).+/gm) ?? [])])];
   // 番号かエピックの名前の後にプロジェクトの名前だけが続けば、今あるエピックに対象を足す。
   const adds = short === undefined || t.projects.some((p) => p.name === short);
-  const old = known.find((e) => e === number || e === `${number}-${short}` || (adds && e.startsWith(`${number}-`)));
-  if (!old && !(/^\d+$/.test(number) && /^[a-z0-9-]+$/.test(short ?? "")))
-    throw new Stop("cupola epic <ケース番号> <短い名前（英小文字とハイフン）> [プロジェクト…]");
+  const olds = known.filter((e) => e === number || e === `${number}-${short}` || (adds && e.startsWith(`${number}-`)));
+  if (olds.length > 1) throw new Stop(`どのエピックですか: ${olds.join("、")}`);
+  const old = olds[0];
+  if (!old && !(isCaseId(number) && /^[a-z0-9-]+$/.test(short ?? "")))
+    throw new Stop("cupola epic <ケースの番号> <短い名前（英小文字とハイフン）> [プロジェクト…]");
   const epic = old ?? `${number}-${short}`;
   const wanted = old && short && old !== `${number}-${short}` ? [short, ...names] : names;
   const tree = treeOf(t, epic, "epic");
   // 開けないと分かっているものは、枝とワークツリーを作る前に止める。
-  if (!old && !existsSync(join(caseDir(t.root), `${number}.md`))) throw new Stop(`ケース ${number} がありません`);
+  const told = old ? undefined : casesOf(t).read(number);
   const driven = t.projects.find((p) => p.by && (wanted.includes(p.name) || t.projects.length === 1));
   if (driven) throw new Stop(notOurs(driven));
   const fresh = !existsSync(tree);
   if (fresh) addTree(t, t.root, tree, hasBranch(t.root, branchOf(epic)) ? [branchOf(epic)] : ["-b", branchOf(epic), t.base]);
-  const id = epic.split("-")[0]!;
-  const at = join(caseDir(tree), `${id}.md`);
-  const loose = join(caseDir(t.root), `${id}.md`);
-  if (!existsSync(at)) {
-    if (!existsSync(loose)) throw new Stop(`ケース ${id} がありません`);
+  const at = join(caseDir(tree), `${number}.md`);
+  const loose = join(caseDir(t.root), `${number}.md`);
+  if (told && !told.url && !existsSync(at)) {
     mkdirSync(caseDir(tree), { recursive: true });
     copyFileSync(loose, at);
     // まだコミットしていないケースは、エピックと一緒に届く。
@@ -203,7 +226,7 @@ export function openEpic(t: Tower, number: string, short: string | undefined, na
     mkdirSync(dirname(doc), { recursive: true });
     writeFileSync(
       doc,
-      `# \n\n- ケース: ${id}\n${t.projects.length > 1 ? `- 対象: ${targets.join(", ")}\n` : ""}- モデル: かかる\n\n## すること\n\n\n## しないこと\n\n`,
+      `# \n\n- ケース: ${number}${told?.url ? ` ${told.url}` : ""}\n${t.projects.length > 1 ? `- 対象: ${targets.join(", ")}\n` : ""}- モデル: かかる\n\n## すること\n\n\n## しないこと\n\n`,
     );
   } else if (targets.some((n) => !written.includes(n)) && t.projects.length > 1)
     writeFileSync(doc, readFileSync(doc, "utf8").replace(/^- 対象[:：].*$/m, `- 対象: ${targets.join(", ")}`));
@@ -381,17 +404,25 @@ export function report(l: Look): string[] {
 
 export function status(t: Tower, say: Say): void {
   const open = openEpics(t);
+  const taken = new Set<string>();
   for (const e of open) {
-    for (const line of report(look(t, e))) say(line);
+    const l = look(t, e);
+    taken.add(l.epic.caseUrl ?? l.epic.case);
+    for (const line of hasLanded(t, e) && isDone(t, e, l) ? [`${e}「${l.epic.title}」 ${LANDED}`] : report(l)) say(line);
     say(`  場所: ${treeOf(t, e, "epic")}`);
   }
-  const taken = new Set(open.map((e) => Number(e.split("-")[0])));
-  const done = new Set(
-    git(t.root, "ls-tree", "-d", "--name-only", t.base, ".cupola/epics/").split("\n").map((p) => Number(/(\d+)-[^/]*$/.exec(p)?.[1])),
-  );
-  const waiting = numbersIn(caseDir(t.root)).filter((n) => !taken.has(n) && !done.has(n)).sort((a, b) => a - b);
-  for (const n of waiting) say(`ケース ${n}「${titleOf(readFileSync(join(caseDir(t.root), `${n}.md`), "utf8"))}」 まだ始めていません`);
-  if (open.length + waiting.length === 0) say("進んでいるエピックも、待っているケースもありません");
+  const waits = (from: Cases) => from.list().filter((c) => !taken.has(c.url ?? c.id));
+  const left = t.cases === LOCAL ? [] : waits(localCases(t));
+  let waiting: Case[] = [];
+  try {
+    waiting = waits(casesOf(t));
+  } catch (e) {
+    if (!(e instanceof Refused)) throw e;
+    say(`ケースの一覧を取れません。${e.message}`);
+  }
+  for (const c of waiting) say(`ケース ${c.id}「${c.title}」 まだ始めていません${c.url ? `（${c.url}）` : ""}`);
+  for (const c of left) say(`手元に残っているケース ${c.id}「${c.title}」 cupola case move ${c.id} で移せます`);
+  if (open.length + waiting.length + left.length === 0) say("進んでいるエピックも、待っているケースもありません");
 }
 
 export function test(t: Tower, epic: string, say: Say): boolean {
@@ -434,30 +465,129 @@ export function testAll(t: Tower, say: Say): boolean {
 
 // ---- 届ける
 
-export function merge(t: Tower, epic: string, words: string, say: Say): void {
+const LANDED = "マージ済みです。cupola merge で片付きます（言葉は要りません）";
+const tipOf = (home: string, epic: string) => git(home, "rev-parse", branchOf(epic));
+/** どのリポジトリでも、枝の中身がベースブランチに入っているか。手元の git だけで見る。 */
+const isDone = (t: Tower, epic: string, l: Look) => reposOf(t, l.tree, l.sides).every((r) => isWithin(r.home, r.base, branchOf(epic)));
+/** `cupola check` の中身。 */
+export function check(t: Tower, epic: string, say: Say): boolean {
+  const l = see(t, epic);
+  if (hasLanded(t, epic) && isDone(t, epic, l)) {
+    say(`${epic}「${l.epic.title}」 ${LANDED}`);
+    return true;
+  }
+  for (const line of report(l)) say(line);
+  return l.todo.length === 0;
+}
+
+/** PR に載せる、エピックと引き継ぎテキスト。 */
+function askOf(l: Look, base: string, urls: string[]) {
+  const whole = (f: string) => {
+    const at = epicFile(l.tree, l.name, f);
+    return existsSync(at) ? readFileSync(at, "utf8").replace(/^# .*\n/, "").trim() : "";
+  };
+  const with_ = urls.length ? `一緒に入れる PR: ${urls.join(" ")}` : "";
+  return { branch: branchOf(l.name), base, title: l.epic.title, body: [whole("epic.md"), whole("handover.md"), with_].filter(Boolean).join("\n\n") };
+}
+type Open = Repo & { desk: Desk; pull: Pull };
+/** 枝を送り、リポジトリごとに PR を作る。もうあれば新しくする。いくつもあれば、互いの住所を載せる。 */
+function openAll(l: Look, repos: (Repo & { desk: Desk })[]): Open[] {
+  let open = repos.map((r): Open => ({ ...r, pull: r.desk.open(askOf(l, r.base, [])) }));
+  const urls = open.flatMap((r) => r.pull.url ?? []);
+  if (urls.length > 1) open = open.map((r) => ({ ...r, pull: r.desk.open(askOf(l, r.base, urls.filter((u) => u !== r.pull.url))) }));
+  return open;
+}
+
+/** まだ入っていないリポジトリ。 */
+function reposLeft(t: Tower, epic: string, l: Look) {
+  const repos = reposOf(t, l.tree, l.sides).map((r) => ({ ...r, desk: deskOf(r) }));
+  for (const { at } of repos) {
+    const dirty = git(at, "status", "--porcelain");
+    if (dirty) throw new Stop(`エピックにコミットしていない変更があります（${at}）\n${dirty}`);
+  }
+  for (const r of repos) r.desk.sync();
+  return repos.filter((r) => {
+    if (isWithin(r.home, r.base, branchOf(epic))) return false;
+    const p = r.desk.read(branchOf(epic));
+    return !(p?.state === "merged" && p.head === tipOf(r.home, epic));
+  });
+}
+
+export function openPulls(t: Tower, epic: string, say: Say): void {
+  const l = look(t, epic);
+  const open = openAll(l, reposLeft(t, epic, l));
+  for (const { pull } of open) if (pull.url) say(`${pull.url}${pull.blocked ? `（${pull.blocked}）` : ""}`);
+  if (!open.some((r) => r.pull.url)) throw new Stop(open.length ? "PR を使わない設定です（.cupola/config.yaml の pulls）" : "ベースブランチに入れるものがありません");
+}
+
+/** 終わったら true。検査待ちなどで、まだ入れられない時は false。 */
+export function merge(t: Tower, epic: string, words: string | undefined, say: Say): boolean {
   let l = look(t, epic);
+  const left = reposLeft(t, epic, l);
+  if (left.length || !hasLanded(t, epic)) {
+    const heads = () => left.map((r) => tipOf(r.home, epic));
+    let go = timesOf(t, epic).go;
+    const again = go !== undefined && left.length > 0 && heads().every((h) => go!.heads.includes(h));
+    if (!again) {
+      if (!words) throw new Stop('マージしてよいという、人の言葉が要ります: cupola merge "<人の言葉>"');
+      l = agreeToMerge(t, epic, words);
+      go = { words, heads: heads() };
+      setTimes(t, epic, { ...timesOf(t, epic), go });
+    }
+    const open = again ? left.map((r): Open => ({ ...r, pull: r.desk.read(branchOf(epic)) ?? r.desk.open(askOf(l, r.base, [])) })) : openAll(l, left);
+    for (const { pull } of open) if (pull.url && !again) say(`PR: ${pull.url}`);
+    // 片方だけ入ると食い違うので、全部入れられるまで待つ。
+    const stuck = open.filter((r) => r.pull.blocked);
+    if (stuck.length) {
+      for (const { pull, home } of stuck) say(`✗ まだ入れられません（${pull.url ?? home}）: ${pull.blocked}`);
+      say("中身を変えなければ、言葉はそのまま使えます。入れられるようになったら、もう一度 cupola merge（言葉は要りません）");
+      return false;
+    }
+    const agreed = l.handover?.agreement?.words;
+    const message = `${l.epic.title}\n\nケース: ${l.epic.caseUrl ?? l.epic.case}${agreed && agreed !== go!.words ? `\n触った時: 「${agreed}」` : ""}\nマージ: 「${go!.words}」`;
+    // 断られることのある、手元の外から先に。
+    for (const r of [...open].sort((a, b) => Number(a.pulls === LOCAL) - Number(b.pulls === LOCAL))) {
+      r.desk.merge({ branch: branchOf(epic), head: r.pull.head, message });
+      say(`マージしました: ${r.pull.url ?? r.home} → ${r.base}`);
+    }
+  }
+  const repos = reposOf(t, l.tree, l.sides);
+  throwAway(t, epic, "try");
+  throwAway(t, epic, "epic");
+  for (const { home } of repos) if (hasBranch(home, branchOf(epic))) git(home, "branch", "-D", branchOf(epic));
+  say(`片付けました: ${epic}`);
+  closeCase(t, l, say);
+  return true;
+}
+
+/** 人の言葉でマージしてよいかを確かめ、要れば合意として残す。 */
+function agreeToMerge(t: Tower, epic: string, words: string): Look {
+  const l = look(t, epic);
   if (l.stage !== "仕上げる" || l.todo.length) throw new Stop(report(l).join("\n"));
   const times = timesOf(t, epic);
   if (times.shown?.of !== shownOf(l)) throw new Stop("cupola test が通った後で、引き継ぎテキストの要件か見せ方が変わっています。cupola test を通し、もう一度触ってもらってください");
   const said = mustHaveSaid(t, words, times.shown.at);
   if (!isGo(said.text)) throw new Stop(`「${said.text}」は、マージしてよいとまでは言っていません。「マージして」か「入れて」と言われるまで待ってください`);
-  if (!l.epic.prototype && l.handover) {
-    // 触るのもマージも一度で済ませる時は、この言葉が合意になる。
-    const file = epicFile(l.tree, epic, "handover.md");
-    writeFileSync(file, withAgreement(readFileSync(file, "utf8"), words, markOf(l.handover, l.moves)));
-    git(l.tree, "add", file);
-    if (!gitOk(l.tree, "diff", "--cached", "--quiet")) git(l.tree, "commit", "-qm", `合意: 「${words}」`);
-    l = look(t, epic);
+  if (l.epic.prototype || !l.handover) return l;
+  // 触るのもマージも一度で済ませる時は、この言葉が合意になる。
+  const file = epicFile(l.tree, epic, "handover.md");
+  writeFileSync(file, withAgreement(readFileSync(file, "utf8"), words, markOf(l.handover, l.moves)));
+  git(l.tree, "add", file);
+  if (!gitOk(l.tree, "diff", "--cached", "--quiet")) git(l.tree, "commit", "-qm", `合意: 「${words}」`);
+  return look(t, epic);
+}
+
+/** マージはもう済んでいるので、閉じられなくても止めない。 */
+function closeCase(t: Tower, l: Look, say: Say): void {
+  const { case: id, caseUrl, solves, title } = l.epic;
+  if (!solves) return say(`ケース ${id} はまだ解決していません。次のエピックを同じケースから始められます`);
+  if (!caseUrl) return;
+  try {
+    if (t.cases === LOCAL) throw new Refused("ケースの置き場所が local になっています");
+    casesOf(t).close(id, `エピック「${title}」（${branchOf(l.name)}）を入れて、解決しました。`);
+    say(`ケースを閉じました: ${caseUrl}`);
+  } catch (e) {
+    if (!(e instanceof Refused)) throw e;
+    say(`✗ ケースを閉じられませんでした。手で閉じてください: ${caseUrl}\n${e.message}`);
   }
-  const branch = branchOf(epic);
-  const repos = reposOf(t, l.tree, l.sides);
-  const agreed = l.handover?.agreement?.words;
-  for (const { home, base } of repos) {
-    if (gitOk(home, "merge-base", "--is-ancestor", branch, base)) continue;
-    git(home, "merge", "--no-ff", "-q", "-m", `${l.epic.title}\n\nケース: ${l.epic.case}${agreed && agreed !== words ? `\n触った時: 「${agreed}」` : ""}\nマージ: 「${words}」`, branch);
-    say(`マージしました: ${home} の ${base}`);
-  }
-  throwAway(t, epic, "try");
-  throwAway(t, epic, "epic");
-  for (const { home } of repos) if (hasBranch(home, branch)) git(home, "branch", "-d", branch);
 }

@@ -18,6 +18,8 @@ export interface Project {
   sends?: string[];
   /** このプロジェクトを変える、ほかの道具の名前（bessemer など）。Cupola は見て流すだけで、エピックの対象にしない。 */
   by?: string;
+  /** PR の置き場所。書かなければ、監視塔と同じ。 */
+  pulls?: string;
 }
 export interface Tower {
   /** 元のチェックアウト。 */
@@ -27,6 +29,10 @@ export interface Tower {
   /** コミットしないものの置き場所。 */
   store: string;
   base: string;
+  /** ケースの置き場所。local、github、または約束に合うコマンド（shared/adapters.md）。 */
+  cases: string;
+  /** PR の置き場所。local は、PR を作らずに手元で直接マージする。 */
+  pulls: string;
   projects: Project[];
 }
 
@@ -44,6 +50,8 @@ export function openTower(cwd: string): Tower {
   const root = basename(common) === ".git" ? dirname(common) : here;
   const y = parse(readFileSync(join(here, ".cupola/config.yaml"), "utf8")) as {
     base?: string;
+    cases?: string;
+    pulls?: string;
     projects?: Record<string, Partial<Project> | null>;
   } | null;
   const base = y?.base ?? "main";
@@ -55,7 +63,7 @@ export function openTower(cwd: string): Tower {
     for (const to of p.sends ?? [])
       if (to === p.name || !projects.some((x) => x.name === to)) throw new Stop(`${p.name} の sends の「${to}」は、ほかのプロジェクトの名前ではありません（.cupola/config.yaml）`);
   if (projects.length === 0) throw new Stop(".cupola/config.yaml の projects が空です");
-  return { root, here, store: join(common, "cupola"), base, projects };
+  return { root, here, store: join(common, "cupola"), base, cases: y?.cases ?? "local", pulls: y?.pulls ?? "local", projects };
 }
 
 /** エピックの対象にできない訳。 */
@@ -112,7 +120,7 @@ export function openEpics(t: Tower): string[] {
 export function whichEpic(t: Tower, told?: string): string {
   const open = openEpics(t);
   if (told) {
-    const hit = open.filter((e) => e === told || e.split("-")[0] === told);
+    const hit = open.filter((e) => e === told || e.startsWith(`${told}-`));
     if (hit.length === 1) return hit[0]!;
     throw new Stop(hit.length ? `どのエピックですか: ${hit.join("、")}` : `進んでいるエピックに ${told} はありません`);
   }

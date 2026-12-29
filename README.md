@@ -37,6 +37,17 @@ cupola init
 
 一つのリポジトリだけなら、そこを監視塔にする。いくつも見るなら、監視塔のリポジトリを別に作り、`path: ../shop-web` のように並べる。Bessemer で作ったアプリは `by: bessemer` を付けて並べる。Cupola は、決まりを探してテストを流すだけで、変えるのは Bessemer に任せる。
 
+## ケースと PR の置き場所
+
+`.cupola/config.yaml` で選ぶ。書かなければ、ケースは `.cupola/cases/` のファイル、PR は作らず手元でマージする。
+
+```yaml
+cases: github     # ケースは Issue。スマートフォンからも書ける
+pulls: github     # cupola merge が、枝を送り、PR を作り、検査が通ってから入れる
+```
+
+Notion、Jira、GitLab などは、約束に合うコマンドを書けば、その名前を設定に書くだけで使える。約束と見本は [shared/adapters.md](shared/adapters.md)。途中で置き場所を替えたら、手元に残ったケースは `cupola status` に出るので、`cupola case move <番号>` で移す。
+
 ## コマンド
 
 `cupola help` に全部ある。よく使うのは `status`（どこにいて、次は何か）、`check`（足りない所）、`where`（決まりや言葉がどこにあるか）、`scenarios`（今あるシナリオ）、`test`（テストを流し、つないだテストが本当に通ったかを見る）、`read`（シナリオとテストが合うかを別の AI に読ませる）、`break`（わざと壊して、テストが落ちるかを見る）。
@@ -69,6 +80,8 @@ npm run typecheck
 | `src/proof.ts` | 別の AI に読ませる、わざと壊す |
 | `src/where.ts` | 決まりがどこにあるかを探す |
 | `src/ael.ts` | AEL から決まり、場所、シナリオ、テスト、決定を読む |
+| `src/adapters.ts` | ケースと PR の置き場所の約束、コマンドを動かす部品、GitHub |
+| `src/desks.ts` | 手元の置き場所と、設定から置き場所を選ぶ所 |
 | `src/words.ts` | 人の発言の記録 |
 | `src/tower.ts` | 監視塔とプロジェクトの置き場所 |
 | `src/commands.ts`、`src/cli.ts` | コマンド |
