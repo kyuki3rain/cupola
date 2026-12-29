@@ -39,16 +39,19 @@ export interface Pull {
   url?: string;
   /** 今は入れられない訳（検査が終わっていない、レビューが要る、など）。 */
   blocked?: string;
+  /** その訳が、待てば済むものか。検査の途中など。 */
+  wait?: boolean;
 }
 export interface Pulls {
-  /** その枝の頼み。無ければ undefined。 */
-  read(branch: string): Pull | undefined;
-  /** 作る。もう開いていれば、題名と本文を新しくする。 */
-  open(ask: { branch: string; base: string; title: string; body: string }): Pull;
-  /** `head` のまま変わっていなければ、ベースブランチに入れる。 */
-  merge(ask: { branch: string; head: string; message: string }): void;
+  /** その枝を、そのベースブランチに入れる頼み。無ければ undefined。 */
+  read(ask: { branch: string; base: string }): Pull | undefined;
+  /** 作る。もう開いていれば、題名と本文を新しくする。`head` は、今送った先頭。 */
+  open(ask: { branch: string; base: string; head: string; title: string; body: string }): Pull;
+  /** 先頭が `head` のままなら、ベースブランチに入れる。変わっていれば断る。 */
+  merge(ask: { branch: string; base: string; head: string; message: string }): void;
 }
 
+const originOf = (repo: string) => (spawnSync("git", ["config", "--get", "remote.origin.url"], { cwd: repo, encoding: "utf8" }).stdout ?? "").trim();
 const CASE_ID = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
 export const isCaseId = (id: string) => CASE_ID.test(id);
 export const titleIn = (text: string) => /^#\s+(.+)$/m.exec(text.trimStart().split("\n")[0] ?? "")?.[1]?.trim();
@@ -56,9 +59,13 @@ export const titleIn = (text: string) => /^#\s+(.+)$/m.exec(text.trimStart().spl
 // ---- 人が書いたコマンドを、アダプターとして使う
 
 type Json = Record<string, unknown>;
-/** `<コマンド> <操作>` を動かす。渡すものは標準入力の JSON、答えは標準出力の JSON。断る時は 0 以外で終わり、訳を標準エラーに書く。 */
-function ask(command: string, cwd: string, op: string, input: Json): unknown {
-  const r = spawnSync("sh", ["-c", `${command} "$@"`, "sh", op], { cwd, encoding: "utf8", input: JSON.stringify(input), maxBuffer: 1 << 28 });
+/**
+ * `<コマンド> <操作>` を、設定のあるフォルダ `cwd` で動かす。渡すものは標準入力の JSON、答えは標準出力の JSON。
+ * 断る時は 0 以外で終わり、訳を標準エラーに書く。どのリポジトリの話かは、`repo` と `origin` で渡す。
+ */
+function ask(command: string, cwd: string, repo: string, op: string, input: Json): unknown {
+  const all = { ...input, repo, origin: originOf(repo) || null };
+  const r = spawnSync("sh", ["-c", `${command} "$@"`, "sh", op], { cwd, encoding: "utf8", input: JSON.stringify(all), maxBuffer: 1 << 28 });
   if (r.status !== 0) throw new Refused(`${command} の ${op} が失敗しました\n${(r.stderr || r.stdout || String(r.error ?? "")).trim()}`);
   try {
     return r.stdout.trim() === "" ? null : JSON.parse(r.stdout);
@@ -80,20 +87,21 @@ export function commandCases(command: string, cwd: string): Cases {
   };
   return {
     list: () => {
-      const all = ask(command, cwd, "cases.list", {});
+      const all = ask(command, cwd, cwd, "cases.list", {});
       return Array.isArray(all) ? all.map((x) => checked<Case>("cases.list", x)) : bad(command, "cases.list", "並びではありません");
     },
     read: (id) => {
-      const c = checked<CaseText>("cases.read", ask(command, cwd, "cases.read", { id }));
+      const c = checked<CaseText>("cases.read", ask(command, cwd, cwd, "cases.read", { id }));
       if (typeof c.text !== "string" || typeof c.open !== "boolean") bad(command, "cases.read", "text と open が要ります");
       return c;
     },
-    add: (text) => checked("cases.add", ask(command, cwd, "cases.add", { title: titleIn(text) ?? "", text })),
-    close: (id, note) => void ask(command, cwd, "cases.close", { id, note }),
+    add: (text) => checked("cases.add", ask(command, cwd, cwd, "cases.add", { title: titleIn(text) ?? "", text })),
+    close: (id, note) => void ask(command, cwd, cwd, "cases.close", { id, note }),
   };
 }
 
-export function commandPulls(command: string, cwd: string): Pulls {
+/** `repo` は、PR を作るリポジトリ。 */
+export function commandPulls(command: string, cwd: string, repo: string): Pulls {
   const checked = (op: string, x: unknown): Pull => {
     const p = (x ?? {}) as Partial<Pull>;
     if (!["open", "merged", "closed"].includes(p.state ?? "")) bad(command, op, "state は open、merged、closed のどれかです");
@@ -101,12 +109,12 @@ export function commandPulls(command: string, cwd: string): Pulls {
     return p as Pull;
   };
   return {
-    read: (branch) => {
-      const p = ask(command, cwd, "pulls.read", { branch });
+    read: (a) => {
+      const p = ask(command, cwd, repo, "pulls.read", a);
       return p === null ? undefined : checked("pulls.read", p);
     },
-    open: (a) => checked("pulls.open", ask(command, cwd, "pulls.open", a)),
-    merge: (a) => void ask(command, cwd, "pulls.merge", a),
+    open: (a) => checked("pulls.open", ask(command, cwd, repo, "pulls.open", a)),
+    merge: (a) => void ask(command, cwd, repo, "pulls.merge", a),
   };
 }
 
@@ -114,13 +122,23 @@ export function commandPulls(command: string, cwd: string): Pulls {
 
 /** https、ssh、`host:owner/name` のどれからでも、owner/name を取る。 */
 export const slugOf = (url: string) => /[:/]([^/:]+\/[^/]+?)(?:\.git)?\/?$/.exec(url.trim())?.[1];
+/** 社内の GitHub なら、その住所。github.com と、ssh の設定で付けた短い名前なら無い。 */
+export function hostOf(url: string): string | undefined {
+  const host = /^(?:\w+:\/\/)?(?:[^@/]+@)?([^:/]+)/.exec(url.trim())?.[1]?.toLowerCase() ?? "";
+  return !host.includes(".") || /(^|\.)github\.com$/.test(host) ? undefined : host;
+}
+/** 番号の付いた断り。 */
+class Said extends Refused {
+  status?: number;
+}
 
 function github(cwd: string) {
-  const origin = spawnSync("git", ["config", "--get", "remote.origin.url"], { cwd, encoding: "utf8" }).stdout.trim();
+  const origin = originOf(cwd);
   const slug = slugOf(origin);
+  const host = hostOf(origin);
   if (!slug) throw new Refused(`${cwd} の origin から、GitHub のリポジトリが分かりません`);
   const api = <T>(method: string, path: string, body?: Json): T => {
-    const args = ["api", "--method", method, `repos/${slug}${path}`, ...(body ? ["--input", "-"] : [])];
+    const args = ["api", "--method", method, `repos/${slug}${path}`, ...(host ? ["--hostname", host] : []), ...(body ? ["--input", "-"] : [])];
     const r = spawnSync("gh", args, { cwd, encoding: "utf8", input: body ? JSON.stringify(body) : "", maxBuffer: 1 << 28 });
     if (r.error) throw new Refused("GitHub を使うには gh が要ります（gh auth login まで）");
     if (r.status !== 0) {
@@ -129,7 +147,7 @@ function github(cwd: string) {
         const j = JSON.parse(r.stdout) as { message?: string; errors?: { message?: string }[] };
         why = [j.message, ...(j.errors ?? []).map((e) => e.message)].filter(Boolean).join(": ") || why;
       } catch {}
-      throw new Refused(`GitHub（${slug}）: ${why}`);
+      throw Object.assign(new Said(`GitHub（${slug}）: ${why}`), { status: Number(/HTTP (\d{3})/.exec(r.stderr)?.[1]) || undefined });
     }
     return (r.stdout.trim() ? JSON.parse(r.stdout) : undefined) as T;
   };
@@ -202,60 +220,67 @@ interface PullJson {
 /** 道具が書く所。この外に人が書いたものは残す。 */
 const PART = /<!-- cupola -->[\s\S]*<!-- \/cupola -->/;
 export function githubPulls(cwd: string): Pulls {
-  const { slug, api, all } = github(cwd);
-  const find = (branch: string): PullJson | undefined => {
-    const some = api<PullJson[]>("GET", `/pulls?state=all&head=${encodeURIComponent(`${slug.split("/")[0]}:${branch}`)}`);
+  const { slug, api } = github(cwd);
+  const find = (branch: string, base: string): PullJson | undefined => {
+    const some = api<PullJson[]>("GET", `/pulls?state=all&base=${encodeURIComponent(base)}&head=${encodeURIComponent(`${slug.split("/")[0]}:${branch}`)}`);
     const one = some.find((p) => p.state === "open") ?? some.find((p) => p.merged_at) ?? some[0];
     return one && api<PullJson>("GET", `/pulls/${one.number}`);
   };
-  const blockedBy = (p: PullJson): string | undefined => {
-    const runs = api<{ check_runs: { name: string; status: string; conclusion: string | null }[] }>("GET", `/commits/${p.head.sha}/check-runs?per_page=100`).check_runs;
-    const old = api<{ statuses: { context: string; state: string }[] }>("GET", `/commits/${p.head.sha}/status`).statuses;
-    const wait = [...runs.filter((r) => r.status !== "completed").map((r) => r.name), ...old.filter((s) => s.state === "pending").map((s) => s.context)];
-    const fell = [...runs.filter((r) => ["failure", "timed_out", "cancelled", "action_required"].includes(r.conclusion ?? "")).map((r) => r.name), ...old.filter((s) => ["failure", "error"].includes(s.state)).map((s) => s.context)];
-    if (fell.length) return `検査が通っていません: ${fell.join("、")}`;
-    if (wait.length) return `検査が終わっていません: ${wait.join("、")}`;
-    // 送った直後は、検査がまだ一つも並んでいない。
-    const checks = () => spawnSync("git", ["ls-tree", "--name-only", p.head.sha, ".github/workflows/"], { cwd, encoding: "utf8" }).stdout.trim() !== "";
-    if (runs.length + old.length === 0 && Date.now() - Date.parse(p.updated_at ?? "") < 60_000 && checks()) return "検査が始まるのを待っています";
-    if (p.draft) return "下書きのままです";
-    if (p.mergeable_state === "dirty") return "ベースブランチとぶつかっています";
-    if (p.mergeable_state === "behind") return "ベースブランチが先へ進んでいます";
-    if (p.mergeable_state === "blocked") return "リポジトリの決まりで止まっています（必須のレビューや検査など）";
-    if (p.mergeable_state === "unknown") return "GitHub が、入れられるかをまだ調べています";
-    return undefined;
+  const blockedBy = (p: PullJson): Pick<Pull, "blocked" | "wait"> => {
+    const at = p.head.sha;
+    const runs = api<{ check_runs: { name: string; status: string; conclusion: string | null }[] }>("GET", `/commits/${at}/check-runs?per_page=100`).check_runs;
+    const old = api<{ statuses: { context: string; state: string }[] }>("GET", `/commits/${at}/status`).statuses;
+    // 前の仕事を待つ仕事は、始まるまで check run に出ない。流れ全体で見る。
+    const flows = api<{ workflow_runs: { name: string; status: string }[] }>("GET", `/actions/runs?head_sha=${at}&per_page=100`).workflow_runs;
+    const fell = [...runs.filter((r) => ["failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"].includes(r.conclusion ?? "")).map((r) => r.name), ...old.filter((s) => ["failure", "error"].includes(s.state)).map((s) => s.context)];
+    if (fell.length) return { blocked: `検査が通っていません: ${fell.join("、")}` };
+    const going = [...runs.filter((r) => r.status !== "completed").map((r) => r.name), ...old.filter((s) => s.state === "pending").map((s) => s.context), ...flows.filter((f) => f.status !== "completed").map((f) => f.name)];
+    if (going.length) return { blocked: `検査が終わっていません: ${[...new Set(going)].join("、")}`, wait: true };
+    // 送った直後は、検査がまだ並んでいない。
+    const checks = () => spawnSync("git", ["ls-tree", "--name-only", at, ".github/workflows/"], { cwd, encoding: "utf8" }).stdout.trim() !== "";
+    if (flows.length === 0 && Date.now() - Date.parse(p.updated_at ?? "") < 60_000 && checks()) return { blocked: "検査が始まるのを待っています", wait: true };
+    if (p.draft) return { blocked: "下書きのままです" };
+    if (p.mergeable_state === "dirty") return { blocked: "ベースブランチとぶつかっています" };
+    if (p.mergeable_state === "behind") return { blocked: "ベースブランチが先へ進んでいます" };
+    if (p.mergeable_state === "blocked") return { blocked: "リポジトリの決まりで止まっています（必須のレビューや検査など）", wait: true };
+    if (p.mergeable_state === "unknown") return { blocked: "GitHub が、入れられるかをまだ調べています", wait: true };
+    return {};
   };
-  const told = (p: PullJson): Pull => {
+  /** 送った直後は、先頭が古いままだったり、入れられるかが分からなかったりするので、少し待つ。 */
+  const told = (p: PullJson, head?: string): Pull => {
     const state = p.merged_at ? "merged" : p.state === "open" ? "open" : "closed";
-    // push の直後は、入れられるかを GitHub が調べ終わるまで少しかかる。
-    for (let n = 0; state === "open" && p.mergeable_state === "unknown" && n < 5; n++) {
+    for (let n = 0; state === "open" && n < 5 && (p.mergeable_state === "unknown" || (head && p.head.sha !== head)); n++) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
       p = api<PullJson>("GET", `/pulls/${p.number}`);
     }
-    const blocked = state === "open" ? blockedBy(p) : undefined;
-    return { state, head: p.head.sha, url: p.html_url, ...(blocked ? { blocked } : {}) };
+    return { state, head: p.head.sha, url: p.html_url, ...(state === "open" ? blockedBy(p) : {}) };
   };
   return {
-    read: (branch) => {
-      const p = find(branch);
+    read: ({ branch, base }) => {
+      const p = find(branch, base);
       return p && told(p);
     },
-    open: ({ branch, base, title, body }) => {
+    open: ({ branch, base, head, title, body }) => {
       const part = `<!-- cupola -->\n${body.trim()}\n<!-- /cupola -->`;
-      const p = find(branch);
-      if (p?.state !== "open") return told(api<PullJson>("POST", "/pulls", { title, head: branch, base, body: part }));
+      const p = find(branch, base);
+      if (p?.state !== "open") return told(api<PullJson>("POST", "/pulls", { title, head: branch, base, body: part }), head);
       const was = (p.body ?? "").replaceAll("\r\n", "\n");
       const now = PART.test(was) ? was.replace(PART, () => part) : `${part}\n\n${was}`.trim();
-      return told(now === was && p.title === title ? p : api<PullJson>("PATCH", `/pulls/${p.number}`, { title, body: now }));
+      return told(now === was && p.title === title ? p : api<PullJson>("PATCH", `/pulls/${p.number}`, { title, body: now }), head);
     },
-    merge: ({ branch, head, message }) => {
-      const p = find(branch);
-      if (!p) throw new Refused(`${branch} の PR がありません`);
-      // 決まりで merge commit を作れないリポジトリでは、許されているやり方で入れる。
-      const can = api<{ allow_merge_commit?: boolean; allow_squash_merge?: boolean }>("GET", "");
-      const how = can.allow_merge_commit !== false ? "merge" : can.allow_squash_merge !== false ? "squash" : "rebase";
+    merge: ({ branch, base, head, message }) => {
+      const p = find(branch, base);
+      if (p?.state !== "open") throw new Refused(`${branch} の開いている PR がありません`);
+      const can = api<{ allow_merge_commit?: boolean; allow_squash_merge?: boolean; allow_rebase_merge?: boolean }>("GET", "");
+      const ways = [...(can.allow_merge_commit !== false ? ["merge"] : []), ...(can.allow_squash_merge !== false ? ["squash"] : []), ...(can.allow_rebase_merge !== false ? ["rebase"] : [])];
       const [title, ...rest] = message.split("\n");
-      api("PUT", `/pulls/${p.number}/merge`, { sha: head, merge_method: how, ...(how === "rebase" ? {} : { commit_title: `${title} (#${p.number})`, commit_message: rest.join("\n").trim() }) });
+      for (const [n, how] of ways.entries())
+        try {
+          return void api("PUT", `/pulls/${p.number}/merge`, { sha: head, merge_method: how, ...(how === "rebase" ? {} : { commit_title: `${title} (#${p.number})`, commit_message: rest.join("\n").trim() }) });
+        } catch (e) {
+          // ブランチの決まりで、そのやり方だけが禁じられていることがある。
+          if (!(e instanceof Said && e.status === 405) || n === ways.length - 1) throw e;
+        }
     },
   };
 }

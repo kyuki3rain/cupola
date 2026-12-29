@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { commandCases, commandPulls, Refused, slugOf } from "../src/adapters.ts";
+import { commandCases, commandPulls, hostOf, Refused, slugOf } from "../src/adapters.ts";
 import { commit, edit, git, put, read, setUp } from "./kit.ts";
 
 const here = (f: string) => fileURLToPath(new URL(f, import.meta.url));
@@ -130,7 +130,7 @@ test("人が PR でマージした後は、言葉なしで片付く。まとめ�
   assert.ok(!existsSync(tree));
   assert.match(ok(["status"]), /ケース 38「ボタンを大きく」 まだ始めていません/);
   change((x) => delete x["me/tower"]);
-  assert.match(ok(["status"]), /ケースの一覧を取れません。GitHub（me\/tower）: Not Found/, "つながらなくても、手元の様子は見える");
+  assert.match(ok(["status"]), /ケースの一覧を取れないので、待っているケースは分かりません。GitHub（me\/tower）: Not Found/, "つながらなくても、手元の様子は見える");
 });
 
 test("ケースだけを、ほかの人が書いたアダプターに置く。手元に残ったケースも移せる", () => {
@@ -163,14 +163,88 @@ test("何も設定しなければ手元だけで進み、人が自分で入れ�
   assert.deepEqual([hub()["me/tower"].items, hub()["me/web"].items], [undefined, undefined], "GitHub には触らない");
 });
 
+test("検査待ちの間に起きたことで、頼まれていないものを入れない", () => {
+  const { top, tower, web, hub, change, cupola, ok, say, make } = onGitHub("cases: github\npulls: github\n", { checks: [{ name: "ci", status: "in_progress", conclusion: null }] });
+  const checks = (conclusion: string | null) => change((x) => ["me/tower", "me/web"].forEach((n) => (x[n].checks = [{ name: "ci", status: conclusion ? "completed" : "in_progress", conclusion }])));
+  const merged = () => ["me/tower", "me/web"].flatMap((n) => hub()[n].items ?? []).filter((i: { merged_at?: string }) => i.merged_at).length;
+  const refuses = (args: string[], why: RegExp) => {
+    const r = cupola(args);
+    assert.notEqual(r.code, 0, r.out);
+    assert.match(r.out, why);
+  };
+  ok(["case"], "# 全画面\n");
+  const { tree } = make("38", "full");
+  say("いいね、入れて");
+  refuses(["merge", "いいね、入れて"], /待てば済みます/);
+  assert.match(ok(["status"]), /「いいね、入れて」と言われています。中身を変えずに、もう一度 cupola merge/);
+  // 止める言葉
+  checks("success");
+  say("やっぱりまだ入れないで");
+  refuses(["merge"], /人の言葉が要ります/);
+  refuses(["merge", "いいね、入れて"], /止める言葉がありました/);
+  checks(null);
+  say("やっぱり入れて");
+  refuses(["merge", "やっぱり入れて"], /待てば済みます/);
+  // 相手の側で、誰かがコミットを足した
+  const other = join(top, "other");
+  spawnSync("git", ["clone", "-q", "-b", "epic/38-full", hub()["me/web"].bare, other]);
+  const was = git(other, "rev-parse", "HEAD").trim();
+  put(other, { "evil.js": "1\n" });
+  commit(other);
+  git(other, "push", "-q", "origin", "HEAD");
+  checks("success");
+  refuses(["merge"], /枝を送れません。origin の epic\/38-full に手元に無いコミットがある/);
+  git(other, "push", "-qf", "origin", `${was}:epic/38-full`);
+  // PR が閉じられた
+  change((x) => (x["me/web"].items[0].state = "closed"));
+  refuses(["merge"], /PR が閉じられたので、何も入れていません/);
+  refuses(["merge", "やっぱり入れて"], /今の中身を見る前の言葉|もう一度聞いて/);
+  assert.equal(merged(), 0);
+  // 落ちた検査は、待っても済まない
+  checks("failure");
+  say("開き直して、マージして");
+  refuses(["merge", "マージして"], /検査が通っていません: ci[\s\S]*訳を片付けてください/);
+  assert.equal(hub()["me/web"].items.length, 2, "閉じられた PR は、作り直す");
+  // 片方だけ人が入れた後は、作り直しと言わず、残りだけを入れる
+  checks("success");
+  const sha = git(web, "rev-parse", "epic/38-full").trim();
+  spawnSync(here("./fake/gh"), ["api", "--method", "PUT", "repos/me/web/pulls/2/merge", "--input", "-"], { input: JSON.stringify({ sha, merge_method: "merge", commit_title: "x", commit_message: "" }), env: process.env });
+  git(web, "pull", "-q", "origin", "main");
+  assert.doesNotMatch(ok(["status"]), /作り直す/);
+  assert.match(ok(["merge"]), /tower\/pull\/39 → main\n片付けました[\s\S]*ケースを閉じました/);
+  assert.ok(!existsSync(tree) && existsSync(join(tower, ".cupola/epics/38-full/epic.md")));
+  refuses(["epic", "38", "full", "web"], /もうマージ済みです/);
+});
+
+test("手元だけの時も、ベースブランチの外には入れず、途中からやり直せる", () => {
+  const { web, ok, say, make, cupola } = onGitHub("# 置き場所は書かない\n");
+  ok(["case"], "# 字を大きく\n");
+  assert.match(cupola(["epic", "1", "big"]).out, /どのプロジェクトですか/);
+  assert.match(ok(["status"]), /ケース 1「字を大きく」 まだ始めていません/, "断られた後に、作りかけが残らない");
+  const { tree } = make("1", "big");
+  say("入れて");
+  // コミットされていないファイルとぶつかって、web だけ入らない
+  put(web, { "big.css": "人の書きかけ\n" });
+  assert.match(cupola(["merge", "入れて"]).out, /マージしました: .*tower → main[\s\S]*web の main にマージできません/);
+  assert.match(ok(["status"]), /「入れて」と言われています/);
+  git(web, "switch", "-qc", "wip");
+  assert.match(cupola(["merge"]).out, /main ではなく wip にいます/);
+  assert.ok(existsSync(tree));
+  spawnSync("rm", [join(web, "big.css")]);
+  git(web, "switch", "-q", "main");
+  assert.match(ok(["merge"]), /web → main\n片付けました/);
+  assert.match(git(web, "show", "main:big.css"), /20px/);
+});
+
 test("約束と違う答えと、断られた訳を、そのまま言う", () => {
   const says = (json: string) => `sh -c 'cat >/dev/null; echo "$0"' '${json}'`;
   const refuses = (f: () => unknown, why: RegExp) => assert.throws(f, (e: Error) => e instanceof Refused && why.test(e.message));
   refuses(() => commandCases(says('[{"id":"a b","title":"x","url":"u"}]'), ".").list(), /id は英数字とハイフン/);
   refuses(() => commandCases(says('{"id":"1","title":"x"}'), ".").add("# x"), /url がありません/);
   refuses(() => commandCases(says("oops"), ".").list(), /JSON ではありません/);
-  refuses(() => commandPulls(says('{"state":"done","head":"a"}'), ".").read("b"), /open、merged、closed/);
+  refuses(() => commandPulls(says('{"state":"done","head":"a"}'), ".", ".").read({ branch: "b", base: "main" }), /open、merged、closed/);
   refuses(() => commandCases(`node ${SAMPLE} /nonexistent.json`, ".").read("9"), /9 がありません/);
-  assert.equal(commandPulls(says("null"), ".").read("b"), undefined);
+  assert.equal(commandPulls(says("null"), ".", ".").read({ branch: "b", base: "main" }), undefined);
   assert.deepEqual(["https://github.com/a/b.git", "git@github.com:a/b", "ssh://git@github.com/a/b.c/"].map(slugOf), ["a/b", "a/b", "a/b.c"]);
+  assert.deepEqual(["https://github.com/a/b.git", "git@github-me:a/b", "git@ghe.corp.example:a/b.git", "https://me@ghe.corp.example/a/b"].map(hostOf), [undefined, undefined, "ghe.corp.example", "ghe.corp.example"]);
 });

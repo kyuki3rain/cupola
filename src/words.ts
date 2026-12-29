@@ -49,9 +49,13 @@ export const saidIn = (words: Word[], quote: string, after = "") =>
  */
 export function isGo(text: string): boolean {
   const s = text.normalize("NFKC").toLowerCase();
-  const no = /(入れ|マージし|取り込ま|反映し)(ない|ず|るのは?(待|まだ|後|あと))|まだ[^。、!！]*(入れ|マージ)|マージ(は|も)?[^。、!！]*(待って|まだ|あとで|後で|前に)|(don't|do not|not yet)[^.]*merge/;
-  const yes = /マージ(して|しちゃ|しと|しよ|お願|で(いい|ok|お願)|ok|よろしく|どうぞ|頼)|(^|[、。!！,.\s]|いいね|よし|うん|ok|これで|このまま|そのまま|もう|(メイン|main|master|本番)に?)入れ(て(?!ない|(も)?(い|良|よ)い[?？])|ちゃ|と(いて|こ))|\b(merge (it|this)|ship it|go ahead and merge)\b/;
-  return yes.test(s) && !no.test(s);
+  return YES.test(s) && !isNo(s);
+}
+const YES = /マージ(して|しちゃ|しと|しよ|お願|で(いい|ok|お願)|ok|よろしく|どうぞ|頼)|(^|[、。!！,.\s]|いいね|よし|うん|ok|やっぱり?|じゃあ?|これで|このまま|そのまま|もう|(メイン|main|master|本番)に?)入れ(て(?!ない|(も)?(い|良|よ)い[?？])|ちゃ|と(いて|こ))|\b(merge (it|this)|ship it|go ahead and merge)\b/;
+/** 入れるのを止める言葉か。 */
+export function isNo(text: string): boolean {
+  const s = text.normalize("NFKC").toLowerCase();
+  return /(入れ|マージし|取り込ま|反映し)(ない|ず|るのは?(待|まだ|後|あと))|まだ[^。、!！]*(入れ|マージ)|マージ(は|も)?[^。、!！]*(待って|まだ|あとで|後で|前に)|(don't|do not|not yet)[^.]*merge/.test(s);
 }
 
 /** 合意やマージの言葉が、前のものの使い回しでないかを見るための時刻。 */
@@ -60,8 +64,12 @@ export interface Times {
   agreed?: string;
   /** 今の中身で、最初に cupola test が通った時。人に見せられるのは、ここから。 */
   shown?: { of: string; at: string };
-  /** マージしてよいと言われた言葉と、その時の枝の先頭。検査待ちの後で、聞き直さずに続きをする。 */
-  go?: { words: string; heads: string[] };
+  /** 直す所が無くなった時の、枝の先頭。片方のリポジトリだけ入った後は、差が消えて計算し直せないので使う。 */
+  ready?: string[];
+  /** マージしてよいと言われた言葉。検査待ちの後で、聞き直さずに続きをする。 */
+  go?: { words: string; at: string; heads: string[] };
+  /** 入れるのを止められた時。これより前の言葉では、もう入れない。 */
+  stopped?: string;
 }
 const timesFile = (t: Tower, epic: string) => join(t.store, "epics", `${epic}.json`);
 export const timesOf = (t: Tower, epic: string): Times =>

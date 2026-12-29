@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkModel, codeOf, labelOf, type Decision, EMPTY, type Model, readModel, readModelAt } from "./ael.ts";
 import { type Epic, type Handover, isTouched, type Item, markOf, type Move, movesOf, parseEpic, parseHandover, plain, textOf } from "./formats.ts";
-import { git, gitOk, run } from "./run.ts";
+import { git, gitOk, run, Stop } from "./run.ts";
 import { proofGaps, proofTells } from "./proof.ts";
 import { dutiesOf, lastRun } from "./tests.ts";
 import { forkOf, homeOf, isOpen, isOurs, notOurs, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
@@ -49,7 +49,9 @@ export function look(t: Tower, name: string): Look {
   const todo: string[] = [];
   const tell: string[] = [];
 
-  const epic = parseEpic(readFileSync(epicFile(tree, name, "epic.md"), "utf8"));
+  const doc = epicFile(tree, name, "epic.md");
+  if (!existsSync(doc)) throw new Stop(`${name} の epic.md がありません。cupola epic ${name} でもう一度開いてください`);
+  const epic = parseEpic(readFileSync(doc, "utf8"));
   const file = epicFile(tree, name, "handover.md");
   const handover = existsSync(file) ? parseHandover(readFileSync(file, "utf8")) : undefined;
   const h = handover?.value;
@@ -166,7 +168,7 @@ export const reposOf = (t: Tower, tree: string, sides: Side[]): Repo[] => [
 ];
 
 /** マージできない訳。人に聞く前に分かるように、仕上げの段で見る。 */
-function mergeGaps(t: Tower, repos: Repo[]): string[] {
+export function mergeGaps(t: Tower, repos: Repo[]): string[] {
   const dirty = (dir: string, ...more: string[]) => git(dir, "status", "--porcelain", ...more).split("\n").filter(Boolean).map((l) => l.slice(3));
   return repos.flatMap(({ home, at, base }) => {
     const mine = dirty(at);

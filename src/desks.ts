@@ -24,14 +24,14 @@ export function localCases(t: Tower): Cases {
   const fileOf = (id: string) => trees().map((tree) => join(caseDir(tree), `${id}.md`)).find(existsSync);
   return {
     list: () => {
-      const done = solved(t);
+      const done = solvedAt(t);
       return numbersIn(caseDir(t.root)).map(String).filter((id) => !done.has(id)).map((id) => ({ id, title: titleOf(readFileSync(fileOf(id)!, "utf8")) }));
     },
     read: (id) => {
       const file = fileOf(id);
       if (!file) throw new Refused(`ケース ${id} がありません`);
       const text = readFileSync(file, "utf8");
-      return { id, title: titleOf(text), text, open: !solved(t).has(id) };
+      return { id, title: titleOf(text), text, open: !solvedAt(t).has(id) };
     },
     add: (text) => {
       const names = [...git(t.root, "branch", "--format=%(refname:short)", "--list", "epic/*").matchAll(/^epic\/(\d+)-/gm), ...epicsAtBase(t).matchAll(/epics\/(\d+)-/g)].map((m) => Number(m[1]));
@@ -46,8 +46,8 @@ export function localCases(t: Tower): Cases {
 
 /** ベースブランチにあるエピックの、ケースと解決の行。`<枝>:<ファイル>:<行>`。 */
 const epicsAtBase = (t: Tower) => run("git", ["grep", "-E", "^- (ケース|解決)[:：]", t.base, "--", ".cupola/epics/*/epic.md"], t.root).out;
-/** 届いたエピックで解決した、手元のケース。 */
-function solved(t: Tower): Set<string> {
+/** 届いたエピックで解決したケース。手元のものは番号、ほかは住所。 */
+export function solvedAt(t: Tower): Set<string> {
   const at = new Map<string, { id?: string; not?: boolean }>();
   for (const line of epicsAtBase(t).split("\n")) {
     const m = /:([^:]+epic\.md):- (ケース|解決)[:：]\s*(.*)$/.exec(line);
@@ -55,7 +55,7 @@ function solved(t: Tower): Set<string> {
     const e = at.get(m[1]!) ?? {};
     at.set(m[1]!, e);
     // 住所の付いたケースは、手元のものではない。番号が同じでも別のケース。
-    if (m[2] === "ケース") e.id = /^\d+$/.test(m[3]!.trim()) ? m[3]!.trim() : undefined;
+    if (m[2] === "ケース") e.id = m[3]!.trim().split(/\s+/).at(-1);
     else e.not = m[3]!.trim() === "まだ";
   }
   return new Set([...at.values()].flatMap((e) => (e.id && !e.not ? [e.id] : [])));
@@ -63,23 +63,39 @@ function solved(t: Tower): Set<string> {
 
 // ---- PR
 
-/** 置き場所と、手元のベースブランチを合わせる所。 */
-export type Desk = Pulls & { sync(): void };
+/** 一つのリポジトリの、PR の置き場所。 */
+export interface Desk extends Pulls {
+  /** 入ったかを比べる相手。手元だけで進めるなら手元の、そうでなければ origin のベースブランチ。 */
+  onto: string;
+  /** 手元のベースブランチを、相手に合わせる。 */
+  sync(): void;
+}
 
-export function deskOf({ home, base, pulls }: Repo): Desk {
+const ontoOf = ({ home, base, pulls }: Repo) => (pulls !== LOCAL && gitOk(home, "rev-parse", "-q", "--verify", `refs/remotes/origin/${base}`) ? `refs/remotes/origin/${base}` : `refs/heads/${base}`);
+
+export function deskOf(t: Tower, repo: Repo): Desk {
+  const { home, base, pulls } = repo;
   if (pulls === LOCAL) return localPulls(home, base);
-  const there = pulls === "github" ? githubPulls(home) : commandPulls(pulls, home);
+  const there = pulls === "github" ? githubPulls(home) : commandPulls(pulls, t.root, home);
+  const onto = `refs/remotes/origin/${base}`;
+  const must = (what: string, ...args: string[]) => {
+    const r = run("git", args, home);
+    if (r.code !== 0) throw new Refused(`${what}（${home}）\n${(r.err || r.out).trim()}`);
+  };
   // 枝を送るのと、入った後で手元に取ってくるのは git なので、どの置き場所でも同じ。
   const sync = () => {
-    git(home, "fetch", "-q", "origin", base);
-    if (git(home, "branch", "--show-current") !== base) git(home, "fetch", "-q", "origin", `${base}:${base}`);
-    else if (!gitOk(home, "merge", "-q", "--ff-only", "FETCH_HEAD")) throw new Refused(`${home} の ${base} が、origin の ${base} と分かれています。先に手で合わせてください`);
+    must("origin から取ってこられません", "fetch", "origin", `+refs/heads/${base}:${onto}`);
+    const ahead = git(home, "log", "--format=  %h %s", `${onto}..refs/heads/${base}`);
+    if (ahead) throw new Refused(`手元の ${base} に、origin へ送っていないコミットがあります（${home}）。PR に混ざるので、先に送るか、別の枝に移してください\n${ahead}`);
+    if (git(home, "branch", "--show-current") === base) must(`手元の ${base} を新しくできません`, "merge", "--ff-only", onto);
+    else must(`手元の ${base} を新しくできません`, "branch", "-f", base, onto);
   };
   return {
+    onto,
     sync,
     read: there.read,
     open: (ask) => {
-      git(home, "push", "-q", "origin", `${ask.branch}:${ask.branch}`);
+      must(`枝を送れません。origin の ${ask.branch} に手元に無いコミットがあるなら、取り込み、cupola test を通し、もう一度触ってもらってください`, "push", "origin", `${ask.head}:refs/heads/${ask.branch}`);
       return there.open(ask);
     },
     merge: (ask) => {
@@ -91,20 +107,32 @@ export function deskOf({ home, base, pulls }: Repo): Desk {
 
 /** PR を作らず、手元のベースブランチに直接入れる。 */
 function localPulls(home: string, base: string): Desk {
-  const read = (branch: string) => ({ state: isWithin(home, base, branch) ? ("merged" as const) : ("open" as const), head: git(home, "rev-parse", branch) });
+  const onto = `refs/heads/${base}`;
+  const read = ({ branch }: { branch: string }) => ({ state: isWithin(home, onto, branch) ? ("merged" as const) : ("open" as const), head: git(home, "rev-parse", branch) });
   return {
+    onto,
     sync: () => {},
     read,
-    open: ({ branch }) => read(branch),
-    merge: ({ branch, message }) => void git(home, "merge", "--no-ff", "-q", "-m", message, branch),
+    open: read,
+    merge: ({ head, message }) => {
+      const on = git(home, "branch", "--show-current");
+      if (on !== base) throw new Refused(`${home} が ${base} ではなく ${on || "枝の無い所"} にいます`);
+      const r = run("git", ["merge", "--no-ff", "-q", "-m", message, head], home);
+      if (r.code === 0) return;
+      run("git", ["merge", "--abort"], home);
+      throw new Refused(`${home} の ${base} にマージできません\n${(r.err || r.out).trim()}`);
+    },
   };
 }
 
-/** 枝の中身が、もう全部ベースブランチにあるか。まとめて一つのコミットにして入れた時も分かる。 */
-export function isWithin(home: string, base: string, branch: string): boolean {
-  if (gitOk(home, "merge-base", "--is-ancestor", branch, base)) return true;
-  const both = run("git", ["merge-tree", "--write-tree", base, branch], home);
-  return both.code === 0 && both.out.trim() === git(home, "rev-parse", `${base}^{tree}`);
+/** 枝の中身が、もう全部 `onto` にあるか。まとめて一つのコミットにして入れた時も分かる。 */
+export function isWithin(home: string, onto: string, branch: string): boolean {
+  if (gitOk(home, "merge-base", "--is-ancestor", branch, onto)) return true;
+  const both = run("git", ["merge-tree", "--write-tree", onto, branch], home);
+  return both.code === 0 && both.out.trim() === git(home, "rev-parse", `${onto}^{tree}`);
 }
+/** 手元の git だけで見て、もう入っているか。 */
+export const isIn = (repo: Repo, branch: string) => isWithin(repo.home, ontoOf(repo), branch);
 /** エピックの文書がベースブランチにあるか。始めたばかりの枝と、入り終わった枝を見分ける。 */
-export const hasLanded = (t: Tower, epic: string) => gitOk(t.root, "cat-file", "-e", `${t.base}:.cupola/epics/${epic}/epic.md`);
+export const hasLanded = (t: Tower, epic: string) =>
+  gitOk(t.root, "cat-file", "-e", `${ontoOf({ home: t.root, at: t.root, base: t.base, pulls: t.pulls })}:.cupola/epics/${epic}/epic.md`);

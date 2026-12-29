@@ -30,7 +30,7 @@ db.items ??= [];
 const next = () => Math.max(db.last ?? 0, ...db.items.map((i) => i.number)) + 1;
 const page = (list) => list.slice((Number(q.get("page") ?? 1) - 1) * Number(q.get("per_page") ?? 30), Number(q.get("page") ?? 1) * Number(q.get("per_page") ?? 30));
 const find = (n, pull) => db.items.find((i) => i.number === Number(n) && Boolean(i.pull_request) === pull);
-const pull = (p) => (p && p.state === "open" ? { ...p, updated_at: new Date().toISOString(), head: { sha: tip(p.branch) } } : p);
+const pull = (p) => (p && !p.merged_at ? { ...p, updated_at: new Date().toISOString(), head: { sha: tip(p.branch) } } : p);
 const [kind, n, sub] = rest;
 if (kind === undefined) reply({ allow_merge_commit: !db.squash, allow_squash_merge: true });
 if (kind === "issues" && !n) {
@@ -47,7 +47,7 @@ if (kind === "issues") {
   reply(i);
 }
 if (kind === "pulls" && !n) {
-  if (method === "GET") reply(page(db.items.filter((i) => i.pull_request && `${owner}:${i.branch}` === q.get("head"))).map(pull));
+  if (method === "GET") reply(page(db.items.filter((i) => i.pull_request && `${owner}:${i.branch}` === q.get("head") && i.base === q.get("base"))).map(pull));
   if (!tip(body.head)) fail("Validation Failed", 422);
   const p = { number: next(), title: body.title, body: body.body, state: "open", merged_at: null, mergeable_state: "clean", pull_request: {}, branch: body.head, base: body.base };
   db.items.push({ ...p, html_url: url("pull", p.number) });
@@ -57,6 +57,7 @@ if (kind === "pulls") {
   const p = find(n, true) ?? fail("Not Found", 404);
   if (method === "PATCH") Object.assign(p, body);
   if (sub === "merge") {
+    if (p.state !== "open") fail("Pull Request is not mergeable", 405);
     if (body.sha !== tip(p.branch)) fail("Head branch was modified", 409);
     if (body.merge_method === "merge" && db.squash) fail("Merge commits are not allowed on this repository.", 405);
     const at = mkdtempSync(join(tmpdir(), "fake-merge-"));
@@ -70,5 +71,6 @@ if (kind === "pulls") {
   reply(pull(p));
 }
 if (kind === "commits" && sub === "check-runs") reply({ check_runs: db.checks ?? [] });
+if (kind === "actions") reply({ workflow_runs: db.flows ?? [] });
 if (kind === "commits" && sub === "status") reply({ statuses: [] });
 fail(`fake gh: ${method} ${path}`, 404);
