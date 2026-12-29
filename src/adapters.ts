@@ -220,7 +220,7 @@ interface PullJson {
   base: { sha: string };
 }
 /** 道具が書く所。この外に人が書いたものは残す。 */
-const PART = /<!-- cupola -->[\s\S]*<!-- \/cupola -->/;
+const PART = /<!-- epic -->[\s\S]*<!-- \/epic -->/;
 export function githubPulls(cwd: string): Pulls {
   const { slug, api } = github(cwd);
   const find = (branch: string, base: string): PullJson | undefined => {
@@ -275,7 +275,7 @@ export function githubPulls(cwd: string): Pulls {
       return p && told(p);
     },
     open: ({ branch, base, head, title, body }) => {
-      const part = `<!-- cupola -->\n${body.trim()}\n<!-- /cupola -->`;
+      const part = `<!-- epic -->\n${body.trim()}\n<!-- /epic -->`;
       const p = find(branch, base);
       // 見ている間に入ったなら、もう一つ作らない。
       if (p?.merged_at && p.head.sha === head) return told(p);

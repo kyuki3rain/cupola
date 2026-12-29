@@ -51,7 +51,7 @@ pulls: github                              # PR の置き場所
 | `cases.add` | `{ title, text }`。`text` は `# 題名` の行も含む | `{ id, title, url }` | 新しく置く |
 | `cases.close` | `{ id, note }` | 無し | 解決したので閉じ、`note` を残す。もう閉じていれば何もしない |
 | `pulls.read` | `{ branch, base }` | `{ state, head, url?, blocked?, wait? }` か `null` | その枝を `base` に入れる PR。開いているもの、無ければ一番新しいもの |
-| `pulls.open` | `{ branch, base, head, title, body }` | `pulls.read` と同じ | 作る。その `head` でもう入っていれば、作らずにそれを返す。もう開いていれば、題名と本文を新しくする。人が本文に書き足したものを消さないように、自分の分は印で挟む（GitHub では `<!-- cupola -->` から `<!-- /cupola -->`） |
+| `pulls.open` | `{ branch, base, head, title, body }` | `pulls.read` と同じ | 作る。その `head` でもう入っていれば、作らずにそれを返す。もう開いていれば、題名と本文を新しくする。人が本文に書き足したものを消さないように、自分の分は印で挟む（GitHub では `<!-- epic -->` から `<!-- /epic -->`） |
 | `pulls.merge` | `{ branch, base, head, message }` | 無し | 先頭が `head` のままなら入れる。変わっていれば断る。順番待ちの列に並べるサービスなら、並べて終わってよい（並んでいる間の `pulls.read` は `blocked` と `wait`）。`message` を渡せなければ、PR のコメントに残す |
 
 - アダプターは何も覚えない。いつも相手に聞いて答える。
