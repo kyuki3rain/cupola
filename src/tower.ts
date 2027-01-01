@@ -12,6 +12,8 @@ export interface Project {
   setup?: string;
   /** テストを流し、報告を $CUPOLA_REPORT に書くコマンド。 */
   test?: string;
+  /** テストのコマンドを待つ上限の秒数。書かなければ、`limitOf` が決める。 */
+  timeout?: number;
   /** 決まりの検査。無ければ ael check。 */
   check?: string;
   /** テストで出したデータを渡す先のプロジェクト。 */
@@ -57,6 +59,7 @@ export function openTower(cwd: string): Tower {
   const base = y?.base ?? "main";
   const projects = Object.entries(y?.projects ?? {}).map(([name, p]) => {
     if (!/^[\w-]+$/.test(name)) throw new Stop(`プロジェクトの名前は英数字とハイフンにしてください: ${name}`);
+    if (p?.timeout !== undefined && !(Number(p.timeout) > 0 && Number(p.timeout) <= 86_400)) throw new Stop(`${name} の timeout は、秒数（長くても1日の 86400）にしてください（.cupola/config.yaml）`);
     return { base, ...p, name, path: p?.path ?? "." };
   });
   for (const p of projects)

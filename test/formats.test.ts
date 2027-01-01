@@ -87,7 +87,7 @@ test("つないだテストが、本当に流れて通ったかを報告から�
   const at = (name: string, file: string) => ({ kind: "symbol" as const, name, file, place: "a::b" });
   assert.equal(verdict(at("g::free_5_000", "x.test.ts"), "", ran), undefined, "AEL は、JavaScript のテストの名前から英数字だけを残す");
   assert.equal(verdict(at("G::late", "x.test.ts"), "", ran)?.kind, "skipped", "飛ばしたテストは通ったと数えない");
-  assert.match(verdict(at("TestShow::test_one", "tests/test_a.py"), "", ran)!.why, /落ちました\n +E   assert 1 == 2/, "一つの引数でも落ちたら落ちた");
+  assert.match(verdict(at("TestShow::test_one", "tests/test_a.py"), "", ran)!.why, /落ちました\n +assert 1 == 2/, "一つの引数でも落ちたら落ちた");
   assert.equal(verdict(at("test_two", "tests/test_b.py"), "", ran), undefined);
   assert.equal(verdict(at("test_two", "tests/test_a.py"), "", ran)?.kind, "none", "ほかのファイルの同じ名前とは取り違えない");
   const twins = readReport('<testsuite><testcase name="late" classname="test"/></testsuite><testsuite><testcase name="late" classname="test"/></testsuite>');

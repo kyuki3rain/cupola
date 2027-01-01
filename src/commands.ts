@@ -7,7 +7,7 @@ import { caseDir, casesOf, type Desk, deskOf, hasLanded, isIn, isWithin, LOCAL, 
 import { doubled, type Look, epicFile, look, type Repo, reposOf, STAGES } from "./epic.ts";
 import { linesOf, markOf, parseHandover, type Scenario, isTouched, titleOf, withAgreement, withoutAgreement } from "./formats.ts";
 import { git, gitOk, run, shell, Stop, tail } from "./run.ts";
-import { askRead } from "./proof.ts";
+import { askRead, mustBeWhole } from "./proof.ts";
 import { changeOf, digest, dutiesOf, type Reach, remember, runAll } from "./tests.ts";
 import {
   addTree,
@@ -43,6 +43,7 @@ projects:
     # setup: npm ci            # ワークツリーを作った後に一度動かす
     # 全部のテスト。結果を JUnit XML か go test -json で "$CUPOLA_REPORT" に書く
     # test: node --test --test-reporter=junit --test-reporter-destination="$CUPOLA_REPORT"
+    # timeout: 1800            # テストを待つ上限の秒数。書かなければ30分で、cupola break の時は前にかかった時間の5倍（短くても1分）
     # check: npx quintael check   # 決まりの検査。無ければ ael check
     # sends: [mailer]          # テストで出したデータを渡す先のプロジェクト。両方のテストで同じデータを使う
     # pulls: local             # このプロジェクトだけ PR の置き場所が違う時
@@ -380,6 +381,12 @@ ${l.epic.doesNot.map((i) => `- しない: ${i.text}`).join("\n")}
   }
   say(guide("maker.md"));
 }
+/** 動いている Cupola の版と、ビルドした時のコミット。 */
+export function version(): string {
+  const at = join(PACKAGE, "dist/commit");
+  const commit = existsSync(at) ? readFileSync(at, "utf8").trim() : "";
+  return `cupola ${JSON.parse(readFileSync(join(PACKAGE, "package.json"), "utf8")).version}${commit ? ` (${commit})` : ""}`;
+}
 const guide = (f: string) => readFileSync(join(PACKAGE, "skills/cupola", f), "utf8").trim();
 const sceneOf = (s: Scenario) => `${s.id === s.title ? "" : `${s.id}: `}${s.title}${s.deep ? "（AI が足した）" : ""}\n${linesOf(s).map((x) => `  ${x}`).join("\n")}`;
 
@@ -433,7 +440,8 @@ export function status(t: Tower, say: Say): void {
   if (open.length + waiting.length + left.length === 0) say("進んでいるエピックも、待っているケースもありません");
 }
 
-export function test(t: Tower, epic: string, say: Say): boolean {
+export async function test(t: Tower, epic: string, say: Say): Promise<boolean> {
+  mustBeWhole(t, epic);
   const l = look(t, epic);
   if (STAGES.indexOf(l.stage) < STAGES.indexOf("作り直す")) throw new Stop(report(l).join("\n"));
   const reach: Reach = (name) => {
@@ -442,8 +450,8 @@ export function test(t: Tower, epic: string, say: Say): boolean {
     const p = t.projects.find((p) => p.name === name);
     return p && { dir: homeOf(t, p), now: readModel(homeOf(t, p)), sends: p.sends ?? [] };
   };
-  const ok = runAll(l.sides, reach, true, logOf(t, epic), say);
-  remember(l.tower, epic, l.sides, ok);
+  const { ok, ms } = await runAll(l.sides, reach, true, logOf(t, epic), say);
+  remember(l.tower, epic, l.sides, ok, ms);
   const times = timesOf(t, epic);
   const of = shownOf(l);
   if (ok && times.shown?.of !== of) setTimes(t, epic, { ...times, shown: { of, at: new Date().toISOString() } });
@@ -454,7 +462,7 @@ const shownOf = (l: Look) => digest(changeOf(l.tower, l.sides), l.handover ? mar
 const logOf = (t: Tower, name: string) => join(t.store, "runs", `${name}.log`);
 
 /** エピックと関係なく、今いるチェックアウトの全部のプロジェクトで流す。CI で使う。 */
-export function testAll(t: Tower, say: Say): boolean {
+export async function testAll(t: Tower, say: Say): Promise<boolean> {
   const sides = t.projects.map((project) => {
     const dir = placeOf(t, t.here, project);
     return { project, dir, now: readModel(dir) };
@@ -463,7 +471,7 @@ export function testAll(t: Tower, say: Say): boolean {
     const s = sides.find((s) => s.project.name === name);
     return s && { ...s, sends: s.project.sends ?? [] };
   };
-  const ok = runAll(sides, reach, false, logOf(t, "all"), say);
+  const { ok } = await runAll(sides, reach, false, logOf(t, "all"), say);
   for (const s of sides) {
     const bare = s.now.places.filter((p) => p.id.includes("::") && p.rules.length && !dutiesOf([s]).some((d) => d.place === p.id)).map((p) => p.id);
     if (bare.length) say(`・${s.project.name} の、決まりを使うのにシナリオの無い場所（何も確かめていません）: ${bare.join("、")}`);

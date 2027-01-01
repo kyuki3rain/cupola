@@ -2,14 +2,15 @@
  * テストがシナリオの通りかを、二つのやり方で見る。書いた AI とは別の AI が読む（read）。わざと壊して落ちるのを見る（break）。
  * 結果は .git/cupola/proof/ に置く。シナリオの文かテストの中身が変わったら、やり直し。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bodiesOf, codeOf, isAbout, labelOf, partOf, type Test } from "./ael.ts";
 import { borrow, compare, dataOf, filesIn, inboxOf, isMore } from "./handoff.ts";
 import { changedFiles, type Look, type Side } from "./epic.ts";
 import { linesOf, textOf } from "./formats.ts";
-import { git, gitOk, run, Stop } from "./run.ts";
-import { digest, type Duty, dutiesOf, lastRun, type Ran, runTests, verdict } from "./tests.ts";
+import { git, gitOk, lengthOf, run, Stop } from "./run.ts";
+import { digest, type Duty, dutiesOf, lastRun, limitOf, type Ran, runTests, shortOf, spentOn, verdict } from "./tests.ts";
 import type { Tower } from "./tower.ts";
 
 type Say = (line: string) => void;
@@ -150,9 +151,81 @@ export function takeRead(t: Tower, epic: string, answer: string, say: Say): void
 
 // ---- 壊す
 
-/** 今の壊した中身でテストを流し、つないだテストが落ちたかを見る。 */
-function tryBreak(sides: Side[], side: Side, pairs: Pair[], place: string, say: Say): { caught: boolean; hit: string[]; fell: Record<string, string> } {
-  const r = runTests(side);
+/** 今、製品のどこを壊しているか。途中で強制的に止められて、元に戻せなかった時に気づくため。 */
+interface Broken {
+  dir: string;
+  what: string;
+  /** 壊す前のコミット。 */
+  from: string;
+  /** ファイルごとの、壊す前と壊した後の中身の印。 */
+  files: Record<string, { was: string; is: string }>;
+  pid: number;
+}
+const brokenFile = (t: Tower, epic: string) => join(t.store, "proof", `${epic}.broken.json`);
+const idOf = (dir: string, file: string) => (existsSync(join(dir, file)) ? git(dir, "hash-object", "--", file) : "");
+/** 壊したファイルが、今どうなっているか。`どちらでもない` は、壊した後で誰かが触った。 */
+function nowOf(b: Broken): "戻った" | "壊れたまま" | "どちらでもない" {
+  const files = Object.entries(b.files).map(([f, { was, is }]) => ({ was, is, now: idOf(b.dir, f) }));
+  if (files.every((f) => f.now === f.was)) return "戻った";
+  return files.every((f) => f.now === f.was || f.now === f.is) ? "壊れたまま" : "どちらでもない";
+}
+/** 人がそのまま打てるように。 */
+const quoted = (path: string) => (/^[\w./-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`);
+const names = (b: Broken) => Object.keys(b.files).map(quoted).join(" ");
+const mixed = (t: Tower, epic: string, b: Broken) =>
+  `cupola break が「${b.what}」で壊したファイルに、後から別の変更が入っています。消さないように、元に戻していません。git -C ${quoted(b.dir)} diff ${b.from.slice(0, 12)} -- ${names(b)} を見て、壊した所だけを戻してください。戻したら rm ${quoted(brokenFile(t, epic))}`;
+
+/** 壊した所を試し、どう終わっても元に戻す。 */
+async function whileBroken<T>(t: Tower, epic: string, dir: string, what: string, say: Say, act: () => Promise<T>): Promise<T> {
+  const from = git(dir, "rev-parse", "HEAD");
+  const files = Object.fromEntries(brokenIn(dir).map((f) => [f, { was: run("git", ["rev-parse", `${from}:./${f}`], dir).out.trim(), is: idOf(dir, f) }]));
+  const b: Broken = { dir, what, from, files, pid: process.pid };
+  mkdirSync(dirname(brokenFile(t, epic)), { recursive: true });
+  writeFileSync(brokenFile(t, epic), JSON.stringify(b));
+  try {
+    return await act();
+  } finally {
+    // 流している間に、ほかの人や AI が書いたものは消さない。
+    if (nowOf(b) === "壊れたまま") git(dir, "restore", `--source=${from}`, "--staged", "--worktree", "--", ...Object.keys(files));
+    if (nowOf(b) !== "戻った") throw new Stop(mixed(t, epic, b));
+    rmSync(brokenFile(t, epic));
+    say("  壊した所は元に戻しました");
+  }
+}
+/** その番号で、cupola break が動いているか。番号は使い回される。 */
+function isBreaking(pid: number): boolean {
+  const r = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
+  if (!r.error && !r.stderr) return /\bbreak\b/.test(r.stdout);
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+}
+/** 壊した所が残っているか、今まさに壊して確かめている時の、知らせる文。 */
+export function stillBroken(t: Tower, epic: string): string | undefined {
+  const file = brokenFile(t, epic);
+  if (!existsSync(file)) return undefined;
+  const b = JSON.parse(readFileSync(file, "utf8")) as Broken;
+  if (isBreaking(b.pid)) return `cupola break が「${b.what}」を壊して確かめています。終わるまで待ってください`;
+  const now = existsSync(b.dir) ? nowOf(b) : "戻った";
+  if (now === "壊れたまま") return `cupola break が途中で止められ、「${b.what}」で壊した所が残っています。戻してください: git -C ${quoted(b.dir)} restore --source=${b.from.slice(0, 12)} --staged --worktree -- ${names(b)}`;
+  if (now === "どちらでもない") return mixed(t, epic, b);
+  rmSync(file);
+  return undefined;
+}
+
+/** 今の壊した中身でテストを流し、つないだテストが落ちたかを見る。最後まで流れず、どちらとも言えなければ `caught` は無い。 */
+async function tryBreak(l: Look, side: Side, pairs: Pair[], place: string, say: Say): Promise<{ caught?: boolean; hit: string[]; fell: Record<string, string> }> {
+  const go = async (side: Side) => {
+    const limit = limitOf(side.project, spentOn(l.tower, l.name, side.project.name));
+    say(`${side.project.name} のテストを流しています（上限 ${lengthOf(limit)}）`);
+    const r = await runTests(side, limit);
+    if (r.late) say(`✗ 時間切れ: ${side.project.name} のテストが ${lengthOf(limit)}たっても終わらないので、止めました。落ちたとも見逃したとも数えません。壊したせいで終わらないなら、終わる壊し方に変えてください。もっとかかるテストなら、.cupola/config.yaml の ${side.project.name} に timeout: <秒> を書いてください`);
+    return r;
+  };
+  const r = await go(side);
+  if (r.late) return { hit: [], fell: {} };
   const ran = r.ran ?? [];
   if (!ran.some((x) => x.status === "passed"))
     throw new Stop(`通ったテストが一つもありません。動かなくなる壊し方（文法の間違いなど）では、何も分かりません\n${r.out.split("\n").slice(-12).join("\n")}`);
@@ -163,11 +236,14 @@ function tryBreak(sides: Side[], side: Side, pairs: Pair[], place: string, say: 
   const down = downIn(side, ran);
   // 自分のテストは通っても、渡すデータを受け取る側が落ちることがある。
   const far: string[] = [];
+  let late = false;
   for (const [to, sent] of down.some(({ d }) => d.place === place) ? [] : r.sent) {
-    const there = sides.find((s) => s.project.name === to);
+    const there = l.sides.find((s) => s.project.name === to);
     const gaps = there ? compare(sent, filesIn(inboxOf(there.dir, side.project.name))).filter((g) => g.is) : [];
     if (!there || gaps.length === 0) continue;
-    const theirs = downIn(there, borrow(there.dir, side.project.name, gaps, () => runTests(there)).ran ?? []);
+    const got = await borrow(there.dir, side.project.name, gaps, () => go(there));
+    late ||= got.late;
+    const theirs = downIn(there, got.ran ?? []);
     down.push(...theirs);
     if (theirs.length) far.push(`${to} の ${some([...new Set(theirs.map(({ d }) => d.scenario.id))])}`);
   }
@@ -179,14 +255,26 @@ function tryBreak(sides: Side[], side: Side, pairs: Pair[], place: string, say: 
   }
   const here = [...new Set(down.filter(({ d }) => d.place === place).map(({ d }) => d.scenario.id))];
   const there = [...new Set(down.filter(({ d }) => d.place !== place).map(({ d }) => `${d.scenario.id}（${d.place}）`))];
-  const others = ran.filter((x) => x.status === "failed").map((x) => x.path.at(-1)!);
-  say(here.length ? `✓ ${place} のテストが落ちました: ${some(here)}` : far.length ? `✓ ${place} のテストは通りますが、渡したデータで落ちました: ${far.join("、")}` : `✗ ${place} につないだテストは、どれも落ちません${others.length ? `（ほかで落ちたテスト: ${some(others)}）` : ""}`);
+  const others = shortOf(ran);
+  const also = others.length ? `（ほかで落ちたテスト: ${others.join("、")}）` : "";
+  const caught = here.length + far.length > 0;
+  const bodies = bodiesOf(side.dir, side.now.scenarios);
+  const cut = caught ? [] : dutiesOf([side]).filter((d) => d.place === place && d.tests.some((x) => verdict(x, bodies(x)?.body ?? "", ran)?.kind === "none")).map((d) => d.scenario.id);
+  if (cut.length) say(`✗ ${place} につないだテストが、最後まで流れませんでした: ${some([...new Set(cut)])}${also}。落ちたとも見逃したとも数えません。壊したせいでテストのファイルごと止まったなら、そうならない壊し方に変えてください`);
+  else if (!late) say(here.length ? `✓ ${place} のテストが落ちました: ${some(here)}` : far.length ? `✓ ${place} のテストは通りますが、渡したデータで落ちました: ${far.join("、")}` : `✗ ${place} につないだテストは、どれも落ちません${also}`);
   if (there.length) say(`  ほかの場所でも（その場所の分に数えます）: ${some(there)}`);
-  return { caught: here.length + far.length > 0, hit: Object.keys(fell), fell };
+  return { ...(cut.length || (late && !caught) ? {} : { caught }), hit: Object.keys(fell), fell };
+}
+
+/** 壊した所が残っている間は、試しても流しても、何も分からない。 */
+export function mustBeWhole(t: Tower, epic: string): void {
+  const why = stillBroken(t, epic);
+  if (why) throw new Stop(why);
 }
 
 /** テストの通ったコミットからの差分を、壊し方として試し、元に戻す。 */
-export function breakIt(t: Tower, l: Look, place: string, what: string, say: Say): boolean {
+export async function breakIt(t: Tower, l: Look, place: string, what: string, say: Say): Promise<boolean> {
+  mustBeWhole(t, l.name);
   const side = l.sides.find((s) => s.now.places.some((p) => p.id === place));
   if (!side) throw new Stop(`場所 ${place} がありません。場所の id は ${l.sides.flatMap((s) => s.now.places.map((p) => p.id)).join("、")}`);
   const files = changedSince(side.dir);
@@ -194,38 +282,35 @@ export function breakIt(t: Tower, l: Look, place: string, what: string, say: Say
   if (lastRun(l.tower, l.name, l.sides, true) !== "通った") throw new Stop("壊す前の中身をコミットし、cupola test を通してからにしてください。壊した所をいったん戻す必要があります");
   const pairs = pairsOf(l.sides);
   const tests = new Set(side.now.scenarios.flatMap((s) => s.tests.map((x) => x.file)));
-  const wrong = files.filter((f) => /^\.(ael|cupola)\//.test(f) || tests.has(f) || !gitOk(side.dir, "ls-files", "--error-unmatch", f));
+  const wrong = files.filter((f) => /^\.(ael|cupola)\//.test(f) || tests.has(f) || !gitOk(side.dir, "cat-file", "-e", `HEAD:./${f}`));
   if (wrong.length) throw new Stop(`壊すのは、もうある製品のコードだけです: ${wrong.join("、")}`);
   // git() は終わりの空行を落とすので、使わない。
-  const patch = run("git", ["diff", "--relative"], side.dir).out;
-  try {
-    const { caught, hit, fell } = tryBreak(l.sides, side, pairs, place, say);
-    // テストを流している間に、読んだ答えが入ることがあるので、書く直前に読む。
-    const p = load(t, l.name);
-    Object.assign(p.fell, fell);
+  const patch = run("git", ["diff", "--binary", "--relative", "HEAD"], side.dir).out;
+  const { caught, hit, fell } = await whileBroken(t, l.name, side.dir, what, say, () => tryBreak(l, side, pairs, place, say));
+  // テストを流している間に、読んだ答えが入ることがあるので、書く直前に読む。
+  const p = load(t, l.name);
+  Object.assign(p.fell, fell);
+  if (caught !== undefined) {
     const one = { project: side.project.name, place, what, patch, caught, hit };
     const old = p.breaks.findIndex((b) => b.place === place && (b.what === what || b.patch === patch));
     if (old < 0) p.breaks.push(one);
     else p.breaks[old] = one;
-    save(t, l.name, p);
     if (!caught) say(`  壊し方 ${p.breaks.indexOf(one) + 1} として覚えました`);
-    const code = codeOf(side.dir, [place]).found.map((f) => f.file);
-    if (code.length && !files.some((f) => code.includes(f))) say(`  壊したファイルは、${place} につないだコードの外です（${files.join("、")}）。部品なら、場所の code に足してください`);
-    return caught;
-  } finally {
-    git(side.dir, "checkout", "--", ...files);
-    say("  壊した所は元に戻しました");
   }
+  save(t, l.name, p);
+  const code = codeOf(side.dir, [place]).found.map((f) => f.file);
+  if (code.length && !files.some((f) => code.includes(f))) say(`  壊したファイルは、${place} につないだコードの外です（${files.join("、")}）。部品なら、場所の code に足してください`);
+  return caught ?? false;
 }
-const changedSince = (dir: string) => git(dir, "status", "--porcelain", "--no-renames", "--", ".").split("\n").filter(Boolean).map((l) => l.slice(3)).map((f) => strip(dir, f));
-/** git status は、リポジトリの根からの道で言う。 */
-const strip = (dir: string, f: string) => {
-  const prefix = git(dir, "rev-parse", "--show-prefix");
-  return f.startsWith(prefix) ? f.slice(prefix.length) : f;
-};
+const prefixOf = (dir: string) => git(dir, "rev-parse", "--show-prefix");
+/** 新しいファイルも入れて、コミットしていないもの。git status は、リポジトリの根からの道で言う。 */
+const changedSince = (dir: string) => git(dir, "status", "--porcelain", "-z", "--no-renames", "--", ".").split("\0").filter(Boolean).map((l) => l.slice(3 + prefixOf(dir).length));
+/** 前からあるファイルで、コミットから変わったもの。 */
+const brokenIn = (dir: string) => git(dir, "diff", "--name-only", "--no-renames", "-z", "--relative", "HEAD").split("\0").filter(Boolean);
 
 /** 見逃した壊し方と、直したテストが前に落ちた壊し方を、もう一度試す。 */
-export function breakAgain(t: Tower, l: Look, say: Say): boolean {
+export async function breakAgain(t: Tower, l: Look, say: Say): Promise<boolean> {
+  mustBeWhole(t, l.name);
   if (l.sides.some((x) => changedSince(x.dir).length) || lastRun(l.tower, l.name, l.sides, true) !== "通った") throw new Stop("直した中身をコミットし、cupola test を通してからにしてください");
   const p = load(t, l.name);
   const pairs = pairsOf(l.sides);
@@ -240,22 +325,19 @@ export function breakAgain(t: Tower, l: Look, say: Say): boolean {
     say(`壊し方 ${i + 1}「${b.what}」（${b.place}）`);
     const file = join(dirname(fileOf(t, l.name)), "patch");
     writeFileSync(file, b.patch);
-    if (run("git", ["apply", file], side.dir).code !== 0) {
+    // サブフォルダでは、--directory が無いと、何もせずに成功する。
+    if (run("git", ["apply", `--directory=${prefixOf(side.dir)}`, file], side.dir).code !== 0) {
       ok = false;
       say(`✗ 今のコードには当てられません。同じように壊して、同じ場所と同じ説明で cupola break を打てば、置き換わります`);
       continue;
     }
-    try {
-      const { caught, hit, fell } = tryBreak(l.sides, side, pairs, b.place, say);
-      const q = load(t, l.name);
-      Object.assign(q.breaks[i]!, { caught, hit });
-      Object.assign(q.fell, fell);
-      Object.assign(p.fell, fell);
-      save(t, l.name, q);
-      ok &&= caught;
-    } finally {
-      git(side.dir, "checkout", "--", ...changedSince(side.dir));
-    }
+    const { caught, hit, fell } = await whileBroken(t, l.name, side.dir, b.what, say, () => tryBreak(l, side, pairs, b.place, say));
+    const q = load(t, l.name);
+    if (caught !== undefined) Object.assign(q.breaks[i]!, { caught, hit });
+    Object.assign(q.fell, fell);
+    Object.assign(p.fell, fell);
+    save(t, l.name, q);
+    ok &&= caught ?? false;
   }
   if (tried === 0) say("もう一度試す壊し方はありません");
   return ok;

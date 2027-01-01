@@ -9,8 +9,8 @@ import { dirname, extname, join } from "node:path";
 import { bodiesOf, labelOf, type Test, type Told } from "./ael.ts";
 import type { Side } from "./epic.ts";
 import { borrow, compare, filesIn, HANDOFFS, inboxOf, sayGaps, type Sent, take } from "./handoff.ts";
-import { git, run, shell, tail } from "./run.ts";
-import { forkOf, type Tower } from "./tower.ts";
+import { git, lengthOf, run, shellFor, tail } from "./run.ts";
+import { forkOf, type Project, type Tower } from "./tower.ts";
 
 type Runnable = Pick<Side, "project" | "dir" | "now">;
 
@@ -85,7 +85,8 @@ export function readReport(text: string): Ran[] {
     out.push({
       path: [...suites.filter(Boolean), attr("name")],
       home: attr("file") || attr("classname"),
-      status: bad ? "failed" : /<skipped\b/.test(inner) ? "skipped" : "passed",
+      // node:test の todo は、落ちても、落ちたうちに入らない。
+      status: /<skipped\b/.test(inner) ? "skipped" : bad ? "failed" : "passed",
       message: bad ? unescape(bad[3] || (/\smessage="([^"]*)"/.exec(bad[2] ?? "")?.[1] ?? "")) : "",
     });
   }
@@ -143,10 +144,13 @@ function anyFor(v: Test, body: string, ran: Ran[]): Ran[] {
 }
 
 /** 失敗の訳から、何が違ったかの分かる所だけを残す。 */
-function gist(message: string): string {
+const gist = (message: string) => gistOf(message).map((l) => `\n      ${l}`).join("");
+function gistOf(message: string): string[] {
   const lines = message.replace(/\x1b\[[0-9;]*m/g, "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() && !/^=== |^--- /.test(l.trim()));
-  const kept = /^(E\s|Traceback)/m.test(message) ? lines.slice(-6) : lines.filter((l) => !/^\s+at /.test(l)).slice(0, 8);
-  return kept.map((l) => `\n      ${l}`).join("");
+  // pytest は、E で始まる行が訳。
+  const why = lines.filter((l) => /^E\s/.test(l)).map((l) => l.slice(1).trim());
+  if (why.length) return why.slice(0, 6);
+  return /^Traceback/m.test(message) ? lines.slice(-6) : lines.filter((l) => !/^\s+at /.test(l)).slice(0, 8);
 }
 
 /** そのテストの結果。`undefined` は通った。 */
@@ -166,22 +170,36 @@ export function verdict(v: Test, body: string, ran: Ran[]): { kind: "none" | "sk
 export interface Outcome {
   code: number;
   out: string;
+  /** 上限を超えたので止めた。 */
+  late: boolean;
+  /** かかった時間。 */
+  ms: number;
   /** 報告が無ければ undefined。 */
   ran?: Ran[];
   /** ほかのプロジェクトへ渡したデータ。 */
   sent: Map<string, Sent>;
 }
+/** テストを待つ上限。設定に無ければ、`last`（前に通った時にかかった時間）の5倍で、短くても1分。前が無ければ30分。 */
+export const limitOf = (p: Project, last?: number) => (p.timeout ? p.timeout * 1000 : last === undefined ? 30 * 60_000 : Math.max(60_000, last * 5));
 /** プロジェクトのテストを流し、CUPOLA_REPORT に出た報告を読む。同じフォルダにいくつ書いてもよい。 */
-export function runTests(side: Pick<Runnable, "project" | "dir">): Outcome {
+export async function runTests(side: Pick<Runnable, "project" | "dir">, limit: number): Promise<Outcome> {
   const tmp = mkdtempSync(join(tmpdir(), "cupola-run-"));
   try {
     const box = (to = "") => join(tmp, "sent", to);
     const to = side.project.sends ?? [];
     for (const t of to) mkdirSync(box(t), { recursive: true });
     mkdirSync(join(tmp, "out"));
-    const r = shell(side.project.test!, side.dir, { CUPOLA_REPORT: join(tmp, "out/report"), ...(to.length ? { CUPOLA_SENT: box() } : {}) });
-    const files = readdirSync(join(tmp, "out"), { recursive: true, encoding: "utf8", withFileTypes: true }).filter((f) => f.isFile());
-    return { ...r, sent: new Map(to.map((t) => [t, filesIn(box(t))])), ...(files.length ? { ran: files.flatMap((f) => readReport(readFileSync(join(f.parentPath, f.name), "utf8"))) } : {}) };
+    const from = performance.now();
+    const r = await shellFor(side.project.test!, side.dir, { CUPOLA_REPORT: join(tmp, "out/report"), ...(to.length ? { CUPOLA_SENT: box() } : {}) }, limit);
+    const ms = performance.now() - from;
+    const sent = new Map(to.map((t) => [t, filesIn(box(t))]));
+    // 途中で止めた時の報告は、書きかけ。
+    const reports = r.late ? [] : readdirSync(join(tmp, "out"), { recursive: true, encoding: "utf8", withFileTypes: true }).filter((f) => f.isFile()).map((f) => readFileSync(join(f.parentPath, f.name), "utf8"));
+    if (reports.length === 0) return { ...r, ms, sent };
+    const ran = reports.flatMap(readReport);
+    // 画面にも、落ちたテストの訳にも何も無ければ、報告の終わりを見せる（Go のビルドの失敗など）。
+    const out = r.code !== 0 && !r.out && !ran.some((x) => x.status === "failed") ? reports.join("\n").trimEnd().split("\n").slice(-25).join("\n") : r.out;
+    return { ...r, out, ms, sent, ran };
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -193,8 +211,9 @@ export type Reach = (name: string) => { dir: string; now: Runnable["now"]; sends
 /**
  * 全部のプロジェクトでテストを流し、場所ごとに、シナリオにつないだテストが通ったかを言う。
  * 渡すデータが変わっていれば、`takes` の時は受ける側の写しを新しくして流し直し、そうでなければ落とす。
+ * 答えは、通ったかと、プロジェクトごとにかかった時間。
  */
-export function runAll(sides: Runnable[], reach: Reach, takes: boolean, log: string, say: (line: string) => void): boolean {
+export async function runAll(sides: Runnable[], reach: Reach, takes: boolean, log: string, say: (line: string) => void): Promise<{ ok: boolean; ms: Record<string, number> }> {
   mkdirSync(dirname(log), { recursive: true });
   writeFileSync(log, "");
   let ok = true;
@@ -203,8 +222,10 @@ export function runAll(sides: Runnable[], reach: Reach, takes: boolean, log: str
     say(`✗ ${line}`);
   };
   const results = new Map<string, Outcome>();
-  const go = (side: Runnable) => side.project.test && results.set(side.project.name, runTests(side));
-  sides.forEach(go);
+  const go = async (some: Iterable<Runnable>) => {
+    for (const side of some) if (side.project.test) results.set(side.project.name, await runTests(side, limitOf(side.project)));
+  };
+  await go(sides);
   if (takes) {
     // 受け取って流し直すと、その先へ渡すものも変わることがある。
     for (let n = 0; n < sides.length; n++) {
@@ -220,7 +241,7 @@ export function runAll(sides: Runnable[], reach: Reach, takes: boolean, log: str
           fresh.add(side);
         }
       if (fresh.size === 0) break;
-      fresh.forEach(go);
+      await go(fresh);
     }
   }
   for (const side of sides) {
@@ -231,15 +252,24 @@ export function runAll(sides: Runnable[], reach: Reach, takes: boolean, log: str
       continue;
     }
     const r = results.get(name)!;
-    appendFileSync(log, `\n# ${name}\n${r.out}\n`);
-    if (r.code !== 0) fail(`${name} のテストが失敗しました（${side.project.test}）\n${tail(r.out, 25)}${r.out.trim() ? "" : fallen(r.ran ?? [])}`);
+    const down = failedIn(r.ran ?? []);
+    appendFileSync(log, `\n# ${name}\n${r.out}\n${down.map((x) => `\n## 落ちたテスト: ${x.path.join(" / ")}\n${x.message.trimEnd()}\n`).join("")}`);
+    if (r.late) {
+      fail(`${name} のテストが ${lengthOf(limitOf(side.project))}たっても終わらないので、止めました（${side.project.test}）。もっとかかるテストなら、.cupola/config.yaml の ${name} に timeout: <秒> を書いてください\n${tail(r.out, 25)}`);
+      continue;
+    }
+    const bodies = duties.length && r.ran?.length ? bodiesOf(side.dir, side.now.scenarios) : () => undefined;
+    // シナリオにつないだテストは、下で場所ごとに言う。
+    const told = new Set(duties.flatMap((d) => d.tests.flatMap((t) => ranFor(t, bodies(t)?.body ?? "", r.ran ?? []))));
+    const loose = down.filter((x) => !told.has(x));
+    // `| tee` などで、終了コードがテストのものでないことがある。
+    if (r.code !== 0 || down.length) fail(`${name} のテストが失敗しました（${side.project.test}）${loose.length ? listOf(loose) : down.length ? "" : `\n${tail(r.out, 25)}`}`);
     else say(`✓ ${name} のテスト${r.ran ? `（${r.ran.length} 件）` : ""}`);
     if (duties.length === 0) continue;
     if (!r.ran?.length) {
       fail(`${name}: どのテストが通ったかが分かりません。test のコマンドで、JUnit XML か go test -json の結果を "$CUPOLA_REPORT" に書いてください${side.project.setup ? `（準備がまだなら、${side.dir} で ${side.project.setup}）` : ""}`);
       continue;
     }
-    const bodies = bodiesOf(side.dir, side.now.scenarios);
     for (const place of new Set(duties.map((d) => d.place))) {
       const here = duties.filter((d) => d.place === place);
       const none = here.filter((d) => d.tests.length === 0);
@@ -256,14 +286,19 @@ export function runAll(sides: Runnable[], reach: Reach, takes: boolean, log: str
     }
   }
   for (const side of sides) for (const x of sentGaps(side, results.get(side.project.name), reach)) fail(x);
-  if (takes && ok) for (const side of sides) for (const x of unusedData(side, reach)) fail(x);
+  if (takes && ok) for (const side of sides) for (const x of await unusedData(side, reach)) fail(x);
   if (!ok) say(`出力の全部: ${log}`);
-  return ok;
+  return { ok, ms: Object.fromEntries([...results].map(([name, r]) => [name, r.ms])) };
 }
 
-/** 出力が空の時に、落ちたテストの名前を言う。 */
-const fallen = (ran: Ran[]) =>
-  ran.filter((r) => r.status === "failed").slice(0, 5).map((r) => `\n    ${r.path.join(" / ")}${gist(r.message)}`).join("");
+/** 落ちたテスト。中に落ちたものがあれば、外側は数えない。 */
+const failedIn = (ran: Ran[]) =>
+  ran.filter((r) => r.status === "failed" && !ran.some((o) => o.status === "failed" && o.home === r.home && o.path.length > r.path.length && r.path.every((p, i) => o.path[i] === p)));
+/** 落ちたテストの名前と、訳の初めの方。 */
+const listOf = (down: Ran[]) =>
+  `${down.slice(0, 10).map((r) => `\n    ${r.path.join(" / ")}${gistOf(r.message).slice(0, 3).map((l) => `\n      ${l}`).join("")}`).join("")}${down.length > 10 ? `\n    ほか ${down.length - 10} 件` : ""}`;
+/** 落ちたテストの名前と、訳の一行目。 */
+export const shortOf = (ran: Ran[]) => failedIn(ran).slice(0, 5).map((r) => `${r.path.at(-1)}${r.message.trim() ? `: ${gistOf(r.message)[0]?.trim()}` : ""}`);
 
 /** 渡すデータの足りない所。受ける側の写しと違うもの、同じシナリオが両方にあるのに渡していないもの、誰も使っていないもの。 */
 function sentGaps(side: Runnable, r: Outcome | undefined, reach: Reach): string[] {
@@ -288,19 +323,21 @@ function sentGaps(side: Runnable, r: Outcome | undefined, reach: Reach): string[
 }
 
 /** 写しを隠して受ける側を流し、それでも通るテストを探す。手で作ったデータで確かめている。 */
-function unusedData(side: Runnable, reach: Reach): string[] {
+async function unusedData(side: Runnable, reach: Reach): Promise<string[]> {
   const inbox = join(side.dir, HANDOFFS);
   if (!existsSync(inbox) || !side.project.test) return [];
   const bodies = bodiesOf(side.dir, side.now.scenarios);
-  return readdirSync(inbox).flatMap((from) => {
+  const gaps: string[] = [];
+  for (const from of readdirSync(inbox)) {
     const data = filesIn(inboxOf(side.dir, from));
     const theirs = reach(from)?.now.scenarios ?? [];
     const duties = dutiesOf([side]).filter((d) => theirs.some((s) => s.id === d.scenario.id) && [...data.keys()].some((f) => f.startsWith(`${d.scenario.id}.`)));
-    if (duties.length === 0) return [];
-    const ran = borrow(side.dir, from, [...data].map(([file, was]) => ({ file, was })), () => runTests(side)).ran ?? [];
+    if (duties.length === 0) continue;
+    const ran = (await borrow(side.dir, from, [...data].map(([file, was]) => ({ file, was })), () => runTests(side, limitOf(side.project)))).ran ?? [];
     const idle = duties.filter((d) => d.tests.every((t) => verdict(t, bodies(t)?.body ?? "", ran) === undefined)).map((d) => d.scenario.id);
-    return idle.length ? [`${side.project.name} のテストが、${HANDOFFS}/${from}/ のデータが無くても通ります。手で作ったデータではなく、このデータを入力にしてください: ${[...new Set(idle)].join("、")}`] : [];
-  });
+    if (idle.length) gaps.push(`${side.project.name} のテストが、${HANDOFFS}/${from}/ のデータが無くても通ります。手で作ったデータではなく、このデータを入力にしてください: ${[...new Set(idle)].join("、")}`);
+  }
+  return gaps;
 }
 
 // ---- 覚えておく
@@ -339,10 +376,13 @@ export function changeOf(tower: Tower, sides: Pick<Runnable, "dir" | "project">[
 }
 
 const fileOf = (t: Tower, epic: string) => join(t.store, "runs", `${epic}.json`);
-export function remember(t: Tower, epic: string, sides: Runnable[], ok: boolean): void {
+export function remember(t: Tower, epic: string, sides: Runnable[], ok: boolean, ms: Record<string, number>): void {
   mkdirSync(dirname(fileOf(t, epic)), { recursive: true });
-  writeFileSync(fileOf(t, epic), JSON.stringify({ state: stateOf(t, sides), ok }));
+  writeFileSync(fileOf(t, epic), JSON.stringify({ state: stateOf(t, sides), ok, ms }));
 }
+/** 最後の cupola test で、そのプロジェクトのテストにかかった時間。 */
+export const spentOn = (t: Tower, epic: string, name: string): number | undefined =>
+  existsSync(fileOf(t, epic)) ? (JSON.parse(readFileSync(fileOf(t, epic), "utf8")) as { ms?: Record<string, number> }).ms?.[name] : undefined;
 export function lastRun(t: Tower, epic: string, sides: Runnable[], committed = false): "通った" | "落ちた" | "まだ" {
   if (!existsSync(fileOf(t, epic))) return "まだ";
   const last = JSON.parse(readFileSync(fileOf(t, epic), "utf8")) as { state: string; ok: boolean };

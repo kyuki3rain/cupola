@@ -5,7 +5,7 @@ import { checkModel, codeOf, labelOf, type Decision, EMPTY, type Model, readMode
 import { isIn } from "./desks.ts";
 import { type Epic, type Handover, isTouched, type Item, markOf, type Move, movesOf, parseEpic, parseHandover, plain, textOf } from "./formats.ts";
 import { git, gitOk, run, Stop } from "./run.ts";
-import { proofGaps, proofTells } from "./proof.ts";
+import { proofGaps, proofTells, stillBroken } from "./proof.ts";
 import { dutiesOf, lastRun } from "./tests.ts";
 import { branchOf, forkOf, homeOf, isOpen, isOurs, notOurs, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
 import { isDoc, isImport, isTest, looseOf } from "./where.ts";
@@ -113,6 +113,8 @@ export function look(t: Tower, name: string): Look {
     tell,
     heard: words.length > 0,
   });
+  const broken = stillBroken(t, name);
+  if (broken) return result("仕上げる", [broken]);
   const first: Stage = epic.value.prototype ? "触る" : "組み込む";
   if (wrong.length) return result(h?.agreement ? "組み込む" : first, wrong);
 

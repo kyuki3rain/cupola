@@ -201,6 +201,22 @@ export function checkModel(dir: string): string[] {
     .map((d) => `${d.loc ? `${d.loc.file}:${d.loc.line ?? ""} ` : ""}${d.message}（${d.rule}）`);
 }
 
+interface Anchor {
+  entity: Key;
+  anchor: string;
+  file: string;
+  start_line: number;
+  end_line: number;
+}
+/** AEL が見つけた範囲を、ファイルから読む。AEL の --snippets は、長いものを途中で切り、合わせて 12KB を超えた分は黙って省くので、使わない。 */
+function reader(dir: string): (a: Anchor) => string {
+  const files = new Map<string, string[]>();
+  return (a) => {
+    if (!files.has(a.file)) files.set(a.file, readFileSync(join(dir, a.file), "utf8").split("\n"));
+    return files.get(a.file)!.slice(a.start_line - 1, a.end_line).join("\n");
+  };
+}
+
 export interface Bound {
   place: string;
   file: string;
@@ -211,17 +227,9 @@ export interface Bound {
 export function codeOf(dir: string, ids: string[]): { found: Bound[]; lost: string[]; bodies: string[] } {
   if (ids.length === 0) return { found: [], lost: [], bodies: [] };
   const keys = ids.map((i) => `${i.includes("::") ? "operation" : "component"}.${i}`);
-  const r = ael(dir, "inspect", ...keys, "--json", "--snippets", "--root", dir);
+  const r = ael(dir, "inspect", ...keys, "--json", "--root", dir);
   if (r.code !== 0) return { found: [], lost: [], bodies: [] };
-  interface Anchor {
-    entity: Key;
-    anchor: string;
-    file: string;
-    start_line: number;
-    end_line: number;
-    body?: string;
-  }
-  const y = JSON.parse(r.out) as Record<"resolved_anchors" | "unresolved_anchors" | "snippets", Anchor[] | undefined> & {
+  const y = JSON.parse(r.out) as Record<"resolved_anchors" | "unresolved_anchors", Anchor[] | undefined> & {
     impl_bindings?: Record<string, { code?: Bind[] }>;
   };
   // ファイルごとのひも付けは、AEL がどちらの一覧にも出さない。AEL が読めない言語では、これだけが頼り。
@@ -241,7 +249,7 @@ export function codeOf(dir: string, ids: string[]): { found: Bound[]; lost: stri
       ...mine(y.unresolved_anchors).map((a) => `${a.entity.id}（${a.anchor}）`),
       ...files.filter((f) => !there.includes(f)).map((f) => `${f.id}（${f.path}）`),
     ],
-    bodies: [...mine(y.snippets).map((a) => a.body ?? ""), ...there.map((f) => readFileSync(join(dir, f.path), "utf8"))],
+    bodies: [...mine(y.resolved_anchors).map(reader(dir)), ...there.map((f) => readFileSync(join(dir, f.path), "utf8"))],
   };
 }
 
@@ -299,11 +307,13 @@ export function partOf(text: string, title: string, ids: string[]): Body | undef
 /** テストの中身。シンボルとしるしは、AEL が見つけた範囲。見つからなければ無い。 */
 export function bodiesOf(dir: string, scenarios: Told[], ids = scenarios.map((s) => s.id)): (t: Test) => ({ file: string } & Body) | undefined {
   const at = new Map<string, { file: string; from: number; body: string }>();
-  if (scenarios.length) {
-    const r = ael(dir, "inspect", ...scenarios.map((s) => `constraint.${s.id}`), "--json", "--snippets", "--root", dir);
-    if (r.code === 0)
-      for (const a of (JSON.parse(r.out) as { snippets?: { anchor: string; file: string; start_line: number; body?: string }[] }).snippets ?? [])
-        at.set(a.anchor, { file: a.file, from: a.start_line, body: a.body ?? "" });
+  // ファイルでつないだものは、AEL に聞かなくても分かる。
+  const asked = scenarios.filter((s) => s.tests.some((t) => t.kind !== "file"));
+  if (asked.length) {
+    const r = ael(dir, "inspect", ...asked.map((s) => `constraint.${s.id}`), "--json", "--root", dir);
+    if (r.code !== 0) throw new Stop(`シナリオにつないだテストの場所を、AEL から読めません（${dir}）\n${(r.err || r.out).trim()}`);
+    const body = reader(dir);
+    for (const a of (JSON.parse(r.out) as { resolved_anchors?: Anchor[] }).resolved_anchors ?? []) at.set(a.anchor, { file: a.file, from: a.start_line, body: body(a) });
   }
   return (t) => {
     if (t.kind !== "file") return at.get(bindOf(t));
