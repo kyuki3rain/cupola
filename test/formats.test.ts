@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,16 +13,11 @@ import { isGo, isNo, spoken } from "../src/words.ts";
 
 const sample = (f: string) => readFileSync(new URL(`../shared/samples/${f}`, import.meta.url), "utf8");
 
-/** 見本の .ael を、本物の AEL で読む。 */
+/** 見本のモデルを、本物の AEL で読む。 */
 const model = () => {
   const dir = mkdtempSync(join(tmpdir(), "cupola-sample-"));
-  spawnSync("git", ["init", "-q"], { cwd: dir });
-  spawnSync("ael", ["init"], { cwd: dir });
-  mkdirSync(join(dir, ".ael/ext"));
-  for (const f of ["decided.k", "scenario.k"]) copyFileSync(new URL(`../shared/${f}`, import.meta.url), join(dir, ".ael/ext", f));
-  for (const f of ["scenarios.k", "tests.k", "decision.k"]) copyFileSync(new URL(`../shared/samples/${f}`, import.meta.url), join(dir, ".ael", f));
-  const op = (id: string) => `ael.Operation(ref.component("web"), "${id}") { title = "${id}", statement = "送料を出す。", satisfies = [ref.requirement("shipping_fee")] }\n`;
-  writeFileSync(join(dir, ".ael/system.k"), `import ael\nimport ael.ref\n\nael.Requirement("shipping_fee") { title = "送料", statement = "会員は無料。" }\nael.Component("web") { title = "web", statement = "全体。" }\n${op("cart")}${op("mail")}`);
+  mkdirSync(join(dir, ".cupola/models/order"), { recursive: true });
+  for (const f of ["model.k", "scenarios.k", "tests.k", "decisions.k"]) copyFileSync(new URL(`../shared/samples/${f}`, import.meta.url), join(dir, ".cupola/models/order", f));
   return readModel(dir);
 };
 
@@ -33,8 +28,8 @@ test("見本はどれも読める", () => {
   assert.equal(h.value.looks[0]?.to, "free_label");
   assert.equal(h.value.corners.length, 3);
   const m = model();
-  assert.deepEqual(m.scenarios.map((s) => [s.id, s.deep, s.only]), [["empty_cart", true, ["web::cart"]], ["guest_free_from_5000", false, []], ["member_free", false, []]]);
-  assert.deepEqual(m.scenarios.find((s) => s.id === "empty_cart")!.tests, [{ kind: "file", file: "tests/features/cart.feature", place: "web::cart", title: "Empty cart shows no shipping line" }]);
+  assert.deepEqual(m.scenarios.map((s) => [s.id, s.deep, s.only]), [["empty_cart", true, ["order::cart"]], ["guest_free_from_5000", false, []], ["member_free", false, []]]);
+  assert.deepEqual(m.scenarios.find((s) => s.id === "empty_cart")!.tests, [{ kind: "file", file: "shop-web/features/cart.feature", place: "order::cart", title: "Empty cart shows no shipping line" }]);
   assert.equal(m.decisions.length, 2);
   assert.equal(h.value.agreement?.mark, markOf(h.value, movesOf([], m.scenarios)), "見本の印も、計算した値");
 });
@@ -122,7 +117,7 @@ test("ファイルでつないだテストの中身は、その名前の所だ�
   const dir = mkdtempSync(join(tmpdir(), "cupola-body-"));
   writeFileSync(join(dir, "x.feature"), "Feature: x\n\n    Scenario: Deleting one entry\n        Given a\n\n        Examples:\n          | b |\n\n    @tag\n    Scenario: Other\n        Given c\n");
   writeFileSync(join(dir, "x.rb"), "class T\n  def test_free\n    a\n  end\n  def test_other\n    b\n  end\nend\n");
-  const at = (file: string, title: string) => bodiesOf(dir, [])({ kind: "file", file, place: "a::b", title })?.body.split("\n").map((l) => l.trim()).filter(Boolean).join(" ");
+  const at = (file: string, title: string) => bodiesOf({ dir, prefix: "", view: () => dir }, [])({ kind: "file", file, place: "a::b", title })?.body.split("\n").map((l) => l.trim()).filter(Boolean).join(" ");
   for (const t of ["Deleting one entry", "test_deleting_one_entry"]) assert.equal(at("x.feature", t), "Scenario: Deleting one entry Given a Examples: | b |");
   assert.equal(at("x.rb", "test_other"), "def test_other b");
   assert.match(at("x.rb", "test_nai")!, /^class T/, "見つからなければ全体");
@@ -137,8 +132,8 @@ test("前からあるテストの補助を緩めると、知らせる", () => {
   sh("init", "-q");
   sh("add", "-A");
   sh("commit", "-qm", "x");
-  const told = { scenarios: [{ id: "a", title: "a", given: [], when: [], then: [], keeps: [], only: [], deep: false, tests: [{ kind: "file" as const, file: "test_x.py", place: "x::y", title: "test_a" }] }], models: [], contracts: [], rules: [], places: [], decisions: [] };
-  const seen = (text: string) => (save(text), looseEdits([{ dir, fork: "HEAD", now: told, before: told }]));
+  const told = { scenarios: [{ id: "a", title: "a", given: [], when: [], then: [], keeps: [], only: [], deep: false, tests: [{ kind: "file" as const, file: "test_x.py", place: "x::y", title: "test_a" }] }], doers: [], contracts: [], rules: [], places: [], decisions: [] };
+  const seen = (text: string) => (save(text), looseEdits([{ dir, prefix: "", view: () => dir, fork: "HEAD", now: told, before: told }]));
   assert.deepEqual(seen(`${file}\ndef test_b():\n    helper(2)\n`), [], "テストを足しただけ");
   assert.deepEqual(seen(file.replace("helper(1)", "helper(2)")), [], "つないだテストの中は、読み直しに出る");
   assert.deepEqual(seen(file.replace("    assert x == 1\n", "")), ["test_x.py"], "確かめる行を消した");

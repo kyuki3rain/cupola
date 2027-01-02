@@ -6,16 +6,14 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
-import { bodiesOf, labelOf, type Place, type Test, type Told } from "./ael.ts";
-import type { Side } from "./epic.ts";
+import { bodiesOf, labelOf, type Model, type Place, type Test, type Told } from "./ael.ts";
+import type { Seen } from "./epic.ts";
 import { git, lengthOf, run, shellFor, tail } from "./run.ts";
-import { forkOf, type Project, type Tower } from "./tower.ts";
-
-type Runnable = Pick<Side, "project" | "dir" | "now">;
+import { forkOf, type Project, subsOf, type Tower } from "./tower.ts";
 
 /** 一つの場所の、一つのシナリオ。`tests` が空なら、確かめるテストがまだ無い。 */
 export interface Duty {
-  side: Runnable;
+  side: Seen;
   place: string;
   scenario: Told;
   tests: Test[];
@@ -23,14 +21,13 @@ export interface Duty {
 /** そのシナリオが場所を絞っていないか、絞った中にその場所があるか。 */
 export const isIn = (s: Told, p: Place) => s.only.length === 0 || s.only.includes(p.id) || s.only.some((o) => p.id.startsWith(`${o}::`));
 /** 決まりで、確かめる場所が決まる。シナリオの only があれば、そこだけ。 */
-export const dutiesOf = (sides: Runnable[]): Duty[] =>
-  sides.flatMap((side) =>
-    side.now.places.flatMap((p) =>
-      side.now.scenarios
-        .filter((s) => (s.only.length ? isIn(s, p) : s.keeps.some((k) => p.rules.includes(k))))
-        .map((scenario) => ({ side, place: p.id, scenario, tests: scenario.tests.filter((t) => t.place === p.id) })),
-    ),
+export const dutiesIn = (m: Model): Omit<Duty, "side">[] =>
+  m.places.flatMap((p) =>
+    m.scenarios
+      .filter((s) => (s.only.length ? isIn(s, p) : s.keeps.some((k) => p.rules.includes(k))))
+      .map((scenario) => ({ place: p.id, scenario, tests: scenario.tests.filter((t) => t.place === p.id) })),
   );
+export const dutiesOf = (sides: Seen[]): Duty[] => sides.flatMap((side) => dutiesIn(side.now).map((d) => ({ side, ...d })));
 
 // ---- 報告を読む
 
@@ -181,7 +178,7 @@ export interface Outcome {
 /** テストを待つ上限。設定に無ければ、`last`（前に通った時にかかった時間）の5倍で、短くても1分。前が無ければ30分。 */
 export const limitOf = (p: Project, last?: number) => (p.timeout ? p.timeout * 1000 : last === undefined ? 30 * 60_000 : Math.max(60_000, last * 5));
 /** プロジェクトのテストを流し、CUPOLA_REPORT に出た報告を読む。同じフォルダにいくつ書いてもよい。 */
-export async function runTests(side: Pick<Runnable, "project" | "dir">, limit: number): Promise<Outcome> {
+export async function runTests(side: Pick<Seen, "project" | "dir">, limit: number): Promise<Outcome> {
   const tmp = mkdtempSync(join(tmpdir(), "cupola-run-"));
   try {
     mkdirSync(join(tmp, "out"));
@@ -204,7 +201,7 @@ export async function runTests(side: Pick<Runnable, "project" | "dir">, limit: n
  * 全部のプロジェクトでテストを流し、場所ごとに、シナリオにつないだテストが通ったかを言う。
  * 答えは、通ったかと、プロジェクトごとにかかった時間。
  */
-export async function runAll(sides: Runnable[], log: string, say: (line: string) => void): Promise<{ ok: boolean; ms: Record<string, number> }> {
+export async function runAll(sides: Seen[], log: string, say: (line: string) => void): Promise<{ ok: boolean; ms: Record<string, number> }> {
   mkdirSync(dirname(log), { recursive: true });
   writeFileSync(log, "");
   let ok = true;
@@ -228,7 +225,7 @@ export async function runAll(sides: Runnable[], log: string, say: (line: string)
       fail(`${name} のテストが ${lengthOf(limitOf(side.project))}たっても終わらないので、止めました（${side.project.test}）。もっとかかるテストなら、.cupola/config.yaml の ${name} に timeout: <秒> を書いてください\n${tail(r.out, 25)}`);
       continue;
     }
-    const bodies = duties.length && r.ran?.length ? bodiesOf(side.dir, side.now.scenarios) : () => undefined;
+    const bodies = duties.length && r.ran?.length ? bodiesOf(side, side.now.scenarios) : () => undefined;
     // シナリオにつないだテストは、下で場所ごとに言う。
     const told = new Set(duties.flatMap((d) => d.tests.flatMap((t) => ranFor(t, bodies(t)?.body ?? "", r.ran ?? []))));
     const loose = down.filter((x) => !told.has(x));
@@ -271,13 +268,14 @@ export const shortOf = (ran: Ran[]) => failedIn(ran).slice(0, 5).map((r) => `${r
 // ---- 覚えておく
 
 /** 流した中身の印。エピックの文書だけの直しでは変わらない。`committed` は、コミットした中身だけで計算する。 */
-export function stateOf(tower: Tower, sides: Pick<Runnable, "dir">[], committed = false): string {
+export function stateOf(tower: Tower, sides: Pick<Seen, "dir">[], committed = false): string {
   const hash = createHash("sha256");
   for (const dir of new Set([tower.here, ...sides.map((s) => s.dir)])) {
     const tmp = mkdtempSync(join(tmpdir(), "cupola-index-"));
     const env = { GIT_INDEX_FILE: join(tmp, "index") };
     const top = git(dir, "rev-parse", "--show-toplevel");
-    for (const args of [["read-tree", "HEAD"], ...(committed ? [] : [["add", "-A"]]), ["rm", "-rq", "--cached", "--ignore-unmatch", ".cupola/epics"]])
+    // submodule の版は、中身をプロジェクトの側で見るので数えない。
+    for (const args of [["read-tree", "HEAD"], ...(committed ? [] : [["add", "-A"]]), ["rm", "-rq", "--cached", "--ignore-unmatch", ".cupola/epics", ...(dir === tower.here ? subsOf(tower) : [])]])
       run("git", args, top, env);
     hash.update(run("git", ["write-tree"], top, env).out);
     rmSync(tmp, { recursive: true, force: true });
@@ -289,14 +287,14 @@ export function stateOf(tower: Tower, sides: Pick<Runnable, "dir">[], committed 
  * エピックで変えた行だけの印。人が見てから中身が変わったかを、これで見分ける。
  * ベースブランチを取り込んでも、このエピックの変更が同じなら変わらない。
  */
-export function changeOf(tower: Tower, sides: Pick<Runnable, "dir" | "project">[]): string {
+export function changeOf(tower: Tower, sides: Pick<Seen, "dir" | "project">[]): string {
   const lines = [{ dir: tower.here, base: tower.base }, ...sides.map((s) => ({ dir: s.dir, base: s.project.base }))].map(({ dir, base }) => {
     const tmp = mkdtempSync(join(tmpdir(), "cupola-index-"));
     const env = { GIT_INDEX_FILE: join(tmp, "index") };
     const top = git(dir, "rev-parse", "--show-toplevel");
     run("git", ["read-tree", "HEAD"], top, env);
     run("git", ["add", "-A"], top, env);
-    const diff = run("git", ["diff", "--cached", "--binary", "--no-color", "--no-ext-diff", forkOf(dir, base), "--", ".", ":(exclude).cupola/epics", ":(exclude).cupola/cases"], top, env).out;
+    const diff = run("git", ["diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "--ignore-submodules=all", forkOf(dir, base), "--", ".", ":(exclude).cupola/epics", ":(exclude).cupola/cases"], top, env).out;
     rmSync(tmp, { recursive: true, force: true });
     return diff.split("\n").filter((l) => !/^(index |@@ | )/.test(l)).join("\n");
   });
@@ -304,14 +302,14 @@ export function changeOf(tower: Tower, sides: Pick<Runnable, "dir" | "project">[
 }
 
 const fileOf = (t: Tower, epic: string) => join(t.store, "runs", `${epic}.json`);
-export function remember(t: Tower, epic: string, sides: Runnable[], ok: boolean, ms: Record<string, number>): void {
+export function remember(t: Tower, epic: string, sides: Seen[], ok: boolean, ms: Record<string, number>): void {
   mkdirSync(dirname(fileOf(t, epic)), { recursive: true });
   writeFileSync(fileOf(t, epic), JSON.stringify({ state: stateOf(t, sides), ok, ms }));
 }
 /** 最後の cupola test で、そのプロジェクトのテストにかかった時間。 */
 export const spentOn = (t: Tower, epic: string, name: string): number | undefined =>
   existsSync(fileOf(t, epic)) ? (JSON.parse(readFileSync(fileOf(t, epic), "utf8")) as { ms?: Record<string, number> }).ms?.[name] : undefined;
-export function lastRun(t: Tower, epic: string, sides: Runnable[], committed = false): "通った" | "落ちた" | "まだ" {
+export function lastRun(t: Tower, epic: string, sides: Seen[], committed = false): "通った" | "落ちた" | "まだ" {
   if (!existsSync(fileOf(t, epic))) return "まだ";
   const last = JSON.parse(readFileSync(fileOf(t, epic), "utf8")) as { state: string; ok: boolean };
   return last.state !== stateOf(t, sides, committed) ? "まだ" : last.ok ? "通った" : "落ちた";

@@ -222,7 +222,7 @@ test("検査待ちの間に起きたことで、頼まれていないものを�
   change((x) => (x["me/web"].queue = true));
   say("これもマージして");
   refuses(["merge", "これもマージして"], /頼みましたが、まだ main に入っていません/);
-  assert.match(ok(["status"]), /「これもマージして」と言われています[\s\S]*前に打った時: 頼みましたが[\s\S]*もう入ったリポジトリ: .*tower/);
+  assert.match(ok(["status"]), /「これもマージして」と言われています[\s\S]*前に打った時: 頼みましたが/);
   assert.equal(hub()["me/web"].items.length, 3);
   change((x) => delete x["me/web"].queue);
   const head = git(web, "rev-parse", `epic/${id}-queue`).trim();
@@ -233,7 +233,7 @@ test("検査待ちの間に起きたことで、頼まれていないものを�
 });
 
 test("手元だけの時も、ベースブランチの外には入れず、途中からやり直せる", () => {
-  const { web, ok, say, make, cupola } = onGitHub("# 置き場所は書かない\n");
+  const { tower, web, ok, say, make, cupola } = onGitHub("# 置き場所は書かない\n");
   ok(["case"], "# 字を大きく\n");
   assert.match(cupola(["epic", "1", "big"]).out, /どのプロジェクトですか/);
   assert.match(ok(["status"]), /ケース 1「字を大きく」 まだ始めていません/, "断られた後に、作りかけが残らない");
@@ -243,23 +243,23 @@ test("手元だけの時も、ベースブランチの外には入れず、途�
   assert.match(cupola(["merge", "入れて"]).out, /git に入れていない同じ名前のファイルがあります.*big\.css/, "片方だけ入る前に気づく");
   assert.equal(read(web, "big.css"), "人の書きかけ\n");
   spawnSync("rm", [join(web, "big.css")]);
-  // web だけ、フックに断られた
-  const hook = join(web, ".git/hooks/pre-merge-commit");
+  // プロジェクトは入り、監視塔だけフックに断られた
+  const hook = join(tower, ".git/hooks/pre-merge-commit");
   writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  assert.match(cupola(["merge", "入れて"]).out, /マージしました: .*tower → main[\s\S]*web の main にマージできません/);
-  assert.match(ok(["status"]), /「入れて」と言われています[\s\S]*もう入ったリポジトリ: .*tower/);
+  assert.match(cupola(["merge", "入れて"]).out, /マージしました: .*web → main[\s\S]*tower の main にマージできません/);
+  assert.match(ok(["status"]), /「入れて」と言われています[\s\S]*もう入ったリポジトリ: .*web/);
   spawnSync("rm", [hook]);
-  git(web, "switch", "-qc", "wip");
+  git(tower, "switch", "-qc", "wip");
   assert.match(cupola(["merge"]).out, /main ではなく wip にいます/);
   assert.ok(existsSync(tree));
-  git(web, "switch", "-q", "main");
+  git(tower, "switch", "-q", "main");
   // 残りの main が進んでも、取り込んで確かめれば、同じ言葉で続けられる
-  put(web, { "other.txt": "1\n" });
-  commit(web);
+  put(tower, { "other.txt": "1\n" });
+  commit(tower);
   assert.match(cupola(["merge"]).out, /main が先へ進んでいます/);
-  git(join(tree, "web"), "merge", "-q", "--no-edit", "main");
+  git(tree, "merge", "-q", "--no-edit", "main");
   ok(["test"]);
-  assert.match(ok(["merge", "入れて"]), /web → main\n片付けました/);
+  assert.match(ok(["merge", "入れて"]), /tower → main\n片付けました/);
   assert.match(git(web, "show", "main:big.css"), /20px/);
 });
 

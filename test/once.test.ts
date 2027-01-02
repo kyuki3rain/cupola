@@ -1,10 +1,9 @@
 /** 小さな変更: 範囲もプロトタイプも挟まず、出来上がりを一度触って終わる。 */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BINDS, commit, component, DECISIONS, edit, git, HEAD, place, put, read, RULE, SCENARIOS, setUp } from "./kit.ts";
+import { BINDS, commit, component, DECISIONS, edit, git, HEAD, inModel, place, put, read, RULE, SCENARIOS, setUp, SHARED, sharing } from "./kit.ts";
 
 const WEB = `import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -23,27 +22,25 @@ def test_guest():
 
 test("小さな変更は「いいね、入れて」の一言で終わる", () => {
   const { tower, web, mail, cupola } = setUp();
-  const type = (f: string) => readFileSync(new URL(`../shared/${f}`, import.meta.url), "utf8");
   put(web, {
     "order.mjs": `export const placeOrder = (total, member) => ({ total, member, fee: member || total >= 5000 ? 0 : 500 });\n`,
     "web.test.mjs": WEB,
-    ".ael/system.k": HEAD + component("app") + RULE + DECISIONS + place("app", "order", 'impl.symbol("placeOrder", file = "order.mjs")'),
-    ".ael/scenarios.k": SCENARIOS(),
-    ".ael/tests.k": BINDS({ member_free: ['impl.symbol("member_free", "web.test.mjs", "app::order")'], guest_from_5000: ['impl.symbol("guest_from_5000", "web.test.mjs", "app::order")'] }),
   });
   put(mail, {
     ".gitignore": "__pycache__/\n",
     "mail.py": `def line(order):\n    order["total"]\n    return "無料" if order["fee"] == 0 else f"{order['fee']}円"\n`,
     "test_mail.py": MAIL,
-    ".ael/system.k": HEAD + component("mail") + RULE + DECISIONS + place("mail", "line", 'impl.symbol("line", file = "mail.py")'),
-    ".ael/scenarios.k": SCENARIOS(),
-    ".ael/tests.k": BINDS({ member_free: ['impl.symbol("test_member", "test_mail.py", "mail::line")'], guest_from_5000: ['impl.symbol("test_guest", "test_mail.py", "mail::line")'] }),
   });
-  for (const d of [web, mail]) {
-    spawnSync("ael", ["init"], { cwd: d });
-    put(d, { ".ael/ext/decided.k": type("decided.k"), ".ael/ext/scenario.k": type("scenario.k") });
-    commit(d);
-  }
+  put(tower, inModel("fee", { "model.k": HEAD + SHARED + sharing(RULE + DECISIONS), "scenarios.k": sharing(SCENARIOS()) }));
+  put(tower, inModel("order", {
+    "model.k": HEAD + sharing(component("app") + place("app", "order", 'impl.symbol("placeOrder", file = "web/order.mjs")')),
+    "tests.k": BINDS({ member_free: ['impl.symbol("member_free", "web/web.test.mjs", "app::order")'], guest_from_5000: ['impl.symbol("guest_from_5000", "web/web.test.mjs", "app::order")'] }),
+  }));
+  put(tower, inModel("mail", {
+    "model.k": HEAD + sharing(component("mail") + place("mail", "line", 'impl.symbol("line", file = "mail/mail.py")')),
+    "tests.k": BINDS({ member_free: ['impl.symbol("test_member", "mail/test_mail.py", "mail::line")'], guest_from_5000: ['impl.symbol("test_guest", "mail/test_mail.py", "mail::line")'] }),
+  }));
+  for (const d of [web, mail, tower]) commit(d);
   const ok = (args: string[], input?: string) => {
     const r = cupola(tower, args, input);
     assert.equal(r.code, 0, `${args.join(" ")}\n${r.out}`);
@@ -64,21 +61,19 @@ test("小さな変更は「いいね、入れて」の一言で終わる", () =>
   });
   const todo = (what: RegExp) => assert.match(cupola(tower, ["check"]).out, what);
   todo(/段 2\/5: 組み込む[\s\S]*人が触って確かめるシナリオがありません/);
-  edit(app, ".ael/scenarios.k", `scenario.Scenario("guest_from_5000")`, `scenario.Scenario("guest_pays_400") {\n    title = "会員でない人は400円"\n    given = ["会員でない人が100円買う"]\n    then = ["送料は400円"]\n    keeps = [ref.requirement("shipping_fee")]\n    only = [ref.component("app").operation("order")]\n}\nscenario.Scenario("guest_from_5000")`);
-  edit(app, ".ael/system.k", "それより下は500円かかる", "それより下は400円かかる");
-  todo(/変えた決まり shipping_fee を mail も使っています/);
+  const at = (f: string) => `.cupola/models/${f}.k`;
+  edit(tree, at("fee/scenarios"), `scenario.Scenario("guest_from_5000")`, `scenario.Scenario("guest_pays_400") {\n    title = "会員でない人は400円"\n    given = ["会員でない人が100円買う"]\n    then = ["送料は400円"]\n    keeps = [ref.invariant("shipping_fee")]\n}\nscenario.Scenario("guest_from_5000")`);
+  edit(tree, at("fee/model"), "それより下は500円かかる", "それより下は400円かかる");
+  todo(/変えた決まり shipping_fee、シナリオ guest_pays_400 を mail も使っています/);
   ok(["epic", "1", "mail"]);
   const post = join(tree, "mail");
-  edit(post, ".ael/system.k", "それより下は500円かかる", "それより下は400円かかる");
-  edit(app, ".ael/scenarios.k", `    only = [ref.component("app").operation("order")]\n`, "");
-  put(post, { ".ael/scenarios.k": read(app, ".ael/scenarios.k") });
   ok(["weave"]);
   todo(/段 4\/5: 作り直す/);
   edit(app, "order.mjs", "500 }", "400 }");
   put(app, { "web.test.mjs": `${WEB}test("guest pays 400", () => assert.equal(placeOrder(100, false).fee, 400));\n` });
-  edit(app, ".ael/tests.k", 'impl.Bind(ref.constraint("member_free"))', 'impl.Bind(ref.constraint("guest_pays_400")) { verified_by = [impl.symbol("guest_pays_400", "web.test.mjs", "app::order")] }\nimpl.Bind(ref.constraint("member_free"))');
+  edit(tree, at("order/tests"), 'impl.Bind(ref.constraint("member_free"))', 'impl.Bind(ref.constraint("guest_pays_400")) { verified_by = [impl.symbol("guest_pays_400", "web/web.test.mjs", "app::order")] }\nimpl.Bind(ref.constraint("member_free"))');
   put(post, { "test_mail.py": `${MAIL}\ndef test_pays():\n    assert line({"total": 100, "fee": 400}) == "400円"\n` });
-  edit(post, ".ael/tests.k", 'impl.Bind(ref.constraint("member_free"))', 'impl.Bind(ref.constraint("guest_pays_400")) { verified_by = [impl.symbol("test_pays", "test_mail.py", "mail::line")] }\nimpl.Bind(ref.constraint("member_free"))');
+  edit(tree, at("mail/tests"), 'impl.Bind(ref.constraint("member_free"))', 'impl.Bind(ref.constraint("guest_pays_400")) { verified_by = [impl.symbol("test_pays", "mail/test_mail.py", "mail::line")] }\nimpl.Bind(ref.constraint("member_free"))');
   edit(post, "mail.py", "def line", "# 送料の一行\ndef line");
   assert.match(ok(["test"]), /✓ mail の mail::line: シナリオ 3 件/);
 

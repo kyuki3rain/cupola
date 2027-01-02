@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { runAll, runTests } from "../src/tests.ts";
-import { BINDS, commit, component, DECISIONS, edit, git, HEAD, place, put, read, RULE, SCENARIOS, setUp } from "./kit.ts";
+import { BINDS, commit, component, DECISIONS, edit, git, HEAD, inModel, place, put, read, RULE, SCENARIOS, setUp } from "./kit.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 // 流れているテストの番号を書かせて、残っていないかを見る。
@@ -25,25 +25,23 @@ test("guest from 5000", () => assert.equal(cartFee(5000, false), 0));
 test("guest pays 400", () => assert.equal(cartFee(100, false), 400));
 `;
 
+const MODEL = ".cupola/models/app";
 /** 送料を変えるエピックを、cupola test を通せる所まで進める。 */
 function atTest(timeout = "") {
   const { tower, web, cupola } = setUp();
-  const type = (f: string) => readFileSync(new URL(`../shared/${f}`, import.meta.url), "utf8");
   put(web, {
     "cart.mjs": "export function cartFee(total, member) {\n  if (member) return 0;\n  return total >= 5000 ? 0 : 500;\n}\n",
     "other.test.mjs": `import { test } from "node:test";\ntest("ほか", () => {});\n`,
     "fee.test.mjs": FEE.replace("400)", "500)").replace(/^test\("guest pays.*\n/m, ""),
-    ".ael/system.k": HEAD + component("app") + RULE + DECISIONS + place("app", "cart", 'impl.symbol("cartFee", file = "cart.mjs")'),
-    ".ael/scenarios.k": SCENARIOS(),
-    ".ael/tests.k": BINDS({ member_free: ['impl.symbol("member_free", "fee.test.mjs", "app::cart")'], guest_from_5000: ['impl.symbol("guest_from_5000", "fee.test.mjs", "app::cart")'] }),
   });
-  spawnSync("ael", ["init"], { cwd: web });
-  put(web, { ".ael/ext/decided.k": type("decided.k"), ".ael/ext/scenario.k": type("scenario.k") });
+  put(tower, inModel("app", {
+    "model.k": HEAD + component("app") + RULE + DECISIONS + place("app", "cart", 'impl.symbol("cartFee", file = "web/cart.mjs")'),
+    "scenarios.k": SCENARIOS(),
+    "tests.k": BINDS({ member_free: ['impl.symbol("member_free", "web/fee.test.mjs", "app::cart")'], guest_from_5000: ['impl.symbol("guest_from_5000", "web/fee.test.mjs", "app::cart")'] }),
+  }));
   commit(web);
-  if (timeout) {
-    edit(tower, ".cupola/config.yaml", "path: ../web,", `path: ../web,${timeout}`);
-    commit(tower);
-  }
+  if (timeout) edit(tower, ".cupola/config.yaml", "path: ../web,", `path: ../web,${timeout}`);
+  commit(tower);
   const ok = (args: string[], input?: string) => {
     const r = cupola(tower, args, input);
     assert.equal(r.code, 0, `${args.join(" ")}\n${r.out}`);
@@ -63,9 +61,9 @@ function atTest(timeout = "") {
     ".cupola/epics/1-fee/epic.md": "# 送料を400円に\n\n- ケース: 1\n- 対象: web\n- モデル: かかる\n- プロトタイプ: 作らない\n\n## すること\n\n- [人] 会員でない人の送料を400円にする。 「会員でない人の送料、400円にして」\n",
     ".cupola/epics/1-fee/handover.md": "# 送料を400円に\n\n## 要件\n\n- [人] 会員でない人の送料を400円にする。 「会員でない人の送料、400円にして」 → fee_400\n\n## 深掘り\n\n- 境目: 5,000円ちょうどは今のまま無料\n",
   });
-  edit(app, ".ael/scenarios.k", `scenario.Scenario("guest_from_5000")`, `scenario.Scenario("guest_pays_400") {\n    title = "会員でない人は400円"\n    given = ["会員でない人が100円買う"]\n    then = ["送料は400円"]\n    keeps = [ref.requirement("shipping_fee")]\n}\nscenario.Scenario("guest_from_5000")`);
-  edit(app, ".ael/system.k", "それより下は500円かかる", "それより下は400円かかる");
-  edit(app, ".ael/tests.k", 'impl.Bind(ref.constraint("member_free"))', 'impl.Bind(ref.constraint("guest_pays_400")) { verified_by = [impl.symbol("guest_pays_400", "fee.test.mjs", "app::cart")] }\nimpl.Bind(ref.constraint("member_free"))');
+  edit(tree, `${MODEL}/scenarios.k`, `scenario.Scenario("guest_from_5000")`, `scenario.Scenario("guest_pays_400") {\n    title = "会員でない人は400円"\n    given = ["会員でない人が100円買う"]\n    then = ["送料は400円"]\n    keeps = [ref.requirement("shipping_fee")]\n}\nscenario.Scenario("guest_from_5000")`);
+  edit(tree, `${MODEL}/model.k`, "それより下は500円かかる", "それより下は400円かかる");
+  edit(tree, `${MODEL}/tests.k`, 'impl.Bind(ref.constraint("member_free"))', 'impl.Bind(ref.constraint("guest_pays_400")) { verified_by = [impl.symbol("guest_pays_400", "web/fee.test.mjs", "app::cart")] }\nimpl.Bind(ref.constraint("member_free"))');
   ok(["weave"]);
   edit(app, "cart.mjs", ": 500", ": 400");
   put(app, { "fee.test.mjs": FEE });
@@ -207,7 +205,7 @@ test("テストの道具に片付けさせ、残ったサーバーは待たず�
   const quiet = await run(`echo '{"ImportPath":"m","Action":"build-output","Output":"undefined: x"}' > "$CUPOLA_REPORT"; exit 1`);
   assert.match(quiet.out, /undefined: x/, "画面に何も無ければ、報告を見せる");
   const said: string[] = [];
-  const side = { dir, now: { models: [], contracts: [], rules: [], places: [], decisions: [], scenarios: [] }, project: { name: "x", path: ".", base: "main", test: `echo '<testcase name="a"><failure>E   assert 1 == 2</failure></testcase><testcase name="b"><skipped type="todo"/><failure>まだ</failure></testcase>' | tee "$CUPOLA_REPORT"` } };
+  const side = { dir, prefix: "", view: () => dir, now: { doers: [], contracts: [], rules: [], places: [], decisions: [], scenarios: [] }, project: { name: "x", path: ".", base: "main", test: `echo '<testcase name="a"><failure>E   assert 1 == 2</failure></testcase><testcase name="b"><skipped type="todo"/><failure>まだ</failure></testcase>' | tee "$CUPOLA_REPORT"` } };
   assert.equal((await runAll([side], join(dir, "log"), (l) => said.push(l))).ok, false);
   assert.match(said[0]!, /^✗ x のテストが失敗しました（.*）\n    a\n      assert 1 == 2$/);
 });

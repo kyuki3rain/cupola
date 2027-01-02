@@ -23,6 +23,6 @@ scenario.Scenario("empty_cart") {
     when_ = ["カートを見る"]
     then = ["送料の行は出ない"]
     keeps = [ref.requirement("shipping_fee")]
-    only = [ref.component("web").operation("cart")]
+    only = [ref.component("order").operation("cart")]
     deep = True
 }

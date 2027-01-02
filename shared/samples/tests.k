@@ -3,12 +3,12 @@ import ael.ref
 
 impl.Bind(ref.constraint("member_free")) {
     verified_by = [
-        impl.symbol("test_member_pays_no_shipping", "tests/test_cart.py", "web::cart")
-        impl.symbol("test_mail_shows_free_shipping", "tests/test_mail.py", "web::mail")
+        impl.symbol("member_pays_no_shipping", "shop-web/test/cart.test.ts", "order::cart")
+        impl.symbol("confirm_shows_free_shipping", "shop-web/test/confirm.test.ts", "order::confirm")
     ]
 }
 
 # シンボルで指せないテストは、ファイルと「← テストの名前」。前からあるテストも、そのままつなげる。
 impl.Bind(ref.constraint("empty_cart")) {
-    verified_by = [impl.file("tests/features/cart.feature", "web::cart ← Empty cart shows no shipping line")]
+    verified_by = [impl.file("shop-web/features/cart.feature", "order::cart ← Empty cart shows no shipping line")]
 }

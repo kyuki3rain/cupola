@@ -55,11 +55,16 @@ function save(t: Tower, epic: string, p: Proof): void {
 
 /** このエピックで足したか変えた、シナリオとテストの組。`all` は、テストのファイルのどこかを変えた組も入れる。 */
 function pairsOf(sides: Side[], all = false): Pair[] {
+  if (!paired.has(sides)) paired.set(sides, pairsIn(sides));
+  return paired.get(sides)!.filter((x) => all || x.moved);
+}
+const paired = new WeakMap<Side[], (Pair & { moved: boolean })[]>();
+function pairsIn(sides: Side[]): (Pair & { moved: boolean })[] {
   return sides.flatMap((side) => {
     // 表を回して作るテストは、回す所か補助が変わったら、場所ごとに一つだけ見直す。
     const looped = new Set<string>();
     const ids = [...new Set([...side.now.scenarios, ...side.before.scenarios].map((s) => s.id))];
-    const bodies = bodiesOf(side.dir, side.now.scenarios, ids);
+    const bodies = bodiesOf(side, side.now.scenarios, ids);
     const files = new Set(changedFiles(side));
     const olds = new Map([...files].map((f) => [f, run("git", ["show", `${side.fork}:./${f}`], side.dir).out]));
     return dutiesOf([side]).flatMap((duty) => {
@@ -72,10 +77,10 @@ function pairsOf(sides: Side[], all = false): Pair[] {
         const loop = at?.rest !== undefined && files.has(file) && !looped.has(`${file} ${duty.place}`) && past?.rest !== at.rest;
         if (loop) looped.add(`${file} ${duty.place}`);
         const same = () => !loop && at && (at.rest === undefined ? olds.get(file)!.includes(at.body) : past?.body === at.body);
-        if (old && (!files.has(file) || (!all && same()))) return [];
+        if (old && !files.has(file)) return [];
         const whole = join(side.dir, at?.file ?? test.file);
         const mark = digest(textOf(duty.scenario), at?.body ?? "", ...(loop ? [at!.rest!] : []));
-        return [{ side, duty, test, mark, file: existsSync(whole) ? digest(readFileSync(whole, "utf8")) : "", key: `${side.project.name} ${duty.scenario.id} ${duty.place} ${labelOf(test)}`, ...(at ? { at } : {}) }];
+        return [{ moved: !old || !same(), side, duty, test, mark, file: existsSync(whole) ? digest(readFileSync(whole, "utf8")) : "", key: `${side.project.name} ${duty.scenario.id} ${duty.place} ${labelOf(test)}`, ...(at ? { at } : {}) }];
       });
     });
   });
@@ -120,7 +125,7 @@ export function askRead(t: Tower, l: Look, all: boolean, guide: string, say: Say
     for (const r of new Map(mine.flatMap((x) => x.side.now.rules.filter((r) => x.duty.scenario.keeps.includes(r.id))).map((r) => [r.id, r])).values()) say(`  守る決まり ${r.id}: ${r.text.split("\n").slice(1).join(" ")}\n`);
     for (const x of mine) {
       const place = x.side.now.places.find((o) => o.id === x.duty.place)!;
-      say(`${pairs.indexOf(x) + 1}. ${x.duty.place}「${place.title}」 ← ${x.at ? `${x.side.project.name}/${x.at.file}:${x.at.from}` : "見つかりません"} ${labelOf(x.test)}`);
+      say(`${pairs.indexOf(x) + 1}. ${x.duty.place}「${place.title}」 ← ${x.at ? `${x.side.prefix}${x.at.file}:${x.at.from}` : "見つかりません"} ${labelOf(x.test)}`);
     }
   }
 }
@@ -222,7 +227,7 @@ async function tryBreak(l: Look, side: Side, pairs: Pair[], place: string, say: 
   const ran = r.ran ?? [];
   if (!ran.some((x) => x.status === "passed"))
     throw new Stop(`通ったテストが一つもありません。動かなくなる壊し方（文法の間違いなど）では、何も分かりません\n${r.out.split("\n").slice(-12).join("\n")}`);
-  const bodies = bodiesOf(side.dir, side.now.scenarios);
+  const bodies = bodiesOf(side, side.now.scenarios);
   const ends = dutiesOf([side]).flatMap((d) => d.tests.map((x) => ({ d, x, kind: verdict(x, bodies(x)?.body ?? "", ran)?.kind })));
   const down = ends.filter((e) => e.kind === "failed");
   const fell: Record<string, string> = {};
@@ -259,7 +264,7 @@ export async function breakIt(t: Tower, l: Look, place: string, what: string, sa
   if (lastRun(l.tower, l.name, l.sides, true) !== "通った") throw new Stop("壊す前の中身をコミットし、cupola test を通してからにしてください。壊した所をいったん戻す必要があります");
   const pairs = pairsOf(l.sides);
   const tests = new Set(side.now.scenarios.flatMap((s) => s.tests.map((x) => x.file)));
-  const wrong = files.filter((f) => /^\.(ael|cupola)\//.test(f) || tests.has(f) || !gitOk(side.dir, "cat-file", "-e", `HEAD:./${f}`));
+  const wrong = files.filter((f) => /^\.cupola\//.test(f) || tests.has(f) || !gitOk(side.dir, "cat-file", "-e", `HEAD:./${f}`));
   if (wrong.length) throw new Stop(`壊すのは、もうある製品のコードだけです: ${wrong.join("、")}`);
   // git() は終わりの空行を落とすので、使わない。
   const patch = run("git", ["diff", "--binary", "--relative", "HEAD"], side.dir).out;
@@ -275,13 +280,16 @@ export async function breakIt(t: Tower, l: Look, place: string, what: string, sa
     if (!caught) say(`  壊し方 ${p.breaks.indexOf(one) + 1} として覚えました`);
   }
   save(t, l.name, p);
-  const code = codeOf(side.dir, [place]).found.map((f) => f.file);
+  const code = codeOf(side, [place]).found.map((f) => f.file);
   if (code.length && !files.some((f) => code.includes(f))) say(`  壊したファイルは、${place} につないだコードの外です（${files.join("、")}）。部品なら、場所の code に足してください`);
   return caught ?? false;
 }
 const prefixOf = (dir: string) => git(dir, "rev-parse", "--show-prefix");
 /** 新しいファイルも入れて、コミットしていないもの。git status は、リポジトリの根からの道で言う。 */
-const changedSince = (dir: string) => git(dir, "status", "--porcelain", "-z", "--no-renames", "--", ".").split("\0").filter(Boolean).map((l) => l.slice(3 + prefixOf(dir).length));
+const changedSince = (dir: string) => {
+  const skip = 3 + prefixOf(dir).length;
+  return git(dir, "status", "--porcelain", "-z", "--no-renames", "--", ".").split("\0").filter(Boolean).map((l) => l.slice(skip));
+};
 /** 前からあるファイルで、コミットから変わったもの。 */
 const brokenIn = (dir: string) => git(dir, "diff", "--name-only", "--no-renames", "-z", "--relative", "HEAD").split("\0").filter(Boolean);
 
@@ -330,10 +338,10 @@ export function letBreak(t: Tower, epic: string, number: number, why: string, sa
 }
 
 /** 前からあるテストのファイルで、つないだテストの外の行を変えたもの。補助の関数を緩めると、前からのテストが黙って甘くなる。 */
-export function looseEdits(sides: Pick<Side, "dir" | "fork" | "now" | "before">[]): string[] {
+export function looseEdits(sides: Omit<Side, "project">[]): string[] {
   const depth = (l: string) => /^\s*/.exec(l)![0].length;
   return sides.flatMap((side) => {
-    const bodies = bodiesOf(side.dir, side.now.scenarios);
+    const bodies = bodiesOf(side, side.now.scenarios);
     const tests = side.before.scenarios.flatMap((s) => s.tests);
     return changedFiles(side).filter((file) => {
       if (!tests.some((t) => (bodies(t)?.file ?? t.file) === file)) return false;

@@ -1,9 +1,10 @@
 /** 決まりや言葉が、どこにあるかを探す。推論はせず、値と名前で拾う。 */
-import { existsSync } from "node:fs";
-import { codeOf, EMPTY, type Model, readModel, type Rule } from "./ael.ts";
+import { spawnSync } from "node:child_process";
+import { binary, codeOf, type Decision, EMPTY, type Model, readModel, type Rule, type Viewed } from "./ael.ts";
+import { seenIn } from "./epic.ts";
 import { linesOf } from "./formats.ts";
 import { run } from "./run.ts";
-import { isOpen, openEpics, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
+import { openEpics, openTower, type Tower, treeOf } from "./tower.ts";
 
 export interface Hit {
   file: string;
@@ -82,57 +83,59 @@ export function search(dir: string, clues: Clue[]): Hit[] {
 }
 
 /** 決まりに触れていそうなのに、どの場所にもひも付いていない所。 */
-export function looseOf(dir: string, model: Model, rules: Rule[], more: Clue[] = []): { hits: Hit[]; likes: Like[] } {
+export function looseOf(s: Viewed, model: Model, rules: Rule[], more: Clue[] = []): { hits: Hit[]; likes: Like[] } {
   const placesOf = (id: string) => model.places.filter((p) => p.rules.includes(id)).map((p) => p.id);
-  const { found } = codeOf(dir, [...new Set(rules.flatMap((r) => placesOf(r.id)))]);
+  const { found } = codeOf(s, [...new Set(rules.flatMap((r) => placesOf(r.id)))]);
   const loose = (hits: Hit[]) => hits.filter((h) => !found.some((l) => l.file === h.file && h.line >= l.from && h.line <= l.to));
   const clues = rules.flatMap((r) => cluesOf(r.id, [r.text, ...model.scenarios.filter((s) => s.keeps.includes(r.id)).flatMap(linesOf)]));
-  const likes = rules.flatMap((r) => likesOf(dir, codeOf(dir, placesOf(r.id)).bodies, loose));
+  const sets = new Map(rules.map((r) => placesOf(r.id)).map((ids) => [ids.join(" "), ids]));
+  const likes = [...sets.values()].flatMap((ids) => likesOf(s.dir, codeOf(s, ids).bodies, loose));
   return {
-    hits: loose(search(dir, [...more, ...clues])),
+    hits: loose(search(s.dir, [...more, ...clues])),
     likes: likes.filter((l, i) => likes.findIndex((o) => o.file === l.file && o.from <= l.to && l.from <= o.to) === i),
   };
 }
 
 const MOST = 40;
-export function where(tower: Tower, words: string[]): string[] {
-  // 元のチェックアウトで聞かれても、進んでいるエピックが一つなら、その中身で答える。
+/** 元のチェックアウトで聞かれても、進んでいるエピックが一つなら、その中身で答える。 */
+function working(tower: Tower): { t: Tower; open: string[] } {
   const open = tower.here === tower.root ? openEpics(tower) : [];
-  const t = open.length === 1 ? { ...openTower(treeOf(tower, open[0]!, "epic")), root: tower.root } : tower;
-  const seen = t.projects.map((project: Project) => {
-    const dir = placeOf(t, t.here !== t.root && !isOpen(t, t.here, project) ? t.root : t.here, project);
-    return { project, dir, model: existsSync(dir) ? readModel(dir) : EMPTY };
-  });
-  const ids = words.filter((w) => seen.some((s) => s.model.rules.some((r) => r.id === w)));
+  return { open, t: open.length === 1 ? openTower(treeOf(tower, open[0]!, "epic")) : tower };
+}
+/** モデルとコードを並べた所で、ael をそのまま動かす。ファイルの道は、監視塔の一番上から。 */
+export function aelHere(tower: Tower, args: string[]): number {
+  const { t } = working(tower);
+  const seen = seenIn(t, t.here, EMPTY);
+  return spawnSync(binary(), args, { cwd: seen[0]!.view(), stdio: "inherit", env: { ...process.env, AEL_NO_DAEMON: "1" } }).status ?? 1;
+}
+export function where(tower: Tower, words: string[]): string[] {
+  const { t, open } = working(tower);
+  const m = readModel(t.here);
+  const ids = words.filter((w) => m.rules.some((r) => r.id === w));
   const more = words.filter((w) => !ids.includes(w)).map(wordClue);
   const out: string[] = [];
   if (open.length === 1) out.push(`（エピック ${open[0]} の中身です）`);
   if (open.length > 1) out.push(`（${tower.base} の中身です。エピックの中身は、それぞれのワークツリーで: ${open.join("、")}）`);
-  for (const w of words)
-    for (const l of new Set(seen.flatMap((s) => s.model.decisions).filter((d) => d.id === w).map((d) => `決定 [${d.by ?? "?"}] ${d.id}: ${d.statement}${d.words ? ` 「${d.words}」` : ""}（決まり: ${d.rules.join("、")}）`))) out.push(l);
+  const decided = (d: Decision) => `決定 [${d.by ?? "?"}] ${d.id}: ${d.statement}${d.words ? ` 「${d.words}」` : ""}`;
+  for (const d of m.decisions.filter((d) => words.includes(d.id))) out.push(`${decided(d)}（決まり: ${d.rules.join("、")}）`);
+  const ruled = (r: Rule) => `決まり ${r.id}${r.owner ? `（${r.owner}）` : ""}: ${r.text.split("\n").slice(1).join(" ")}`;
   for (const id of ids) {
-    const rule = seen.flatMap((s) => s.model.rules).find((r) => r.id === id)!;
-    out.push(`決まり ${id}: ${rule.text.split("\n").slice(1).join(" ")}`);
-    for (const l of new Set(seen.flatMap((s) => s.model.scenarios).filter((s) => s.keeps.includes(id)).map((s) => `  シナリオ ${s.id === s.title ? s.id : `${s.id}: ${s.title}`}`))) out.push(l);
-    const decisions = seen.flatMap((s) => s.model.decisions).filter((d) => d.rules.includes(id));
-    for (const l of new Set(decisions.map((d) => `  決定 [${d.by ?? "?"}] ${d.id}: ${d.statement}${d.words ? ` 「${d.words}」` : ""}`))) out.push(l);
+    out.push(ruled(m.rules.find((r) => r.id === id)!));
+    for (const s of m.scenarios.filter((s) => s.keeps.includes(id))) out.push(`  シナリオ ${s.id === s.title ? s.id : `${s.id}: ${s.title}`}`);
+    for (const d of m.decisions.filter((d) => d.rules.includes(id))) out.push(`  ${decided(d)}`);
   }
-  for (const w of words.filter((w) => !ids.includes(w)))
-    for (const l of new Set(seen.flatMap((s) => s.model.rules).filter((r) => r.text.includes(w)).map((r) => `決まり ${r.id}: ${r.text.split("\n").slice(1).join(" ")}`))) out.push(l);
-  const contracts = Map.groupBy(seen.flatMap((s) => s.model.contracts.map((c) => ({ ...c, name: s.project.name }))), (c) => c.id);
-  for (const [id, cs] of contracts)
-    if (words.includes(id) || cs.some((c) => c.rules.some((r) => ids.includes(r)) || words.some((w) => c.text.includes(w)))) {
-      const who = (key: "gives" | "uses") => cs.flatMap((c) => c[key].map((m) => `${c.name} の ${m}`)).join("、") || "なし";
-      out.push(`約束 ${id}: ${cs[0]!.text.split("\n").slice(1).join(" ")}（受け持つ: ${who("gives")}、使う: ${who("uses")}${cs.some((c) => c.outside.gives.length + c.outside.uses.length) ? "、外の相手あり" : ""}）`);
-    }
+  for (const r of m.rules.filter((r) => !ids.includes(r.id) && words.some((w) => r.text.includes(w)))) out.push(ruled(r));
+  for (const c of m.contracts.filter((c) => words.includes(c.id) || c.rules.some((r) => ids.includes(r)) || words.some((w) => c.text.includes(w))))
+    out.push(`約束 ${c.id}: ${c.text.split("\n").slice(1).join(" ")}（受け持つ: ${[...c.gives, ...c.outside.gives].join("、") || "なし"}、使う: ${[...c.uses, ...c.outside.uses].join("、") || "なし"}）`);
+  const seen = seenIn(t, t.here, m);
   for (const s of seen) {
-    const here = s.model.places.filter((p) => p.rules.some((r) => ids.includes(r)));
-    const { found, lost } = codeOf(s.dir, here.map((p) => p.id));
+    const here = s.now.places.filter((p) => p.rules.some((r) => ids.includes(r)));
+    const { found, lost } = codeOf(s, here.map((p) => p.id));
     for (const l of found) out.push(`  場所 ${s.project.name} の ${l.place}（${l.file}:${l.from}-${l.to}）`);
     for (const l of lost) out.push(`  場所 ${s.project.name} の ${l} のコードが見つかりません`);
     for (const p of here) if (p.anchors.length === 0) out.push(`  場所 ${s.project.name} の ${p.id}（コードにつながっていません）`);
     const order = (h: Hit) => (isDoc(h.file) ? 2 : isTest(h.file) ? 1 : 0);
-    const { hits, likes } = looseOf(s.dir, s.model, s.model.rules.filter((r) => ids.includes(r.id)), more);
+    const { hits, likes } = looseOf(s, s.now, s.now.rules.filter((r) => ids.includes(r.id)), more);
     hits.sort((a, b) => order(a) - order(b));
     if (likes.length) out.push(`${s.project.name}: 場所と似たことをしていそうな所`);
     for (const l of likes) out.push(`  ${l.file}:${l.from}-${l.to}（${l.names.slice(0, 6).join("、")}）`);

@@ -2,26 +2,29 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Case, type Cases, isCaseId, type Pull, Refused, titleIn } from "./adapters.ts";
-import { ael, labelOf, readModel } from "./ael.ts";
+import { binary, checkModel, EMPTY, labelOf, MODELS, readModel, viewOf } from "./ael.ts";
 import { caseDir, casesOf, type Desk, deskOf, hasLanded, isIn, isWithin, LOCAL, localCases, solvedAt } from "./desks.ts";
-import { doubled, type Look, epicFile, look, type Repo, reposOf, STAGES } from "./epic.ts";
+import { doubled, type Look, epicFile, look, type Repo, reposOf, seenIn, type Side, STAGES } from "./epic.ts";
 import { linesOf, markOf, parseHandover, type Scenario, isTouched, titleOf, withAgreement, withoutAgreement } from "./formats.ts";
 import { git, gitOk, run, shell, Stop, tail } from "./run.ts";
 import { contractGaps } from "./contracts.ts";
 import { askRead, mustBeWhole } from "./proof.ts";
-import { changeOf, digest, dutiesOf, remember, runAll } from "./tests.ts";
+import { changeOf, digest, dutiesIn, dutiesOf, remember, runAll } from "./tests.ts";
 import {
   addTree,
   branchOf,
   forkOf,
   hasBranch,
+  hidePins,
   homeOf,
   isOpen,
   isOurs,
   notOurs,
   openEpics,
+  pin,
   placeOf,
   type Project,
+  settle,
   type Tower,
   TREES,
   treeOf,
@@ -39,13 +42,13 @@ base: main
 # pulls: github                # PR の置き場所。書かなければ local（PR を作らず、手元でマージする）
 projects:
   app:
-    path: .                    # ほかのリポジトリなら、ここからの道（例: ../shop-web）
+    path: .                    # submodule（git submodule add で置いたもの）なら、そのフォルダ。外に置くなら ../shop-web のように
     # base: main               # このプロジェクトだけベースブランチが違う時
     # setup: npm ci            # ワークツリーを作った後に一度動かす
     # 全部のテスト。結果を JUnit XML か go test -json で "$CUPOLA_REPORT" に書く
     # test: node --test --test-reporter=junit --test-reporter-destination="$CUPOLA_REPORT"
     # timeout: 1800            # テストを待つ上限の秒数。書かなければ30分で、cupola break の時は前にかかった時間の5倍（短くても1分）
-    # check: npx quintael check   # 決まりの検査。無ければ ael check
+    # check: npm run lint      # テストのほかに、このプロジェクトで通す検査
     # pulls: local             # このプロジェクトだけ PR の置き場所が違う時
     # by: bessemer             # 自分の進め方を持つ道具で変えるプロジェクト。Cupola は見て、テストを流すだけ
 `;
@@ -90,7 +93,7 @@ export function init(cwd: string, say: Say): void {
 /** 共通フォーマットの説明に、見本を付けたもの。 */
 function formats(): string {
   const at = (f: string) => readFileSync(join(PACKAGE, "shared", f), "utf8");
-  const samples = ["case.md", "epic.md", "handover.md", "scenarios.k", "tests.k", "decision.k"].map(
+  const samples = ["case.md", "epic.md", "handover.md", "model.k", "scenarios.k", "tests.k", "decisions.k"].map(
     (f) => `## 見本: ${f}\n\n\`\`\`\`\n${at(`samples/${f}`).trim()}\n\`\`\`\`\n`,
   );
   return `${at("README.md").replace(/\]\((samples\/|decided|scenario|formats|adapters)[^)]*\)/g, "]").replace(/\[([^\]]+)\](?!\()/g, (all, x) => (/\.(md|k|ts)$/.test(x) ? x : all))}\n${samples.join("\n")}`;
@@ -141,6 +144,7 @@ function openProject(t: Tower, epic: string, p: Project, kind: "epic" | "try", f
   const at = placeOf(t, tree, p);
   const made = isOurs(t, p) ? fresh : !isOpen(t, tree, p);
   if (made && !isOurs(t, p)) {
+    settle(t, p);
     const repo = homeOf(t, p);
     const branch = branchOf(epic);
     if (kind === "try") addTree(t, repo, at, ["--detach", hasBranch(repo, branch) ? branch : p.base]);
@@ -157,37 +161,6 @@ function openProject(t: Tower, epic: string, p: Project, kind: "epic" | "try", f
     const r = shell(p.setup, at);
     if (r.code !== 0) throw new Stop(`${p.name} の setup が失敗しました（${at}）\n${tail(r.out, 20)}`);
   }
-}
-
-/** シナリオと決まりを書けるようにする。見た目だけの直しには要らないので、エピックを開いた時には置かない。 */
-function equip(p: Project, at: string): void {
-  if (!existsSync(join(at, ".ael"))) {
-    const r = ael(at, "init", "--root", at);
-    if (r.code !== 0) throw new Stop(`${p.name} で ael init が失敗しました\n${r.out}${r.err}`);
-    writeFileSync(
-      join(at, ".ael/system.k"),
-      `import ael
-import ael.impl
-import ael.ref
-
-ael.Component("${p.name.replace(/-/g, "_")}") {
-    title = "${p.name}"
-    statement = "${p.name} の全部のファイルの持ち主。決まり、場所、約束は、触る時に、それぞれのモデルの Component に書き足す。"
-}
-impl.Bind(ref.component("${p.name.replace(/-/g, "_")}")) { owns = [impl.glob("**")] }
-`,
-    );
-  }
-  mkdirSync(join(at, ".ael/ext"), { recursive: true });
-  for (const f of ["decided.k", "scenario.k"]) if (!existsSync(join(at, ".ael/ext", f))) copyFileSync(join(PACKAGE, "shared", f), join(at, ".ael/ext", f));
-}
-
-/** エピックの今の姿。モデルにかかるなら、.ael の準備もする。 */
-export function see(t: Tower, epic: string): Look {
-  const l = look(t, epic);
-  if (!l.epic.model || l.sides.every((s) => existsSync(join(s.dir, ".ael/ext/scenario.k")) && existsSync(join(s.dir, ".ael/ext/decided.k")))) return l;
-  for (const s of l.sides) equip(s.project, s.dir);
-  return look(t, epic);
 }
 
 export function openEpic(t: Tower, number: string, short: string | undefined, names: string[], say: Say): void {
@@ -222,6 +195,7 @@ export function openEpic(t: Tower, number: string, short: string | undefined, na
   const told = before ? undefined : casesOf(t).read(id);
   const fresh = !existsSync(tree);
   if (fresh) addTree(t, t.root, tree, hasBranch(t.root, branch) ? [branch] : ["-b", branch, t.base]);
+  hidePins(t, tree);
   if (told && !told.url && !existsSync(join(caseDir(tree), `${id}.md`))) {
     const loose = join(caseDir(t.root), `${id}.md`);
     mkdirSync(caseDir(tree), { recursive: true });
@@ -240,21 +214,22 @@ export function openEpic(t: Tower, number: string, short: string | undefined, na
   for (const p of projects) openProject(t, epic, p, "epic", fresh, say);
   if (!before || !timesOf(t, epic).opened) setTimes(t, epic, { opened: new Date().toISOString() });
   say(`エピック ${epic}: ${tree}`);
-  for (const p of projects) say(`  ${p.name}: ${placeOf(t, tree, p)}`);
+  for (const p of projects) if (placeOf(t, tree, p) !== tree) say(`  ${p.name}: ${placeOf(t, tree, p)}`);
 }
 
 // ---- 触る
 
 export function tryOut(t: Tower, epic: string, say: Say): void {
   const tree = treeOf(t, epic, "try");
-  const l = see(t, epic);
+  const l = look(t, epic);
   const fresh = !existsSync(tree);
   if (fresh) addTree(t, t.root, tree, ["--detach", branchOf(epic)]);
+  hidePins(t, tree);
   for (const s of l.sides) openProject(t, epic, s.project, "try", fresh, say);
   say("プロトタイプの置き場所（捨てるので、コミットしない）:");
   for (const s of l.sides) say(`  ${s.project.name}: ${placeOf(t, tree, s.project)}`);
   say(`合意を書く場所: ${epicFile(l.tree, epic, "handover.md")}`);
-  for (const s of l.sides) say(`シナリオを書く場所: ${join(s.dir, ".ael/scenarios.k")}`);
+  say(`シナリオを書く場所: ${join(l.tree, MODELS, "<モデル>/scenarios.k")}`);
 }
 
 function throwAway(t: Tower, epic: string, kind: "epic" | "try"): void {
@@ -273,8 +248,8 @@ export function agree(t: Tower, epic: string, words: string, say: Say): void {
   const text = readFileSync(file, "utf8");
   const h = parseHandover(withoutAgreement(text));
   if (h.errors.length) throw new Stop(h.errors.join("\n"));
-  const { moves } = see(t, epic);
-  if (!moves.some(isTouched)) throw new Stop("触ったシナリオがありません。.ael/scenarios.k に書いてください");
+  const { moves } = look(t, epic);
+  if (!moves.some(isTouched)) throw new Stop(`触ったシナリオがありません。${MODELS}/<モデル>/scenarios.k に書いてください`);
   writeFileSync(file, withAgreement(text, words, markOf(h.value, moves)));
   setTimes(t, epic, { ...(times.opened ? { opened: times.opened } : {}), agreed: new Date().toISOString() });
   say(`合意を書きました: 「${words}」`);
@@ -292,44 +267,38 @@ function mustHaveSaid(t: Tower, words: string, after?: string): Word {
 // ---- 組み込む
 
 /** 題名にする。 */
-const shorten = (s: string) => {
-  const one = s.split("。")[0]!;
-  return one.length <= 32 ? one : `${one.slice(0, 31)}…`;
-};
-
 /** 引き継ぎテキストの、id の付いた決定を AEL へ写す。考える所は無いので機械でする。 */
 export function weave(t: Tower, epic: string, say: Say): void {
-  const l = see(t, epic);
+  const l = look(t, epic);
   if (!l.handover || (l.epic.prototype && !l.handover.agreement)) throw new Stop(l.epic.prototype ? "先に、触って合意してください" : "先に handover.md を書いてください");
-  const rules = new Map(l.sides.flatMap((s) => s.now.rules.map((r) => [r.id, r])));
+  const rules = new Map(l.now.rules.map((r) => [r.id, r]));
   const twice = doubled(l.handover, rules);
   if (twice.length) throw new Stop(`まだ何も写していません。\n${twice.join("\n")}`);
-  const governed = new Set(l.moves.flatMap((m) => m.is?.keeps ?? []));
-  if (governed.size === 0) throw new Stop("まだ何も写していません。先に、AEL に決まりを書き、シナリオの keeps に守る決まりを書いてください");
+  const keeps = [...new Set(l.moves.flatMap((m) => m.is?.keeps ?? []))];
+  // 効く決まりが書いてなければ、このエピックで足したか変えた決まり。決まりを変えていなければ、シナリオが守る決まり。
+  const moved = keeps.filter((id) => l.before.rules.find((x) => x.id === id)?.text !== rules.get(id)?.text);
+  if (keeps.length === 0) throw new Stop("まだ何も写していません。先に、AEL に決まりを書き、シナリオの keeps に守る決まりを書いてください");
   const kcl = (s: string) => JSON.stringify(s).replace(/\$/g, "$$$$");
   for (const i of [...l.handover.decisions, ...l.handover.looks, ...l.handover.requirements]) {
     if (!i.to || i.to === "なし" || rules.has(i.to)) continue;
     if (!/^[a-z][a-z0-9_]*$/.test(i.to)) throw new Stop(`決定の id は英小文字と _ で書いてください: ${i.to}`);
-    if (l.sides.some((s) => s.now.decisions.some((d) => d.id === i.to))) continue;
-    for (const x of i.over ?? []) if (!rules.has(x)) throw new Stop(`決定 ${i.to} が効く決まり ${x} が AEL にありません`);
-    for (const s of l.sides) {
-      const over = (i.over ?? [...governed]).filter((g) => s.now.rules.some((r) => r.id === g));
-      if (over.length === 0) continue;
-      const file = join(s.dir, ".ael/decisions.k");
-      const now = existsSync(file) ? readFileSync(file, "utf8") : "import ael.ref\nimport ext.decided\n";
-      if (now.includes(`decided.Decided(${kcl(i.to)})`)) continue;
-      writeFileSync(
-        file,
-        `${now.trimEnd()}\n\ndecided.Decided(${kcl(i.to)}) {
-    title = ${kcl(shorten(i.text))}
+    if (l.now.decisions.some((d) => d.id === i.to)) continue;
+    const over = i.over ?? (moved.length ? moved : keeps);
+    for (const x of over) if (!rules.has(x)) throw new Stop(`決定 ${i.to} が効く決まり ${x} がモデルにありません`);
+    // 決まりの持ち主の隣に置く。
+    const file = join(MODELS, rules.get(over[0]!)!.owner, "decisions.k");
+    const now = existsSync(join(l.tree, file)) ? readFileSync(join(l.tree, file), "utf8") : "import ael.ref\nimport ext.decided\n";
+    writeFileSync(
+      join(l.tree, file),
+      `${now.trimEnd()}\n\ndecided.Decided(${kcl(i.to)}) {
+    title = ${kcl(i.text.split("。")[0]!)}
     statement = ${kcl(i.text)}
     rationale = ${kcl(i.by === "人" ? (i.why ?? "理由は聞いていない。") : i.because)}
     by = ${kcl(i.by)}${i.by === "人" ? `\n    words = ${kcl(i.because)}` : ""}
     governs = [${over.map((g) => `ref.${rules.get(g)!.kind}(${kcl(g)})`).join(", ")}]
 }\n`,
-      );
-      say(`写しました: 決定 ${i.to} → ${s.project.name} の .ael/decisions.k`);
-    }
+    );
+    say(`写しました: 決定 ${i.to} → ${file}`);
   }
   for (const line of report(look(t, epic))) say(line);
 }
@@ -360,9 +329,9 @@ ${l.epic.doesNot.map((i) => `- しない: ${i.text}`).join("\n")}
     const duties = dutiesOf([s]);
     const mine = duties.filter((d) => moved.has(d.scenario.id));
     const used = new Set(mine.flatMap((d) => d.scenario.keeps));
-    say(`## ${s.project.name}\n\n### シナリオ（${join(s.dir, ".ael")}）\n`);
+    say(`## ${s.project.name}\n\n### シナリオ\n`);
     for (const x of new Set(mine.map((d) => d.scenario))) say(`${sceneOf(x)}\n`);
-    for (const m of l.moves) if (!m.is && s.before.scenarios.some((x) => x.id === m.id)) say(`なくなる: ${m.id} ${m.was!.title}\n`);
+    for (const m of l.moves) if (!m.is && dutiesIn(s.before).some((d) => d.scenario.id === m.id)) say(`なくなる: ${m.id} ${m.was!.title}\n`);
     say("### 決まりと、前からある決定\n");
     for (const r of s.now.rules.filter((r) => used.has(r.id))) say(`- ${r.id}: ${r.text.split("\n").slice(1).join(" ")}`);
     const still = new Set(s.now.places.filter((p) => mine.some((d) => d.place === p.id)).flatMap((p) => p.rules));
@@ -378,7 +347,8 @@ ${l.epic.doesNot.map((i) => `- しない: ${i.text}`).join("\n")}
       const old = here.filter((d) => d.tests.length && moved.has(d.scenario.id));
       if (old.length) say(`  文が変わったので、つないであるテストも直す: ${old.map((d) => `${d.scenario.id}（${d.tests.map(labelOf).join("、")}）`).join("、")}`);
     }
-    say(`\n- 今ある部品を探す: cupola where <言葉>\n- 直す前にファイルの決まりを見る: ael contract <ファイル>`);
+    say(`\n- 今ある部品を探す: cupola where <言葉>\n- 直す前にファイルの決まりを見る: cupola ael contract ${s.prefix}<ファイル>`);
+    say(`- テストのつなぎを書く場所: ${join(l.tree, MODELS, "<モデル>/tests.k")}（ファイルの道は ${s.prefix || "監視塔の一番上"} から）`);
     say(`- テスト: ${s.project.test ?? "まだコマンドが無い。.cupola/config.yaml の test に書く"}\n`);
   }
   say(guide("maker.md"));
@@ -394,8 +364,7 @@ const sceneOf = (s: Scenario) => `${s.id === s.title ? "" : `${s.id}: `}${s.titl
 
 /** 今のシナリオを、人が読める形で出す。言葉があれば、それを含むものだけ。 */
 export function scenarios(t: Tower, words: string[], say: Say): void {
-  const all = new Map(t.projects.flatMap((p) => (existsSync(placeOf(t, t.here, p)) ? readModel(placeOf(t, t.here, p)).scenarios : [])).map((s) => [s.id, sceneOf(s)]));
-  const hit = [...all.values()].filter((x) => words.every((w) => x.includes(w)));
+  const hit = readModel(t.here).scenarios.map(sceneOf).filter((x) => words.every((w) => x.includes(w)));
   for (const x of hit) say(`${x}\n`);
   if (hit.length === 0) say("シナリオはありません");
 }
@@ -453,19 +422,17 @@ export async function test(t: Tower, epic: string, say: Say): Promise<boolean> {
   if (ok && times.shown?.of !== of) setTimes(t, epic, { ...times, shown: { of, at: new Date().toISOString() } });
   return ok;
 }
-/** 人に見せる中身の印。コードと .ael の変更と、引き継ぎテキストの要件と見せ方。 */
+/** 人に見せる中身の印。コードとモデルの変更と、引き継ぎテキストの要件と見せ方。 */
 const shownOf = (l: Look) => digest(changeOf(l.tower, l.sides), l.handover ? markOf(l.handover, l.moves) : "");
 const logOf = (t: Tower, name: string) => join(t.store, "runs", `${name}.log`);
 
 /** エピックと関係なく、今いるチェックアウトの全部のプロジェクトで流す。CI で使う。 */
 export async function testAll(t: Tower, say: Say): Promise<boolean> {
-  const sides = t.projects.map((project) => {
-    const dir = placeOf(t, t.here, project);
-    return { project, dir, now: readModel(dir) };
-  });
+  const m = readModel(t.here);
+  const sides = seenIn(t, t.here, m);
   const { ok } = await runAll(sides, logOf(t, "all"), say);
   const tell: string[] = [];
-  const gaps = contractGaps(sides, sides, new Set(sides.flatMap((s) => s.now.contracts.map((c) => c.id))), tell);
+  const gaps = [...contractGaps(m, tell), ...(m === EMPTY ? [] : checkModel(sides[0]!.view))];
   for (const x of gaps) say(`✗ ${x}`);
   for (const x of tell) say(`・${x}`);
   for (const s of sides) {
@@ -501,7 +468,7 @@ const stopped = (t: Tower, after: string) => wordsOf(t).some((w) => w.at > after
 
 /** `cupola check` の中身。 */
 export function check(t: Tower, epic: string, say: Say): boolean {
-  const { lines, ok } = progress(t, epic, see(t, epic));
+  const { lines, ok } = progress(t, epic, look(t, epic));
   for (const line of lines) say(line);
   return ok;
 }
@@ -536,7 +503,7 @@ function openAll(l: Look, repos: Place[]): Open[] {
 function keepWork(t: Tower, epic: string, l: Look): void {
   const places = [l.tree, ...t.projects.filter((p) => !isOurs(t, p)).map((p) => placeOf(t, l.tree, p)).filter((at) => existsSync(join(at, ".git")))];
   for (const at of places) {
-    const dirty = git(at, "status", "--porcelain");
+    const dirty = git(at, "status", "--porcelain", "--ignore-submodules=all");
     if (dirty) throw new Stop(`エピックにコミットしていない変更があります（${at}）\n${dirty}`);
     const on = git(at, "branch", "--show-current");
     if (on !== branchOf(epic)) throw new Stop(`${at} が ${branchOf(epic)} ではなく ${on || "枝の無い所"} にいます。枝に戻し、足したコミットがあれば枝に入れてください`);
@@ -593,7 +560,14 @@ export function merge(t: Tower, epic: string, words: string | undefined, say: Sa
       for (const x of stuck) say(`✗ ${x}`);
       return false;
     };
-    setTimes(t, epic, { ...timesOf(t, epic), go });
+    for (const s of l.sides) settle(t, s.project);
+    // 監視塔の CI が新しいコードで流れるように、PR を使うなら、先にエピックの版を指しておく。
+    const repos = reposOf(t, l.tree, l.sides).map((r) => ({ ...r, desk: deskOf(t, r) }));
+    const hub = left.find((r) => r.home === t.root);
+    const point = (to: (s: Side, r: Place) => string) => hub !== undefined && pin(t, l.tree, l.sides.flatMap((s) => repos.filter((r) => r.at === s.dir).map((r) => ({ project: s.project, to: to(s, r) }))));
+    const keep = () => setTimes(t, epic, { ...timesOf(t, epic), go: (go = { ...go!, heads: tipsOf(t, epic, l) }) });
+    if (hub && hub.pulls !== LOCAL) point((_, r) => (left.some((x) => x.home === r.home) ? tipOf(r, epic) : git(r.home, "rev-parse", r.desk.onto)));
+    keep();
     const open = openAll(l, left);
     for (const { pull } of open) if (pull.url) say(`PR: ${pull.url}`);
     // 片方だけ入ると食い違うので、全部入れられるまで待つ。
@@ -609,8 +583,13 @@ export function merge(t: Tower, epic: string, words: string | undefined, say: Sa
     }
     const agreed = l.handover?.agreement?.words;
     const message = `${l.epic.title}\n\nケース: ${l.epic.caseUrl ?? l.epic.case}${agreed && agreed !== go.words ? `\n触った時: 「${agreed}」` : ""}\nマージ: 「${go.words}」`;
-    // 断られることのある、手元の外から先に。
-    for (const r of [...open].sort((a, b) => Number(a.pulls === LOCAL) - Number(b.pulls === LOCAL))) {
+    // 監視塔は最後。入った版を指してから入れるので、モデルとコードが一緒に変わる。ほかは、断られることのある手元の外から。
+    for (let r of [...open].sort((a, b) => Number(a.home === t.root) - Number(b.home === t.root) || Number(a.pulls === LOCAL) - Number(b.pulls === LOCAL))) {
+      if (r.home === t.root && point((_, x) => git(x.home, "rev-parse", x.desk.onto))) {
+        keep();
+        r = openAll(l, [r])[0]!;
+        if (r.pull.blocked) return waits([`プロジェクトは入りました。監視塔はまだ入れられません（${r.pull.url ?? r.home}）: ${r.pull.blocked}`]);
+      }
       if (r.pull.state !== "merged") r.desk.merge({ branch, base: r.base, head: tipOf(r, epic), message });
       r.desk.fetch();
       if (!isLanded(r, epic)) return waits([`頼みましたが、まだ ${r.base} に入っていません（${r.pull.url ?? r.home}）。入ったら、もう一度 cupola merge（言葉は要りません）`]);

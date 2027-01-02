@@ -14,7 +14,7 @@ export interface Project {
   test?: string;
   /** テストのコマンドを待つ上限の秒数。書かなければ、`limitOf` が決める。 */
   timeout?: number;
-  /** 決まりの検査。無ければ ael check。 */
+  /** テストのほかに、プロジェクトの中で通す検査。 */
   check?: string;
   /** このプロジェクトを変える、ほかの道具の名前（bessemer など）。Cupola は見て流すだけで、エピックの対象にしない。 */
   by?: string;
@@ -72,10 +72,15 @@ const inside = (root: string, path: string) => {
   const r = relative(root, path);
   return r === "" || (!r.startsWith("..") && !isAbsolute(r));
 };
+/** 監視塔に submodule で置いてあるか。 */
+export const isSub = (t: Tower, p: Project) =>
+  inside(t.root, resolve(t.root, p.path)) && existsSync(join(t.root, ".gitmodules")) && git(t.root, "ls-files", "-s", "--", p.path).startsWith("160000 ");
 /** プロジェクトの元の場所。 */
 export function homeOf(t: Tower, p: Project): string {
   const home = resolve(t.root, p.path);
   if (!existsSync(home)) throw new Stop(`プロジェクト ${p.name} が見つかりません: ${home}`);
+  // 取ってきていない submodule は空のフォルダで、中で git を打つと監視塔が答える。
+  if (!existsSync(join(home, ".git")) && isSub(t, p)) throw new Stop(`プロジェクト ${p.name} の中身がまだありません。監視塔で git submodule update --init を打ってください`);
   return home;
 }
 /** 監視塔と同じリポジトリの中にあるか。 */
@@ -86,15 +91,49 @@ export const TREES = ".cupola/worktrees";
 export const treeOf = (t: Tower, epic: string, kind: "epic" | "try") =>
   join(t.root, TREES, kind === "try" ? `${epic}-try` : epic);
 
+/** モデルから見た、プロジェクトのファイルの頭。監視塔の中ならその道、外なら名前。 */
+export function prefixOf(t: Tower, p: Project): string {
+  const home = resolve(t.root, p.path);
+  const at = inside(t.root, home) ? relative(t.root, home) : p.name;
+  return at && `${at}/`;
+}
 /** そのチェックアウトの中での、プロジェクトの場所。 */
 export function placeOf(t: Tower, tree: string, p: Project): string {
-  if (tree === t.root) return homeOf(t, p);
   const home = homeOf(t, p);
-  return join(tree, inside(t.root, home) ? relative(t.root, home) : p.name);
+  return tree === t.root ? home : join(tree, prefixOf(t, p).slice(0, -1));
 }
 /** そのワークツリーで開いてあるか。 */
 export const isOpen = (t: Tower, tree: string, p: Project) =>
   isOurs(t, p) || existsSync(join(placeOf(t, tree, p), ".git"));
+
+/** そのチェックアウトで読む、プロジェクトの場所。開いていなければ、元の場所。 */
+export const seenAt = (t: Tower, tree: string, p: Project) => (tree === t.root || !isOpen(t, tree, p) ? homeOf(t, p) : placeOf(t, tree, p));
+
+/** submodule は、取ってきた直後は枝の無い所にいる。ベースブランチに乗せる。 */
+export function settle(t: Tower, p: Project): void {
+  const home = homeOf(t, p);
+  if (!isSub(t, p) || git(home, "branch", "--show-current")) return;
+  if (!gitOk(home, "merge-base", "--is-ancestor", "HEAD", p.base)) {
+    if (!gitOk(home, "merge-base", "--is-ancestor", p.base, "HEAD")) throw new Stop(`${home} の ${p.base} と、監視塔が指す版が分かれています。どちらに合わせるか決め、${p.base} に切り替えてください`);
+    git(home, "branch", "-f", p.base, "HEAD");
+  }
+  git(home, "switch", "-q", p.base);
+}
+export const subsOf = (t: Tower) => t.projects.filter((p) => isSub(t, p)).map((p) => prefixOf(t, p).slice(0, -1));
+/** 監視塔の枝が指す、submodule の版を書き換える。変わったら true。 */
+export function pin(t: Tower, tree: string, pins: { project: Project; to: string }[]): boolean {
+  const subs = pins.filter((x) => isSub(t, x.project)).map((x) => ({ path: prefixOf(t, x.project).slice(0, -1), to: x.to }));
+  for (const { path, to } of subs) git(tree, "update-index", "--cacheinfo", `160000,${to},${path}`);
+  const moved = !gitOk(tree, "diff", "--cached", "--quiet", "--ignore-submodules=none");
+  if (moved) git(tree, "commit", "-qm", "プロジェクトの版を進める");
+  hidePins(t, tree);
+  return moved;
+}
+/** 版を進めるのは `pin` だけなので、エピックの途中のずれは git に見せない。 */
+export function hidePins(t: Tower, tree: string): void {
+  const paths = subsOf(t);
+  if (paths.length) git(tree, "update-index", "--skip-worktree", "--", ...paths);
+}
 
 export function addTree(t: Tower, repo: string, at: string, args: string[]): void {
   git(repo, "worktree", "prune");

@@ -18,7 +18,7 @@
 
 ## 使い始める
 
-要るもの: Node.js 22.18 以上、git、[AEL](https://ael.sh) 0.3.0（`curl -fsSL https://ael.sh | sh`。Quintael を入れたリポジトリなら、その中の AEL を使う）。
+要るもの: Node.js 22.18 以上、git、[AEL](https://ael.sh) 0.3.0（`curl -fsSL https://ael.sh | sh`。Quintael を入れたリポジトリで打てば、その中の AEL を使う）。
 
 ```sh
 git clone -b rebuild-0.5 https://github.com/kyuki3rain/cupola.git cupola-0.5
@@ -35,7 +35,36 @@ cupola init
 
 `npx cupola` とは打たない。npm にある同じ名前の別のパッケージが動く。
 
-一つのリポジトリだけなら、そこを監視塔にする。いくつも見るなら、監視塔のリポジトリを別に作り、`path: ../shop-web` のように並べる。Bessemer で作ったアプリは `by: bessemer` を付けて並べる。Cupola は、決まりを探してテストを流すだけで、変えるのは Bessemer に任せる。
+## フォルダの形
+
+一つのリポジトリだけなら、そこを監視塔にする。いくつも見るなら、監視塔のリポジトリを別に作り、`git submodule add <url>` で直下に並べる。対象のリポジトリには、何も足さない。
+
+```text
+shop-hub/
+├─ .cupola/
+│  ├─ config.yaml
+│  ├─ models/
+│  │  ├─ order/        # 注文。境界づけられたコンテキストごと
+│  │  │  ├─ model.k      # 決まり、それを使う場所、約束
+│  │  │  ├─ scenarios.k
+│  │  │  ├─ decisions.k
+│  │  │  └─ tests.k      # シナリオと、プロジェクトのテストとのつなぎ
+│  │  ├─ mail/
+│  │  └─ shipping/     # 共有する決まり
+│  ├─ cases/
+│  ├─ epics/
+│  └─ worktrees/       # git に入れない
+├─ shop-web/           # submodule
+└─ mailer/             # submodule
+```
+
+監視塔のコミット一つに、モデルと、それに合う各プロジェクトの版が残る。`cupola merge` は、プロジェクトを先に入れ、入った版を監視塔に書いて、最後に監視塔を入れる。手元だけで入れた後に push する時も、プロジェクトが先（監視塔で `git push --recurse-submodules=on-demand`）。監視塔だけを取ってきたら `git submodule update --init`。Cupola を通さずにプロジェクトが進んだ時は、`git submodule update --remote <フォルダ>` をしてコミットすれば追いつく。次のエピックで一緒に進めてもよい。submodule にしたくなければ、`path: ../shop-web` のように外に置いてもよい。その時は、版は監視塔に残らない。
+
+AEL は `.ael/` しか読まないので、Cupola は読む時だけ、モデルとコードを一時フォルダに並べて見せる。自分で `ael` を使う時は `cupola ael <引数>`。プロジェクトが自分の `.ael/` を持っていても、Cupola は見ないし、触らない。
+
+Bessemer で作ったアプリは `by: bessemer` を付けて並べる。Cupola はテストを流すだけで、変えるのは Bessemer に任せる。
+
+プロジェクトに置いた `.ael/` から移すなら、`.k` のファイルを、分けたいモデルの `.cupola/models/<モデル>/` に動かし、`impl.symbol` と `impl.file` の道の頭にプロジェクトのフォルダを足し、重なった決まりとシナリオを一つにして、`.ael/` を消す。`cupola test --all` が足りない所を言う。
 
 ## ケースと PR の置き場所
 
