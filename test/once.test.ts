@@ -61,7 +61,7 @@ test("小さな変更は「いいね、入れて」の一言で終わる", () =>
   });
   const todo = (what: RegExp) => assert.match(cupola(tower, ["check"]).out, what);
   todo(/段 2\/5: 組み込む[\s\S]*人が触って確かめるシナリオがありません/);
-  const at = (f: string) => `.cupola/models/${f}.k`;
+  const at = (f: string) => `.ael/${f}.k`;
   edit(tree, at("fee/scenarios"), `scenario.Scenario("guest_from_5000")`, `scenario.Scenario("guest_pays_400") {\n    title = "会員でない人は400円"\n    given = ["会員でない人が100円買う"]\n    then = ["送料は400円"]\n    keeps = [ref.invariant("shipping_fee")]\n}\nscenario.Scenario("guest_from_5000")`);
   edit(tree, at("fee/model"), "それより下は500円かかる", "それより下は400円かかる");
   todo(/変えた決まり shipping_fee、シナリオ guest_pays_400 を mail も使っています/);

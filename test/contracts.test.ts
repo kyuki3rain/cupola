@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { commit, edit, git, HEAD, inModel, put, read, SCENARIOS, setUp } from "./kit.ts";
+import { commit, edit, git, HEAD, inModel, put, read, setUp } from "./kit.ts";
 
 const pact = (id: string, rule: string, says: string) => `ael.Interface("${id}") { title = "${id}", statement = "${id} の約束。", mechanism = "api", preserves = [ref.invariant("${rule}")] }
 ael.Invariant("${rule}") { title = "${rule}", statement = "${says}", scope = [ref.interface("${id}")] }\n`;
@@ -47,7 +47,7 @@ test("相手のいない約束、id の違い、守る場所の無い決まり�
   const fine = all();
   assert.equal(fine.code, 0, fine.out);
   assert.doesNotMatch(fine.out, /約束|確かめていません/);
-  const M = (f: string) => `.cupola/models/${f}.k`;
+  const M = (f: string) => `.ael/${f}.k`;
   const odd = (say: RegExp, f: string, a: string, b: string, more = "") => {
     edit(tower, M(f), a, b);
     put(tower, { [M(f)]: read(tower, M(f)) + more });
@@ -63,7 +63,7 @@ test("相手のいない約束、id の違い、守る場所の無い決まり�
   odd(/✗ 場所 order::page が、約束 reserve の決まりを使っていますが、order の Component に、implements（受け持つ）も consumes（使う）もありません/, "order/model", `ref.interface("reserve"), `, "");
   put(tower, { [M("stock/more")]: `import ael\nimport ael.ref\nael.Invariant("inner") { title = "中", statement = "中だけの決まり。", scope = [ref.component("stock")] }\n` });
   odd(/✗ 場所 order::page が、ほかのモデル（stock）の中の決まり inner を使っています/, "order/model", `ref.invariant("count")`, `ref.invariant("count"), ref.invariant("inner")`);
-  git(tower, "clean", "-fdq", ".cupola/models");
+  git(tower, "clean", "-fdq", ".ael");
   odd(/✗ 約束 ship_request の決まり weight を使う場所が delivery にありません/, "delivery/model", `statement = "ship をする。", preserves = [ref.invariant("weight")]`, `statement = "ship をする。"`);
   odd(/✗ 約束 reserve の決まり count を、stock の場所で確かめるシナリオがありません/, "stock/scenarios", `keeps = [ref.invariant("count")]`, `keeps = [ref.invariant("count")], only = [ref.component("order")]`);
   odd(/duplicate entity id `fee`/, "notice/model", HEAD, HEAD, `ael.Invariant("fee") { title = "送料", statement = "写し。", scope = [ref.component("notice")] }\n`);
@@ -74,14 +74,14 @@ test("相手のいない約束、id の違い、守る場所の無い決まり�
   edit(tower, M("stock/model"), GIVES, "");
   assert.doesNotMatch(all().out, /✗ 約束/);
   git(tower, "checkout", "-q", ".");
-  git(tower, "clean", "-fdq", ".cupola/models");
+  git(tower, "clean", "-fdq", ".ael");
   edit(tower, M("order/model"), `ref.interface("ship_request"), `, "");
   edit(tower, M("order/model"), `ref.invariant("weight"), `, "");
   assert.match(all().out, /・約束 ship_request を delivery が受け持っていますが、使う所がありません。外に公開しているなら/);
   put(tower, { [M("delivery/out")]: `import ael\nimport ael.ref\n${out("consumes", "ship_request")}` });
   assert.doesNotMatch(all().out, /使う所がありません/);
   git(tower, "checkout", "-q", ".");
-  git(tower, "clean", "-fdq", ".cupola/models");
+  git(tower, "clean", "-fdq", ".ael");
 
   // 同じ決まりを、片方だけ違えて計算した
   edit(mail, "mail.py", "total >= 5000", "total > 5000");
@@ -91,25 +91,10 @@ test("相手のいない約束、id の違い、守る場所の無い決まり�
   assert.equal(git(web, "ls-files").includes("cupola"), false, "対象のリポジトリには何も足さない");
 });
 
-test("読まない所に残ったシナリオは止め、モデルが無いだけなら知らせる", () => {
-  const { tower, web, cupola } = setUp();
-  put(web, { "a.test.mjs": `import { test } from "node:test";\ntest("ok", () => {});\n` });
-  const all = () => cupola(tower, ["test", "--all"]);
-  const empty = all();
-  assert.equal(empty.code, 0, empty.out);
-  assert.match(empty.out, /・モデルがありません/);
-  put(web, { ".ael/stock.k": "import ael\n" });
-  assert.equal(all().code, 0, "ほかの道具だけの .ael");
-  put(web, { ".ael/scenarios.k": SCENARIOS() });
-  const left = all();
-  assert.equal(left.code, 1);
-  assert.match(left.out, /✗ .*web\/\.ael にシナリオがありますが、Cupola は \.cupola\/models\/ しか読みません/);
-  cupola(tower, ["case"], "# 送料\n");
-  cupola(tower, ["epic", "1", "fee", "web"]);
-  put(join(tower, ".cupola/worktrees/1-fee/web"), { ".ael/scenarios.k": SCENARIOS() });
-  assert.match(cupola(tower, ["check"]).out, /✗ .*\.ael にシナリオがありますが/);
-  edit(tower, ".cupola/config.yaml", "path: ../web,", "path: ../web, by: bessemer,");
-  assert.equal(all().code, 0, "ほかの道具で変えるプロジェクト");
+test("モデルが無い時は、テストが通っただけだと知らせる", () => {
+  const { tower, cupola } = setUp();
+  const r = cupola(tower, ["test", "--all"]);
+  assert.match(r.out, /・モデルがありません/);
 });
 
 test("submodule のプロジェクトを、並行するエピックで変え、入った版を監視塔が指す", () => {

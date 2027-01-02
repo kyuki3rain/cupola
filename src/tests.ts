@@ -267,6 +267,8 @@ export const shortOf = (ran: Ran[]) => failedIn(ran).slice(0, 5).map((r) => `${r
 
 // ---- 覚えておく
 
+/** AEL の記録。Quintael などが、中身が決まった後に書く。 */
+const PINS = ".ael/ael.pins";
 /** 流した中身の印。エピックの文書だけの直しでは変わらない。`committed` は、コミットした中身だけで計算する。 */
 export function stateOf(tower: Tower, sides: Pick<Seen, "dir">[], committed = false): string {
   const hash = createHash("sha256");
@@ -275,7 +277,7 @@ export function stateOf(tower: Tower, sides: Pick<Seen, "dir">[], committed = fa
     const env = { GIT_INDEX_FILE: join(tmp, "index") };
     const top = git(dir, "rev-parse", "--show-toplevel");
     // submodule の版は、中身をプロジェクトの側で見るので数えない。
-    for (const args of [["read-tree", "HEAD"], ...(committed ? [] : [["add", "-A"]]), ["rm", "-rq", "--cached", "--ignore-unmatch", ".cupola/epics", ...(dir === tower.here ? subsOf(tower) : [])]])
+    for (const args of [["read-tree", "HEAD"], ...(committed ? [] : [["add", "-A"]]), ["rm", "-rq", "--cached", "--ignore-unmatch", ".cupola/epics", PINS, ...(dir === tower.here ? subsOf(tower) : [])]])
       run("git", args, top, env);
     hash.update(run("git", ["write-tree"], top, env).out);
     rmSync(tmp, { recursive: true, force: true });
@@ -294,7 +296,7 @@ export function changeOf(tower: Tower, sides: Pick<Seen, "dir" | "project">[]): 
     const top = git(dir, "rev-parse", "--show-toplevel");
     run("git", ["read-tree", "HEAD"], top, env);
     run("git", ["add", "-A"], top, env);
-    const diff = run("git", ["diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "--ignore-submodules=all", forkOf(dir, base), "--", ".", ":(exclude).cupola/epics", ":(exclude).cupola/cases"], top, env).out;
+    const diff = run("git", ["diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "--ignore-submodules=all", forkOf(dir, base), "--", ".", ":(exclude).cupola/epics", ":(exclude).cupola/cases", `:(exclude)${PINS}`], top, env).out;
     rmSync(tmp, { recursive: true, force: true });
     return diff.split("\n").filter((l) => !/^(index |@@ | )/.test(l)).join("\n");
   });

@@ -2,7 +2,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Case, type Cases, isCaseId, type Pull, Refused, titleIn } from "./adapters.ts";
-import { binary, checkModel, EMPTY, labelOf, leftIn, MODELS, readModel, viewOf } from "./ael.ts";
+import { binary, checkModel, EMPTY, labelOf, MODELS, prepare, readModel } from "./ael.ts";
 import { caseDir, casesOf, type Desk, deskOf, hasLanded, isIn, isWithin, LOCAL, localCases, solvedAt } from "./desks.ts";
 import { doubled, type Look, epicFile, look, type Repo, reposOf, seenIn, type Side, STAGES } from "./epic.ts";
 import { linesOf, markOf, parseHandover, type Scenario, isTouched, titleOf, withAgreement, withoutAgreement } from "./formats.ts";
@@ -66,6 +66,7 @@ export function init(cwd: string, say: Say): void {
   };
   put(".cupola/config.yaml", CONFIG);
   put(".cupola/.gitignore", "worktrees/\n");
+  for (const f of prepare(root)) say(`入れました: ${f}`);
   cpSync(join(PACKAGE, "skills/cupola"), join(root, ".claude/skills/cupola"), { recursive: true });
   writeFileSync(join(root, ".claude/skills/cupola/formats.md"), formats());
   say("入れました: .claude/skills/cupola/");
@@ -305,6 +306,8 @@ export function weave(t: Tower, epic: string, say: Say): void {
 
 // ---- 作り直す
 
+/** シナリオとテストをつなぐファイル。場所のあるモデルの隣。 */
+const tied = (l: Look, s: Side) => [...new Set(s.now.places.map((p) => join(l.tree, MODELS, p.owner, "tests.k")))];
 export function build(t: Tower, epic: string, say: Say): void {
   const l = look(t, epic);
   if (!l.epic.model) throw new Stop("モデル: かからない の時は、エピックのワークツリーで直接直します（build.md の「仕上げる」へ）");
@@ -348,7 +351,7 @@ ${l.epic.doesNot.map((i) => `- しない: ${i.text}`).join("\n")}
       if (old.length) say(`  文が変わったので、つないであるテストも直す: ${old.map((d) => `${d.scenario.id}（${d.tests.map(labelOf).join("、")}）`).join("、")}`);
     }
     say(`\n- 今ある部品を探す: cupola where <言葉>\n- 直す前にファイルの決まりを見る: cupola ael contract ${s.prefix}<ファイル>`);
-    say(`- テストのつなぎを書く場所: ${join(l.tree, MODELS, "<モデル>/tests.k")}（ファイルの道は ${s.prefix || "監視塔の一番上"} から）`);
+    say(`- テストのつなぎを書く場所: ${tied(l, s).join("、")}（ファイルの道は ${s.prefix || "監視塔の一番上"} から）`);
     say(`- テスト: ${s.project.test ?? "まだコマンドが無い。.cupola/config.yaml の test に書く"}\n`);
   }
   say(guide("maker.md"));
@@ -433,7 +436,7 @@ export async function testAll(t: Tower, say: Say): Promise<boolean> {
   const { ok } = await runAll(sides, logOf(t, "all"), say);
   const tell: string[] = [];
   if (m === EMPTY) tell.push(`モデルがありません（${MODELS}/）。見たのは、テストが通ったかだけです`);
-  const gaps = [...leftIn(sides.filter((s) => !s.project.by).map((s) => s.dir)), ...contractGaps(m, tell), ...(m === EMPTY ? [] : checkModel(sides[0]!.view))];
+  const gaps = [...contractGaps(m, tell), ...(m === EMPTY ? [] : checkModel(sides[0]!.view))];
   for (const x of gaps) say(`✗ ${x}`);
   for (const x of tell) say(`・${x}`);
   for (const s of sides) {

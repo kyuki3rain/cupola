@@ -128,7 +128,7 @@ export const HEAD = "import ael\nimport ael.impl\nimport ael.ref\nimport ext.dec
 export const component = (c: string) =>
   `ael.Component("${c}") { title = "${c}", statement = "${c} を受け持つ。" }\n`;
 /** 監視塔の中の、モデルの置き場所。 */
-export const inModel = (model: string, files: Record<string, string>) => Object.fromEntries(Object.entries(files).map(([f, text]) => [`.cupola/models/${model}/${f}`, text]));
+export const inModel = (model: string, files: Record<string, string>) => Object.fromEntries(Object.entries(files).map(([f, text]) => [`.ael/${model}/${f}`, text]));
 /** 二つのモデルが、呼ばずに同じ送料の決まりに従う形。決まりは、場所を持たない送料のモデルが持つ。 */
 export const SHARED = `ael.Component("fee") { title = "送料", statement = "送料の決まりを持つ。", implements = [ref.interface("fee_rule")] }
 ael.Interface("fee_rule") { title = "送料の決まり", statement = "送料を、同じ決まりで計算する。", mechanism = "api", preserves = [ref.invariant("shipping_fee")] }

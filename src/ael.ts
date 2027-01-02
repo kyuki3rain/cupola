@@ -1,7 +1,7 @@
 /**
  * AEL の道具を動かして、決まり、場所、決定を読む。
- * モデルは監視塔の .cupola/models/<モデル>/ にある。AEL は一番上の .ael/ しか読まず、submodule の中も見ないので、
- * 読む時だけ、モデルとコードを git の外の一時フォルダに並べて見せる。対象のリポジトリには何も足さない。
+ * モデルは監視塔の一番上の .ael/ にある。AEL は submodule の中も外のリポジトリも見ないので、
+ * プロジェクトがそこにある時だけ、モデルとコードを git の外の一時フォルダに並べて見せる。
  */
 import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -124,20 +124,25 @@ interface Match {
   impl_binding?: { code?: Bind[]; verified_by?: Bind[]; unverified?: unknown[] };
 }
 
-export const MODELS = ".cupola/models";
-const SHARED = fileURLToPath(new URL("../shared", import.meta.url));
-const inModels = (said: string) => said.replaceAll(".ael/", `${MODELS}/`);
-
-const tmps: string[] = [];
-process.on("exit", () => tmps.forEach((d) => rmSync(d, { recursive: true, force: true })));
-/** モデルだけを並べた、AEL の読めるフォルダ。 */
-function lay(models: string, at = ""): string {
-  if (!at) tmps.push((at = mkdtempSync(join(tmpdir(), "cupola-ael-"))));
-  cpSync(models, join(at, ".ael"), { recursive: true });
-  mkdirSync(join(at, ".ael/ext"), { recursive: true });
-  for (const f of ["decided.k", "scenario.k"]) copyFileSync(join(SHARED, f), join(at, ".ael/ext", f));
-  if (!existsSync(join(at, ".ael/kcl.mod"))) ael(at, "init", "--root", at);
-  return at;
+export const MODELS = ".ael";
+/** シナリオと決定の型。 */
+const TYPES = ["decided.k", "scenario.k"];
+/** AEL を使えるようにし、型を今の版にする。 */
+export function prepare(root: string): string[] {
+  const made: string[] = [];
+  if (!existsSync(join(root, MODELS, "kcl.mod"))) {
+    const r = ael(root, "init", "--root", root);
+    if (r.code !== 0) throw new Stop(`ael init が失敗しました\n${(r.out + r.err).trim()}`);
+    made.push(`${MODELS}/`);
+  }
+  mkdirSync(join(root, MODELS, "ext"), { recursive: true });
+  for (const f of TYPES) {
+    const [from, to] = [fileURLToPath(new URL(`../shared/${f}`, import.meta.url)), join(root, MODELS, "ext", f)];
+    if (existsSync(to) && readFileSync(from).equals(readFileSync(to))) continue;
+    copyFileSync(from, to);
+    made.push(`${MODELS}/ext/${f}`);
+  }
+  return made;
 }
 
 /** プロジェクトのフォルダと、モデルから見たファイルの頭。 */
@@ -145,24 +150,26 @@ export interface Seat {
   dir: string;
   prefix: string;
 }
+const tmps: string[] = [];
+process.on("exit", () => tmps.forEach((d) => rmSync(d, { recursive: true, force: true })));
 /** モデルとコードを並べたフォルダ。初めて要る時に作る。コードは写さずに、同じ中身を指す。 */
-export function viewOf(models: string, seats: Seat[]): () => string {
+export function viewOf(tree: string, seats: Seat[]): () => string {
   let at = "";
   return () => {
-    const fresh = !at;
-    at = lay(models, at);
-    if (fresh)
-      for (const { dir, prefix } of seats)
-        for (const f of git(dir, "ls-files", "-co", "--exclude-standard").split("\n")) {
-          const [from, to] = [join(dir, f), join(at, prefix, f)];
-          if (!f || /^\.(ael|cupola|claude)\//.test(f) || existsSync(to) || !lstatSync(from, { throwIfNoEntry: false })?.isFile()) continue;
-          mkdirSync(dirname(to), { recursive: true });
-          try {
-            linkSync(from, to);
-          } catch {
-            copyFileSync(from, to);
-          }
+    if (at) return at;
+    tmps.push((at = mkdtempSync(join(tmpdir(), "cupola-ael-"))));
+    if (existsSync(join(tree, MODELS))) cpSync(join(tree, MODELS), join(at, MODELS), { recursive: true });
+    for (const { dir, prefix } of seats)
+      for (const f of git(dir, "ls-files", "-co", "--exclude-standard").split("\n")) {
+        const [from, to] = [join(dir, f), join(at, prefix, f)];
+        if (!f || /^\.(ael|cupola|claude)\//.test(f) || existsSync(to) || !lstatSync(from, { throwIfNoEntry: false })?.isFile()) continue;
+        mkdirSync(dirname(to), { recursive: true });
+        try {
+          linkSync(from, to);
+        } catch {
+          copyFileSync(from, to);
         }
+      }
     return at;
   };
 }
@@ -179,29 +186,22 @@ function wrongIn(at: string): { rule: string; text: string }[] {
   // 持ち主のいないファイルは、数えない。モデルに書くのは、触った所だけでよい。
   return found
     .filter((d) => d.severity === "error" && !/^(pin|drift)\/|^spec\/readonly$|^bind\/unowned-file$/.test(d.rule))
-    .map((d) => ({ rule: d.rule, text: inModels(`${d.loc ? `${d.loc.file}:${d.loc.line ?? ""} ` : ""}${d.message}（${d.rule}）`) }));
+    .map((d) => ({ rule: d.rule, text: `${d.loc ? `${d.loc.file}:${d.loc.line ?? ""} ` : ""}${d.message}（${d.rule}）` }));
 }
 /** コードとテストまで見た時の間違い。 */
 export const checkModel = (view: () => string): string[] => wrongIn(view()).map((w) => w.text);
 
-/** プロジェクトの `.ael/` に残っている Cupola のシナリオ。読まないので、黙っていると確かめた気になる。AEL や Quintael だけの `.ael/` には何も言わない。 */
-export const leftIn = (dirs: string[]): string[] =>
-  dirs
-    .map((dir) => join(dir, ".ael"))
-    .filter((at) => existsSync(at) && readdirSync(at, { recursive: true, encoding: "utf8" }).some((f) => f.endsWith(".k") && /^import ext\.scenario\b/m.test(readFileSync(join(at, f), "utf8"))))
-    .map((at) => `${at} にシナリオがありますが、Cupola は ${MODELS}/ しか読みません。README の「フォルダの形」の通りに移してください（ほかの道具のものなら、設定に by: を書く）`);
-
 /** そのチェックアウトのモデルを読む。無ければ空。読めなければ例外。 */
 export function readModel(tree: string): Model {
-  const models = join(tree, MODELS);
-  if (!existsSync(models) || !readdirSync(models, { recursive: true, encoding: "utf8" }).some((f) => f.endsWith(".k"))) return EMPTY;
-  const at = lay(models);
+  if (!existsSync(join(tree, MODELS))) return EMPTY;
   // id の重なりや、無いものを指す参照があると、AEL は成功と言いながら中身を空で返すことがある。
-  const wrong = wrongIn(at).filter((w) => w.rule.startsWith("spec/"));
-  const r = ael(at, "inspect", "--all", "--json", "--root", at);
-  const panicked = /panicked/.test(r.out + r.err) ? "\nAEL そのものが落ちています。最後に書いた文に ${…} があれば、別の書き方にしてください" : "";
-  if (wrong.length || r.code !== 0) throw new Stop(`モデルを読めません（${models}）\n${wrong.map((w) => w.text).join("\n") || inModels(r.out + r.err).trim()}${panicked}`);
+  const wrong = wrongIn(tree).filter((w) => w.rule.startsWith("spec/"));
+  const r = ael(tree, "inspect", "--all", "--json", "--root", tree);
+  const said = wrong.map((w) => w.text).join("\n") || (r.out + r.err).trim();
+  const hint = /panicked/.test(r.out + r.err) ? "\nAEL そのものが落ちています。最後に書いた文に ${…} があれば、別の書き方にしてください" : /pkgpath ext\.(scenario|decided)/.test(said) ? "\n型がありません。cupola init で入ります" : "";
+  if (wrong.length || r.code !== 0) throw new Stop(`モデルを読めません（${join(tree, MODELS)}）\n${said}${hint}`);
   const { matches: all } = JSON.parse(r.out) as { matches: Match[] };
+  if (all.length === 0) return EMPTY;
   const model: Model = { doers: [], contracts: [], rules: [], places: [], decisions: [], scenarios: [] };
   const parts = all.filter((m) => m.entity.key.kind === "component").map((m) => ({ id: m.entity.key.id, ...m.entity.body.Component }) as { id: string; parent?: Key; external?: boolean; implements?: Key[]; consumes?: Key[]; uses?: { via?: Key[] }[] });
   /** その Component と、それを含む Component。 */

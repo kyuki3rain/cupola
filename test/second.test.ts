@@ -27,7 +27,7 @@ test("二周目: 人の決定、頼まれていないシナリオ、ほかのプ
   });
   ok(tower, ["hear", "会員も1,000円からにして。これでいい"]);
   todo(/人が触って確かめるシナリオがありません/);
-  const [model, scenarios] = [".cupola/models/fee/model.k", ".cupola/models/fee/scenarios.k"];
+  const [model, scenarios] = [".ael/fee/model.k", ".ael/fee/scenarios.k"];
   edit(next, scenarios, 'title = "会員は無料"\n    given = ["会員が100円買う"]', 'title = "会員は1,000円から無料"\n    given = ["会員が1,000円買う"]');
   todo(/合意を cupola agree/);
   ok(tower, ["agree", "これでいい"]);

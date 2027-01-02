@@ -1,7 +1,7 @@
 /** エピックがどの段にいて、何が足りないかを、ファイルと git から毎回計算する。どこにも覚えない。 */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkModel, codeOf, type Decision, EMPTY, homeOfFile, labelOf, leftIn, type Model, MODELS, readModel, readModelAt, sliceOf, type Viewed, viewOf } from "./ael.ts";
+import { checkModel, codeOf, type Decision, EMPTY, homeOfFile, labelOf, type Model, MODELS, readModel, readModelAt, sliceOf, type Viewed, viewOf } from "./ael.ts";
 import { isIn } from "./desks.ts";
 import { type Epic, type Handover, isTouched, type Item, markOf, type Move, movesOf, parseEpic, parseHandover, plain, textOf } from "./formats.ts";
 import { git, gitOk, run, Stop } from "./run.ts";
@@ -28,7 +28,8 @@ export interface Side extends Seen {
 /** そのチェックアウトの、プロジェクトの全部。 */
 export function seenIn(t: Tower, tree: string, m: Model): Seen[] {
   const seats = t.projects.map((project) => ({ project, dir: seenAt(t, tree, project), prefix: prefixOf(t, project) }));
-  const view = viewOf(join(tree, MODELS), seats);
+  // コードが全部このリポジトリにあれば、AEL はそのまま読める。
+  const view = t.projects.every((p) => isOurs(t, p)) ? () => tree : viewOf(tree, seats);
   return seats.map((s) => ({ ...s, view, now: sliceOf(m, s, seats) }));
 }
 export interface Look {
@@ -103,7 +104,6 @@ export function look(t: Tower, name: string): Look {
   const before = load(() => readModelAt(tree, forkOf(tree, t.base)), (why) => `エピックを始める前のモデルが読めないので、人の決定が変わっていないかを確かめられません。${t.base} で直し、エピックに取り込んでください\n${why}`);
   const seen = seenIn(t2, tree, now);
   const sides = seen.filter((s) => projects.includes(s.project)).map((s): Side => ({ ...s, fork: forkOf(s.dir, s.project.base), before: sliceOf(before, s, seen) }));
-  wrong.push(...leftIn(sides.map((s) => s.dir)));
   const moves = movesOf(before.scenarios, now.scenarios);
   const result = (stage: Stage, more: string[]): Look => ({
     name,
@@ -402,15 +402,15 @@ export function changedFiles(s: Pick<Side, "dir" | "fork">): string[] {
     ...git(s.dir, "ls-files", "--others", "--exclude-standard").split("\n"),
   ].filter(Boolean);
 }
-const codeChanged = (s: Side) => changedFiles(s).some((f) => !/^\.(cupola|claude|quintael)\//.test(f));
+const codeChanged = (s: Side) => changedFiles(s).some((f) => !/^\.(ael|cupola|claude|quintael)\//.test(f));
 
 /** ファイルごとの、変わった行の数。頼んでいない大きな変更に、人が気づけるように。 */
 function sizes(s: Side): string[] {
-  const files = git(s.dir, "diff", "--numstat", "--relative", s.fork, "--", ".", ":(exclude).cupola")
+  const files = git(s.dir, "diff", "--numstat", "--relative", s.fork, "--", ".", ":(exclude).cupola", ":(exclude).ael")
     .split("\n")
     .filter(Boolean)
     .map((l) => l.split("\t"));
-  for (const f of git(s.dir, "ls-files", "--others", "--exclude-standard", "--", ".", ":(exclude).cupola").split("\n").filter(Boolean))
+  for (const f of git(s.dir, "ls-files", "--others", "--exclude-standard", "--", ".", ":(exclude).cupola", ":(exclude).ael").split("\n").filter(Boolean))
     files.push([String(readFileSync(join(s.dir, f), "utf8").split("\n").length), "0", f]);
   return files.length ? [`${s.project.name} で変わった所: ${files.map(([a, d, f]) => `${f} +${a} -${d}`).join("、")}`] : [];
 }

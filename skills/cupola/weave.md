@@ -1,6 +1,6 @@
 # 2. 組み込む、3. 深掘りする
 
-合意したシナリオ（`プロトタイプ: 作らない` なら、頼まれた言葉から先に書いたシナリオと引き継ぎテキスト。書き方は [touch.md](touch.md) の「残す」）を読み、モデル（`.cupola/models/`、AEL）の決まりを、**その要求が最初からあったもの**として書き直す。エピックのワークツリーでする。まだ製品のコードは書かない。
+合意したシナリオ（`プロトタイプ: 作らない` なら、頼まれた言葉から先に書いたシナリオと引き継ぎテキスト。書き方は [touch.md](touch.md) の「残す」）を読み、モデル（`.ael/`、AEL）の決まりを、**その要求が最初からあったもの**として書き直す。エピックのワークツリーでする。まだ製品のコードは書かない。
 
 AEL の書き方は `ael doc authoring` と `ael doc Requirement Invariant Operation Interface Component Decision impl.Bind` で引く。覚えで書かない。
 
@@ -13,7 +13,7 @@ AEL の書き方は `ael doc authoring` と `ael doc Requirement Invariant Opera
 
 AEL が構文を読めるのは Rust、C、TypeScript / JavaScript、Go、Python。ほかの言語は `impl.symbol` が効かないので、`impl.file` でファイルごとつなぐ。
 
-モデルは、エピックのワークツリーの `.cupola/models/<モデル>/` に置く。`model.k`（決まり、場所、約束）、`scenarios.k`、`decisions.k`、`tests.k`。ファイルの道は監視塔の一番上から書く（`shop-web/src/cart.ts`）。監視塔と別のリポジトリには、Cupola のものを何も置かない。`ael` を使う時は `cupola ael <引数>` と打つ（`cupola ael contract shop-web/src/cart.ts`）。
+モデルは、エピックのワークツリーの `.ael/<モデル>/` に置く。`model.k`（決まり、場所、約束）、`scenarios.k`、`decisions.k`、`tests.k`。前から平らに並べてあるなら、そのまま足してよい。ファイルの道は監視塔の一番上から書く（`shop-web/src/cart.ts`）。監視塔と別のリポジトリには、Cupola のものを何も置かない。`ael` を使う時は `cupola ael <引数>` と打つ（`cupola ael contract shop-web/src/cart.ts`）。
 
 **モデル（`Component`）は、境界づけられたコンテキスト（DDD）で分け、疎結合にする。** 画面、API、バッチのような技術の層では分けない。プロジェクトをまたぐなら、そこでさらに分ける。一つのフォルダに、一つの `Component`。触る所のモデルがまだ無ければ足す。前からあるモデルを、分け直さなくてよい。
 

@@ -31,7 +31,7 @@ cupola init
 
 新しくする時は、`cupola-0.5` で `git pull && npm ci` を打つ。スキルも変わっていれば、使うリポジトリで `cupola init` をもう一度打つ（設定はそのまま残る）。外す時は `npm rm -g @kyuki3rain/cupola`。
 
-`init` が置くもの: `.cupola/config.yaml`（見るプロジェクトの一覧）、スキル（`.claude/skills/cupola/`）、人の発言を記録するフック（`.claude/settings.json`）。`config.yaml` に、プロジェクトとテストのコマンド（報告を `$CUPOLA_REPORT` に書くもの）を書いてコミットし、Claude Code を開き直して「〜したい」と言えば始まる。
+`init` が置くもの: `.cupola/config.yaml`（見るプロジェクトの一覧）、`.ael/`（モデルの置き場所）、スキル（`.claude/skills/cupola/`）、人の発言を記録するフック（`.claude/settings.json`）。`config.yaml` に、プロジェクトとテストのコマンド（報告を `$CUPOLA_REPORT` に書くもの）を書いてコミットし、Claude Code を開き直して「〜したい」と言えば始まる。
 
 `npx cupola` とは打たない。npm にある同じ名前の別のパッケージが動く。
 
@@ -41,30 +41,31 @@ cupola init
 
 ```text
 shop-hub/
+├─ .ael/                 # モデル
+│  ├─ order/             # 注文。境界づけられたコンテキストごと
+│  │  ├─ model.k           # 決まり、それを使う場所、約束
+│  │  ├─ scenarios.k
+│  │  ├─ decisions.k
+│  │  └─ tests.k           # シナリオと、プロジェクトのテストとのつなぎ
+│  ├─ mail/
+│  ├─ shipping/          # 共有する決まり
+│  └─ ext/               # シナリオと決定の型（init が置く）
 ├─ .cupola/
 │  ├─ config.yaml
-│  ├─ models/
-│  │  ├─ order/        # 注文。境界づけられたコンテキストごと
-│  │  │  ├─ model.k      # 決まり、それを使う場所、約束
-│  │  │  ├─ scenarios.k
-│  │  │  ├─ decisions.k
-│  │  │  └─ tests.k      # シナリオと、プロジェクトのテストとのつなぎ
-│  │  ├─ mail/
-│  │  └─ shipping/     # 共有する決まり
 │  ├─ cases/
 │  ├─ epics/
-│  └─ worktrees/       # git に入れない
-├─ shop-web/           # submodule
-└─ mailer/             # submodule
+│  └─ worktrees/         # git に入れない
+├─ shop-web/             # submodule
+└─ mailer/               # submodule
 ```
 
 監視塔のコミット一つに、モデルと、それに合う各プロジェクトの版が残る。`cupola merge` は、プロジェクトを先に入れ、入った版を監視塔に書いて、最後に監視塔を入れる。手元だけで入れた後に push する時も、プロジェクトが先（監視塔で `git push --recurse-submodules=on-demand`）。監視塔だけを取ってきたら `git submodule update --init`。Cupola を通さずにプロジェクトが進んだ時は、`git submodule update --remote <フォルダ>` をしてコミットすれば追いつく。次のエピックで一緒に進めてもよい。submodule にしたくなければ、`path: ../shop-web` のように外に置いてもよい。その時は、版は監視塔に残らない。
 
-AEL は `.ael/` しか読まないので、Cupola は読む時だけ、モデルとコードを一時フォルダに並べて見せる。自分で `ael` を使う時は `cupola ael <引数>`。プロジェクトが自分の `.ael/` を持っていても、Cupola は見ないし、触らない。
+モデルが `.ael/` にあるのは、AEL がそこしか読まないため。[Quintael](https://github.com/kyuki3rain/quintael) も同じ所を読むので、監視塔に入れれば、同じモデルをそのまま使える（Quint のモデルの場所は、Quintael の設定のまま）。`config.yaml` のそのプロジェクトに `check: npx quintael check` と書けば、`quintael pin` を忘れたままマージされない（ワークツリーでも動くように、`setup` に `npx quintael init` を入れる）。AEL は submodule の中を読まないので、プロジェクトが submodule か外にある時だけ、Cupola は読む時にモデルとコードを一時フォルダに並べて見せる。その時に自分で `ael` を使うなら `cupola ael <引数>`（読むだけ）。プロジェクトが自分の `.ael/` を持っていても、Cupola は見ないし、触らない。
 
 Bessemer で作ったアプリは `by: bessemer` を付けて並べる。Cupola はテストを流すだけで、変えるのは Bessemer に任せる。
 
-プロジェクトに置いた `.ael/` から移すなら、`.k` のファイルを、分けたいモデルの `.cupola/models/<モデル>/` に動かし、`impl.symbol` と `impl.file` の道の頭にプロジェクトのフォルダを足し、重なった決まりとシナリオを一つにして、`.ael/` を消す。`cupola test --all` が足りない所を言う。
+`.ael/` の中は、平らに並べても、コンテキストのフォルダに分けてもよい。一つのリポジトリで前から `.ael/` を使っているなら、移すものは無い。いくつものプロジェクトに分けて置いていたなら、監視塔の `.ael/` に集め、`impl.symbol` と `impl.file` の道の頭にプロジェクトのフォルダを足し、重なった決まりとシナリオを一つにする。`cupola test --all` が足りない所を言う。
 
 ## ケースと PR の置き場所
 

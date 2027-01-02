@@ -264,7 +264,7 @@ export async function breakIt(t: Tower, l: Look, place: string, what: string, sa
   if (lastRun(l.tower, l.name, l.sides, true) !== "通った") throw new Stop("壊す前の中身をコミットし、cupola test を通してからにしてください。壊した所をいったん戻す必要があります");
   const pairs = pairsOf(l.sides);
   const tests = new Set(side.now.scenarios.flatMap((s) => s.tests.map((x) => x.file)));
-  const wrong = files.filter((f) => /^\.cupola\//.test(f) || tests.has(f) || !gitOk(side.dir, "cat-file", "-e", `HEAD:./${f}`));
+  const wrong = files.filter((f) => /^\.(ael|cupola)\//.test(f) || tests.has(f) || !gitOk(side.dir, "cat-file", "-e", `HEAD:./${f}`));
   if (wrong.length) throw new Stop(`壊すのは、もうある製品のコードだけです: ${wrong.join("、")}`);
   // git() は終わりの空行を落とすので、使わない。
   const patch = run("git", ["diff", "--binary", "--relative", "HEAD"], side.dir).out;

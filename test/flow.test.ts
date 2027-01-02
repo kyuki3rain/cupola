@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BINDS, commit, component, edit, git, HANDOVER, HEAD, inModel, place, put, read, RULE, SCENARIOS, setUp } from "./kit.ts";
@@ -25,7 +25,7 @@ test("ケースからマージまで一周する", () => {
   const tree = join(tower, ".cupola/worktrees/1-member-shipping");
   const app = join(tree, "web");
   const dir = ".cupola/epics/1-member-shipping";
-  const MODEL = ".cupola/models/app";
+  const MODEL = ".ael/app";
   assert.ok(!existsSync(join(tower, ".cupola/cases/1.md")), "ケースはエピックと一緒に届く");
   put(tree, {
     [`${dir}/epic.md`]: "# 会員の送料を無料にする\n\n- ケース: 1\n- 対象: web\n- モデル: かかる\n\n## すること\n\n- [人] 会員の送料を無料にする。 「会員なら送料タダにしたい」\n",
@@ -57,7 +57,7 @@ test("ケースからマージまで一周する", () => {
   assert.match(cupola(tower, ["weave"]).out, /決定 member_any を指す行が二つ以上あります/);
   assert.ok(!existsSync(join(tree, `${MODEL}/decisions.k`)), "写す前に止まる");
   edit(tree, `${dir}/handover.md`, "→ member_any\n\n", "→ member_sees_free\n\n");
-  assert.match(cupola(tower, ["weave"]).out, /決定 member_any → \.cupola\/models\/app\/decisions\.k/);
+  assert.match(cupola(tower, ["weave"]).out, /決定 member_any → \.ael\/app\/decisions\.k/);
   assert.match(read(tree, `${MODEL}/decisions.k`), /rationale = "会員の得を分かりやすくしたい"\n +by = "人"\n +words = "金額は関係なし"/);
   todo(/「深掘り」に書いて/);
   edit(tree, `${dir}/handover.md`, "\n## 合意", "\n## 深掘り\n\n- 境目: 4,999円は500円\n\n## 合意");
@@ -123,6 +123,10 @@ test("confirm is free for members", () => assert.ok(confirmFee(100, true) !== un
   assert.match(cupola(tower, ["break", "--again"]).out, /コミットし、cupola test を通して/);
   commit(app);
   ok(tower, ["test"]);
+  // AEL の記録は、後から書いても、テストの流し直しにならない
+  put(tree, { ".ael/ael.pins": "{}\n" });
+  assert.doesNotMatch(cupola(tower, ["check"]).out, /今の中身で cupola test/);
+  rmSync(join(tree, ".ael/ael.pins"));
   assert.match(ok(tower, ["read"]), /\n1\. app::confirm[^\n]*\s*$/, "直した組だけを読み直す");
   ok(tower, ["read", "--answer"], "1. 合う");
   assert.match(ok(tower, ["break", "--again"]), /✓ app::confirm のテストが落ちました: member_free/);

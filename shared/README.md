@@ -12,7 +12,7 @@
 | テストとのつなぎ（AEL） | `tests.k` | [tests.k](samples/tests.k) |
 | 決定（AEL） | `decisions.k`。型は [decided.k](decided.k) | [decisions.k](samples/decisions.k) |
 
-置くフォルダは、道具ごとに決める。Cupola は、`cases/` と `epics/` を `.cupola/` に、AEL のものを監視塔の `.cupola/models/<モデル>/` に置く。Bessemer のアプリは、AEL のものをアプリの `.ael/` に置く。型は、`ext/` に置けば `import ext.scenario` と `import ext.decided` で読める（Cupola は自分で並べるので、置かなくてよい）。
+置くフォルダは、道具ごとに決める。Cupola は、`cases/` と `epics/` を `.cupola/` に、AEL のものを監視塔の `.ael/<モデル>/` に置く。Bessemer のアプリは、アプリの `.ael/` に置く。型は、`.ael/ext/` に置けば `import ext.scenario` と `import ext.decided` で読める（Cupola では `cupola init` が置く）。
 
 ## 項目の書き方（全部のファイルで同じ）
 
@@ -183,7 +183,7 @@ projects:
     by: bessemer
 ```
 
-- **変えるのは Bessemer。** Cupola は、テストを流すだけで、アプリの `.ael/` は見ない。Cupola のエピックの対象にはしない。どちらも `epic/<番号>-<名前>` の枝を使い、合意と記録の置き場所が違うため。
+- **変えるのは Bessemer。** Cupola は、テストを流すだけで、並べたアプリの `.ael/` は見ない。Cupola のエピックの対象にはしない。どちらも `epic/<番号>-<名前>` の枝を使い、合意と記録の置き場所が違うため。
 - つながりは、Cupola のモデルに、アプリを `external = True` の `Component` として書く。アプリの側を先に変えて main に入れてから、Cupola のエピックを進める。
 
 ## 決定（AEL）

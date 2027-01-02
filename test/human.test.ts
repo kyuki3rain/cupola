@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { commit, component, DECISIONS, edit, HEAD, inModel, place, put, RULE, SCENARIOS, setUp } from "./kit.ts";
 
 const WORDS = '    by = "人"\n    words = "金額は関係なし"\n';
-const AEL = ".cupola/models/app/model.k";
+const AEL = ".ael/app/model.k";
 const handover = (more: string) => `# x\n\n## 要件\n\n- [AI] 会員の送料。 （理由: ケース） → shipping_fee\n\n${more}## 深掘り\n\n- 無い: 無い\n`;
 
 /** 人の決定 member_any のある web で、合意まで済ませてから、AEL に手を入れて check する。 */
@@ -19,7 +19,7 @@ function after(change: (tree: string) => void, more = "", model = "かかる"): 
     ".cupola/epics/1-x/epic.md": `# x\n\n- ケース: 1\n- 対象: web\n- モデル: ${model}\n\n## すること\n\n- [人] x。 「これでいい」\n`,
     ...(model === "かかる" ? { ".cupola/epics/1-x/handover.md": handover(more) } : {}),
   });
-  if (model === "かかる") edit(tree, ".cupola/models/app/scenarios.k", "会員が100円買う", "会員が200円買う");
+  if (model === "かかる") edit(tree, ".ael/app/scenarios.k", "会員が100円買う", "会員が200円買う");
   cupola(tower, ["hear", "金額は関係なしで。これでいい"]);
   if (model === "かかる") cupola(tower, ["agree", "これでいい"]);
   change(tree);

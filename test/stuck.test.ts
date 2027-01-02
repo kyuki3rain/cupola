@@ -25,7 +25,7 @@ test("guest from 5000", () => assert.equal(cartFee(5000, false), 0));
 test("guest pays 400", () => assert.equal(cartFee(100, false), 400));
 `;
 
-const MODEL = ".cupola/models/app";
+const MODEL = ".ael/app";
 /** 送料を変えるエピックを、cupola test を通せる所まで進める。 */
 function atTest(timeout = "") {
   const { tower, web, cupola } = setUp();

@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { bodiesOf, readModel, partOf } from "../src/ael.ts";
+import { bodiesOf, partOf, prepare, readModel } from "../src/ael.ts";
 import { looseEdits } from "../src/proof.ts";
 import { markOf, movesOf, parseEpic, parseHandover, parseItem, type Scenario, withAgreement } from "../src/formats.ts";
 import { ranFor, readReport, verdict } from "../src/tests.ts";
@@ -16,8 +16,9 @@ const sample = (f: string) => readFileSync(new URL(`../shared/samples/${f}`, imp
 /** 見本のモデルを、本物の AEL で読む。 */
 const model = () => {
   const dir = mkdtempSync(join(tmpdir(), "cupola-sample-"));
-  mkdirSync(join(dir, ".cupola/models/order"), { recursive: true });
-  for (const f of ["model.k", "scenarios.k", "tests.k", "decisions.k"]) copyFileSync(new URL(`../shared/samples/${f}`, import.meta.url), join(dir, ".cupola/models/order", f));
+  mkdirSync(join(dir, ".ael/order"), { recursive: true });
+  for (const f of ["model.k", "scenarios.k", "tests.k", "decisions.k"]) copyFileSync(new URL(`../shared/samples/${f}`, import.meta.url), join(dir, ".ael/order", f));
+  prepare(dir);
   return readModel(dir);
 };
 
