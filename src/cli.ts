@@ -6,7 +6,7 @@ import { look } from "./epic.ts";
 import { Halted, Stop } from "./run.ts";
 import { breakAgain, breakIt, letBreak, takeRead } from "./proof.ts";
 import { openEpics, openTower, whichEpic } from "./tower.ts";
-import { aelHere, where } from "./where.ts";
+import { aelHere, quintaelHere, where } from "./where.ts";
 import { hear, spoken, wordsOf } from "./words.ts";
 
 const HELP = `cupola — 人のアバウトな要求を、今あるシステムの決まりに組み込む
@@ -15,6 +15,7 @@ const HELP = `cupola — 人のアバウトな要求を、今あるシステム�
   status                              どのエピックがどの段にいて、次に何が要るか
   where <決まりの id か言葉>…          決まりや言葉がどこにあるか。ひも付いていない所も出す
   ael <引数>…                          モデルとコードを並べた所で、ael をそのまま動かす（例: ael contract src/a.ts）
+  quintael <引数>…                     要件とモデルを見る道具を、そのまま動かす（例: quintael check seat --max-steps 40）
   words                               人の最近の発言
 
   case < case.md                      ケースを置く
@@ -23,7 +24,7 @@ const HELP = `cupola — 人のアバウトな要求を、今あるシステム�
   epic <番号> <短い名前> [対象…]       エピックを開く。もう一度打つと対象を足せる
   try [エピック]                       捨てるための置き場所を作る
   agree [エピック] "<人の言葉>"         触って合意したことに、合意の印を付ける
-  check [エピック]                     今の段で足りない所。あれば終了コード 1
+  check [エピック]                     今の段で足りない所。要件とモデルも検証し、通れば記録する。あれば終了コード 1
   weave [エピック]                     id の付いた決定をモデルに写す
   scenarios [言葉]…                   今のシナリオを、前提、もし、ならばの形で出す
   build [エピック]                     プロトタイプを捨て、作る AI に渡す物を出す
@@ -93,6 +94,8 @@ async function main(): Promise<number> {
       return 0;
     case "ael":
       return aelHere(t, args);
+    case "quintael":
+      return quintaelHere(t, args);
     case "words":
       for (const w of wordsOf(t).slice(-20)) say(`${w.at.slice(0, 16)} ${w.by ?? ""}${w.via === "手入力" ? "（手入力）" : ""} ${w.text}`);
       return 0;

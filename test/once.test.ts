@@ -1,8 +1,10 @@
 /** 小さな変更: 範囲もプロトタイプも挟まず、出来上がりを一度触って終わる。 */
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { BINDS, commit, component, DECISIONS, edit, git, HEAD, inModel, place, put, read, RULE, SCENARIOS, setUp, SHARED, sharing } from "./kit.ts";
 
 const WEB = `import assert from "node:assert/strict";
@@ -107,4 +109,7 @@ test("小さな変更は「いいね、入れて」の一言で終わる", () =>
   assert.match(read(tower, `${dir}/handover.md`), /## 合意\n\n「いいね。入れて」 #[0-9a-f]{8}/);
   assert.ok(!existsSync(tree));
   assert.match(ok(["test", "--all"]), /✓ mail の mail::line: シナリオ 3 件/);
+  // Cupola を外しても、普通の quintael check が通る
+  const plain = spawnSync(process.execPath, [fileURLToPath(import.meta.resolve("quintael/dist/cli.js")), "check", "--all"], { cwd: tower, encoding: "utf8" });
+  assert.equal(plain.status, 0, plain.stdout + plain.stderr);
 });

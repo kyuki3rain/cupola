@@ -1,9 +1,14 @@
-/** 小さな監視塔と、二つの別リポジトリ（web と mail）を作る。 */
+/** 小さな監視塔と、そこに submodule で置いた二つのプロジェクト（web と mail）を作る。 */
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+// 手元のフォルダから submodule を足せるように。
+Object.assign(process.env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "protocol.file.allow", GIT_CONFIG_VALUE_0: "always" });
+// 監視塔を作るたびに AEL を取ってこないように、PATH にあるものを使う。
+process.env.QUINTAEL_AEL ??= process.env.PATH!.split(delimiter).map((p) => join(p, "ael")).find((f) => existsSync(f)) ?? "";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 export const put = (dir: string, files: Record<string, string>) => {
@@ -24,6 +29,14 @@ export const commit = (dir: string, message = "wip") => {
   git(dir, "commit", "-qm", message);
 };
 
+/** cupola を打つ。 */
+export const run = (dir: string, args: string[], input?: string) => {
+  // 中で node --test を流すので、外の node --test の印を外す。
+  const { NODE_TEST_CONTEXT: _, ...env } = process.env;
+  const r = spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: "utf8", env, ...(input === undefined ? {} : { input }) });
+  return { code: r.status, out: r.stdout + r.stderr };
+};
+
 /** pytest の代わりに、test_ で始まる関数を流して JUnit XML を書く。 */
 const PYTEST = `import os, test_mail
 cases, bad = "", 0
@@ -41,11 +54,11 @@ raise SystemExit(1 if bad else 0)
 export function setUp() {
   const top = mkdtempSync(join(tmpdir(), "cupola-test-"));
   const at = (n: string) => join(top, n);
+  const user = (dir: string) => (git(dir, "config", "user.name", "t"), git(dir, "config", "user.email", "t@example.com"));
   for (const n of ["tower", "web", "mail"]) {
     mkdirSync(at(n));
     git(at(n), "init", "-q", "-b", "main");
-    git(at(n), "config", "user.name", "t");
-    git(at(n), "config", "user.email", "t@example.com");
+    user(at(n));
   }
   put(at("web"), {
     "cart.mjs": `export function cartFee(total) {\n  return total >= 5000 ? 0 : 500;\n}\n`,
@@ -58,22 +71,22 @@ export function setUp() {
   });
   commit(at("web"));
   commit(at("mail"));
-  // 中で node --test を流すので、外の node --test の印を外す。
-  const { NODE_TEST_CONTEXT: _, ...env } = process.env;
-  const cupola = (dir: string, args: string[], input?: string) => {
-    const r = spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: "utf8", env, ...(input === undefined ? {} : { input }) });
-    return { code: r.status, out: r.stdout + r.stderr };
-  };
   put(at("tower"), {
     ".cupola/config.yaml": `base: main
 projects:
-  web: { path: ../web, test: 'node --test --test-reporter=junit --test-reporter-destination="$CUPOLA_REPORT"' }
-  mail: { path: ../mail, test: python3 run_tests.py }
+  web: { path: web, test: 'node --test --test-reporter=junit --test-reporter-destination="$CUPOLA_REPORT"' }
+  mail: { path: mail, test: python3 run_tests.py }
 `,
   });
-  cupola(at("tower"), ["init"]);
+  for (const n of ["web", "mail"]) {
+    git(at("tower"), "submodule", "--quiet", "add", at(n), n);
+    user(join(at("tower"), n));
+    git(join(at("tower"), n), "remote", "remove", "origin");
+  }
+  const made = run(at("tower"), ["init"]);
+  if (made.code !== 0) throw new Error(made.out);
   commit(at("tower"));
-  return { top, tower: at("tower"), web: at("web"), mail: at("mail"), cupola };
+  return { top, tower: at("tower"), web: join(at("tower"), "web"), mail: join(at("tower"), "mail"), cupola: run, user };
 }
 
 export const HANDOVER = `# 会員の送料を無料にする
@@ -96,6 +109,8 @@ export const SCENARIOS = (more = `    keeps = [ref.requirement("shipping_fee")]\
 export const BINDS = (binds: Record<string, string[]>) =>
   `import ael.impl\nimport ael.ref\n\n${Object.entries(binds).map(([id, tests]) => `impl.Bind(ref.constraint("${id}")) { verified_by = [${tests.join(", ")}] }`).join("\n")}\n`;
 
+/** 状態の関わらない決まりに書く、Quint のモデルにしない訳。 */
+export const gap = (id: string) => `impl.Bind(ref.invariant(${id})) { unverified = [impl.Gap { reason = "計算だけで決まる" }] }\n`;
 export const RULE = `ael.Requirement("shipping_fee") {
     title = "送料"
     statement = "会員は送料が無料。会員でない人は、5,000円以上で無料、それより下は500円かかる。"
@@ -134,4 +149,5 @@ export const SHARED = `ael.Component("fee") { title = "送料", statement = "送
 ael.Interface("fee_rule") { title = "送料の決まり", statement = "送料を、同じ決まりで計算する。", mechanism = "api", preserves = [ref.invariant("shipping_fee")] }
 `;
 export const sharing = (text: string) =>
-  text.replaceAll("ref.requirement(", "ref.invariant(").replace(/ael\.Requirement\((.*)\) \{/, `ael.Invariant($1) {\n    scope = [ref.interface("fee_rule")]`).replaceAll("satisfies = ", "preserves = ").replaceAll(/(ael\.Component\("(?:app|mail)"\) \{)/g, `$1 consumes = [ref.interface("fee_rule")],`);
+  text.replaceAll("ref.requirement(", "ref.invariant(").replace(/ael\.Requirement\((.*)\) \{/, `ael.Invariant($1) {\n    scope = [ref.interface("fee_rule")]`).replace(/ael\.Invariant\((.*?)\)[^}]*\}\n/, (all, id) => all + gap(id))
+    .replaceAll("satisfies = ", "preserves = ").replaceAll(/(ael\.Component\("(?:app|mail)"\) \{)/g, `$1 consumes = [ref.interface("fee_rule")],`);

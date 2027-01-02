@@ -2,14 +2,15 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Case, type Cases, isCaseId, type Pull, Refused, titleIn } from "./adapters.ts";
-import { binary, checkModel, EMPTY, labelOf, MODELS, prepare, readModel } from "./ael.ts";
+import { labelOf, MODELS, prepare, readModel } from "./ael.ts";
 import { caseDir, casesOf, type Desk, deskOf, hasLanded, isIn, isWithin, LOCAL, localCases, solvedAt } from "./desks.ts";
-import { doubled, type Look, epicFile, look, type Repo, reposOf, seenIn, type Side, STAGES } from "./epic.ts";
+import { doubled, type Look, epicFile, linkGaps, look, type Repo, reposOf, seenIn, type Side, STAGES } from "./epic.ts";
 import { linesOf, markOf, parseHandover, type Scenario, isTouched, titleOf, withAgreement, withoutAgreement } from "./formats.ts";
 import { git, gitOk, run, shell, Stop, tail } from "./run.ts";
 import { contractGaps } from "./contracts.ts";
+import { quintael, setUp } from "./quintael.ts";
 import { askRead, mustBeWhole } from "./proof.ts";
-import { changeOf, digest, dutiesIn, dutiesOf, remember, runAll } from "./tests.ts";
+import { changeOf, digest, dutiesIn, dutiesOf, PINS, remember, runAll } from "./tests.ts";
 import {
   addTree,
   branchOf,
@@ -42,13 +43,13 @@ base: main
 # pulls: github                # PR の置き場所。書かなければ local（PR を作らず、手元でマージする）
 projects:
   app:
-    path: .                    # submodule（git submodule add で置いたもの）なら、そのフォルダ。外に置くなら ../shop-web のように
+    path: .                    # submodule（git submodule add で置いたもの）なら、そのフォルダ
     # base: main               # このプロジェクトだけベースブランチが違う時
     # setup: npm ci            # ワークツリーを作った後に一度動かす
     # 全部のテスト。結果を JUnit XML か go test -json で "$CUPOLA_REPORT" に書く
     # test: node --test --test-reporter=junit --test-reporter-destination="$CUPOLA_REPORT"
     # timeout: 1800            # テストを待つ上限の秒数。書かなければ30分で、cupola break の時は前にかかった時間の5倍（短くても1分）
-    # check: npm run lint      # テストのほかに、このプロジェクトで通す検査
+    # check: npm run lint      # テストのほかに、このプロジェクトで通す検査（要件とモデルの検査は、書かなくても動く）
     # pulls: local             # このプロジェクトだけ PR の置き場所が違う時
     # by: bessemer             # 自分の進め方を持つ道具で変えるプロジェクト。Cupola は見て、テストを流すだけ
 `;
@@ -58,6 +59,7 @@ const HOOK =
 
 export function init(cwd: string, say: Say): void {
   const root = git(cwd, "rev-parse", "--show-toplevel");
+  const fresh = !existsSync(join(root, ".cupola/config.yaml"));
   const put = (path: string, text: string) => {
     if (existsSync(join(root, path))) return;
     mkdirSync(dirname(join(root, path)), { recursive: true });
@@ -66,7 +68,10 @@ export function init(cwd: string, say: Say): void {
   };
   put(".cupola/config.yaml", CONFIG);
   put(".cupola/.gitignore", "worktrees/\n");
+  for (const line of setUp(root)) say(line);
   for (const f of prepare(root)) say(`入れました: ${f}`);
+  // 一度も記録していなければ、ここで記録する。並んで進むエピックが、同じファイルをそれぞれ作らないように。
+  const { ok, out } = quintael(root, root, existsSync(join(root, PINS)) ? "check" : "pin");
   cpSync(join(PACKAGE, "skills/cupola"), join(root, ".claude/skills/cupola"), { recursive: true });
   writeFileSync(join(root, ".claude/skills/cupola/formats.md"), formats());
   say("入れました: .claude/skills/cupola/");
@@ -88,7 +93,8 @@ export function init(cwd: string, say: Say): void {
   }
   if (gitOk(root, "check-ignore", "-q", ".claude/skills/cupola/SKILL.md"))
     say("注意: .gitignore が .claude を外しているので、スキルとフックがコミットに入りません。.claude/skills と .claude/settings.json を入れられるようにしてください");
-  say("次: .cupola/config.yaml の projects を書いて、コミットしてください");
+  if (!ok) say(`要件とモデルに、直す所があります。直るまで、エピックは先へ進みません（もう一度見るには cupola quintael check）\n${out}`);
+  say(`次: ${fresh ? ".cupola/config.yaml の projects を書いて、" : ""}コミットしてください`);
 }
 
 /** 共通フォーマットの説明に、見本を付けたもの。 */
@@ -312,6 +318,8 @@ export function build(t: Tower, epic: string, say: Say): void {
   const l = look(t, epic);
   if (!l.epic.model) throw new Stop("モデル: かからない の時は、エピックのワークツリーで直接直します（build.md の「仕上げる」へ）");
   if (STAGES.indexOf(l.stage) < STAGES.indexOf("作り直す")) throw new Stop(report(l).join("\n"));
+  const open = settled(t, l, "pin", say);
+  if (open.length) throw new Stop(open.join("\n"));
   throwAway(t, epic, "try");
   const h = epicFile(l.tree, epic, "handover.md");
   const moved = new Set(l.moves.map((m) => m.id));
@@ -389,11 +397,31 @@ export function report(l: Look): string[] {
   ];
 }
 
+/** 要件とモデルを Quintael で見る。`pin` は、通ったらその中身を記録する。返すのは、通らない訳。 */
+function settled(t: Tower, l: Look, how: "check" | "pin", say: Say): string[] {
+  const { ok, out } = quintael(t.root, l.tree, how);
+  if (!ok) return [how === "check" ? "要件とモデルが、記録したものと違うか、通りません（cupola check）" : `要件とモデルが通りません\n${out}`];
+  if (how === "pin") {
+    const [seen = "", recorded = ""] = out.split("\n\n");
+    for (const line of seen.split("\n").filter((x) => /^✓/.test(x))) say(line);
+    if (recorded.includes("\n")) say(recorded);
+  }
+  return [];
+}
+/** `look` に、Quintael の見た所を足す。 */
+function examine(t: Tower, epic: string, how: "check" | "pin", say: Say): Look {
+  const l = look(t, epic);
+  if (hasLanded(t, epic) || STAGES.indexOf(l.stage) < STAGES.indexOf("深掘りする") || (how === "check" && l.todo.length)) return l;
+  const todo = [...settled(t, l, how, say), ...l.todo];
+  const loose = how === "pin" && l.stage === "仕上げる" && !l.todo.some((x) => x.includes(PINS)) && git(l.tree, "status", "--porcelain", "--", PINS);
+  return { ...l, todo: loose ? [...todo, `記録（${PINS}）をコミットしてください`] : todo };
+}
+
 export function status(t: Tower, say: Say): void {
   const open = openEpics(t);
   const taken = new Set<string>();
   for (const e of open) {
-    const l = look(t, e);
+    const l = examine(t, e, "check", say);
     taken.add(l.epic.caseUrl ?? l.epic.case);
     for (const line of progress(t, e, l).lines) say(line);
     say(`  場所: ${treeOf(t, e, "epic")}`);
@@ -435,8 +463,9 @@ export async function testAll(t: Tower, say: Say): Promise<boolean> {
   const sides = seenIn(t, t.here, m);
   const { ok } = await runAll(sides, logOf(t, "all"), say);
   const tell: string[] = [];
-  if (m === EMPTY) tell.push(`モデルがありません（${MODELS}/）。見たのは、テストが通ったかだけです`);
-  const gaps = [...contractGaps(m, tell), ...(m === EMPTY ? [] : checkModel(sides[0]!.view))];
+  if (m.rules.length === 0) tell.push(`モデルがありません（${MODELS}/）。見たのは、テストが通ったかだけです`);
+  const { ok: fits, out } = quintael(t.root, t.here, "check", "--all");
+  const gaps = [...contractGaps(m, tell), ...linkGaps(t, sides), ...(fits ? [] : [`要件とモデルが通りません\n${out}`])];
   for (const x of gaps) say(`✗ ${x}`);
   for (const x of tell) say(`・${x}`);
   for (const s of sides) {
@@ -472,7 +501,7 @@ const stopped = (t: Tower, after: string) => wordsOf(t).some((w) => w.at > after
 
 /** `cupola check` の中身。 */
 export function check(t: Tower, epic: string, say: Say): boolean {
-  const { lines, ok } = progress(t, epic, look(t, epic));
+  const { lines, ok } = progress(t, epic, examine(t, epic, "pin", say));
   for (const line of lines) say(line);
   return ok;
 }
@@ -546,7 +575,7 @@ export function merge(t: Tower, epic: string, words: string | undefined, say: Sa
   const left = reposLeft(t, epic, l);
   if (left.length || !hasLanded(t, epic)) {
     const branch = branchOf(epic);
-    l = look(t, epic);
+    l = examine(t, epic, "check", say);
     let go = goOn(t, epic, l);
     if (go && (words ?? go.words) === go.words) {
       const shut = left.find((r) => r.desk.read({ branch, base: r.base })?.state === "closed");

@@ -1,5 +1,6 @@
 /** 決まりや言葉が、どこにあるかを探す。推論はせず、値と名前で拾う。 */
 import { spawnSync } from "node:child_process";
+import { command } from "./quintael.ts";
 import { binary, codeOf, type Decision, EMPTY, type Model, readModel, type Rule, type Viewed } from "./ael.ts";
 import { seenIn } from "./epic.ts";
 import { linesOf } from "./formats.ts";
@@ -107,6 +108,12 @@ export function aelHere(tower: Tower, args: string[]): number {
   const { t } = working(tower);
   const seen = seenIn(t, t.here, EMPTY);
   return spawnSync(binary(), args, { cwd: seen[0]!.view(), stdio: "inherit", env: { ...process.env, AEL_NO_DAEMON: "1" } }).status ?? 1;
+}
+/** 今のモデルで、quintael をそのまま動かす。 */
+export function quintaelHere(tower: Tower, args: string[]): number {
+  const { t } = working(tower);
+  const [node, all] = command(t.root, args);
+  return spawnSync(node, all, { cwd: t.here, stdio: "inherit", env: { ...process.env, QUINTAEL_AEL: binary() } }).status ?? 1;
 }
 export function where(tower: Tower, words: string[]): string[] {
   const { t, open } = working(tower);

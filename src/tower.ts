@@ -1,6 +1,6 @@
 /** 監視塔（.cupola/ のあるリポジトリ）と、そこから見るプロジェクトの置き場所。 */
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { parse } from "yaml";
 import { git, gitOk, Stop } from "./run.ts";
 
@@ -58,7 +58,9 @@ export function openTower(cwd: string): Tower {
   const projects = Object.entries(y?.projects ?? {}).map(([name, p]) => {
     if (!/^[\w-]+$/.test(name)) throw new Stop(`プロジェクトの名前は英数字とハイフンにしてください: ${name}`);
     if (p?.timeout !== undefined && !(Number(p.timeout) > 0 && Number(p.timeout) <= 86_400)) throw new Stop(`${name} の timeout は、秒数（長くても1日の 86400）にしてください（.cupola/config.yaml）`);
-    return { base, ...p, name, path: p?.path ?? "." };
+    const path = p?.path ?? ".";
+    if (relative(here, resolve(here, path)).startsWith("..")) throw new Stop(`${name} が監視塔の外にあります（${path}）。git submodule add で監視塔の直下に置いてください（.cupola/config.yaml）`);
+    return { base, ...p, name, path };
   });
   if (projects.length === 0) throw new Stop(".cupola/config.yaml の projects が空です");
   return { root, here, store: join(common, "cupola"), base, cases: y?.cases ?? "local", pulls: y?.pulls ?? "local", projects };
@@ -68,13 +70,9 @@ export function openTower(cwd: string): Tower {
 export const notOurs = (p: Project) =>
   `${p.name} は ${p.by} で変えるプロジェクトです（.cupola/config.yaml の by）。エピックの対象にせず、${p.name} の側で先に変えて ${p.base} に入れてください`;
 
-const inside = (root: string, path: string) => {
-  const r = relative(root, path);
-  return r === "" || (!r.startsWith("..") && !isAbsolute(r));
-};
 /** 監視塔に submodule で置いてあるか。 */
 export const isSub = (t: Tower, p: Project) =>
-  inside(t.root, resolve(t.root, p.path)) && existsSync(join(t.root, ".gitmodules")) && git(t.root, "ls-files", "-s", "--", p.path).startsWith("160000 ");
+  existsSync(join(t.root, ".gitmodules")) && git(t.root, "ls-files", "-s", "--", p.path).startsWith("160000 ");
 /** プロジェクトの元の場所。 */
 export function homeOf(t: Tower, p: Project): string {
   const home = resolve(t.root, p.path);
@@ -91,10 +89,9 @@ export const TREES = ".cupola/worktrees";
 export const treeOf = (t: Tower, epic: string, kind: "epic" | "try") =>
   join(t.root, TREES, kind === "try" ? `${epic}-try` : epic);
 
-/** モデルから見た、プロジェクトのファイルの頭。監視塔の中ならその道、外なら名前。 */
+/** モデルから見た、プロジェクトのファイルの頭。 */
 export function prefixOf(t: Tower, p: Project): string {
-  const home = resolve(t.root, p.path);
-  const at = inside(t.root, home) ? relative(t.root, home) : p.name;
+  const at = relative(t.root, resolve(t.root, p.path));
   return at && `${at}/`;
 }
 /** そのチェックアウトの中での、プロジェクトの場所。 */

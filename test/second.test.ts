@@ -40,7 +40,7 @@ test("二周目: 人の決定、頼まれていないシナリオ、ほかのプ
   todo(/・決まりを変えましたが、変えていないシナリオがあります.*「会員でない人は5,000円から無料」/);
 
   // ほかの道具で変えるプロジェクトは、対象にしない
-  edit(tower, ".cupola/config.yaml", "path: ../mail", "path: ../mail, by: bessemer");
+  edit(tower, ".cupola/config.yaml", "path: mail", "path: mail, by: bessemer");
   assert.match(cupola(tower, ["epic", "1", "mail"]).out, /mail は bessemer で変えるプロジェクトです/);
   edit(tower, ".cupola/config.yaml", ", by: bessemer", "");
   ok(tower, ["epic", "1", "mail"]);

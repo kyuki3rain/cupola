@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { commit, edit, git, HEAD, inModel, put, read, setUp } from "./kit.ts";
+import { commit, edit, gap, git, HEAD, inModel, put, read, setUp } from "./kit.ts";
 
 const pact = (id: string, rule: string, says: string) => `ael.Interface("${id}") { title = "${id}", statement = "${id} の約束。", mechanism = "api", preserves = [ref.invariant("${rule}")] }
-ael.Invariant("${rule}") { title = "${rule}", statement = "${says}", scope = [ref.interface("${id}")] }\n`;
+ael.Invariant("${rule}") { title = "${rule}", statement = "${says}", scope = [ref.interface("${id}")] }\n${gap(`"${rule}"`)}`;
 const model = (id: string, more: string) => `${HEAD}ael.Component("${id}") { title = "${id}", statement = "${id} を受け持つ。", ${more} }\n`;
 const at = (c: string, id: string, rules: string[], file: string) => `ael.Operation(ref.component("${c}"), "${id}") { title = "${id}", statement = "${id} をする。", preserves = [${rules.map((r) => `ref.invariant("${r}")`).join(", ")}] }
 impl.Bind(ref.component("${c}").operation("${id}")) { code = [impl.file("${file}")] }\n`;
@@ -91,6 +91,14 @@ test("相手のいない約束、id の違い、守る場所の無い決まり�
   assert.equal(git(web, "ls-files").includes("cupola"), false, "対象のリポジトリには何も足さない");
 });
 
+test("Quint のモデルも、モデルにしない訳も無い決まりを、通さない", () => {
+  const { tower, cupola } = store();
+  edit(tower, ".ael/stock/model.k", gap('"count"'), "");
+  const r = cupola(tower, ["test", "--all"]);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /✗ 要件とモデルが通りません[\s\S]*count を確かめるモデルがありません/);
+});
+
 test("モデルが無い時は、テストが通っただけだと知らせる", () => {
   const { tower, cupola } = setUp();
   const r = cupola(tower, ["test", "--all"]);
@@ -98,14 +106,11 @@ test("モデルが無い時は、テストが通っただけだと知らせる",
 });
 
 test("submodule のプロジェクトを、並行するエピックで変え、入った版を監視塔が指す", () => {
-  const { top, tower, web, cupola } = setUp();
-  Object.assign(process.env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "protocol.file.allow", GIT_CONFIG_VALUE_0: "always" });
-  const user = (d: string) => (git(d, "config", "user.name", "t"), git(d, "config", "user.email", "t@example.com"));
+  const { top, tower, web, cupola, user } = setUp();
   put(web, { "a.test.mjs": `import { test } from "node:test";\ntest("ok", () => {});\n` });
   commit(web);
-  git(tower, "submodule", "--quiet", "add", web, "web");
-  edit(tower, ".cupola/config.yaml", "../web", "web");
-  edit(tower, ".cupola/config.yaml", "  mail: { path: ../mail, test: python3 run_tests.py }\n", "");
+  edit(tower, ".gitmodules", join(top, "web"), web);
+  edit(tower, ".cupola/config.yaml", "  mail: { path: mail, test: python3 run_tests.py }\n", "");
   commit(tower);
   // 取ってきたばかりの監視塔。submodule は空で、中身を取ってきても枝の無い所にいる
   const hub = join(top, "hub");

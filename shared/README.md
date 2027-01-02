@@ -91,7 +91,7 @@
 - 一つの場所に、その決まりのシナリオの数だけ、つなぎが要る。足りない所は `cupola check` が言う。
 - テストの名前は `ael scan --anchors --path <テストのファイル>` で出る。シンボルで指せないテスト（AEL が読めない言語、文から作るテスト、英数字の無い名前の JavaScript のテスト）は、`impl.file` に `場所 ← テストの名前` と書く。一つのテストが場所を回す時は、場所ごとに名前の付いたサブテストにし、`場所 ← サブテストの名前` と一行ずつ書く（ある場所だけ抜けても分かるように）。一度に両方の場所を通るテストなら、← の後にそのテスト自身の名前を書く。
 - AEL が見るのは、テストがあることまで。流れて通ったかは `cupola test` が見る。
-- ファイルの道は、Cupola では監視塔の一番上から（`shop-web/test/cart.test.ts`）、Bessemer ではアプリの一番上から。監視塔の外に置いたプロジェクトは、設定に書いた名前から。
+- ファイルの道は、Cupola では監視塔の一番上から（`shop-web/test/cart.test.ts`）、Bessemer ではアプリの一番上から。
 - 道具が書いたつなぎに、印は付けない。文、例、つなぎが合っているかは、書いた道具の検査が、テストのコマンドの中で見る。
 
 ## テストの報告
@@ -153,6 +153,7 @@ ael.Invariant("ship_data") {
     statement = "依頼は、重さ weight をグラムの整数で、届け先 address を文字列で必ず持つ。時間の指定 slot は、選んだ時だけ持つ。"
     scope = [ref.interface("ship_request")]
 }
+impl.Bind(ref.invariant("ship_data")) { unverified = [impl.Gap { reason = "形の決まりで、状態は関わらない。" }] }
 ```
 
 | 見つけるもの | どうなるか |
@@ -170,6 +171,7 @@ ael.Invariant("ship_data") {
 
 - 決まりは `Requirement` か `Invariant`、それを使う場所は `Operation`。場所の `satisfies` か `preserves` に、使う決まりを書く。
 - 場所の `impl.Bind` の `code` で、その場所のコードをつなぐ。細かく指せなければ `impl.file` でよい。無いと、決まりから場所のコードを引けない。
+- Cupola では、`Invariant` ごとに、Quint のモデル（`.quintael/models/`）か、モデルにしない訳（`impl.Gap`）のどちらかが要る。書き方は Quintael のスキルにある。どちらの決まりも、シナリオで確かめる。
 
 ## 二つの道具を一緒に使う
 
@@ -178,7 +180,7 @@ Cupola の監視塔から、Bessemer のアプリも見られる。`.cupola/conf
 ```yaml
 projects:
   lend:
-    path: ../lend
+    path: lend
     test: npm run check -- --report "$CUPOLA_REPORT"
     by: bessemer
 ```

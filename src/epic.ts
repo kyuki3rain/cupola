@@ -32,6 +32,8 @@ export function seenIn(t: Tower, tree: string, m: Model): Seen[] {
   const view = t.projects.every((p) => isOurs(t, p)) ? () => tree : viewOf(tree, seats);
   return seats.map((s) => ({ ...s, view, now: sliceOf(m, s, seats) }));
 }
+/** コードとテストへのつなぎの間違い。AEL は submodule の中を見ないので、その分は並べて見る。ほかは Quintael が言う。 */
+export const linkGaps = (t: Tower, seen: Seen[]): string[] => (t.projects.every((p) => isOurs(t, p)) ? [] : checkModel(seen[0]!.view));
 export interface Look {
   name: string;
   tree: string;
@@ -149,7 +151,7 @@ export function look(t: Tower, name: string): Look {
   }
 
   if (sides.every((s) => !codeChanged(s))) return result("作り直す", [epic.value.model ? "まだ実装の変更がありません（cupola build）" : "まだ変更がありません。このワークツリーで直接直してください"]);
-  const built = [...sides.flatMap((s) => [...anchorGaps(s), ...testGaps(s), ...ownCheck(s)]), ...(now === EMPTY ? [] : checkModel(seen[0]!.view))];
+  const built = [...sides.flatMap((s) => [...anchorGaps(s), ...testGaps(s), ...ownCheck(s)]), ...linkGaps(t2, seen)];
   const ran = lastRun(tower, name, sides);
   if (ran !== "通った") built.push(ran === "落ちた" ? "テストが落ちているか、流れていません（cupola test）" : "今の中身で cupola test を通してください");
   if (built.length) return result("作り直す", built);
@@ -241,7 +243,7 @@ function placeGaps(now: Model, seen: Seen[], tell: string[]): string[] {
   const at = new Map<string, Set<string>>();
   for (const p of now.places.filter((p) => p.id.includes("::"))) {
     const homes = new Set(p.files.flatMap((f) => homeOfFile(f, seen)?.project.name ?? []));
-    if (homes.size === 0) gaps.push(`場所 ${p.id} が、どのプロジェクトのものか分かりません。impl.Bind の code に、監視塔からの道でファイルを書いてください（これから作るファイルでもよい）`);
+    if (homes.size === 0) gaps.push(`場所 ${p.id} が、どのプロジェクトのものか分かりません。impl.Bind の code に、監視塔からの道でファイルを書いてください（これから作るファイルなら、今は隣のファイルを書き、作ったら直す）`);
     for (const h of homes) at.set(p.of.at(-1)!, (at.get(p.of.at(-1)!) ?? new Set()).add(h));
   }
   for (const [model, homes] of at) if (homes.size > 1) tell.push(`モデル ${model} の場所が、いくつものプロジェクトにあります（${[...homes].join("、")}）。プロジェクトごとにモデルを分け、約束でつないでください`);
@@ -296,7 +298,7 @@ function ruleGaps(now: Model, before: Model): string[] {
   const changed = new Set(changedRules(now, before));
   return now.rules.filter((r) => changed.has(r.id)).flatMap((r) => [
     ...(now.places.some((p) => p.rules.includes(r.id)) ? [] : [`決まり ${r.id} を使う場所がありません（Operation の satisfies か preserves）`]),
-    ...(r.covered || now.scenarios.some((s) => s.keeps.includes(r.id)) ? [] : [`決まり ${r.id} を確かめるものがありません。シナリオの keeps に書くか、AEL の verified_by か Gap を書いてください`]),
+    ...(r.covered || now.scenarios.some((s) => s.keeps.includes(r.id)) ? [] : [`決まり ${r.id} を確かめるものがありません。シナリオの keeps に書くか、シナリオにならないなら、確かめるテストを AEL の verified_by に書いてください`]),
   ]);
 }
 
@@ -406,11 +408,11 @@ const codeChanged = (s: Side) => changedFiles(s).some((f) => !/^\.(ael|cupola|cl
 
 /** ファイルごとの、変わった行の数。頼んでいない大きな変更に、人が気づけるように。 */
 function sizes(s: Side): string[] {
-  const files = git(s.dir, "diff", "--numstat", "--relative", s.fork, "--", ".", ":(exclude).cupola", ":(exclude).ael")
+  const files = git(s.dir, "diff", "--numstat", "--relative", s.fork, "--", ".", ":(exclude).cupola", ":(exclude).ael", ":(exclude).quintael")
     .split("\n")
     .filter(Boolean)
     .map((l) => l.split("\t"));
-  for (const f of git(s.dir, "ls-files", "--others", "--exclude-standard", "--", ".", ":(exclude).cupola", ":(exclude).ael").split("\n").filter(Boolean))
+  for (const f of git(s.dir, "ls-files", "--others", "--exclude-standard", "--", ".", ":(exclude).cupola", ":(exclude).ael", ":(exclude).quintael").split("\n").filter(Boolean))
     files.push([String(readFileSync(join(s.dir, f), "utf8").split("\n").length), "0", f]);
   return files.length ? [`${s.project.name} で変わった所: ${files.map(([a, d, f]) => `${f} +${a} -${d}`).join("、")}`] : [];
 }

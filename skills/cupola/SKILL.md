@@ -17,7 +17,7 @@ argument-hint: "[最初の一言、ケースの番号、またはエピック]"
 | 2. 組み込む、3. 深掘りする | 合意したシナリオを読み、AEL の決まりを書き直す | [weave.md](weave.md) |
 | 4. 作り直す、5. 仕上げる | 今のコードから作り、テストを確かめ、触ってもらってマージする | [build.md](build.md) |
 
-書き方は [formats.md](formats.md) にある。初めて書く前に読む。
+ケース、引き継ぎテキスト、シナリオの書き方は [formats.md](formats.md) にある。初めて書く前に読む。決まり（AEL）とモデル（Quint）の書き方と検証は、Quintael のスキル（`quintael`、`quintael-ael`、`quintael-quint`、`quintael-capture`）に任せる。そこで「いるリポジトリのやり方に従う」とある、誰が決めるか、レビュー、作り方とテスト、作業の分け方は、このスキルの通りにする。モデルからテストケースを作る道具（`quintael generate`）もある。何に向くかは `quintael` のスキルにある。
 
 ## 進み方は3つ
 

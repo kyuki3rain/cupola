@@ -9,7 +9,7 @@
 | 段 | すること | 確かめるもの |
 |---|---|---|
 | 1. 触る | 捨てるプロトタイプを触り、要件とシナリオを合意する | 人の言葉の引用と、合意の印 |
-| 2. 組み込む | 合意したシナリオを読み、決まり（AEL）を書き直す | 合意と違わないか、頼まれていない変更が無いか、人の前の決定とぶつからないか |
+| 2. 組み込む | 合意したシナリオを読み、決まり（AEL）とモデル（Quint）を書き直す | 合意と違わないか、頼まれていない変更が無いか、人の前の決定とぶつからないか。決まりが破れる手順が無いか（Quintael） |
 | 3. 深掘りする | 空、重なり、失敗など、触らなかった場面を詰める | |
 | 4. 作り直す | プロトタイプを知らない AI が、テキストだけから作る | 決まりを使う全部の場所に、シナリオを確かめるテストがあり、流れて通ったか。別の AI が読んだか。わざと壊して落ちたか |
 | 5. 仕上げる | 本物を触り、細かい所を直してマージする | 人の「いいね、入れて」 |
@@ -18,7 +18,7 @@
 
 ## 使い始める
 
-要るもの: Node.js 22.18 以上、git、[AEL](https://ael.sh) 0.3.0（`curl -fsSL https://ael.sh | sh`。Quintael を入れたリポジトリで打てば、その中の AEL を使う）。
+要るもの: Node.js 26 以上、git、tar、macOS か Linux（glibc）。決まりとモデルを見る [Quintael](https://github.com/kyuki3rain/quintael) と Quint は一緒に入り、AEL は `cupola init` が入れる。
 
 ```sh
 git clone -b rebuild-0.5 https://github.com/kyuki3rain/cupola.git cupola-0.5
@@ -29,9 +29,9 @@ cd <リポジトリ>
 cupola init
 ```
 
-新しくする時は、`cupola-0.5` で `git pull && npm ci` を打つ。スキルも変わっていれば、使うリポジトリで `cupola init` をもう一度打つ（設定はそのまま残る）。外す時は `npm rm -g @kyuki3rain/cupola`。
+新しくする時は、`cupola-0.5` で `git pull && npm ci` を打つ。続けて、使うリポジトリで `cupola init` をもう一度打つ（設定はそのまま残り、スキルが新しくなる。直す所があれば言う）。外す時は `npm rm -g @kyuki3rain/cupola`。
 
-`init` が置くもの: `.cupola/config.yaml`（見るプロジェクトの一覧）、`.ael/`（モデルの置き場所）、スキル（`.claude/skills/cupola/`）、人の発言を記録するフック（`.claude/settings.json`）。`config.yaml` に、プロジェクトとテストのコマンド（報告を `$CUPOLA_REPORT` に書くもの）を書いてコミットし、Claude Code を開き直して「〜したい」と言えば始まる。
+`init` が置くもの: `.cupola/config.yaml`（見るプロジェクトの一覧）、`.ael/`（決まりの置き場所）、`.quintael/`（Quint のモデルの置き場所と設定）、スキル（`.claude/skills/` の `cupola` と `quintael*`）、人の発言を記録するフック（`.claude/settings.json`）。`config.yaml` に、プロジェクトとテストのコマンド（報告を `$CUPOLA_REPORT` に書くもの）を書いてコミットし、Claude Code を開き直して「〜したい」と言えば始まる。
 
 `npx cupola` とは打たない。npm にある同じ名前の別のパッケージが動く。
 
@@ -41,7 +41,7 @@ cupola init
 
 ```text
 shop-hub/
-├─ .ael/                 # モデル
+├─ .ael/                 # 決まり
 │  ├─ order/             # 注文。境界づけられたコンテキストごと
 │  │  ├─ model.k           # 決まり、それを使う場所、約束
 │  │  ├─ scenarios.k
@@ -50,6 +50,9 @@ shop-hub/
 │  ├─ mail/
 │  ├─ shipping/          # 共有する決まり
 │  └─ ext/               # シナリオと決定の型（init が置く）
+├─ .quintael/
+│  ├─ models/            # Quint のモデル。要るものだけ
+│  └─ bin/               # AEL。git に入れない
 ├─ .cupola/
 │  ├─ config.yaml
 │  ├─ cases/
@@ -59,13 +62,24 @@ shop-hub/
 └─ mailer/               # submodule
 ```
 
-監視塔のコミット一つに、モデルと、それに合う各プロジェクトの版が残る。`cupola merge` は、プロジェクトを先に入れ、入った版を監視塔に書いて、最後に監視塔を入れる。手元だけで入れた後に push する時も、プロジェクトが先（監視塔で `git push --recurse-submodules=on-demand`）。監視塔だけを取ってきたら `git submodule update --init`。Cupola を通さずにプロジェクトが進んだ時は、`git submodule update --remote <フォルダ>` をしてコミットすれば追いつく。次のエピックで一緒に進めてもよい。submodule にしたくなければ、`path: ../shop-web` のように外に置いてもよい。その時は、版は監視塔に残らない。
+監視塔のコミット一つに、モデルと、それに合う各プロジェクトの版が残る。`cupola merge` は、プロジェクトを先に入れ、入った版を監視塔に書いて、最後に監視塔を入れる。手元だけで入れた後に push する時も、プロジェクトが先（監視塔で `git push --recurse-submodules=on-demand`）。監視塔だけを取ってきたら `git submodule update --init`。Cupola を通さずにプロジェクトが進んだ時は、`git submodule update --remote <フォルダ>` をしてコミットすれば追いつく。次のエピックで一緒に進めてもよい。
 
-モデルが `.ael/` にあるのは、AEL がそこしか読まないため。[Quintael](https://github.com/kyuki3rain/quintael) も同じ所を読むので、監視塔に入れれば、同じモデルをそのまま使える（Quint のモデルの場所は、Quintael の設定のまま）。`config.yaml` のそのプロジェクトに `check: npx quintael check` と書けば、`quintael pin` を忘れたままマージされない（ワークツリーでも動くように、`setup` に `npx quintael init` を入れる）。AEL は submodule の中を読まないので、プロジェクトが submodule か外にある時だけ、Cupola は読む時にモデルとコードを一時フォルダに並べて見せる。その時に自分で `ael` を使うなら `cupola ael <引数>`（読むだけ）。プロジェクトが自分の `.ael/` を持っていても、Cupola は見ないし、触らない。
+プロジェクトが自分の `.ael/` を持っていても、Cupola は見ないし、触らない。
 
 Bessemer で作ったアプリは `by: bessemer` を付けて並べる。Cupola はテストを流すだけで、変えるのは Bessemer に任せる。
 
 `.ael/` の中は、平らに並べても、コンテキストのフォルダに分けてもよい。一つのリポジトリで前から `.ael/` を使っているなら、移すものは無い。いくつものプロジェクトに分けて置いていたなら、監視塔の `.ael/` に集め、`impl.symbol` と `impl.file` の道の頭にプロジェクトのフォルダを足し、重なった決まりとシナリオを一つにする。`cupola test --all` が足りない所を言う。
+
+## Quintael との分担
+
+決まり（AEL）とモデル（Quint）の管理と検証は、[Quintael](https://github.com/kyuki3rain/quintael) がする。Cupola は、それを使う開発の流れ（いつ人に聞くか、合意、テスト、マージ）を受け持つ。
+
+- **打つのは `cupola` だけでよい。** `cupola check` が `quintael check` と `quintael pin` を、`cupola merge` と `cupola test --all` が `quintael check` を、中で動かす。通らなければ、そこで止まる。
+- **使い方は Quintael のまま。** Cupola だけの書き方や設定は足していない。Cupola を外しても、同じリポジトリで `quintael check` が通り、Quintael も外せば、残るのは普通の AEL と Quint のファイル。リポジトリに Quintael が入っていれば（`node_modules`）、その版を使う。
+- **決まりには、モデルか、モデルにしない訳が要る。** `Invariant` が対象で、順番や同時の操作で変わるものだけを Quint にすればよい。
+- Quint を直に試す時は `cupola quintael <引数>`、AEL は `cupola ael <引数>`。後の方は、submodule の中のコードも見えるように、一時フォルダに並べて見せる（AEL は submodule の中を読まない。書いたものは残らない）。
+
+モデルからテストケースを作る `quintael generate` は、Cupola の流れでは使わない。使いたい時の説明は [Quintael の README](https://github.com/kyuki3rain/quintael#test-cases) にある。
 
 ## ケースと PR の置き場所
 
@@ -99,7 +113,7 @@ Notion、Jira、GitLab などは、約束に合うコマンドを書けば、そ
 
 ```sh
 npm ci
-npm test            # AEL が PATH に要る
+npm test            # AEL 0.3.0 が PATH に要る
 npm run typecheck
 ```
 
@@ -112,6 +126,7 @@ npm run typecheck
 | `src/proof.ts` | 別の AI に読ませる、わざと壊す |
 | `src/where.ts` | 決まりがどこにあるかを探す |
 | `src/ael.ts` | AEL から決まり、場所、シナリオ、テスト、決定を読む |
+| `src/quintael.ts` | Quintael を呼ぶ |
 | `src/adapters.ts` | ケースと PR の置き場所の約束、コマンドを動かす部品、GitHub |
 | `src/desks.ts` | 手元の置き場所と、設定から置き場所を選ぶ所 |
 | `src/words.ts` | 人の発言の記録 |

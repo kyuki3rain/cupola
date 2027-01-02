@@ -4,6 +4,8 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { spawnSync } from "node:child_process";
+import "./kit.ts";
 import { bodiesOf, partOf, prepare, readModel } from "../src/ael.ts";
 import { looseEdits } from "../src/proof.ts";
 import { markOf, movesOf, parseEpic, parseHandover, parseItem, type Scenario, withAgreement } from "../src/formats.ts";
@@ -16,6 +18,7 @@ const sample = (f: string) => readFileSync(new URL(`../shared/samples/${f}`, imp
 /** 見本のモデルを、本物の AEL で読む。 */
 const model = () => {
   const dir = mkdtempSync(join(tmpdir(), "cupola-sample-"));
+  spawnSync(process.env.QUINTAEL_AEL!, ["init", "--root", dir]);
   mkdirSync(join(dir, ".ael/order"), { recursive: true });
   for (const f of ["model.k", "scenarios.k", "tests.k", "decisions.k"]) copyFileSync(new URL(`../shared/samples/${f}`, import.meta.url), join(dir, ".ael/order", f));
   prepare(dir);

@@ -40,7 +40,7 @@ function atTest(timeout = "") {
     "tests.k": BINDS({ member_free: ['impl.symbol("member_free", "web/fee.test.mjs", "app::cart")'], guest_from_5000: ['impl.symbol("guest_from_5000", "web/fee.test.mjs", "app::cart")'] }),
   }));
   commit(web);
-  if (timeout) edit(tower, ".cupola/config.yaml", "path: ../web,", `path: ../web,${timeout}`);
+  if (timeout) edit(tower, ".cupola/config.yaml", "path: web,", `path: web,${timeout}`);
   commit(tower);
   const ok = (args: string[], input?: string) => {
     const r = cupola(tower, args, input);

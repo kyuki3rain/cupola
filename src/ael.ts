@@ -1,7 +1,7 @@
 /**
  * AEL の道具を動かして、決まり、場所、決定を読む。
- * モデルは監視塔の一番上の .ael/ にある。AEL は submodule の中も外のリポジトリも見ないので、
- * プロジェクトがそこにある時だけ、モデルとコードを git の外の一時フォルダに並べて見せる。
+ * モデルは監視塔の一番上の .ael/ にある。AEL は submodule の中を見ないので、
+ * その時だけ、モデルとコードを git の外の一時フォルダに並べて見せる。
  */
 import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +17,7 @@ export interface Rule {
   title: string;
   /** 決まりの文。題名、本文、補足。 */
   text: string;
-  /** シナリオのほかに、決まりに直につないだテストか、確かめない理由があるか。 */
+  /** シナリオのほかに、決まりに直につないだテストがあるか。Quint のモデルは、作ったものを見ないので数えない。 */
   covered: boolean;
   /** 書いてあるフォルダ（モデル）。 */
   owner: string;
@@ -86,15 +86,13 @@ const ENV = { AEL_NO_DAEMON: "1", NO_COLOR: "1" };
 function ael(dir: string, ...args: string[]) {
   return run(binary(), args, dir, ENV);
 }
-/** CUPOLA_AEL、Quintael が入れたもの、PATH の順に探す。 */
+/** Quintael が入れた AEL。自分で入れたものは、Quintael と同じ QUINTAEL_AEL で教える。 */
 export function binary(): string {
-  if (process.env.CUPOLA_AEL) return process.env.CUPOLA_AEL;
+  if (process.env.QUINTAEL_AEL) return process.env.QUINTAEL_AEL;
   const at = findUp(process.cwd(), ".quintael/bin");
   const put = at && readdirSync(join(at, ".quintael/bin")).find((f) => /^ael-[\d.]+$/.test(f));
-  if (put) return join(at, ".quintael/bin", put);
-  const hit = (process.env.PATH ?? "").split(":").find((p) => p && existsSync(join(p, "ael")));
-  if (hit) return join(hit, "ael");
-  throw new Stop("AEL が見つかりません。curl -fsSL https://ael.sh | sh で入れるか、CUPOLA_AEL で場所を教えてください");
+  if (!put) throw new Stop("AEL がまだ入っていません。監視塔で cupola init を打ってください");
+  return join(at, ".quintael/bin", put);
 }
 
 interface Key {
@@ -121,20 +119,15 @@ interface Match {
     subtype?: string;
     extra?: { by?: "人" | "AI"; words?: string; given?: string[]; when_?: string[]; then?: string[]; keeps?: Key[]; only?: Key[]; deep?: boolean };
   };
-  impl_binding?: { code?: Bind[]; verified_by?: Bind[]; unverified?: unknown[] };
+  impl_binding?: { code?: Bind[]; verified_by?: Bind[] };
 }
 
 export const MODELS = ".ael";
 /** シナリオと決定の型。 */
 const TYPES = ["decided.k", "scenario.k"];
-/** AEL を使えるようにし、型を今の版にする。 */
+/** 型を今の版にする。 */
 export function prepare(root: string): string[] {
   const made: string[] = [];
-  if (!existsSync(join(root, MODELS, "kcl.mod"))) {
-    const r = ael(root, "init", "--root", root);
-    if (r.code !== 0) throw new Stop(`ael init が失敗しました\n${(r.out + r.err).trim()}`);
-    made.push(`${MODELS}/`);
-  }
   mkdirSync(join(root, MODELS, "ext"), { recursive: true });
   for (const f of TYPES) {
     const [from, to] = [fileURLToPath(new URL(`../shared/${f}`, import.meta.url)), join(root, MODELS, "ext", f)];
@@ -224,7 +217,7 @@ export function readModel(tree: string): Model {
         kind,
         title: e.title,
         text: [e.title, e.statement, e.description ?? ""].join("\n").trim(),
-        covered: Boolean(b?.verified_by?.length || b?.unverified?.length),
+        covered: (b?.verified_by ?? []).some((v) => !/\.(qnt|k)$/.test(v.file ?? v.path ?? "")),
         owner,
       });
     else if (kind === "interface")

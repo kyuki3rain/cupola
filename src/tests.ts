@@ -267,8 +267,8 @@ export const shortOf = (ran: Ran[]) => failedIn(ran).slice(0, 5).map((r) => `${r
 
 // ---- 覚えておく
 
-/** AEL の記録。Quintael などが、中身が決まった後に書く。 */
-const PINS = ".ael/ael.pins";
+/** AEL の記録。中身が通った後に Quintael が書く。 */
+export const PINS = ".ael/ael.pins";
 /** 流した中身の印。エピックの文書だけの直しでは変わらない。`committed` は、コミットした中身だけで計算する。 */
 export function stateOf(tower: Tower, sides: Pick<Seen, "dir">[], committed = false): string {
   const hash = createHash("sha256");
