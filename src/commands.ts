@@ -7,8 +7,9 @@ import { caseDir, casesOf, type Desk, deskOf, hasLanded, isIn, isWithin, LOCAL, 
 import { doubled, type Look, epicFile, look, type Repo, reposOf, STAGES } from "./epic.ts";
 import { linesOf, markOf, parseHandover, type Scenario, isTouched, titleOf, withAgreement, withoutAgreement } from "./formats.ts";
 import { git, gitOk, run, shell, Stop, tail } from "./run.ts";
+import { contractGaps } from "./contracts.ts";
 import { askRead, mustBeWhole } from "./proof.ts";
-import { changeOf, digest, dutiesOf, type Reach, remember, runAll } from "./tests.ts";
+import { changeOf, digest, dutiesOf, remember, runAll } from "./tests.ts";
 import {
   addTree,
   branchOf,
@@ -45,7 +46,6 @@ projects:
     # test: node --test --test-reporter=junit --test-reporter-destination="$CUPOLA_REPORT"
     # timeout: 1800            # テストを待つ上限の秒数。書かなければ30分で、cupola break の時は前にかかった時間の5倍（短くても1分）
     # check: npx quintael check   # 決まりの検査。無ければ ael check
-    # sends: [mailer]          # テストで出したデータを渡す先のプロジェクト。両方のテストで同じデータを使う
     # pulls: local             # このプロジェクトだけ PR の置き場所が違う時
     # by: bessemer             # 自分の進め方を持つ道具で変えるプロジェクト。Cupola は見て、テストを流すだけ
 `;
@@ -368,6 +368,8 @@ ${l.epic.doesNot.map((i) => `- しない: ${i.text}`).join("\n")}
     const still = new Set(s.now.places.filter((p) => mine.some((d) => d.place === p.id)).flatMap((p) => p.rules));
     for (const r of s.now.rules.filter((r) => still.has(r.id) && !used.has(r.id))) say(`- 同じ場所の、変えない決まり ${r.id}: ${r.text.split("\n").slice(1).join(" ")}`);
     for (const d of s.now.decisions.filter((d) => d.rules.some((r) => used.has(r)) && !told.has(d.id))) say(`- 決定 [${d.by ?? "?"}] ${d.id}: ${d.statement}`);
+    for (const c of s.now.contracts.filter((c) => c.rules.some((r) => used.has(r) || still.has(r)) || JSON.stringify(c) !== JSON.stringify(s.before.contracts.find((x) => x.id === c.id))))
+      say(`- ほかとの約束 ${c.id}（${[c.gives ? "ここが受け持つ" : "", c.uses ? "ここが使う" : ""].filter(Boolean).join("、") || "外の相手"}）: ${c.text.split("\n").slice(1).join(" ")}${c.rules.length ? `（守る決まり: ${c.rules.join("、")}）` : ""}`);
     say("\n### 場所と、そこで確かめるシナリオ\n");
     for (const p of s.now.places.filter((p) => mine.some((d) => d.place === p.id))) {
       const here = duties.filter((d) => d.place === p.id);
@@ -444,13 +446,7 @@ export async function test(t: Tower, epic: string, say: Say): Promise<boolean> {
   mustBeWhole(t, epic);
   const l = look(t, epic);
   if (STAGES.indexOf(l.stage) < STAGES.indexOf("作り直す")) throw new Stop(report(l).join("\n"));
-  const reach: Reach = (name) => {
-    const side = l.sides.find((s) => s.project.name === name);
-    if (side) return { dir: side.dir, now: side.now, sends: side.project.sends ?? [], side };
-    const p = t.projects.find((p) => p.name === name);
-    return p && { dir: homeOf(t, p), now: readModel(homeOf(t, p)), sends: p.sends ?? [] };
-  };
-  const { ok, ms } = await runAll(l.sides, reach, true, logOf(t, epic), say);
+  const { ok, ms } = await runAll(l.sides, logOf(t, epic), say);
   remember(l.tower, epic, l.sides, ok, ms);
   const times = timesOf(t, epic);
   const of = shownOf(l);
@@ -467,16 +463,16 @@ export async function testAll(t: Tower, say: Say): Promise<boolean> {
     const dir = placeOf(t, t.here, project);
     return { project, dir, now: readModel(dir) };
   });
-  const reach: Reach = (name) => {
-    const s = sides.find((s) => s.project.name === name);
-    return s && { ...s, sends: s.project.sends ?? [] };
-  };
-  const { ok } = await runAll(sides, reach, false, logOf(t, "all"), say);
+  const { ok } = await runAll(sides, logOf(t, "all"), say);
+  const tell: string[] = [];
+  const gaps = contractGaps(sides, sides, new Set(sides.flatMap((s) => s.now.contracts.map((c) => c.id))), tell);
+  for (const x of gaps) say(`✗ ${x}`);
+  for (const x of tell) say(`・${x}`);
   for (const s of sides) {
     const bare = s.now.places.filter((p) => p.id.includes("::") && p.rules.length && !dutiesOf([s]).some((d) => d.place === p.id)).map((p) => p.id);
     if (bare.length) say(`・${s.project.name} の、決まりを使うのにシナリオの無い場所（何も確かめていません）: ${bare.join("、")}`);
   }
-  return ok;
+  return ok && gaps.length === 0;
 }
 
 // ---- 届ける

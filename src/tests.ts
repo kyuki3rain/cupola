@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { bodiesOf, labelOf, type Test, type Told } from "./ael.ts";
 import type { Side } from "./epic.ts";
-import { borrow, compare, filesIn, HANDOFFS, inboxOf, sayGaps, type Sent, take } from "./handoff.ts";
 import { git, lengthOf, run, shellFor, tail } from "./run.ts";
 import { forkOf, type Project, type Tower } from "./tower.ts";
 
@@ -176,8 +175,6 @@ export interface Outcome {
   ms: number;
   /** 報告が無ければ undefined。 */
   ran?: Ran[];
-  /** ほかのプロジェクトへ渡したデータ。 */
-  sent: Map<string, Sent>;
 }
 /** テストを待つ上限。設定に無ければ、`last`（前に通った時にかかった時間）の5倍で、短くても1分。前が無ければ30分。 */
 export const limitOf = (p: Project, last?: number) => (p.timeout ? p.timeout * 1000 : last === undefined ? 30 * 60_000 : Math.max(60_000, last * 5));
@@ -185,35 +182,27 @@ export const limitOf = (p: Project, last?: number) => (p.timeout ? p.timeout * 1
 export async function runTests(side: Pick<Runnable, "project" | "dir">, limit: number): Promise<Outcome> {
   const tmp = mkdtempSync(join(tmpdir(), "cupola-run-"));
   try {
-    const box = (to = "") => join(tmp, "sent", to);
-    const to = side.project.sends ?? [];
-    for (const t of to) mkdirSync(box(t), { recursive: true });
     mkdirSync(join(tmp, "out"));
     const from = performance.now();
-    const r = await shellFor(side.project.test!, side.dir, { CUPOLA_REPORT: join(tmp, "out/report"), ...(to.length ? { CUPOLA_SENT: box() } : {}) }, limit);
+    const r = await shellFor(side.project.test!, side.dir, { CUPOLA_REPORT: join(tmp, "out/report") }, limit);
     const ms = performance.now() - from;
-    const sent = new Map(to.map((t) => [t, filesIn(box(t))]));
     // 途中で止めた時の報告は、書きかけ。
     const reports = r.late ? [] : readdirSync(join(tmp, "out"), { recursive: true, encoding: "utf8", withFileTypes: true }).filter((f) => f.isFile()).map((f) => readFileSync(join(f.parentPath, f.name), "utf8"));
-    if (reports.length === 0) return { ...r, ms, sent };
+    if (reports.length === 0) return { ...r, ms };
     const ran = reports.flatMap(readReport);
     // 画面にも、落ちたテストの訳にも何も無ければ、報告の終わりを見せる（Go のビルドの失敗など）。
     const out = r.code !== 0 && !r.out && !ran.some((x) => x.status === "failed") ? reports.join("\n").trimEnd().split("\n").slice(-25).join("\n") : r.out;
-    return { ...r, out, ms, sent, ran };
+    return { ...r, out, ms, ran };
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 }
 
-/** 渡すデータの相手。`side` が無ければ、エピックの対象の外にいる。 */
-export type Reach = (name: string) => { dir: string; now: Runnable["now"]; sends: string[]; side?: Runnable } | undefined;
-
 /**
  * 全部のプロジェクトでテストを流し、場所ごとに、シナリオにつないだテストが通ったかを言う。
- * 渡すデータが変わっていれば、`takes` の時は受ける側の写しを新しくして流し直し、そうでなければ落とす。
  * 答えは、通ったかと、プロジェクトごとにかかった時間。
  */
-export async function runAll(sides: Runnable[], reach: Reach, takes: boolean, log: string, say: (line: string) => void): Promise<{ ok: boolean; ms: Record<string, number> }> {
+export async function runAll(sides: Runnable[], log: string, say: (line: string) => void): Promise<{ ok: boolean; ms: Record<string, number> }> {
   mkdirSync(dirname(log), { recursive: true });
   writeFileSync(log, "");
   let ok = true;
@@ -222,28 +211,7 @@ export async function runAll(sides: Runnable[], reach: Reach, takes: boolean, lo
     say(`✗ ${line}`);
   };
   const results = new Map<string, Outcome>();
-  const go = async (some: Iterable<Runnable>) => {
-    for (const side of some) if (side.project.test) results.set(side.project.name, await runTests(side, limitOf(side.project)));
-  };
-  await go(sides);
-  if (takes) {
-    // 受け取って流し直すと、その先へ渡すものも変わることがある。
-    for (let n = 0; n < sides.length; n++) {
-      const fresh = new Set<Runnable>();
-      for (const { project } of sides)
-        for (const [to, sent] of results.get(project.name)?.sent ?? []) {
-          const { side } = reach(to)!;
-          const gaps = side ? compare(sent, filesIn(inboxOf(side.dir, project.name))) : [];
-          // 落ちたテストは、書くはずのものを書いていないことがある。
-          if (!side || gaps.length === 0 || results.get(project.name)!.code !== 0) continue;
-          take(side.dir, project.name, gaps);
-          for (const g of sayGaps(gaps)) say(`・${project.name} から ${to} へ渡すデータを写しました: ${g}`);
-          fresh.add(side);
-        }
-      if (fresh.size === 0) break;
-      await go(fresh);
-    }
-  }
+  for (const side of sides) if (side.project.test) results.set(side.project.name, await runTests(side, limitOf(side.project)));
   for (const side of sides) {
     const name = side.project.name;
     const duties = dutiesOf([side]);
@@ -285,8 +253,6 @@ export async function runAll(sides: Runnable[], reach: Reach, takes: boolean, lo
       if (none.length + bad.length === 0) say(`✓ ${name} の ${place}: シナリオ ${here.length} 件`);
     }
   }
-  for (const side of sides) for (const x of sentGaps(side, results.get(side.project.name), reach)) fail(x);
-  if (takes && ok) for (const side of sides) for (const x of await unusedData(side, reach)) fail(x);
   if (!ok) say(`出力の全部: ${log}`);
   return { ok, ms: Object.fromEntries([...results].map(([name, r]) => [name, r.ms])) };
 }
@@ -299,46 +265,6 @@ const listOf = (down: Ran[]) =>
   `${down.slice(0, 10).map((r) => `\n    ${r.path.join(" / ")}${gistOf(r.message).slice(0, 3).map((l) => `\n      ${l}`).join("")}`).join("")}${down.length > 10 ? `\n    ほか ${down.length - 10} 件` : ""}`;
 /** 落ちたテストの名前と、訳の一行目。 */
 export const shortOf = (ran: Ran[]) => failedIn(ran).slice(0, 5).map((r) => `${r.path.at(-1)}${r.message.trim() ? `: ${gistOf(r.message)[0]?.trim()}` : ""}`);
-
-/** 渡すデータの足りない所。受ける側の写しと違うもの、同じシナリオが両方にあるのに渡していないもの、誰も使っていないもの。 */
-function sentGaps(side: Runnable, r: Outcome | undefined, reach: Reach): string[] {
-  const from = side.project.name;
-  const inbox = join(side.dir, HANDOFFS);
-  const silent = existsSync(inbox) ? readdirSync(inbox).filter((f) => !reach(f)?.sends.includes(from)) : [];
-  return [
-    ...silent.map((f) => `${from} に ${f} から渡されたデータ（${HANDOFFS}/${f}/）がありますが、.cupola/config.yaml の ${f} に sends: [${from}] が無いので、比べていません`),
-    ...[...(r?.sent ?? [])].flatMap(([to, sent]) => {
-    const { dir, now, side: there } = reach(to)!;
-    const shared = side.now.scenarios.filter((s) => now.scenarios.some((x) => x.id === s.id));
-    const none = shared.filter((s) => ![...sent.keys()].some((f) => f.startsWith(`${s.id}.`)));
-    const odd = compare(sent, filesIn(inboxOf(dir, from)));
-    const used = run("git", ["grep", "-lF", "--untracked", HANDOFFS, "--", ".", `:(exclude)${HANDOFFS}`, ":(exclude,glob)**/*.md", ":(exclude).ael", ":(exclude).cupola"], dir).code === 0;
-    return [
-      ...sayGaps(odd).map((g) => `${from} が ${to} へ渡すデータが、${to} のテストで使っている写し（${HANDOFFS}/${from}/）と違います。${g}${there ? "" : `。形を変えるなら、${to} もエピックの対象に足してください`}`),
-      ...(none.length ? [`${from} と ${to} の両方にあるシナリオなのに、${from} のテストが渡したデータを書いていません: ${none.map((s) => s.id).join("、")}（"$CUPOLA_SENT/${to}/<シナリオの id>.json" など）`] : []),
-      ...(sent.size && !used ? [`${to} のどのテストも、${HANDOFFS}/${from}/ のデータを使っていません`] : []),
-    ];
-  }),
-  ];
-}
-
-/** 写しを隠して受ける側を流し、それでも通るテストを探す。手で作ったデータで確かめている。 */
-async function unusedData(side: Runnable, reach: Reach): Promise<string[]> {
-  const inbox = join(side.dir, HANDOFFS);
-  if (!existsSync(inbox) || !side.project.test) return [];
-  const bodies = bodiesOf(side.dir, side.now.scenarios);
-  const gaps: string[] = [];
-  for (const from of readdirSync(inbox)) {
-    const data = filesIn(inboxOf(side.dir, from));
-    const theirs = reach(from)?.now.scenarios ?? [];
-    const duties = dutiesOf([side]).filter((d) => theirs.some((s) => s.id === d.scenario.id) && [...data.keys()].some((f) => f.startsWith(`${d.scenario.id}.`)));
-    if (duties.length === 0) continue;
-    const ran = (await borrow(side.dir, from, [...data].map(([file, was]) => ({ file, was })), () => runTests(side, limitOf(side.project)))).ran ?? [];
-    const idle = duties.filter((d) => d.tests.every((t) => verdict(t, bodies(t)?.body ?? "", ran) === undefined)).map((d) => d.scenario.id);
-    if (idle.length) gaps.push(`${side.project.name} のテストが、${HANDOFFS}/${from}/ のデータが無くても通ります。手で作ったデータではなく、このデータを入力にしてください: ${[...new Set(idle)].join("、")}`);
-  }
-  return gaps;
-}
 
 // ---- 覚えておく
 

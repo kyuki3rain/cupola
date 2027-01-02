@@ -43,7 +43,7 @@ test("人の決定は、文が同じでも AI の決定に書き換えられな�
   const stopped = /人の決定 member_any「[^」]+」（「金額は関係なし」）を変えています/;
   assert.match(after(toAI), stopped);
   assert.match(after(toAI, "## 決めたこと\n\n- [AI] 会員は、いくら買っても送料を無料にする。 （理由: 分かりやすい） → member_any\n\n"), stopped);
-  assert.match(after(toAI, "", "かからない"), /決まりかシナリオが変わっています/);
+  assert.match(after(toAI, "", "かからない"), /決まり、シナリオ、約束のどれかが変わっています/);
   assert.match(
     after((web) => {
       toAI(web);

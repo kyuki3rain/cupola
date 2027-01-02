@@ -6,11 +6,10 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bodiesOf, codeOf, isAbout, labelOf, partOf, type Test } from "./ael.ts";
-import { borrow, compare, dataOf, filesIn, inboxOf, isMore } from "./handoff.ts";
 import { changedFiles, type Look, type Side } from "./epic.ts";
 import { linesOf, textOf } from "./formats.ts";
 import { git, gitOk, lengthOf, run, Stop } from "./run.ts";
-import { digest, type Duty, dutiesOf, lastRun, limitOf, type Ran, runTests, shortOf, spentOn, verdict } from "./tests.ts";
+import { digest, type Duty, dutiesOf, lastRun, limitOf, runTests, shortOf, spentOn, verdict } from "./tests.ts";
 import type { Tower } from "./tower.ts";
 
 type Say = (line: string) => void;
@@ -25,8 +24,6 @@ interface Pair {
   /** テストのファイル全体の印。補助の関数が変わったのに気づくため。 */
   file: string;
   at?: { file: string; from: number; body: string };
-  /** 入力にする、ほかのプロジェクトから渡されたデータ。 */
-  data: string[];
 }
 interface Break {
   project: string;
@@ -64,8 +61,6 @@ function pairsOf(sides: Side[], all = false): Pair[] {
     const ids = [...new Set([...side.now.scenarios, ...side.before.scenarios].map((s) => s.id))];
     const bodies = bodiesOf(side.dir, side.now.scenarios, ids);
     const files = new Set(changedFiles(side));
-    // 渡すデータに項目が増えただけなら、前からのシナリオは見直さない。
-    const moved = (f: string) => files.has(f) && !isMore(Buffer.from(run("git", ["show", `${side.fork}:./${f}`], side.dir).out), readFileSync(join(side.dir, f)));
     const olds = new Map([...files].map((f) => [f, run("git", ["show", `${side.fork}:./${f}`], side.dir).out]));
     return dutiesOf([side]).flatMap((duty) => {
       const was = side.before.scenarios.find((s) => s.id === duty.scenario.id);
@@ -73,15 +68,14 @@ function pairsOf(sides: Side[], all = false): Pair[] {
         const old = was && textOf(was) === textOf(duty.scenario) && was.tests.some((t) => labelOf(t) === labelOf(test) && t.place === duty.place);
         const at = bodies(test);
         const file = at?.file ?? test.file;
-        const data = dataOf(side.dir, duty.scenario.id);
         const past = at?.rest !== undefined && files.has(file) ? partOf(olds.get(file)!, test.title!, ids) : undefined;
         const loop = at?.rest !== undefined && files.has(file) && !looped.has(`${file} ${duty.place}`) && past?.rest !== at.rest;
         if (loop) looped.add(`${file} ${duty.place}`);
         const same = () => !loop && at && (at.rest === undefined ? olds.get(file)!.includes(at.body) : past?.body === at.body);
-        if (old && !data.some(moved) && (!files.has(file) || (!all && same()))) return [];
+        if (old && (!files.has(file) || (!all && same()))) return [];
         const whole = join(side.dir, at?.file ?? test.file);
-        const mark = digest(textOf(duty.scenario), at?.body ?? "", ...(loop ? [at!.rest!] : []), ...data.map((f) => readFileSync(join(side.dir, f), "utf8")));
-        return [{ side, duty, test, mark, file: existsSync(whole) ? digest(readFileSync(whole, "utf8")) : "", data, key: `${side.project.name} ${duty.scenario.id} ${duty.place} ${labelOf(test)}`, ...(at ? { at } : {}) }];
+        const mark = digest(textOf(duty.scenario), at?.body ?? "", ...(loop ? [at!.rest!] : []));
+        return [{ side, duty, test, mark, file: existsSync(whole) ? digest(readFileSync(whole, "utf8")) : "", key: `${side.project.name} ${duty.scenario.id} ${duty.place} ${labelOf(test)}`, ...(at ? { at } : {}) }];
       });
     });
   });
@@ -126,7 +120,7 @@ export function askRead(t: Tower, l: Look, all: boolean, guide: string, say: Say
     for (const r of new Map(mine.flatMap((x) => x.side.now.rules.filter((r) => x.duty.scenario.keeps.includes(r.id))).map((r) => [r.id, r])).values()) say(`  守る決まり ${r.id}: ${r.text.split("\n").slice(1).join(" ")}\n`);
     for (const x of mine) {
       const place = x.side.now.places.find((o) => o.id === x.duty.place)!;
-      say(`${pairs.indexOf(x) + 1}. ${x.duty.place}「${place.title}」 ← ${x.at ? `${x.side.project.name}/${x.at.file}:${x.at.from}` : "見つかりません"} ${labelOf(x.test)}${x.data.length ? `（入力: ${x.data.join("、")}）` : ""}`);
+      say(`${pairs.indexOf(x) + 1}. ${x.duty.place}「${place.title}」 ← ${x.at ? `${x.side.project.name}/${x.at.file}:${x.at.from}` : "見つかりません"} ${labelOf(x.test)}`);
     }
   }
 }
@@ -217,39 +211,23 @@ export function stillBroken(t: Tower, epic: string): string | undefined {
 
 /** 今の壊した中身でテストを流し、つないだテストが落ちたかを見る。最後まで流れず、どちらとも言えなければ `caught` は無い。 */
 async function tryBreak(l: Look, side: Side, pairs: Pair[], place: string, say: Say): Promise<{ caught?: boolean; hit: string[]; fell: Record<string, string> }> {
-  const go = async (side: Side) => {
-    const limit = limitOf(side.project, spentOn(l.tower, l.name, side.project.name));
-    say(`${side.project.name} のテストを流しています（上限 ${lengthOf(limit)}）`);
-    const r = await runTests(side, limit);
-    if (r.late) say(`✗ 時間切れ: ${side.project.name} のテストが ${lengthOf(limit)}たっても終わらないので、止めました。落ちたとも見逃したとも数えません。壊したせいで終わらないなら、終わる壊し方に変えてください。もっとかかるテストなら、.cupola/config.yaml の ${side.project.name} に timeout: <秒> を書いてください`);
-    return r;
-  };
-  const r = await go(side);
-  if (r.late) return { hit: [], fell: {} };
+  const name = side.project.name;
+  const limit = limitOf(side.project, spentOn(l.tower, l.name, name));
+  say(`${name} のテストを流しています（上限 ${lengthOf(limit)}）`);
+  const r = await runTests(side, limit);
+  if (r.late) {
+    say(`✗ 時間切れ: ${name} のテストが ${lengthOf(limit)}たっても終わらないので、止めました。落ちたとも見逃したとも数えません。壊したせいで終わらないなら、終わる壊し方に変えてください。もっとかかるテストなら、.cupola/config.yaml の ${name} に timeout: <秒> を書いてください`);
+    return { hit: [], fell: {} };
+  }
   const ran = r.ran ?? [];
   if (!ran.some((x) => x.status === "passed"))
     throw new Stop(`通ったテストが一つもありません。動かなくなる壊し方（文法の間違いなど）では、何も分かりません\n${r.out.split("\n").slice(-12).join("\n")}`);
-  const downIn = (side: Side, ran: Ran[]) => {
-    const bodies = bodiesOf(side.dir, side.now.scenarios);
-    return dutiesOf([side]).flatMap((d) => d.tests.filter((x) => verdict(x, bodies(x)?.body ?? "", ran)?.kind === "failed").map((x) => ({ d, x })));
-  };
-  const down = downIn(side, ran);
-  // 自分のテストは通っても、渡すデータを受け取る側が落ちることがある。
-  const far: string[] = [];
-  let late = false;
-  for (const [to, sent] of down.some(({ d }) => d.place === place) ? [] : r.sent) {
-    const there = l.sides.find((s) => s.project.name === to);
-    const gaps = there ? compare(sent, filesIn(inboxOf(there.dir, side.project.name))).filter((g) => g.is) : [];
-    if (!there || gaps.length === 0) continue;
-    const got = await borrow(there.dir, side.project.name, gaps, () => go(there));
-    late ||= got.late;
-    const theirs = downIn(there, got.ran ?? []);
-    down.push(...theirs);
-    if (theirs.length) far.push(`${to} の ${some([...new Set(theirs.map(({ d }) => d.scenario.id))])}`);
-  }
+  const bodies = bodiesOf(side.dir, side.now.scenarios);
+  const ends = dutiesOf([side]).flatMap((d) => d.tests.map((x) => ({ d, x, kind: verdict(x, bodies(x)?.body ?? "", ran)?.kind })));
+  const down = ends.filter((e) => e.kind === "failed");
   const fell: Record<string, string> = {};
   for (const { d, x } of down) {
-    const pair = pairs.find((o) => o.side.project.name === d.side.project.name && o.duty.scenario.id === d.scenario.id && o.duty.place === d.place && labelOf(o.test) === labelOf(x));
+    const pair = pairs.find((o) => o.side.project.name === name && o.duty.scenario.id === d.scenario.id && o.duty.place === d.place && labelOf(o.test) === labelOf(x));
     if (!pair) continue;
     fell[pair.key] = pair.mark;
   }
@@ -257,13 +235,12 @@ async function tryBreak(l: Look, side: Side, pairs: Pair[], place: string, say: 
   const there = [...new Set(down.filter(({ d }) => d.place !== place).map(({ d }) => `${d.scenario.id}（${d.place}）`))];
   const others = shortOf(ran);
   const also = others.length ? `（ほかで落ちたテスト: ${others.join("、")}）` : "";
-  const caught = here.length + far.length > 0;
-  const bodies = bodiesOf(side.dir, side.now.scenarios);
-  const cut = caught ? [] : dutiesOf([side]).filter((d) => d.place === place && d.tests.some((x) => verdict(x, bodies(x)?.body ?? "", ran)?.kind === "none")).map((d) => d.scenario.id);
+  const caught = here.length > 0;
+  const cut = caught ? [] : ends.filter((e) => e.d.place === place && e.kind === "none").map((e) => e.d.scenario.id);
   if (cut.length) say(`✗ ${place} につないだテストが、最後まで流れませんでした: ${some([...new Set(cut)])}${also}。落ちたとも見逃したとも数えません。壊したせいでテストのファイルごと止まったなら、そうならない壊し方に変えてください`);
-  else if (!late) say(here.length ? `✓ ${place} のテストが落ちました: ${some(here)}` : far.length ? `✓ ${place} のテストは通りますが、渡したデータで落ちました: ${far.join("、")}` : `✗ ${place} につないだテストは、どれも落ちません${also}`);
+  else say(caught ? `✓ ${place} のテストが落ちました: ${some(here)}` : `✗ ${place} につないだテストは、どれも落ちません${also}`);
   if (there.length) say(`  ほかの場所でも（その場所の分に数えます）: ${some(there)}`);
-  return { ...(cut.length || (late && !caught) ? {} : { caught }), hit: Object.keys(fell), fell };
+  return { ...(cut.length ? {} : { caught }), hit: Object.keys(fell), fell };
 }
 
 /** 壊した所が残っている間は、試しても流しても、何も分からない。 */

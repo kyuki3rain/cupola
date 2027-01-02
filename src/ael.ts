@@ -45,13 +45,26 @@ export interface Test {
 export interface Told extends Scenario {
   tests: Test[];
 }
+/** ほかのプロジェクトや外との約束。AEL の Interface と、Component の implements / consumes。 */
+export interface Contract {
+  id: string;
+  /** 約束の文。題名、本文、補足、届け方など。 */
+  text: string;
+  /** どのやり取りでも守る決まり。渡すデータの中身もここ。 */
+  rules: string[];
+  gives: boolean;
+  uses: boolean;
+  /** 受け持つ、使うと書いた、リポジトリの外の相手（external の Component）の id。 */
+  outside: { gives: string[]; uses: string[] };
+}
 export interface Model {
+  contracts: Contract[];
   scenarios: Told[];
   rules: Rule[];
   places: Place[];
   decisions: Decision[];
 }
-export const EMPTY: Model = { rules: [], places: [], decisions: [], scenarios: [] };
+export const EMPTY: Model = { contracts: [], rules: [], places: [], decisions: [], scenarios: [] };
 
 const ENV = { AEL_NO_DAEMON: "1", NO_COLOR: "1" };
 export function ael(dir: string, ...args: string[]) {
@@ -108,7 +121,9 @@ export function readModel(dir: string): Model {
   // 書き方の間違いがあると、AEL は成功と言いながら、中身を空で返す。
   const { matches: all, compile_errors: broken = [] } = JSON.parse(r.out) as { matches: Match[]; compile_errors?: string[] };
   if (broken.length) throw new Stop(`.ael を読めません（${dir}）\n${broken.join("\n")}`);
-  const model: Model = { rules: [], places: [], decisions: [], scenarios: [] };
+  const model: Model = { contracts: [], rules: [], places: [], decisions: [], scenarios: [] };
+  const parts = all.filter((m) => m.entity.key.kind === "component").map((m) => ({ id: m.entity.key.id, ...m.entity.body.Component }) as { id: string; external?: boolean; implements?: Key[]; consumes?: Key[] });
+  const on = (name: "implements" | "consumes", id: string, external: boolean) => parts.filter((c) => Boolean(c.external) === external && c[name]?.some((k) => k.id === id)).map((c) => c.id);
   for (const { entity: e, impl_binding: b } of all) {
     const body = Object.values(e.body)[0] ?? {};
     const refs = (...names: string[]) => names.flatMap((n) => ((body[n] as Key[] | undefined) ?? []).map((k) => k.id));
@@ -120,6 +135,15 @@ export function readModel(dir: string): Model {
         title: e.title,
         text: [e.title, e.statement, e.description ?? ""].join("\n").trim(),
         covered: Boolean(b?.verified_by?.length || b?.unverified?.length),
+      });
+    else if (kind === "interface")
+      model.contracts.push({
+        id,
+        text: [e.title, e.statement, e.description, body.mechanism, body.delivery, body.compatibility].filter(Boolean).join("\n"),
+        rules: refs("preserves").sort(),
+        gives: on("implements", id, false).length > 0,
+        uses: on("consumes", id, false).length > 0,
+        outside: { gives: on("implements", id, true), uses: on("consumes", id, true) },
       });
     else if (kind === "constraint" && e.subtype === "scenario")
       model.scenarios.push({

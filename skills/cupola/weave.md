@@ -2,19 +2,20 @@
 
 合意したシナリオ（`プロトタイプ: 作らない` なら、頼まれた言葉から先に書いたシナリオと引き継ぎテキスト。書き方は [touch.md](touch.md) の「残す」）を読み、AEL（`.ael/`）の決まりを、**その要求が最初からあったもの**として書き直す。エピックのワークツリーでする。まだ製品のコードは書かない。
 
-AEL の書き方は `ael doc authoring` と `ael doc Requirement Invariant Operation Decision impl.Bind` で引く。覚えで書かない。
+AEL の書き方は `ael doc authoring` と `ael doc Requirement Invariant Operation Interface Component Decision impl.Bind` で引く。覚えで書かない。
 
 | 書くもの | AEL |
 |---|---|
 | 決まり | `Requirement`。いつでも成り立つものは `Invariant` |
 | 決まりを使う場所 | `Operation` の `satisfies` / `preserves`。`impl.Bind` の `code` でコードにつなぐ |
+| ほかとの約束 | `Interface` と、`Component` の `implements` / `consumes` |
 | 決定 | `decided.Decided`（[formats.md](formats.md)） |
 
 AEL が構文を読めるのは Rust、C、TypeScript / JavaScript、Go、Python。ほかの言語は `impl.symbol` が効かないので、`impl.file` でファイルごとつなぐ。
 
 `ael check` を直に打つと、コミットの前は `spec/readonly` で「人に聞け」と出る。`cupola check` に従えばよい。
 
-プロジェクトの間で渡すデータ（注文の JSON など）があるなら、`.cupola/config.yaml` の渡す側に `sends: [受ける側]` と書く。両方に置いたシナリオの一つずつで、同じデータを両方のテストが使うようになる（[formats.md](formats.md) の「渡すデータ」）。形を変えるなら、両方のプロジェクトを対象にする。
+**別のプロジェクトや外のサービスとやり取りするなら、約束を書く**（[formats.md](formats.md) の「プロジェクトの間の約束」）。約束は `Interface`。受け持つ側の `Component` に `implements`、使う側に `consumes`、両方に同じ id と同じ文の `Interface` を置く。渡すものの中身（項目の名前、形、無い時どうするか）は、約束の `preserves` に `Invariant` で書く。今回触る項目だけでよく、前からのつながりは、次にそこを変える時に書く。相手のいない約束と文の違う約束は、`cupola check` が見つける。
 
 ## 組み込む
 
@@ -30,7 +31,7 @@ AEL が構文を読めるのは Rust、C、TypeScript / JavaScript、Go、Python
    - 決定の文は、これだけを読んで分かるように。「今まで通り」と書かず、今の中身を書く。
    - 一つの決まりが二つの操作（しまう、戻す）に効くなら、両方の向きのシナリオがあるかを見る。
 5. **`cupola weave` で、新しい決定を `.ael/decisions.k` へ写す。**同じ決定が要らないプロジェクトにも入ったら消してよい。前からある決定を変える時は、AEL を手で直す。文は引き継ぎテキストと同じにする。
-6. `cupola check`。別のプロジェクトも同じ決まりを使っていると言われたら、対象に足して、そこの `.ael/` も同じ文にする。
+6. `cupola check`。別のプロジェクトも同じ決まりか約束を使っていると言われたら、対象に足して、そこの `.ael/` も同じ文にする。
 
 組み込めない（シナリオどうしが両立しない、守れない約束になる）と分かったら、触る所に戻り、その場面だけを見せて聞く。
 

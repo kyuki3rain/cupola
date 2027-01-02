@@ -16,8 +16,6 @@ export interface Project {
   timeout?: number;
   /** 決まりの検査。無ければ ael check。 */
   check?: string;
-  /** テストで出したデータを渡す先のプロジェクト。 */
-  sends?: string[];
   /** このプロジェクトを変える、ほかの道具の名前（bessemer など）。Cupola は見て流すだけで、エピックの対象にしない。 */
   by?: string;
   /** PR の置き場所。書かなければ、監視塔と同じ。 */
@@ -62,9 +60,6 @@ export function openTower(cwd: string): Tower {
     if (p?.timeout !== undefined && !(Number(p.timeout) > 0 && Number(p.timeout) <= 86_400)) throw new Stop(`${name} の timeout は、秒数（長くても1日の 86400）にしてください（.cupola/config.yaml）`);
     return { base, ...p, name, path: p?.path ?? "." };
   });
-  for (const p of projects)
-    for (const to of p.sends ?? [])
-      if (to === p.name || !projects.some((x) => x.name === to)) throw new Stop(`${p.name} の sends の「${to}」は、ほかのプロジェクトの名前ではありません（.cupola/config.yaml）`);
   if (projects.length === 0) throw new Stop(".cupola/config.yaml の projects が空です");
   return { root, here, store: join(common, "cupola"), base, cases: y?.cases ?? "local", pulls: y?.pulls ?? "local", projects };
 }

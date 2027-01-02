@@ -114,27 +114,45 @@ Cupola は、プロジェクトのテストのコマンドを、環境変数 `CU
 <testcase name="空いている備品を借りたら、どうなるか" classname="examples/1-lend.json" file="examples/1-lend.json"/>
 ```
 
-## 渡すデータ
+## プロジェクトの間の約束（AEL）
 
-プロジェクトの間で渡すデータ（API の中身、ファイル、キューなど）は、渡す側のテストで本当に出たものを、受ける側のテストの入力に使う。片方だけ形を変えると、両方のテストが通っていても分かる。
+プロジェクトの間のつながり（API、ファイル、キューなど）は、AEL の `Interface` で書く。Cupola は全部のプロジェクトのモデルを並べて突き合わせる。コード、テスト、データは見ない。
 
-1. `.cupola/config.yaml` の渡す側に、`sends: [mailer]` と書く。返事も渡すものなら、受ける側にも `sends` を書く。
-2. 渡す側のテストは、製品が出したものを、そのまま `$CUPOLA_SENT/<受ける側>/<シナリオの id>.<拡張子>` に書く。環境変数が無ければ書かない。
-3. 受ける側のテストは、`handoffs/<渡す側>/` にある同じ名前のファイルを読んで、入力にする。このファイルはコミットするので、受ける側だけの CI でも流れる。
-4. `cupola test` が二つを比べる。エピックの対象なら、新しいデータを写して受ける側を流し直す。対象の外か `--all` なら、違いを出して落とす。最初の写しも、両方を対象にしたエピックの `cupola test` が作る。
+- 両方のプロジェクトの `.ael/` に、同じ id と同じ文の `Interface` を置く。受け持つ側は、プロジェクトの `Component` に `implements`、使う側は `consumes` と書く。呼ぶ、呼ばれるがあれば、呼ばれる側が受け持つ。ファイルやキューに置くだけなら、置く側が受け持つ。
+- `mechanism` は、呼び出しなら `api`、ファイルや保存したデータなら `format`、キューや流れなら `stream`。
+- 渡すものの中身は、`Invariant` にして、`Interface` の `preserves` に書く。項目の名前、形、無い時どうするかを、文だけで分かるように書く。
+- その `Invariant` を、両方の場所の `preserves` と、両方に置いたシナリオの `keeps` にも書く。片方でしか起きない場面のシナリオには、`only` に場所を書く。約束の通りに作ってあるかは、それぞれのプロジェクトの中で、いつものテストが見る。
+- 監視塔の外の相手（決済のサービス、公開した API を使う人、`by:` を付けたプロジェクト）は、`external = True` の `Component` に `implements` か `consumes` を書く。相手のモデルは要らない。
 
-```ts
-const order = placeOrder(user);
-if (process.env.CUPOLA_SENT) writeFileSync(`${process.env.CUPOLA_SENT}/mailer/gift_costs_300.json`, JSON.stringify(order));
+```kcl
+ael.Component("web") {
+    title = "web"
+    statement = "買い物の画面と注文。"
+    consumes = [ref.interface("order_mail")]
+}
+ael.Interface("order_mail") {
+    title = "注文の知らせ"
+    statement = "注文を渡すと、確認メールを送る。"
+    mechanism = "api"
+    preserves = [ref.invariant("order_data")]
+}
+ael.Invariant("order_data") {
+    title = "注文のデータ"
+    statement = "注文は、合計 total と送料 fee を、円の整数で必ず持つ。ギフト包装の代金 gift は、付けた時だけ持つ。"
+    scope = [ref.interface("order_mail")]
+}
 ```
-```python
-order = json.load(open("handoffs/web/gift_costs_300.json"))
-assert "ギフト包装 300円" in render(order)
-```
 
-- 比べるのは、ファイルの中身がそのまま同じか。形の決まり（スキーマ）は書かない。言語や渡し方を問わない。
-- 同じシナリオが両方のプロジェクトにあるのに、そのデータを渡していなければ、足りない所として出す。
-- 流すたびに変わる値（時刻、乱数の id）は、渡す側のテストで固定する。
+| 見つけるもの | どうなるか |
+|---|---|
+| 使うと書いた約束を、どこも受け持っていない（書き忘れ、別の id） | 止まる |
+| 同じ約束の文か、守る決まりの文が違う | 止まる |
+| 約束の決まりを使う場所か、確かめるシナリオが、片方のプロジェクトに無い | 止まる |
+| 受け持つと書いた約束を、どこも使っていない | 知らせる |
+| 約束はあるのに、受け持つとも使うとも書いていない | 知らせる |
+| 二つのプロジェクトの約束に、守る決まりが無い | 知らせる |
+
+見るのは `cupola check` と `cupola test --all`。`check` が止めるのは、そのエピックで変えた約束だけで、ほかは知らせる。プロジェクトが一つなら、何も見ない。どちらのモデルにも約束が無いつながりは、分からない。
 
 ## 決まりと場所（AEL）
 

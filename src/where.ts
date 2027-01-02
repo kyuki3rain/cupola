@@ -1,7 +1,6 @@
 /** 決まりや言葉が、どこにあるかを探す。推論はせず、値と名前で拾う。 */
 import { existsSync } from "node:fs";
 import { codeOf, EMPTY, type Model, readModel, type Rule } from "./ael.ts";
-import { HANDOFFS } from "./handoff.ts";
 import { linesOf } from "./formats.ts";
 import { run } from "./run.ts";
 import { isOpen, openEpics, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
@@ -64,7 +63,7 @@ function likesOf(dir: string, bodies: string[], loose: (hits: Hit[]) => Hit[]): 
   return kept.slice(0, 5);
 }
 
-const SKIP = [".cupola", ".ael", ".claude", ".agents", ".quintael", HANDOFFS, "*.lock", "*-lock.*", "go.sum"];
+const SKIP = [".cupola", ".ael", ".claude", ".agents", ".quintael", "*.lock", "*-lock.*", "go.sum"];
 /** git grep なので、git が見ているファイル（と、まだ足していないファイル）だけを探す。 */
 export function search(dir: string, clues: Clue[]): Hit[] {
   if (clues.length === 0) return [];
@@ -120,6 +119,12 @@ export function where(tower: Tower, words: string[]): string[] {
   }
   for (const w of words.filter((w) => !ids.includes(w)))
     for (const l of new Set(seen.flatMap((s) => s.model.rules).filter((r) => r.text.includes(w)).map((r) => `決まり ${r.id}: ${r.text.split("\n").slice(1).join(" ")}`))) out.push(l);
+  const contracts = Map.groupBy(seen.flatMap((s) => s.model.contracts.map((c) => ({ ...c, name: s.project.name }))), (c) => c.id);
+  for (const [id, cs] of contracts)
+    if (words.includes(id) || cs.some((c) => c.rules.some((r) => ids.includes(r)) || words.some((w) => c.text.includes(w)))) {
+      const who = (key: "gives" | "uses") => cs.filter((c) => c[key]).map((c) => c.name).join("、") || "なし";
+      out.push(`約束 ${id}: ${cs[0]!.text.split("\n").slice(1).join(" ")}（受け持つ: ${who("gives")}、使う: ${who("uses")}${cs.some((c) => c.outside.gives.length + c.outside.uses.length) ? "、外の相手あり" : ""}）`);
+    }
   for (const s of seen) {
     const here = s.model.places.filter((p) => p.rules.some((r) => ids.includes(r)));
     const { found, lost } = codeOf(s.dir, here.map((p) => p.id));

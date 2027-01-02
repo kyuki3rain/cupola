@@ -5,6 +5,7 @@ import { checkModel, codeOf, labelOf, type Decision, EMPTY, type Model, readMode
 import { isIn } from "./desks.ts";
 import { type Epic, type Handover, isTouched, type Item, markOf, type Move, movesOf, parseEpic, parseHandover, plain, textOf } from "./formats.ts";
 import { git, gitOk, run, Stop } from "./run.ts";
+import { contractGaps } from "./contracts.ts";
 import { proofGaps, proofTells, stillBroken } from "./proof.ts";
 import { dutiesOf, lastRun } from "./tests.ts";
 import { branchOf, forkOf, homeOf, isOpen, isOurs, notOurs, openTower, placeOf, type Project, type Tower, treeOf } from "./tower.ts";
@@ -128,14 +129,15 @@ export function look(t: Tower, name: string): Look {
       ...scenarioGaps(sides, moves),
       ...ruleGaps(sides),
       ...elsewhere(t, sides, moves, tell),
+      ...between({ ...t, projects: tower.projects }, sides, tell),
       ...decisionGaps(h!, t, sides, tell),
     ];
     if (woven.length) return result("組み込む", woven);
     if (h!.corners.length === 0)
       return result("深掘りする", ["触らなかった場面（空、重なり、失敗など）を「深掘り」に書いてください"]);
   } else {
-    if (moves.length || sides.some((s) => changedRules(s).length || changedDecisions(s).length))
-      return result("組み込む", ["決まりかシナリオが変わっています。epic.md を「モデル: かかる」にして、合意から通してください"]);
+    if (moves.length || sides.some((s) => changedRules(s).length || changedDecisions(s).length || changedContracts(s).length))
+      return result("組み込む", ["決まり、シナリオ、約束のどれかが変わっています。epic.md を「モデル: かかる」にして、合意から通してください"]);
     for (const s of sides) for (const l of touchedPlaces(s)) tell.push(l);
   }
 
@@ -320,6 +322,20 @@ function elsewhere(t: Tower, sides: Side[], moves: Move[], tell: string[]): stri
     }
     return both.map((x) => `変えた${x} を ${p.name} も使っています。epic.md の「- 対象:」に ${p.name} を足し、cupola epic でもう一度開いてください`);
   });
+}
+
+/** 約束の文と、守る決まりの文。 */
+const contractOf = (m: Model, id: string) => JSON.stringify([m.contracts.find((c) => c.id === id), m.contracts.find((c) => c.id === id)?.rules.map((r) => m.rules.find((x) => x.id === r)?.text)]);
+const changedContracts = (s: Side) => [...new Set([...s.now.contracts, ...s.before.contracts].map((c) => c.id))].filter((id) => contractOf(s.now, id) !== contractOf(s.before, id));
+/** 約束を、監視塔の全部と突き合わせる。止めるのは、このエピックで変えた約束だけ。ほかは知らせる。 */
+function between(t: Tower, sides: Side[], tell: string[]): string[] {
+  const ids = new Set(sides.flatMap((s) => s.now.contracts.map((c) => c.id)));
+  const changed = new Set(sides.flatMap(changedContracts));
+  if (ids.size + changed.size === 0) return [];
+  const others = t.projects.filter((p) => !sides.some((s) => s.project.name === p.name)).map((project) => ({ project, now: readModel(homeOf(t, project)) }));
+  const all = [...sides, ...others];
+  tell.push(...contractGaps(all, sides, new Set([...ids].filter((id) => !changed.has(id))), tell));
+  return contractGaps(all, sides, changed, tell);
 }
 
 /** どのプロジェクトにも同じ決定があるので、一度だけ言う。 */

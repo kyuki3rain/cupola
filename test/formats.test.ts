@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { bodiesOf, readModel, partOf } from "../src/ael.ts";
-import { compare, isMore, sayGap } from "../src/handoff.ts";
 import { looseEdits } from "../src/proof.ts";
 import { markOf, movesOf, parseEpic, parseHandover, parseItem, type Scenario, withAgreement } from "../src/formats.ts";
 import { ranFor, readReport, verdict } from "../src/tests.ts";
@@ -107,11 +106,6 @@ test("つないだテストが、本当に流れて通ったかを報告から�
   assert.deepEqual(ranFor(file(), "Scenario: Deleting one entry\n", bdd).length, 1);
 });
 
-test("渡すデータに項目が増えただけなら、前からある値は同じ", () => {
-  const more = (a: string, b: string) => isMore(Buffer.from(a), Buffer.from(b));
-  assert.deepEqual([more('{"a":1}', '{"a":1,"b":0}'), more('{"a":1}', '{"a":2,"b":0}'), more('{"a":1}', "{}"), more("a,1", "a,1,2")], [true, false, false, false]);
-});
-
 test("表を回して作るテストは、ほかのシナリオの行を変えても、変わったことにならない", () => {
   const file = (free: string, more = "") => `const cases = {\n  member_free: { price: ${free} },\n  guest_pays: { price: 100 },\n};\ntest("late_order", () => {\n  late();\n});\n${more}for (const [id, c] of Object.entries(cases)) test(id, () => check(c));\n`;
   const ids = ["member_free", "guest_pays", "late_order", "new_one"];
@@ -143,7 +137,7 @@ test("前からあるテストの補助を緩めると、知らせる", () => {
   sh("init", "-q");
   sh("add", "-A");
   sh("commit", "-qm", "x");
-  const told = { scenarios: [{ id: "a", title: "a", given: [], when: [], then: [], keeps: [], only: [], deep: false, tests: [{ kind: "file" as const, file: "test_x.py", place: "x::y", title: "test_a" }] }], rules: [], places: [], decisions: [] };
+  const told = { scenarios: [{ id: "a", title: "a", given: [], when: [], then: [], keeps: [], only: [], deep: false, tests: [{ kind: "file" as const, file: "test_x.py", place: "x::y", title: "test_a" }] }], contracts: [], rules: [], places: [], decisions: [] };
   const seen = (text: string) => (save(text), looseEdits([{ dir, fork: "HEAD", now: told, before: told }]));
   assert.deepEqual(seen(`${file}\ndef test_b():\n    helper(2)\n`), [], "テストを足しただけ");
   assert.deepEqual(seen(file.replace("helper(1)", "helper(2)")), [], "つないだテストの中は、読み直しに出る");
@@ -156,14 +150,6 @@ test("マージしてよいと言っている言葉だけを見分ける", () =>
   for (const s of ["いいね", "いいね、これで", "いいね、あと件数も入れて", "カートに合計を入れて", "まだ入れないで", "いいね。マージはまだ待って", "マージしないで", "もうマージした？", "入れていい？", "沖縄も無料に入れてほしい", "マージしていいの？", "もう入れてくれた？", "マージしちゃダメ", "いいね、入れてくれた説明が分かりやすい", "マージして大丈夫？", "マージしてほしくない", "マージしてはいけない", "うん、入れてある画像を差し替えて", "入れてと言うまで待って", "マージするな", "マージしなくていい", "don’t merge this yet", "余白がないので入れて"]) assert.ok(!isGo(s), s);
   for (const s of ["やっぱりやめて", "ちょっと待って", "マージはやめて", "マージするな", "ストップ", "保留で", "マージ止めて", "入れなくていい", "入れちゃダメ", "マージ禁止", "まだ入れないで", "Don’t merge"]) assert.ok(isNo(s), s);
   for (const s of ["マージして", "いいね、入れて", "お待たせ、入れて", "色も見たよ"]) assert.ok(!isNo(s), s);
-});
-
-test("渡すデータの違いを、値の道で言う", () => {
-  const b = (v: unknown) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v));
-  const [g] = compare(new Map([["a.json", b({ gift: true, lines: [{ qty: 1 }] })]]), new Map([["a.json", b({ gift: 300, lines: [{ qty: 1 }] })]]));
-  assert.equal(sayGap(g!), "a.json: gift が 300 から true に");
-  assert.equal(sayGap({ file: "x.csv", was: b("a,b\n1,2\n"), is: b("a,b\n1,3\n") }), "x.csv: 2行目「1,2」→「1,3」");
-  assert.equal(compare(new Map([["a", b("x")]]), new Map([["a", b("x")]])).length, 0);
 });
 
 test("5,000円 は、5000 にも 5_000 にも当たり、15000 には当たらない", () => {
