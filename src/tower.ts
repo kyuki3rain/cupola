@@ -99,12 +99,28 @@ export function placeOf(t: Tower, tree: string, p: Project): string {
   const home = homeOf(t, p);
   return tree === t.root ? home : join(tree, prefixOf(t, p).slice(0, -1));
 }
-/** そのワークツリーで開いてあるか。 */
-export const isOpen = (t: Tower, tree: string, p: Project) =>
+/** そのワークツリーに置いてあるか。 */
+export const isThere = (t: Tower, tree: string, p: Project) =>
   isOurs(t, p) || existsSync(join(placeOf(t, tree, p), ".git"));
+/** エピックの対象として開いてあるか。読むだけに置いたもの（`lay`）には、エピックの枝が無い。 */
+export const isOpen = (t: Tower, tree: string, p: Project) =>
+  isOurs(t, p) || (isThere(t, tree, p) && hasBranch(homeOf(t, p), branchOf(basename(tree))));
 
-/** そのチェックアウトで読む、プロジェクトの場所。開いていなければ、元の場所。 */
-export const seenAt = (t: Tower, tree: string, p: Project) => (tree === t.root || !isOpen(t, tree, p) ? homeOf(t, p) : placeOf(t, tree, p));
+/** そのチェックアウトで読む、プロジェクトの場所。置いていなければ、元の場所。 */
+export const seenAt = (t: Tower, tree: string, p: Project) => (tree === t.root || !isThere(t, tree, p) ? homeOf(t, p) : placeOf(t, tree, p));
+
+/** 監視塔が指す、submodule の版。 */
+export const pinned = (t: Tower, tree: string, p: Project) => git(tree, "rev-parse", `HEAD:${prefixOf(t, p).slice(0, -1)}`);
+/** 対象でない submodule も、監視塔が指す版で読めるように置く。要件とモデルの検査は、つないだファイルが全部あるかを見るため。 */
+export function lay(t: Tower, tree: string): void {
+  if (!openEpics(t).includes(basename(tree))) return;
+  for (const p of t.projects) {
+    if (!isSub(t, p) || isOpen(t, tree, p)) continue;
+    const [at, to] = [placeOf(t, tree, p), pinned(t, tree, p)];
+    if (!isThere(t, tree, p)) addTree(t, homeOf(t, p), at, ["--detach", to]);
+    else if (git(at, "rev-parse", "HEAD") !== to) git(at, "checkout", "-q", "--detach", to);
+  }
+}
 
 /** submodule は、取ってきた直後は枝の無い所にいる。ベースブランチに乗せる。 */
 export function settle(t: Tower, p: Project): void {

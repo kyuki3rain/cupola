@@ -152,7 +152,8 @@ export function viewOf(tree: string, seats: Seat[]): () => string {
     if (at) return at;
     tmps.push((at = mkdtempSync(join(tmpdir(), "cupola-ael-"))));
     if (existsSync(join(tree, MODELS))) cpSync(join(tree, MODELS), join(at, MODELS), { recursive: true });
-    for (const { dir, prefix } of seats)
+    // 監視塔そのもののファイルも。Quint のモデルなどにつないであることがある。
+    for (const { dir, prefix } of [...seats, { dir: tree, prefix: "" }])
       for (const f of git(dir, "ls-files", "-co", "--exclude-standard").split("\n")) {
         const [from, to] = [join(dir, f), join(at, prefix, f)];
         if (!f || /^\.(ael|cupola|claude)\//.test(f) || existsSync(to) || !lstatSync(from, { throwIfNoEntry: false })?.isFile()) continue;

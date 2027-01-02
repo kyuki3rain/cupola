@@ -99,6 +99,40 @@ test("Quint のモデルも、モデルにしない訳も無い決まりを、�
   assert.match(r.out, /✗ 要件とモデルが通りません[\s\S]*count を確かめるモデルがありません/);
 });
 
+test("一つのプロジェクトだけを対象にしても、全部の決まりと Quint のモデルを見て、対象でないものを変えたら止める", () => {
+  const { tower, cupola } = store();
+  put(tower, { ".quintael/models/stock.qnt": "module stock {\n  var left: int\n  action init = left' = 2\n  action take = all { left > 0, left' = left - 1 }\n  action fill = left' = 2\n  action step = any { take, fill }\n  invariant countIsWhole = left >= 0\n}\n" });
+  edit(tower, ".ael/stock/model.k", gap('"count"'), `impl.Bind(ref.invariant("count")) { verified_by = [impl.file(".quintael/models/stock.qnt", "countIsWhole"), impl.file(".ael/stock/model.k")] }\n`);
+  const ok = (args: string[], input?: string) => {
+    const r = cupola(tower, args, input);
+    assert.equal(r.code, 0, `${args.join(" ")}\n${r.out}`);
+    return r.out;
+  };
+  ok(["quintael", "pin"]);
+  commit(tower);
+  ok(["test", "--all"]);
+  ok(["case"], "# 見た目\n");
+  ok(["epic", "1", "css", "web"]);
+  const tree = join(tower, ".cupola/worktrees/1-css");
+  put(tree, { ".cupola/epics/1-css/epic.md": "# 見た目\n\n- ケース: 1\n- 対象: web\n- モデル: かからない\n\n## すること\n\n- [AI] 足す。 （理由: 頼まれた）\n" });
+  put(join(tree, "web"), { "a.css": "a {}\n" });
+  commit(join(tree, "web"));
+  commit(tree);
+  ok(["test"]);
+  ok(["check"]);
+  ok(["hear", "いいね、入れて"]);
+  put(join(tree, "mail"), { "stray.py": "x = 1\n" });
+  assert.match(cupola(tower, ["merge", "いいね、入れて"]).out, /対象にしていない mail を変えています/);
+  // 対象に足せば、エピックの枝になる
+  git(join(tree, "mail"), "clean", "-fdq");
+  ok(["epic", "1", "mail"]);
+  commit(tree);
+  assert.equal(git(join(tree, "mail"), "branch", "--show-current").trim(), "epic/1-css");
+  ok(["test"]);
+  ok(["hear", "うん、いいね。入れて"]);
+  ok(["check"]);
+});
+
 test("モデルが無い時は、テストが通っただけだと知らせる", () => {
   const { tower, cupola } = setUp();
   const r = cupola(tower, ["test", "--all"]);

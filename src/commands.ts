@@ -17,8 +17,11 @@ import {
   forkOf,
   hasBranch,
   hidePins,
+  lay,
+  pinned,
   homeOf,
   isOpen,
+  isThere,
   isOurs,
   notOurs,
   openEpics,
@@ -149,11 +152,12 @@ export function moveCase(t: Tower, id: string, say: Say): void {
 function openProject(t: Tower, epic: string, p: Project, kind: "epic" | "try", fresh: boolean, say: Say): void {
   const tree = treeOf(t, epic, kind);
   const at = placeOf(t, tree, p);
-  const made = isOurs(t, p) ? fresh : !isOpen(t, tree, p);
+  const made = isOurs(t, p) ? fresh : kind === "try" ? !isThere(t, tree, p) : !isOpen(t, tree, p);
   if (made && !isOurs(t, p)) {
     settle(t, p);
     const repo = homeOf(t, p);
     const branch = branchOf(epic);
+    if (isThere(t, tree, p)) git(repo, "worktree", "remove", at);
     if (kind === "try") addTree(t, repo, at, ["--detach", hasBranch(repo, branch) ? branch : p.base]);
     else addTree(t, repo, at, hasBranch(repo, branch) ? [branch] : ["-b", branch, p.base]);
     // 監視塔の git からは見えないようにする。
@@ -399,6 +403,7 @@ export function report(l: Look): string[] {
 
 /** 要件とモデルを Quintael で見る。`pin` は、通ったらその中身を記録する。返すのは、通らない訳。 */
 function settled(t: Tower, l: Look, how: "check" | "pin", say: Say): string[] {
+  lay(t, l.tree);
   const { ok, out } = quintael(t.root, l.tree, how);
   if (!ok) return [how === "check" ? "要件とモデルが、記録したものと違うか、通りません（cupola check）" : `要件とモデルが通りません\n${out}`];
   if (how === "pin") {
@@ -534,8 +539,12 @@ function openAll(l: Look, repos: Place[]): Open[] {
 
 /** 捨ててはいけない仕事が、エピックのワークツリーに残っていないか。対象から外したプロジェクトも見る。 */
 function keepWork(t: Tower, epic: string, l: Look): void {
-  const places = [l.tree, ...t.projects.filter((p) => !isOurs(t, p)).map((p) => placeOf(t, l.tree, p)).filter((at) => existsSync(join(at, ".git")))];
-  for (const at of places) {
+  const away = t.projects.filter((p) => !isOurs(t, p) && isThere(t, l.tree, p));
+  for (const p of away.filter((p) => !isOpen(t, l.tree, p))) {
+    const at = placeOf(t, l.tree, p);
+    if (git(at, "status", "--porcelain") || git(at, "rev-parse", "HEAD") !== pinned(t, l.tree, p)) throw new Stop(`対象にしていない ${p.name} を変えています（${at}）。要る変更なら epic.md の「- 対象:」に足して cupola epic で開き直し、要らなければ元に戻してください`);
+  }
+  for (const at of [l.tree, ...away.filter((p) => isOpen(t, l.tree, p)).map((p) => placeOf(t, l.tree, p))]) {
     const dirty = git(at, "status", "--porcelain", "--ignore-submodules=all");
     if (dirty) throw new Stop(`エピックにコミットしていない変更があります（${at}）\n${dirty}`);
     const on = git(at, "branch", "--show-current");

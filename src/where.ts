@@ -5,7 +5,7 @@ import { binary, codeOf, type Decision, EMPTY, type Model, readModel, type Rule,
 import { seenIn } from "./epic.ts";
 import { linesOf } from "./formats.ts";
 import { run } from "./run.ts";
-import { openEpics, openTower, type Tower, treeOf } from "./tower.ts";
+import { lay, openEpics, openTower, type Tower, treeOf } from "./tower.ts";
 
 export interface Hit {
   file: string;
@@ -112,6 +112,7 @@ export function aelHere(tower: Tower, args: string[]): number {
 /** 今のモデルで、quintael をそのまま動かす。 */
 export function quintaelHere(tower: Tower, args: string[]): number {
   const { t } = working(tower);
+  lay(t, t.here);
   const [node, all] = command(t.root, args);
   return spawnSync(node, all, { cwd: t.here, stdio: "inherit", env: { ...process.env, QUINTAEL_AEL: binary() } }).status ?? 1;
 }
