@@ -114,45 +114,58 @@ Cupola は、プロジェクトのテストのコマンドを、環境変数 `CU
 <testcase name="空いている備品を借りたら、どうなるか" classname="examples/1-lend.json" file="examples/1-lend.json"/>
 ```
 
-## プロジェクトの間の約束（AEL）
+## モデルと、その間の約束（AEL）
 
-プロジェクトの間のつながり（API、ファイル、キューなど）は、AEL の `Interface` で書く。Cupola は全部のプロジェクトのモデルを並べて突き合わせる。コード、テスト、データは見ない。
+プロジェクトは、テストを流してマージする単位。モデルは、AEL の `Component` 一つで、意味の単位。一つのプロジェクトに、いくつあってもよい。
 
-- 両方のプロジェクトの `.ael/` に、同じ id と同じ文の `Interface` を置く。受け持つ側は、プロジェクトの `Component` に `implements`、使う側は `consumes` と書く。呼ぶ、呼ばれるがあれば、呼ばれる側が受け持つ。ファイルやキューに置くだけなら、置く側が受け持つ。
+- モデルは、境界づけられたコンテキスト（DDD）で分け、疎結合にする。画面、API、バッチのような技術の層では分けない。それらは、一つのモデルの中の場所（`Operation`）。
+- プロジェクトをまたぐなら、そこでさらに分ける。一つのモデルは、一つのプロジェクトに収まる。
+- 決まりは、持ち主のモデルに一つだけ書く。ほかのモデルとは、約束（`Interface`）だけでつながる。
+
+約束は、同じプロジェクトの中でも、プロジェクトの間でも、同じに書き、同じに検査する。Cupola は全部のモデルを並べて突き合わせる。コード、テスト、データは見ない。
+
+- 受け持つモデルの `Component` に `implements`、使うモデルに `consumes` と書く。呼ぶ、呼ばれるがあれば、呼ばれる側が受け持つ。ファイルやキューに置くだけなら、置く側が受け持つ。
+- 呼ばずに、同じ決まりに従って自分で計算するモデルも、`consumes` と書く。持ち主のモデルを一つ決め、計算の決まりを `preserves` の `Invariant` に書く。
+- `Interface` は、同じ `.ael/` の中なら一か所に書く。プロジェクトの間なら、公開する約束として、両方の `.ael/` に同じ id と同じ文で置く。共有するのは、`Interface` とその `preserves` の `Invariant`、それを確かめるシナリオだけ。
 - `mechanism` は、呼び出しなら `api`、ファイルや保存したデータなら `format`、キューや流れなら `stream`。
 - 渡すものの中身は、`Invariant` にして、`Interface` の `preserves` に書く。項目の名前、形、無い時どうするかを、文だけで分かるように書く。
-- その `Invariant` を、両方の場所の `preserves` と、両方に置いたシナリオの `keeps` にも書く。片方でしか起きない場面のシナリオには、`only` に場所を書く。約束の通りに作ってあるかは、それぞれのプロジェクトの中で、いつものテストが見る。
-- 監視塔の外の相手（決済のサービス、公開した API を使う人、`by:` を付けたプロジェクト）は、`external = True` の `Component` に `implements` か `consumes` を書く。相手のモデルは要らない。
+- その `Invariant` を、両方のモデルの場所の `preserves` と、確かめるシナリオの `keeps` にも書く。プロジェクトの間なら、シナリオも両方に同じ文で置く。片方でしか起きない場面のシナリオには、`only` に場所を書き、片方だけに置く。約束の通りに作ってあるかは、それぞれのモデルの、いつものテストが見る。
+- 監視塔の外の相手（決済のサービス、公開した API を使う人、`by:` を付けたプロジェクト）は、`external = True` の `Component` に `implements` か `consumes` を書く。相手のモデルは要らない。監視塔の中の相手には使わない。
 
 ```kcl
-ael.Component("web") {
-    title = "web"
-    statement = "買い物の画面と注文。"
-    consumes = [ref.interface("order_mail")]
+ael.Component("order") {
+    title = "注文"
+    statement = "カートから注文までを受け持つ。"
+    consumes = [ref.interface("ship_request")]
 }
-ael.Interface("order_mail") {
-    title = "注文の知らせ"
-    statement = "注文を渡すと、確認メールを送る。"
+ael.Component("delivery") {
+    title = "配送"
+    statement = "注文の荷物を届けるまでを受け持つ。"
+    implements = [ref.interface("ship_request")]
+}
+ael.Interface("ship_request") {
+    title = "配送の依頼"
+    statement = "注文の荷物と届け先を渡すと、配送の番号を返す。"
     mechanism = "api"
-    preserves = [ref.invariant("order_data")]
+    preserves = [ref.invariant("ship_data")]
 }
-ael.Invariant("order_data") {
-    title = "注文のデータ"
-    statement = "注文は、合計 total と送料 fee を、円の整数で必ず持つ。ギフト包装の代金 gift は、付けた時だけ持つ。"
-    scope = [ref.interface("order_mail")]
+ael.Invariant("ship_data") {
+    title = "配送の依頼の中身"
+    statement = "依頼は、重さ weight をグラムの整数で、届け先 address を文字列で必ず持つ。時間の指定 slot は、選んだ時だけ持つ。"
+    scope = [ref.interface("ship_request")]
 }
 ```
 
 | 見つけるもの | どうなるか |
 |---|---|
-| 使うと書いた約束を、どこも受け持っていない（書き忘れ、別の id） | 止まる |
-| 同じ約束の文か、守る決まりの文が違う | 止まる |
-| 約束の決まりを使う場所か、確かめるシナリオが、片方のプロジェクトに無い | 止まる |
+| 使うと書いた約束を、どのモデルも受け持っていない（書き忘れ、別の id） | 止まる |
+| 同じ約束の文か、守る決まりの文が、プロジェクトで違う | 止まる |
+| 約束の決まりを使う場所か、確かめるシナリオが、片方のモデルに無い | 止まる |
 | 受け持つと書いた約束を、どこも使っていない | 知らせる |
 | 約束はあるのに、受け持つとも使うとも書いていない | 知らせる |
-| 二つのプロジェクトの約束に、守る決まりが無い | 知らせる |
+| 二つのモデルの約束に、守る決まりが無い | 知らせる |
 
-見るのは `cupola check` と `cupola test --all`。`check` が止めるのは、そのエピックで変えた約束だけで、ほかは知らせる。プロジェクトが一つなら、何も見ない。どちらのモデルにも約束が無いつながりは、分からない。
+見るのは `cupola check` と `cupola test --all`。`check` が止めるのは、そのエピックで変えた約束だけで、ほかは知らせる。約束を書いていなければ、何も出ない。どちらのモデルにも約束が無いつながりは、分からない。
 
 ## 決まりと場所（AEL）
 

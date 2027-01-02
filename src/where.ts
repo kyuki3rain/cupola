@@ -122,7 +122,7 @@ export function where(tower: Tower, words: string[]): string[] {
   const contracts = Map.groupBy(seen.flatMap((s) => s.model.contracts.map((c) => ({ ...c, name: s.project.name }))), (c) => c.id);
   for (const [id, cs] of contracts)
     if (words.includes(id) || cs.some((c) => c.rules.some((r) => ids.includes(r)) || words.some((w) => c.text.includes(w)))) {
-      const who = (key: "gives" | "uses") => cs.filter((c) => c[key]).map((c) => c.name).join("、") || "なし";
+      const who = (key: "gives" | "uses") => cs.flatMap((c) => c[key].map((m) => `${c.name} の ${m}`)).join("、") || "なし";
       out.push(`約束 ${id}: ${cs[0]!.text.split("\n").slice(1).join(" ")}（受け持つ: ${who("gives")}、使う: ${who("uses")}${cs.some((c) => c.outside.gives.length + c.outside.uses.length) ? "、外の相手あり" : ""}）`);
     }
   for (const s of seen) {

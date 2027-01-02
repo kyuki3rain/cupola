@@ -137,7 +137,7 @@ test("前からあるテストの補助を緩めると、知らせる", () => {
   sh("init", "-q");
   sh("add", "-A");
   sh("commit", "-qm", "x");
-  const told = { scenarios: [{ id: "a", title: "a", given: [], when: [], then: [], keeps: [], only: [], deep: false, tests: [{ kind: "file" as const, file: "test_x.py", place: "x::y", title: "test_a" }] }], contracts: [], rules: [], places: [], decisions: [] };
+  const told = { scenarios: [{ id: "a", title: "a", given: [], when: [], then: [], keeps: [], only: [], deep: false, tests: [{ kind: "file" as const, file: "test_x.py", place: "x::y", title: "test_a" }] }], models: [], contracts: [], rules: [], places: [], decisions: [] };
   const seen = (text: string) => (save(text), looseEdits([{ dir, fork: "HEAD", now: told, before: told }]));
   assert.deepEqual(seen(`${file}\ndef test_b():\n    helper(2)\n`), [], "テストを足しただけ");
   assert.deepEqual(seen(file.replace("helper(1)", "helper(2)")), [], "つないだテストの中は、読み直しに出る");

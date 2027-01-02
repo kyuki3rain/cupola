@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
-import { bodiesOf, labelOf, type Test, type Told } from "./ael.ts";
+import { bodiesOf, labelOf, type Place, type Test, type Told } from "./ael.ts";
 import type { Side } from "./epic.ts";
 import { git, lengthOf, run, shellFor, tail } from "./run.ts";
 import { forkOf, type Project, type Tower } from "./tower.ts";
@@ -20,12 +20,14 @@ export interface Duty {
   scenario: Told;
   tests: Test[];
 }
+/** そのシナリオが場所を絞っていないか、絞った中にその場所があるか。 */
+export const isIn = (s: Told, p: Place) => s.only.length === 0 || s.only.includes(p.id) || s.only.some((o) => p.id.startsWith(`${o}::`));
 /** 決まりで、確かめる場所が決まる。シナリオの only があれば、そこだけ。 */
 export const dutiesOf = (sides: Runnable[]): Duty[] =>
   sides.flatMap((side) =>
     side.now.places.flatMap((p) =>
       side.now.scenarios
-        .filter((s) => (s.only.length ? s.only.includes(p.id) || s.only.some((o) => p.id.startsWith(`${o}::`)) : s.keeps.some((k) => p.rules.includes(k))))
+        .filter((s) => (s.only.length ? isIn(s, p) : s.keeps.some((k) => p.rules.includes(k))))
         .map((scenario) => ({ side, place: p.id, scenario, tests: scenario.tests.filter((t) => t.place === p.id) })),
     ),
   );

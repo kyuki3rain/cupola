@@ -207,7 +207,7 @@ test("テストの道具に片付けさせ、残ったサーバーは待たず�
   const quiet = await run(`echo '{"ImportPath":"m","Action":"build-output","Output":"undefined: x"}' > "$CUPOLA_REPORT"; exit 1`);
   assert.match(quiet.out, /undefined: x/, "画面に何も無ければ、報告を見せる");
   const said: string[] = [];
-  const side = { dir, now: { contracts: [], rules: [], places: [], decisions: [], scenarios: [] }, project: { name: "x", path: ".", base: "main", test: `echo '<testcase name="a"><failure>E   assert 1 == 2</failure></testcase><testcase name="b"><skipped type="todo"/><failure>まだ</failure></testcase>' | tee "$CUPOLA_REPORT"` } };
+  const side = { dir, now: { models: [], contracts: [], rules: [], places: [], decisions: [], scenarios: [] }, project: { name: "x", path: ".", base: "main", test: `echo '<testcase name="a"><failure>E   assert 1 == 2</failure></testcase><testcase name="b"><skipped type="todo"/><failure>まだ</failure></testcase>' | tee "$CUPOLA_REPORT"` } };
   assert.equal((await runAll([side], join(dir, "log"), (l) => said.push(l))).ok, false);
   assert.match(said[0]!, /^✗ x のテストが失敗しました（.*）\n    a\n      assert 1 == 2$/);
 });

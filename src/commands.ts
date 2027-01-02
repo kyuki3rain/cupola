@@ -172,7 +172,7 @@ import ael.ref
 
 ael.Component("${p.name.replace(/-/g, "_")}") {
     title = "${p.name}"
-    statement = "${p.name} の全体。決まりを使う場所だけを、触る時に書き足す。"
+    statement = "${p.name} の全部のファイルの持ち主。決まり、場所、約束は、触る時に、それぞれのモデルの Component に書き足す。"
 }
 impl.Bind(ref.component("${p.name.replace(/-/g, "_")}")) { owns = [impl.glob("**")] }
 `,
@@ -369,7 +369,7 @@ ${l.epic.doesNot.map((i) => `- しない: ${i.text}`).join("\n")}
     for (const r of s.now.rules.filter((r) => still.has(r.id) && !used.has(r.id))) say(`- 同じ場所の、変えない決まり ${r.id}: ${r.text.split("\n").slice(1).join(" ")}`);
     for (const d of s.now.decisions.filter((d) => d.rules.some((r) => used.has(r)) && !told.has(d.id))) say(`- 決定 [${d.by ?? "?"}] ${d.id}: ${d.statement}`);
     for (const c of s.now.contracts.filter((c) => c.rules.some((r) => used.has(r) || still.has(r)) || JSON.stringify(c) !== JSON.stringify(s.before.contracts.find((x) => x.id === c.id))))
-      say(`- ほかとの約束 ${c.id}（${[c.gives ? "ここが受け持つ" : "", c.uses ? "ここが使う" : ""].filter(Boolean).join("、") || "外の相手"}）: ${c.text.split("\n").slice(1).join(" ")}${c.rules.length ? `（守る決まり: ${c.rules.join("、")}）` : ""}`);
+      say(`- モデルの間の約束 ${c.id}（${[c.gives.length ? `${c.gives.join("、")} が受け持つ` : "", c.uses.length ? `${c.uses.join("、")} が使う` : ""].filter(Boolean).join("、") || "外の相手"}）: ${c.text.split("\n").slice(1).join(" ")}${c.rules.length ? `（守る決まり: ${c.rules.join("、")}）` : ""}`);
     say("\n### 場所と、そこで確かめるシナリオ\n");
     for (const p of s.now.places.filter((p) => mine.some((d) => d.place === p.id))) {
       const here = duties.filter((d) => d.place === p.id);
