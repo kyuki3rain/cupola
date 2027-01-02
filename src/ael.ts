@@ -184,6 +184,13 @@ function wrongIn(at: string): { rule: string; text: string }[] {
 /** コードとテストまで見た時の間違い。 */
 export const checkModel = (view: () => string): string[] => wrongIn(view()).map((w) => w.text);
 
+/** プロジェクトの `.ael/` に残っている Cupola のシナリオ。読まないので、黙っていると確かめた気になる。AEL や Quintael だけの `.ael/` には何も言わない。 */
+export const leftIn = (dirs: string[]): string[] =>
+  dirs
+    .map((dir) => join(dir, ".ael"))
+    .filter((at) => existsSync(at) && readdirSync(at, { recursive: true, encoding: "utf8" }).some((f) => f.endsWith(".k") && /^import ext\.scenario\b/m.test(readFileSync(join(at, f), "utf8"))))
+    .map((at) => `${at} にシナリオがありますが、Cupola は ${MODELS}/ しか読みません。README の「フォルダの形」の通りに移してください（ほかの道具のものなら、設定に by: を書く）`);
+
 /** そのチェックアウトのモデルを読む。無ければ空。読めなければ例外。 */
 export function readModel(tree: string): Model {
   const models = join(tree, MODELS);

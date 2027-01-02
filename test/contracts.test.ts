@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { commit, edit, git, HEAD, inModel, put, read, setUp } from "./kit.ts";
+import { commit, edit, git, HEAD, inModel, put, read, SCENARIOS, setUp } from "./kit.ts";
 
 const pact = (id: string, rule: string, says: string) => `ael.Interface("${id}") { title = "${id}", statement = "${id} の約束。", mechanism = "api", preserves = [ref.invariant("${rule}")] }
 ael.Invariant("${rule}") { title = "${rule}", statement = "${says}", scope = [ref.interface("${id}")] }\n`;
@@ -89,6 +89,27 @@ test("相手のいない約束、id の違い、守る場所の無い決まり�
   assert.equal(wrong.code, 1);
   assert.match(wrong.out, /✓ web の order::page: シナリオ 3 件[\s\S]*✗ mail の notice::mail: 「free」のテスト test_mail\.py#test_free が落ちました/);
   assert.equal(git(web, "ls-files").includes("cupola"), false, "対象のリポジトリには何も足さない");
+});
+
+test("読まない所に残ったシナリオは止め、モデルが無いだけなら知らせる", () => {
+  const { tower, web, cupola } = setUp();
+  put(web, { "a.test.mjs": `import { test } from "node:test";\ntest("ok", () => {});\n` });
+  const all = () => cupola(tower, ["test", "--all"]);
+  const empty = all();
+  assert.equal(empty.code, 0, empty.out);
+  assert.match(empty.out, /・モデルがありません/);
+  put(web, { ".ael/stock.k": "import ael\n" });
+  assert.equal(all().code, 0, "ほかの道具だけの .ael");
+  put(web, { ".ael/scenarios.k": SCENARIOS() });
+  const left = all();
+  assert.equal(left.code, 1);
+  assert.match(left.out, /✗ .*web\/\.ael にシナリオがありますが、Cupola は \.cupola\/models\/ しか読みません/);
+  cupola(tower, ["case"], "# 送料\n");
+  cupola(tower, ["epic", "1", "fee", "web"]);
+  put(join(tower, ".cupola/worktrees/1-fee/web"), { ".ael/scenarios.k": SCENARIOS() });
+  assert.match(cupola(tower, ["check"]).out, /✗ .*\.ael にシナリオがありますが/);
+  edit(tower, ".cupola/config.yaml", "path: ../web,", "path: ../web, by: bessemer,");
+  assert.equal(all().code, 0, "ほかの道具で変えるプロジェクト");
 });
 
 test("submodule のプロジェクトを、並行するエピックで変え、入った版を監視塔が指す", () => {

@@ -2,7 +2,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Case, type Cases, isCaseId, type Pull, Refused, titleIn } from "./adapters.ts";
-import { binary, checkModel, EMPTY, labelOf, MODELS, readModel, viewOf } from "./ael.ts";
+import { binary, checkModel, EMPTY, labelOf, leftIn, MODELS, readModel, viewOf } from "./ael.ts";
 import { caseDir, casesOf, type Desk, deskOf, hasLanded, isIn, isWithin, LOCAL, localCases, solvedAt } from "./desks.ts";
 import { doubled, type Look, epicFile, look, type Repo, reposOf, seenIn, type Side, STAGES } from "./epic.ts";
 import { linesOf, markOf, parseHandover, type Scenario, isTouched, titleOf, withAgreement, withoutAgreement } from "./formats.ts";
@@ -432,7 +432,8 @@ export async function testAll(t: Tower, say: Say): Promise<boolean> {
   const sides = seenIn(t, t.here, m);
   const { ok } = await runAll(sides, logOf(t, "all"), say);
   const tell: string[] = [];
-  const gaps = [...contractGaps(m, tell), ...(m === EMPTY ? [] : checkModel(sides[0]!.view))];
+  if (m === EMPTY) tell.push(`モデルがありません（${MODELS}/）。見たのは、テストが通ったかだけです`);
+  const gaps = [...leftIn(sides.filter((s) => !s.project.by).map((s) => s.dir)), ...contractGaps(m, tell), ...(m === EMPTY ? [] : checkModel(sides[0]!.view))];
   for (const x of gaps) say(`✗ ${x}`);
   for (const x of tell) say(`・${x}`);
   for (const s of sides) {

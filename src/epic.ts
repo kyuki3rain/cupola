@@ -1,7 +1,7 @@
 /** エピックがどの段にいて、何が足りないかを、ファイルと git から毎回計算する。どこにも覚えない。 */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkModel, codeOf, type Decision, EMPTY, homeOfFile, labelOf, type Model, MODELS, readModel, readModelAt, sliceOf, type Viewed, viewOf } from "./ael.ts";
+import { checkModel, codeOf, type Decision, EMPTY, homeOfFile, labelOf, leftIn, type Model, MODELS, readModel, readModelAt, sliceOf, type Viewed, viewOf } from "./ael.ts";
 import { isIn } from "./desks.ts";
 import { type Epic, type Handover, isTouched, type Item, markOf, type Move, movesOf, parseEpic, parseHandover, plain, textOf } from "./formats.ts";
 import { git, gitOk, run, Stop } from "./run.ts";
@@ -103,6 +103,7 @@ export function look(t: Tower, name: string): Look {
   const before = load(() => readModelAt(tree, forkOf(tree, t.base)), (why) => `エピックを始める前のモデルが読めないので、人の決定が変わっていないかを確かめられません。${t.base} で直し、エピックに取り込んでください\n${why}`);
   const seen = seenIn(t2, tree, now);
   const sides = seen.filter((s) => projects.includes(s.project)).map((s): Side => ({ ...s, fork: forkOf(s.dir, s.project.base), before: sliceOf(before, s, seen) }));
+  wrong.push(...leftIn(sides.map((s) => s.dir)));
   const moves = movesOf(before.scenarios, now.scenarios);
   const result = (stage: Stage, more: string[]): Look => ({
     name,
